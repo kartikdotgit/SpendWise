@@ -934,32 +934,16 @@ private fun CreditCardBillAlertSection(
         // 4. Compute trends per user rule:
         // "encourage good spending with a green arrow facing upwards and bad spending with red arrow facing downwards"
         // Spending: lower is good
-        val spendDiff = spending - prevSpending
-        val spendTrend = MetricTrend(
-            isPositive = spendDiff <= 0L,
-            text = if (spendDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(spendDiff))} vs last mo"
-        )
+        val spendTrend = MetricTrend(isPositive = spending <= prevSpending)
 
         // Income: higher is good
-        val incDiff = income - prevIncome
-        val incTrend = MetricTrend(
-            isPositive = incDiff >= 0L,
-            text = if (incDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(incDiff))} vs last mo"
-        )
+        val incTrend = MetricTrend(isPositive = income >= prevIncome)
 
         // Savings: higher is good
-        val savDiff = availableSavings - prevSavings
-        val savTrend = MetricTrend(
-            isPositive = savDiff >= 0L,
-            text = if (savDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(savDiff))} vs last mo"
-        )
+        val savTrend = MetricTrend(isPositive = availableSavings >= prevSavings)
 
         // Card Dues: lower is good
-        val cardDiff = cards - prevCards
-        val cardTrend = MetricTrend(
-            isPositive = cardDiff <= 0L,
-            text = if (cardDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(cardDiff))} vs last mo"
-        )
+        val cardTrend = MetricTrend(isPositive = cards <= prevCards)
 
         listOf(spendTrend, incTrend, savTrend, cardTrend)
     }
@@ -2738,7 +2722,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
 
 data class MetricTrend(
     val isPositive: Boolean,
-    val text: String
+    val text: String = ""
 )
 
 @Composable private fun SmallMetric(
@@ -2762,42 +2746,32 @@ data class MetricTrend(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-            AnimatedContent(
-                targetState = value,
-                transitionSpec = { SpendTrackMotion.numberTransition() },
-                label = "SmallMetricValue",
-            ) { targetVal ->
-                Text(
-                    targetVal,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (trend != null) {
-                val trendColor = if (trend.isPositive) Color(0xFF4CAF50) else Color(0xFFE57373)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier.padding(top = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = if (trend.isPositive) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
-                        contentDescription = if (trend.isPositive) "Good trend" else "Bad trend",
-                        tint = trendColor,
-                        modifier = Modifier.size(12.dp)
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AnimatedContent(
+                    targetState = value,
+                    transitionSpec = { SpendTrackMotion.numberTransition() },
+                    label = "SmallMetricValue",
+                ) { targetVal ->
                     Text(
-                        trend.text,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = trendColor,
+                        targetVal,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (trend != null) {
+                    val trendColor = if (trend.isPositive) Color(0xFF4CAF50) else Color(0xFFE57373)
+                    Icon(
+                        imageVector = if (trend.isPositive) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                        contentDescription = if (trend.isPositive) "Favorable trend" else "Unfavorable trend",
+                        tint = trendColor,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

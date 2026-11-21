@@ -227,7 +227,8 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         // 2. SmallMetric must use titleMedium instead of titleLarge
         assertTrue(
             "SmallMetric must use proportionate titleMedium for amount",
-            content.contains("style = MaterialTheme.typography.titleMedium,\n                    fontWeight = FontWeight.SemiBold,\n                    color = MaterialTheme.colorScheme.onSurface")
+            content.contains("style = MaterialTheme.typography.titleMedium") &&
+                content.contains("label = \"SmallMetricValue\"")
         )
 
         // 3. CreditCardBillAlertSection must not use headlineSmall for amount
@@ -496,6 +497,27 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertFalse(
             "Calendar icon beside today day and date on the dashboard must be removed",
             content.contains("Icons.Default.DateRange")
+        )
+    }
+
+    @Test
+    fun testSmallMetricArrowOnlyOnRightSideOfNumbersWithoutTextSummary() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Verify text summary like "vs last mo" is no longer generated or displayed in SmallMetric
+        assertFalse("Must not have 'vs last mo' text summary", content.contains("vs last mo"))
+
+        // 2. Verify arrow icon is inside a Row with the AnimatedContent value (right beside the number)
+        val rowRegex = Regex("Row\\s*\\([\\s\\S]*?AnimatedContent[\\s\\S]*?if \\(trend != null\\)[\\s\\S]*?Icon\\(")
+        assertTrue(
+            "Arrow icon must be placed directly to the right side of the numbers inside the same Row",
+            rowRegex.containsMatchIn(content)
         )
     }
 }
