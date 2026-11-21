@@ -1169,6 +1169,87 @@ class ComprehensiveFeatureHardeningTest {
         assertEquals(com.spendtrack.app.importer.model.ImportStatus.DUPLICATE, flagged[0].status)
     }
 
+    @Test
+    fun testPendingCreditCardBillCalculationAndHidingWhenPaid() = runBlocking {
+        val env = createTestEnvironment()
+        // Slice Credit Card with statement cycle day 15
+        val cardId = env.accountsDao.insert(
+            AccountEntity(
+                id = 13L,
+                name = "Slice Credit Card - 4831",
+                balancePaise = 620_080L, // Statement bill as of Nov 15: ₹6,200.80
+                isCreditCard = true,
+                statementCycleDay = 15,
+                dueDay = 1
+            )
+        )
+        val bankId = env.accountsDao.insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice SFB - 7164",
+                balancePaise = 1_000_000L,
+                isCreditCard = false
+            )
+        )
+
+        // Nov 16: User pays ₹100 towards the card
+        env.repository.payCard(cardId = cardId, sourceId = bankId, amountPaise = 10_000L, dateEpochDay = LocalDate.of(2026, 11, 16).toEpochDay())
+
+        // Nov 20: User spends ₹899 on Jio Prepaid, receives ₹75 spark cashback
+        env.repository.addTransaction(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 11, 20).toEpochDay(),
+                description = "Jio Prepaid",
+                amountPaise = 89_900L,
+                categoryId = 1L,
+                accountId = cardId,
+                type = TransactionType.EXPENSE
+            )
+        )
+        env.repository.addTransaction(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 11, 20).toEpochDay(),
+                description = "spark cashback",
+                amountPaise = 7_500L,
+                categoryId = 1L,
+                accountId = cardId,
+                type = TransactionType.INCOME
+            )
+        )
+
+        val updatedCard = env.accountsDao.getById(cardId)!!
+        // Card balance is 6200.80 - 100.00 + 899.00 - 75.00 = ₹6,924.80 (692,480 paise)
+        assertEquals(692_480L, updatedCard.balancePaise)
+
+        val txs = env.transactionsDao.observeAll().first()
+
+        // Today is Nov 21
+        val today = LocalDate.of(2026, 11, 21)
+        val cycleDay = updatedCard.statementCycleDay ?: 1
+        val currStatementDate = if (today.dayOfMonth >= cycleDay) today.withDayOfMonth(cycleDay) else today.minusMonths(1).withDayOfMonth(cycleDay)
+        val periodEndEpoch = currStatementDate.toEpochDay() // Nov 15
+
+        val postStatementTxns = txs.filter { it.accountId == cardId && it.dateEpochDay > periodEndEpoch && !it.isExcludedFromCalculations }
+        val postStatementExpenses = postStatementTxns.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountPaise }
+        val postStatementRefunds = postStatementTxns.filter { it.type == TransactionType.INCOME }.sumOf { it.amountPaise }
+        val netPostStatementSpends = (postStatementExpenses - postStatementRefunds).coerceAtLeast(0L)
+
+        // Net post-statement spends must be 899 - 75 = ₹824.00 (82,400 paise)
+        assertEquals(82_400L, netPostStatementSpends)
+
+        // Unpaid statement bill must be exactly 6924.80 - 824.00 = ₹6,100.80 (610,080 paise)
+        val unpaidBill = (updatedCard.balancePaise - netPostStatementSpends).coerceAtLeast(0L)
+        assertEquals(610_080L, unpaidBill)
+
+        // When the user pays the remaining ₹6,100.80, the unpaid bill becomes 0 and card hides
+        env.repository.payCard(cardId = cardId, sourceId = bankId, amountPaise = 610_080L, dateEpochDay = today.toEpochDay())
+        val cardAfterFullPayment = env.accountsDao.getById(cardId)!!
+        assertEquals(82_400L, cardAfterFullPayment.balancePaise) // only unbilled spends remain
+
+        val unpaidAfterPayment = (cardAfterFullPayment.balancePaise - netPostStatementSpends).coerceAtLeast(0L)
+        assertEquals(0L, unpaidAfterPayment)
+    }
+
     // =========================================================================
     // IN-MEMORY TEST ENVIRONMENT SETUP
     // =========================================================================
