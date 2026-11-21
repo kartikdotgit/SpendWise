@@ -435,5 +435,51 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         )
         assertEquals("Search bar must NOT match account name", 0, matchAcc.size)
     }
+
+    @Test
+    fun testSaveButtonUnobstructedAndExcludeFromCalculationCheckbox() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("AddTransactionScreen.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Navigation bar padding must be present on AddTransactionScreen
+        assertTrue("Must include navigationBarsPadding to avoid obstruction", content.contains("navigationBarsPadding()"))
+        assertTrue("Must include imePadding to avoid keyboard obstruction", content.contains("imePadding()"))
+
+        // 2. Exclude from calculations must be a Checkbox, not TransactionToggleCard
+        assertTrue(
+            "Exclude from calculations must use Checkbox without altering functionality",
+            content.contains("Checkbox(\n                    checked = isExcludedFromCalculations")
+        )
+        assertFalse(
+            "Exclude from calculations must no longer be wrapped in a bulky TransactionToggleCard",
+            content.contains("title = \"Exclude from calculations\"")
+        )
+
+        // 3. Bottom spacing after save button to guarantee zero obstruction
+        assertTrue("Must have bottom spacing after Save button", content.contains("Spacer(Modifier.height(32.dp))"))
+    }
+
+    @Test
+    fun testSmallMetricLabelsUseTitleMediumNormalFontSize() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // In SmallMetric, the label (title) must use titleMedium, matching transaction description style
+        val smallMetricRegex = Regex("fun SmallMetric[\\s\\S]*?Text\\(\\s*title,\\s*style = MaterialTheme\\.typography\\.titleMedium")
+        assertTrue(
+            "SmallMetric card title must use titleMedium normal font size matching transaction description",
+            smallMetricRegex.containsMatchIn(content)
+        )
+    }
 }
 

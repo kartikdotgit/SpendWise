@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.transactions
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -165,6 +166,8 @@ fun AddTransactionScreen(
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 20.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -303,18 +306,42 @@ fun AddTransactionScreen(
         }
 
         if (isIncome) {
-            TransactionToggleCard(
-                title = "Record as income",
-                description = "Count towards monthly income (turn off for returns or refunds)",
-                checked = recordAsIncome,
-                onCheckedChange = { haptics.selection(); recordAsIncome = it }
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                    .padding(vertical = 4.dp)
+            ) {
+                Checkbox(
+                    checked = recordAsIncome,
+                    onCheckedChange = { haptics.selection(); recordAsIncome = it }
+                )
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text("Record as income", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Count towards monthly income (turn off for returns or refunds)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         } else {
-            TransactionToggleCard(
-                title = "Exclude from calculations",
-                checked = isExcludedFromCalculations,
-                onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { haptics.selection(); isExcludedFromCalculations = !isExcludedFromCalculations }
+                    .padding(vertical = 4.dp)
+            ) {
+                Checkbox(
+                    checked = isExcludedFromCalculations,
+                    onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
+            }
         }
 
         if (onSaveRecurring != null) {
@@ -508,6 +535,7 @@ fun AddTransactionScreen(
                 else "Save Changes"
             )
         }
+        Spacer(Modifier.height(32.dp))
     }
     if (showDatePicker) {
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = LocalDate.ofEpochDay(dateEpochDay).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
