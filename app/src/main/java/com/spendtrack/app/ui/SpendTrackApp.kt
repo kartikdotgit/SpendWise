@@ -110,6 +110,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.LaunchedEffect
 
@@ -934,19 +935,41 @@ private fun CreditCardBillAlertSection(
         val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
         val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
 
+        fun calcTrendPct(current: Long, previous: Long): Int {
+            if (previous <= 0L) return if (current > 0L) 100 else 0
+            val diff = kotlin.math.abs(current - previous)
+            return ((diff.toDouble() / previous.toDouble()) * 100).roundToInt().coerceAtMost(999)
+        }
+
         // 4. Compute trends per user rule:
-        // "encourage good spending with a green arrow facing upwards and bad spending with red arrow facing downwards"
-        // Spending: lower is good
-        val spendTrend = MetricTrend(isPositive = spending <= prevSpending)
+        // "The arrows should be like this 🔺🔻 in red or green depening on situation with the percentage change in same color"
+        // Spending: lower is good (green), higher is bad (red)
+        val spendTrend = MetricTrend(
+            isPositive = spending <= prevSpending,
+            isUp = spending > prevSpending,
+            percentage = calcTrendPct(spending, prevSpending)
+        )
 
-        // Income: higher is good
-        val incTrend = MetricTrend(isPositive = income >= prevIncome)
+        // Income: higher is good (green), lower is bad (red)
+        val incTrend = MetricTrend(
+            isPositive = income >= prevIncome,
+            isUp = income >= prevIncome,
+            percentage = calcTrendPct(income, prevIncome)
+        )
 
-        // Savings: higher is good
-        val savTrend = MetricTrend(isPositive = availableSavings >= prevSavings)
+        // Savings: higher is good (green), lower is bad (red)
+        val savTrend = MetricTrend(
+            isPositive = availableSavings >= prevSavings,
+            isUp = availableSavings >= prevSavings,
+            percentage = calcTrendPct(availableSavings, prevSavings)
+        )
 
-        // Card Dues: lower is good
-        val cardTrend = MetricTrend(isPositive = cards <= prevCards)
+        // Card Dues: lower is good (green), higher is bad (red)
+        val cardTrend = MetricTrend(
+            isPositive = cards <= prevCards,
+            isUp = cards > prevCards,
+            percentage = calcTrendPct(cards, prevCards)
+        )
 
         listOf(spendTrend, incTrend, savTrend, cardTrend)
     }
@@ -2098,7 +2121,7 @@ private fun SettingsRow(
 private fun SettingsDivider() {
     HorizontalDivider(
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
     )
 }
 
@@ -2735,6 +2758,8 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
 
 data class MetricTrend(
     val isPositive: Boolean,
+    val isUp: Boolean = false,
+    val percentage: Int = 0,
     val text: String = ""
 )
 
@@ -2780,12 +2805,24 @@ data class MetricTrend(
                 }
                 if (trend != null) {
                     val trendColor = if (trend.isPositive) Color(0xFF4CAF50) else Color(0xFFE57373)
-                    Icon(
-                        imageVector = if (trend.isPositive) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
-                        contentDescription = if (trend.isPositive) "Favorable trend" else "Unfavorable trend",
-                        tint = trendColor,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    val arrow = if (trend.isUp) "▲" else "▼"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = arrow,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = trendColor
+                        )
+                        Text(
+                            text = "${trend.percentage}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = trendColor
+                        )
+                    }
                 }
             }
         }

@@ -696,5 +696,47 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             content.contains("\"Income · Not counted as monthly income\"")
         )
     }
+
+    @Test
+    fun testChartBarWidthCappedAndConsistentFormatting() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("FinanceCharts.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Bar width is capped so few bars (like 5 FYs) don't become giant rectangles
+        assertTrue("Bar width must have a max limit (maxBarWidth)", content.contains("maxBarWidth = 22.dp.toPx()"))
+        assertTrue("Bar must be centered within its slot", content.contains("slotWidth - barWidth"))
+
+        // 2. Subtitle must have informative default when unselected
+        assertTrue("Must have defaultSubtitle when no bar is tapped", content.contains("defaultSubtitle"))
+        assertTrue("Must show 'Total for \$headerTitle'", content.contains("\"Total for \$headerTitle\""))
+
+        // 3. chartBarMoney provides consistent compact formatting
+        assertTrue("chartBarMoney must use K for thousands", content.contains("\"%.0fK\"") || content.contains("\"%.1fK\""))
+    }
+
+    @Test
+    fun testTriangleArrowsAndPercentageChange() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. MetricTrend includes isUp and percentage
+        assertTrue("MetricTrend must include isUp boolean", content.contains("val isUp: Boolean"))
+        assertTrue("MetricTrend must include percentage", content.contains("val percentage: Int"))
+
+        // 2. SmallMetric renders triangle arrow and percentage change in same color
+        assertTrue("SmallMetric must render triangle arrows", content.contains("\"▲\" else \"▼\""))
+        assertTrue("SmallMetric must render percentage text", content.contains("\"\${trend.percentage}%\""))
+        assertTrue("Arrow and percentage text must share trendColor", content.contains("color = trendColor"))
+    }
 }
 

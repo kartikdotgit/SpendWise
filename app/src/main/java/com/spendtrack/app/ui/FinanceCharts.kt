@@ -989,12 +989,17 @@ fun SpendingTrendChart(
 
             // Big Metric Display (Google Health style)
             val selectedBucket = selectedIndex?.let { if (it in buckets.indices) buckets[it] else null }
+            val defaultSubtitle = when (period) {
+                SpendingTrendPeriod.WEEK -> "Total for $headerTitle"
+                SpendingTrendPeriod.MONTH -> "Total for $headerTitle"
+                SpendingTrendPeriod.YEAR -> "Total for $headerTitle"
+            }
+            val displayAmount = selectedBucket?.amountPaise ?: totalSpend
+            val displaySubtitle = selectedBucket?.fullLabel ?: defaultSubtitle
             Row(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val displayAmount = selectedBucket?.amountPaise ?: totalSpend
-                val displaySubtitle = selectedBucket?.fullLabel
                 Text(
                     text = chartMoney(displayAmount),
                     style = MaterialTheme.typography.titleLarge,
@@ -1003,17 +1008,15 @@ fun SpendingTrendChart(
                     maxLines = 1,
                     softWrap = false
                 )
-                if (displaySubtitle != null) {
-                    Text(
-                        text = displaySubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 3.dp),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = displaySubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             // Interactive Bar Chart Canvas
@@ -1042,12 +1045,11 @@ fun SpendingTrendChart(
                         .height(180.dp)
                         .pointerInput(period, offset, buckets) {
                             detectTapGestures { tapOffset ->
-                                val yAxisWidth = 36.dp.toPx()
+                                val yAxisWidth = 42.dp.toPx()
                                 val chartWidth = size.width - yAxisWidth
                                 val count = buckets.size
-                                val gap = if (count > 20) 2.dp.toPx() else 8.dp.toPx()
-                                val barWidth = (chartWidth - gap * (count - 1)) / count
-                                val clicked = (tapOffset.x / (barWidth + gap)).toInt().coerceIn(0, count - 1)
+                                val slotWidth = chartWidth / count
+                                val clicked = (tapOffset.x / slotWidth).toInt().coerceIn(0, count - 1)
                                 haptics.selection()
                                 selectedIndex = if (selectedIndex == clicked) null else clicked
                             }
@@ -1055,11 +1057,13 @@ fun SpendingTrendChart(
                 ) {
                     if (size.width <= 0f || size.height <= 0f || buckets.isEmpty()) return@Canvas
 
-                    val yAxisWidth = 36.dp.toPx()
+                    val yAxisWidth = 42.dp.toPx()
                     val chartWidth = size.width - yAxisWidth
                     val count = buckets.size
-                    val gap = if (count > 20) 2.dp.toPx() else 8.dp.toPx()
-                    val barWidth = (chartWidth - gap * (count - 1)) / count
+                    val slotWidth = chartWidth / count
+                    val maxBarWidth = 22.dp.toPx()
+                    val rawBarWidth = if (count > 20) slotWidth - 2.dp.toPx() else slotWidth - 8.dp.toPx()
+                    val barWidth = rawBarWidth.coerceIn(4.dp.toPx(), maxBarWidth)
                     if (barWidth <= 0f) return@Canvas
 
                     val baseline = size.height - 24.dp.toPx()
@@ -1138,14 +1142,14 @@ fun SpendingTrendChart(
                     }
 
                     // 3. Capsule Bars
-                    val pillRadius = (barWidth / 2f).coerceAtMost(8.dp.toPx())
+                    val pillRadius = barWidth / 2f
                     buckets.forEachIndexed { index, bucket ->
-                        val left = index * (barWidth + gap)
+                        val left = index * slotWidth + (slotWidth - barWidth) / 2f
                         val isSelected = selectedIndex == index
                         val barColor = when {
-                            selectedIndex != null -> if (isSelected) primary else primary.copy(alpha = 0.28f)
+                            selectedIndex != null -> if (isSelected) primary else primary.copy(alpha = 0.25f)
                             bucket.isAnchor -> primary
-                            else -> primary.copy(alpha = 0.38f)
+                            else -> primary.copy(alpha = 0.65f)
                         }
 
                         if (bucket.amountPaise > 0L) {
@@ -1253,8 +1257,19 @@ private fun chartMoney(paise: Long) = "₹" + String.format(Locale.US, "%,.2f", 
 private fun chartBarMoney(paise: Long): String {
     val rupees = paise / 100.0
     return when {
-        rupees >= 100_000 -> "₹ " + String.format(Locale.US, "%.1fL", rupees / 100_000)
-        rupees >= 10_000 -> "₹ " + String.format(Locale.US, "%.1fK", rupees / 1_000)
+        rupees >= 100_000 -> {
+            val lakhs = rupees / 100_000.0
+            if (kotlin.math.abs(lakhs - kotlin.math.round(lakhs)) < 0.05) "₹ " + String.format(Locale.US, "%.0fL", kotlin.math.round(lakhs))
+            else "₹ " + String.format(Locale.US, "%.1fL", lakhs)
+        }
+        rupees >= 1_000 -> {
+            val thousands = rupees / 1_000.0
+            if (thousands >= 10.0 || kotlin.math.abs(thousands - kotlin.math.round(thousands)) < 0.05) {
+                "₹ " + String.format(Locale.US, "%.0fK", kotlin.math.round(thousands))
+            } else {
+                "₹ " + String.format(Locale.US, "%.1fK", thousands)
+            }
+        }
         rupees >= 1.0 || rupees == 0.0 -> "₹ " + String.format(Locale.US, "%.0f", kotlin.math.round(rupees))
         else -> "₹ " + String.format(Locale.US, "%.2f", rupees)
     }
