@@ -646,9 +646,22 @@ fun SpendTrackApp(
     }
 }
 
+/**
+ * Holds a credit-card account together with its statement-period bill amount.
+ * [prevStatementDate] and [currStatementDate] are the two statement generation dates
+ * (e.g. 15 Oct and 15 Nov) shown in the UI label. The charge window runs from the day
+ * after [prevStatementDate] through [currStatementDate] inclusive.
+ */
+private data class PendingBill(
+    val card: AccountEntity,
+    val statementAmountPaise: Long,
+    val prevStatementDate: LocalDate,
+    val currStatementDate: LocalDate,
+)
+
 @Composable
 private fun CreditCardBillAlertSection(
-    pendingBills: List<AccountEntity>,
+    pendingBills: List<PendingBill>,
     onPayCard: (AccountEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -664,7 +677,8 @@ private fun CreditCardBillAlertSection(
             modifier = Modifier.fillMaxWidth(),
             pageSpacing = 12.dp
         ) { page ->
-            val card = pendingBills[page]
+            val bill = pendingBills[page]
+            val card = bill.card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
@@ -707,7 +721,9 @@ private fun CreditCardBillAlertSection(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 val masked = card.maskedNumber?.takeIf { it.isNotBlank() }?.let { "•••• $it" }
-                                val cycleInfo = card.statementCycleDay?.let { "Statement generated on ${it}th" } ?: "Bill pending"
+                                val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)}"
+                                val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)}"
+                                val cycleInfo = "$startLabel - $endLabel"
                                 Text(
                                     text = listOfNotNull(masked, cycleInfo).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
@@ -754,7 +770,7 @@ private fun CreditCardBillAlertSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = money(card.balancePaise),
+                                text = money(bill.statementAmountPaise),
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
@@ -847,19 +863,52 @@ private fun CreditCardBillAlertSection(
         accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
     }
     val todayDate = remember { LocalDate.now() }
-    val pendingBills = remember(accounts, todayDate) {
-        accounts.filter { account ->
-            if (!account.isCreditCard || account.balancePaise <= 0L) {
-                false
+    val pendingBills = remember(accounts, transactions, todayDate) {
+        accounts.mapNotNull { account ->
+            if (!account.isCreditCard) return@mapNotNull null
+            val cycleDay = account.statementCycleDay ?: 1
+
+            // The two statement generation dates bounding the current bill
+            val currStatementDate = if (todayDate.dayOfMonth >= cycleDay) {
+                todayDate.withDayOfMonth(cycleDay)
             } else {
-                val cycleDay = account.statementCycleDay ?: 1
-                val dueDay = account.dueDay
-                if (dueDay != null && dueDay < cycleDay) {
-                    todayDate.dayOfMonth >= cycleDay || todayDate.dayOfMonth <= dueDay
-                } else {
-                    todayDate.dayOfMonth >= cycleDay
-                }
+                todayDate.minusMonths(1).withDayOfMonth(cycleDay)
             }
+            val prevStatementDate = currStatementDate.minusMonths(1)
+
+            // Charges accumulate the day after the previous statement through
+            // the current statement date (inclusive).
+            val periodStartEpoch = prevStatementDate.plusDays(1).toEpochDay()
+            val periodEndEpoch = currStatementDate.toEpochDay()
+
+            // Net charges on the card in the statement period (expenses minus refunds/income)
+            val periodTxns = transactions.filter { tx ->
+                tx.accountId == account.id &&
+                tx.dateEpochDay in periodStartEpoch..periodEndEpoch &&
+                !tx.isExcludedFromCalculations
+            }
+            val periodCharges = periodTxns.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountPaise }
+            val periodCredits = periodTxns.filter { it.type == TransactionType.INCOME }.sumOf { it.amountPaise }
+            val periodBill = periodCharges - periodCredits
+
+            // Sum card payments (TRANSFER to this card) made after the statement date
+            val paymentsAfterStatement = transactions
+                .filter { tx ->
+                    tx.destinationAccountId == account.id &&
+                    tx.type == TransactionType.TRANSFER &&
+                    !tx.isExcludedFromCalculations &&
+                    tx.dateEpochDay > periodEndEpoch
+                }
+                .sumOf { it.amountPaise }
+
+            val unpaid = (periodBill - paymentsAfterStatement).coerceAtLeast(0L)
+            if (unpaid <= 0L) null
+            else PendingBill(
+                card = account,
+                statementAmountPaise = unpaid,
+                prevStatementDate = prevStatementDate,
+                currStatementDate = currStatementDate,
+            )
         }
     }
     val topBudgets = remember(budgets, categories, transactions, selectedMonth) {

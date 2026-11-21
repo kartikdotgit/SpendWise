@@ -345,6 +345,71 @@ class ComprehensiveFeatureHardeningTest {
     }
 
     @Test
+    fun testCalculateDailyInterestPaiseMatchesStatementAndCarriesRemainder() {
+        // ₹9,782.54 at 550 bps (5.50% p.a.)
+        // Daily accrual = 978254 * 0.055 / 365 = 147.40816 paise
+        // Remainder should carry over and bump payout from 147p to 148p on day 7
+        val balancePaise = 978_254L
+        val rateBps = 550
+        var remainder = 0.0
+        val results = mutableListOf<Long>()
+
+        for (day in 1..7) {
+            val (payout, newRem) = SavingsInterestCalculator.calculateDailyInterestPaise(
+                balancePaise = balancePaise,
+                interestRateBps = rateBps,
+                daysInYear = 365,
+                subPaisaRemainder = remainder
+            )
+            results.add(payout)
+            remainder = newRem
+        }
+
+        // Total over 7 days: 978254 * 0.055 / 365 * 7 = 1031.857 -> exactly 1032 paise
+        // Sub-paisa carryover accurately pays 148p on days 2, 4, 7 without truncation loss
+        assertEquals(listOf(147L, 148L, 147L, 148L, 147L, 147L, 148L), results)
+        assertEquals(1032L, results.sum())
+    }
+
+    @Test
+    fun testSliceSfbMultiDayCatchupCalculatesCorrectDailyAmounts() = runBlocking {
+        val env = createTestEnvironment()
+        val accountId = env.accountsDao.insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice SFB - 7164",
+                balancePaise = 971_620L,
+                interestRateBps = 550,
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 15).toEpochDay()
+            )
+        )
+        // Today is Nov 21; catch-up processes Nov 16 through Nov 20 (5 days)
+        val today = LocalDate.of(2026, 11, 21)
+
+        val postedCount = env.repository.processDueSavingsInterest(today)
+        assertEquals(5, postedCount)
+
+        val txs = env.transactionsDao.observeAll().first().filter { it.accountId == accountId }.sortedBy { it.dateEpochDay }
+        assertEquals(5, txs.size)
+
+        // Verify each day is within reasonable daily bounds (~₹1.46 - ₹1.47), NOT ₹19+
+        txs.forEach { tx ->
+            assertTrue("Interest amount ${tx.amountPaise} must be between 140 and 150 paise", tx.amountPaise in 140L..150L)
+        }
+
+        // Verify dates match the day after accrual
+        assertEquals("Interest for 16-Nov-2026", txs[0].description)
+        assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), txs[0].dateEpochDay)
+
+        assertEquals("Interest for 20-Nov-2026", txs[4].description)
+        assertEquals(LocalDate.of(2026, 11, 21).toEpochDay(), txs[4].dateEpochDay)
+
+        // Verify running again is a no-op
+        assertEquals(0, env.repository.processDueSavingsInterest(today))
+    }
+
+    @Test
     fun testParseInterestDateAndDuplicateMatching() {
         val date1 = SavingsInterestCalculator.parseInterestDate("Interest for 15-Nov-2026")
         assertEquals(LocalDate.of(2026, 11, 15), date1)

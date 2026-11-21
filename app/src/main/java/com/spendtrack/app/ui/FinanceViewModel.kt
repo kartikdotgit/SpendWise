@@ -64,6 +64,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repository.syncPeopleFromHistory()
             repository.matureDueDeposits()
             repository.processDueRecurringTransactions()
+            repository.processDueSavingsInterest()
+            notifyWidgets()
         }
     }
 

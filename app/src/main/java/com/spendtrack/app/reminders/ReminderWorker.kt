@@ -14,6 +14,8 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.repository.FinanceRepository
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Duration
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
@@ -73,7 +75,20 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val CHANNEL_ID = "spendtrack_reminders"
         fun schedule(context: Context) {
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("spendtrack-reminders", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.DAYS).build())
+            val now = LocalDateTime.now()
+            // Schedule for 00:05 (5 minutes after midnight) to ensure date has rolled over
+            val nextMidnight = now.toLocalDate().plusDays(1).atTime(0, 5)
+            val initialDelayMillis = Duration.between(now, nextMidnight).toMillis().coerceAtLeast(0L)
+
+            val workRequest = PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.DAYS)
+                .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "spendtrack-reminders",
+                ExistingPeriodicWorkPolicy.UPDATE,
+                workRequest
+            )
         }
     }
 }
