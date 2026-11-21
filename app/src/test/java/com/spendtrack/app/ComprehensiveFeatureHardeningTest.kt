@@ -1091,6 +1091,84 @@ class ComprehensiveFeatureHardeningTest {
         assertEquals(1500L, restoredOwed.repaidAmountPaise)
     }
 
+    @Test
+    fun testPostingDateSeparationAndBalanceReconstruction() = runBlocking {
+        val env = createTestEnvironment()
+        val accountId = env.accountsDao.insert(
+            AccountEntity(
+                id = 10L,
+                name = "Slice SFB - 7164",
+                balancePaise = 1_000_000L, // ₹10,000.00
+                interestRateBps = 550,      // 5.50%
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 15).toEpochDay()
+            )
+        )
+
+        // Today is Nov 18; processDueSavingsInterest will process Nov 16 and Nov 17
+        val today = LocalDate.of(2026, 11, 18)
+        val postedCount = env.repository.processDueSavingsInterest(today)
+        assertEquals(2, postedCount)
+
+        val txs = env.transactionsDao.observeAll().first().filter { it.accountId == accountId }.sortedBy { it.dateEpochDay }
+        assertEquals(2, txs.size)
+
+        // Tx 1: Interest for 16-Nov earned on 16-Nov closing balance, posted on 17-Nov
+        assertEquals("Interest for 16-Nov-2026", txs[0].description)
+        assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), txs[0].dateEpochDay)
+        val int16 = txs[0].amountPaise
+
+        // Tx 2: Interest for 17-Nov earned on 17-Nov closing balance (compounded with int16), posted on 18-Nov
+        assertEquals("Interest for 17-Nov-2026", txs[1].description)
+        assertEquals(LocalDate.of(2026, 11, 18).toEpochDay(), txs[1].dateEpochDay)
+        val int17 = txs[1].amountPaise
+
+        // Verify account balance in database is 10,000 + int16 + int17
+        val updatedAccount = env.accountsDao.getById(accountId)!!
+        assertEquals(1_000_000L + int16 + int17, updatedAccount.balancePaise)
+        assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), updatedAccount.lastInterestPostingEpochDay)
+
+        // Reconstruct daily balances backwards from updated balance
+        val reconstructed = SavingsInterestCalculator.reconstructDailyBalances(
+            currentBalancePaise = updatedAccount.balancePaise,
+            todayEpochDay = today.toEpochDay(),
+            accountTransactions = txs,
+            startEpochDay = LocalDate.of(2026, 11, 15).toEpochDay(),
+            endEpochDay = today.toEpochDay()
+        )
+
+        // 15-Nov: closing balance must be original 10,000 (neither int16 nor int17 was posted yet)
+        assertEquals(1_000_000L, reconstructed[LocalDate.of(2026, 11, 15).toEpochDay()])
+        // 16-Nov: closing balance must still be original 10,000 (int16 is posted on 17-Nov morning!)
+        assertEquals(1_000_000L, reconstructed[LocalDate.of(2026, 11, 16).toEpochDay()])
+        // 17-Nov: closing balance includes int16, but NOT int17 (int17 is posted on 18-Nov morning!)
+        assertEquals(1_000_000L + int16, reconstructed[LocalDate.of(2026, 11, 17).toEpochDay()])
+        // 18-Nov: closing balance includes both int16 and int17
+        assertEquals(1_000_000L + int16 + int17, reconstructed[LocalDate.of(2026, 11, 18).toEpochDay()])
+
+        // Verify duplicate detection against imported statement:
+        // Statement imported transaction for 16-Nov interest has date = 17-Nov
+        val statementTx = com.spendtrack.app.importer.model.NormalizedTransaction(
+            dateEpochDay = LocalDate.of(2026, 11, 17).toEpochDay(),
+            amountPaise = int16,
+            direction = com.spendtrack.app.importer.model.Direction.CREDIT,
+            rawNarration = "Interest Cr. for 16-Nov-2026",
+            normalizedMerchant = "",
+            referenceNumber = "2026111712345",
+            transactionType = com.spendtrack.app.importer.model.ImporterTransactionType.UNKNOWN,
+            sourceAccountId = accountId,
+            balanceAfterPaise = 1_000_000L + int16,
+            sourceFilename = "slice_statement.pdf",
+            parserIdentifier = "SLICE_SAVINGS_V1",
+            duplicateFingerprint = "fp1"
+        )
+        val flagged = com.spendtrack.app.importer.duplicate.DuplicateDetector.flagDuplicates(
+            listOf(statementTx),
+            txs
+        )
+        assertEquals(com.spendtrack.app.importer.model.ImportStatus.DUPLICATE, flagged[0].status)
+    }
+
     // =========================================================================
     // IN-MEMORY TEST ENVIRONMENT SETUP
     // =========================================================================

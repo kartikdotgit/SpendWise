@@ -723,14 +723,19 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 }
                 .toList()
 
+            val startEpoch = minOf(
+                account.lastInterestPostingEpochDay ?: nextDay.toEpochDay(),
+                nextDay.toEpochDay()
+            )
+
             // Reconstruct daily closing balances once across the entire period to be processed
             val dailyBalances = SavingsInterestCalculator.reconstructDailyBalances(
                 currentBalancePaise = account.balancePaise,
                 todayEpochDay = today.toEpochDay(),
                 accountTransactions = accountTransactions,
-                startEpochDay = nextDay.toEpochDay(),
+                startEpochDay = startEpoch,
                 endEpochDay = through.toEpochDay(),
-            )
+            ).toMutableMap()
 
             // For daily compounding / sub-paisa carryover: derive initial remainder from previous interest credit if available
             var subPaisaRemainder = 0.0
@@ -811,6 +816,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                         val txId = database.transactions().insert(transaction)
                         allTransactions += transaction.copy(id = txId)
                         postedCount++
+
+                        // Update daily balances for subsequent days so daily compounding is reflected during multi-day catch-up
+                        if (frequency == InterestCreditFrequency.DAILY) {
+                            val postingEpochDay = postingDate.toEpochDay()
+                            for (d in postingEpochDay..through.toEpochDay()) {
+                                dailyBalances[d] = (dailyBalances[d] ?: currentBalance) + interest
+                            }
+                        }
                     }
                 }
                 cursor = period.end.toEpochDay()
