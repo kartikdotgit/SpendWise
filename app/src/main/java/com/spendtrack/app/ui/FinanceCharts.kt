@@ -338,7 +338,7 @@ fun DailyTransactionBarChart(
                     val displaySubtitle = if (selectedIndex != null && selectedIndex!! in dates.indices) {
                         dates[selectedIndex!!].format(labelFormatter)
                     } else {
-                        "daily avg ${chartMoney(dailyAvg)}"
+                        null
                     }
 
                     Text(
@@ -349,15 +349,17 @@ fun DailyTransactionBarChart(
                         maxLines = 1,
                         softWrap = false
                     )
-                    Text(
-                        text = displaySubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 3.dp),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (displaySubtitle != null) {
+                        Text(
+                            text = displaySubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -418,6 +420,11 @@ fun DailyTransactionBarChart(
                         textSize = 10.sp.toPx()
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
+                    val avgAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary.toArgb()
+                        textSize = 10.sp.toPx()
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                    }
                     val dayPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = onSurfaceVariant.toArgb()
                         textSize = 11.sp.toPx()
@@ -432,6 +439,11 @@ fun DailyTransactionBarChart(
 
                     // 1. Horizontal guidelines & right-aligned Y-axis labels
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                    val targetAvgY = if (dailyAvg > 0L) {
+                        baseline - (chartHeight * (dailyAvg.toFloat() / maxValue.toFloat()))
+                    } else null
+                    val minLabelDistance = 12.dp.toPx()
+
                     val yLevels = listOf(
                         Pair(chartTop, maxValue),
                         Pair(chartTop + chartHeight / 2f, maxValue / 2),
@@ -445,12 +457,15 @@ fun DailyTransactionBarChart(
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = dashEffect
                         )
-                        drawContext.canvas.nativeCanvas.drawText(
-                            chartBarMoney(value),
-                            size.width,
-                            y + 3.5.dp.toPx(),
-                            yAxisPaint
-                        )
+                        val collidesWithAvg = targetAvgY != null && kotlin.math.abs(y - targetAvgY) < minLabelDistance
+                        if (!collidesWithAvg) {
+                            drawContext.canvas.nativeCanvas.drawText(
+                                chartBarMoney(value),
+                                size.width,
+                                y + 3.5.dp.toPx(),
+                                yAxisPaint
+                            )
+                        }
                     }
 
                     // 2. Average Benchmark Line (Google Health reference style)
@@ -462,6 +477,12 @@ fun DailyTransactionBarChart(
                             end = androidx.compose.ui.geometry.Offset(chartWidth, avgY),
                             strokeWidth = 1.5.dp.toPx(),
                             pathEffect = dashEffect
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            chartBarMoney(dailyAvg),
+                            size.width,
+                            avgY + 3.5.dp.toPx(),
+                            avgAxisPaint
                         )
                     }
 
@@ -958,11 +979,7 @@ fun SpendingTrendChart(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val displayAmount = selectedBucket?.amountPaise ?: totalSpend
-                val displaySubtitle = if (selectedBucket != null) {
-                    selectedBucket.fullLabel
-                } else {
-                    "avg ${chartMoney(averageSpend)}/${if (period == SpendingTrendPeriod.YEAR) "mo" else "day"}"
-                }
+                val displaySubtitle = selectedBucket?.fullLabel
                 Text(
                     text = chartMoney(displayAmount),
                     style = MaterialTheme.typography.headlineMedium,
@@ -971,15 +988,17 @@ fun SpendingTrendChart(
                     maxLines = 1,
                     softWrap = false
                 )
-                Text(
-                    text = displaySubtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 3.dp),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (displaySubtitle != null) {
+                    Text(
+                        text = displaySubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             // Interactive Bar Chart Canvas
@@ -1037,6 +1056,11 @@ fun SpendingTrendChart(
                         textSize = 10.sp.toPx()
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
+                    val avgAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary.toArgb()
+                        textSize = 10.sp.toPx()
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                    }
                     val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = onSurfaceVariant.toArgb()
                         textSize = 11.sp.toPx()
@@ -1051,6 +1075,11 @@ fun SpendingTrendChart(
 
                     // 1. Horizontal dashed guidelines & right-aligned Y-axis labels
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                    val targetAvgY = if (averageSpend > 0L) {
+                        baseline - (chartHeight * (averageSpend.toFloat() / maxValue.toFloat()))
+                    } else null
+                    val minLabelDistance = 12.dp.toPx()
+
                     val yLevels = listOf(
                         Pair(chartTop, maxValue),
                         Pair(chartTop + chartHeight / 2f, maxValue / 2),
@@ -1064,12 +1093,15 @@ fun SpendingTrendChart(
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = dashEffect
                         )
-                        drawContext.canvas.nativeCanvas.drawText(
-                            chartBarMoney(value),
-                            size.width,
-                            y + 3.5.dp.toPx(),
-                            yAxisPaint
-                        )
+                        val collidesWithAvg = targetAvgY != null && kotlin.math.abs(y - targetAvgY) < minLabelDistance
+                        if (!collidesWithAvg) {
+                            drawContext.canvas.nativeCanvas.drawText(
+                                chartBarMoney(value),
+                                size.width,
+                                y + 3.5.dp.toPx(),
+                                yAxisPaint
+                            )
+                        }
                     }
 
                     // 2. Average Benchmark Line
@@ -1081,6 +1113,12 @@ fun SpendingTrendChart(
                             end = androidx.compose.ui.geometry.Offset(chartWidth, avgY),
                             strokeWidth = 1.5.dp.toPx(),
                             pathEffect = dashEffect
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            chartBarMoney(averageSpend),
+                            size.width,
+                            avgY + 3.5.dp.toPx(),
+                            avgAxisPaint
                         )
                     }
 
@@ -1205,9 +1243,9 @@ private fun chartMoney(paise: Long) = "₹" + String.format(Locale.US, "%,.2f", 
 private fun chartBarMoney(paise: Long): String {
     val rupees = paise / 100.0
     return when {
-        rupees >= 100_000 -> "₹" + String.format(Locale.US, "%.1fL", rupees / 100_000)
-        rupees >= 10_000 -> "₹" + String.format(Locale.US, "%.1fK", rupees / 1_000)
-        rupees % 1.0 == 0.0 -> "₹" + String.format(Locale.US, "%.0f", rupees)
-        else -> "₹" + String.format(Locale.US, "%.2f", rupees)
+        rupees >= 100_000 -> "₹ " + String.format(Locale.US, "%.1fL", rupees / 100_000)
+        rupees >= 10_000 -> "₹ " + String.format(Locale.US, "%.1fK", rupees / 1_000)
+        rupees >= 1.0 || rupees == 0.0 -> "₹ " + String.format(Locale.US, "%.0f", kotlin.math.round(rupees))
+        else -> "₹ " + String.format(Locale.US, "%.2f", rupees)
     }
 }

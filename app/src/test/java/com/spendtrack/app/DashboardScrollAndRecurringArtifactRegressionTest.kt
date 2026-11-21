@@ -168,5 +168,40 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertEquals("Exactly one sentence-case schedule button label must exist", 1, sentenceCaseCount)
         assertEquals("Title-case duplicate schedule button label must not exist", 0, titleCaseCount)
     }
+
+    @Test
+    fun testAverageSpendDisplayedAtSideAndNotAttachedToHeadlineMetric() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+        )
+        val sourceFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("FinanceCharts.kt source file must exist", sourceFile)
+        val content = sourceFile!!.readText()
+
+        // 1. Headline subtitle should not attach 'daily avg' or 'avg'
+        assertFalse(
+            "Headline subtitle must not attach 'daily avg'",
+            content.contains("daily avg")
+        )
+        assertFalse(
+            "Headline subtitle must not attach 'avg /day' or 'avg /mo'",
+            content.contains("avg \${chartMoney(averageSpend)}")
+        )
+
+        // 2. Both charts must draw chartBarMoney for the average benchmark line
+        val avgBenchmarkDraws = Regex("""chartBarMoney\((dailyAvg|averageSpend)\)""").findAll(content).count()
+        assertEquals(
+            "Both DailyTransactionBarChart and SpendingTrendChart must draw average label on the side",
+            2,
+            avgBenchmarkDraws
+        )
+
+        // 3. chartBarMoney must format numbers with rupees sign followed by space ("₹ ")
+        assertTrue(
+            "chartBarMoney must prefix values with '₹ '",
+            content.contains("\"₹ \" + String.format")
+        )
+    }
 }
 
