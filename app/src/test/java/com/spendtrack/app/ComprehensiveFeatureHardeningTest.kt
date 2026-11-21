@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 import java.time.LocalDate
 
 class ComprehensiveFeatureHardeningTest {
@@ -1248,6 +1249,69 @@ class ComprehensiveFeatureHardeningTest {
 
         val unpaidAfterPayment = (cardAfterFullPayment.balancePaise - netPostStatementSpends).coerceAtLeast(0L)
         assertEquals(0L, unpaidAfterPayment)
+    }
+
+    @Test
+    fun testDailyBackupGenerationAfterInterestAndPruning(): Unit = runBlocking {
+        val env = createTestEnvironment()
+        val accountId = env.accountsDao.insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice SFB - 7164",
+                balancePaise = 971_620L,
+                interestRateBps = 550,
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 19).toEpochDay()
+            )
+        )
+
+        // Today is Nov 21: midnight worker credits interest for Nov 20
+        val today = LocalDate.of(2026, 11, 21)
+        val postedCount = env.repository.processDueSavingsInterest(today)
+        assertEquals(1, postedCount)
+
+        // Create temporary backup directory
+        val tempDir = java.nio.file.Files.createTempDirectory("spendtrack_test_backups").toFile()
+        val backupDir = File(tempDir, com.spendtrack.app.data.backup.DailyBackupManager.BACKUP_DIR_NAME).apply { mkdirs() }
+
+        // Seed an expired backup (>30 days) and a recent backup (within 30 days)
+        val expiredFile = File(backupDir, com.spendtrack.app.data.backup.DailyBackupManager.backupFileName(today.minusDays(35))).apply { writeText("{}") }
+        val recentFile = File(backupDir, com.spendtrack.app.data.backup.DailyBackupManager.backupFileName(today.minusDays(10))).apply { writeText("{}") }
+        assertTrue(expiredFile.exists())
+        assertTrue(recentFile.exists())
+
+        // Execute daily backup immediately after interest is credited
+        val result = com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
+            context = null,
+            database = env.database,
+            today = today,
+            customBackupDir = backupDir
+        )
+
+        assertTrue(result.isSuccess)
+        val backupFile = result.getOrThrow()
+        assertTrue(backupFile.exists())
+        assertEquals("spendtrack-backup-2026-11-21.json", backupFile.name)
+
+        // Verify expired file (>30 days) was pruned, recent file (<=30 days) was kept
+        assertFalse("Backup older than 30 days must be pruned", expiredFile.exists())
+        assertTrue("Backup within 30 days must be retained", recentFile.exists())
+
+        // Verify exported backup contains updated account balance and the interest transaction
+        val json = org.json.JSONObject(backupFile.readText())
+        val accounts = json.getJSONArray("accounts")
+        assertEquals(1, accounts.length())
+        val accountJson = accounts.getJSONObject(0)
+        assertEquals(2L, accountJson.getLong("id"))
+        assertEquals("Slice SFB - 7164", accountJson.getString("name"))
+
+        val txs = json.getJSONArray("transactions")
+        assertEquals(1, txs.length())
+        val txJson = txs.getJSONObject(0)
+        assertEquals("Interest for 20-Nov-2026", txJson.getString("description"))
+        assertEquals(today.toEpochDay(), txJson.getLong("date")) // Posted on Nov 21
+
+        tempDir.deleteRecursively()
     }
 
     // =========================================================================

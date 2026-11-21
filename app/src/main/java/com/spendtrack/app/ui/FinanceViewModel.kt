@@ -65,6 +65,10 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repository.matureDueDeposits()
             repository.processDueRecurringTransactions()
             repository.processDueSavingsInterest()
+            com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
+                application,
+                DatabaseProvider.get(application)
+            )
             notifyWidgets()
         }
     }
