@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
@@ -852,7 +854,7 @@ private fun CreditCardBillAlertSection(
         inMonth.filter { it.type == TransactionType.EXPENSE && !it.isExcludedFromCalculations }.sumOf { it.mySharePaise ?: it.amountPaise }
     }
     val income = remember(inMonth) {
-        inMonth.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations }.sumOf { it.amountPaise }
+        inMonth.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }.sumOf { it.amountPaise }
     }
     val cash = remember(accounts) {
         accounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
@@ -864,6 +866,104 @@ private fun CreditCardBillAlertSection(
         accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
     }
     val todayDate = remember { LocalDate.now() }
+    val (spendingTrend, incomeTrend, savingsTrend, cardDuesTrend) = remember(
+        selectedMonth, todayDate, isCurrentMonth, transactions, accounts, spending, income, availableSavings, cards
+    ) {
+        val comparisonDate = if (isCurrentMonth) {
+            todayDate.minusMonths(1)
+        } else {
+            val prevMonth = selectedMonth.minusMonths(1)
+            val day = todayDate.dayOfMonth.coerceAtMost(prevMonth.lengthOfMonth())
+            prevMonth.atDay(day)
+        }
+        val compareCutoffEpoch = comparisonDate.toEpochDay()
+        val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
+
+        // 1. Previous month spending MTD
+        val prevSpending = transactions.filter {
+            it.type == TransactionType.EXPENSE &&
+                !it.isExcludedFromCalculations &&
+                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
+        }.sumOf { it.mySharePaise ?: it.amountPaise }
+
+        // 2. Previous month income MTD
+        val prevIncome = transactions.filter {
+            it.type == TransactionType.INCOME &&
+                !it.isExcludedFromCalculations &&
+                it.recordAsIncome &&
+                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
+        }.sumOf { it.amountPaise }
+
+        // 3. Historical account balances on comparisonDate
+        val postComparisonTxns = transactions.filter {
+            it.dateEpochDay > compareCutoffEpoch &&
+                (!it.isExcludedFromCalculations || it.isLoanRepayment)
+        }
+        val historicalAccounts = accounts.map { acc ->
+            var historicalBalance = acc.balancePaise
+            for (tx in postComparisonTxns) {
+                if (acc.isCreditCard) {
+                    if (tx.accountId == acc.id) {
+                        when (tx.type) {
+                            TransactionType.EXPENSE -> historicalBalance -= tx.amountPaise
+                            TransactionType.INCOME -> historicalBalance += tx.amountPaise
+                            TransactionType.TRANSFER -> historicalBalance -= tx.amountPaise
+                        }
+                    }
+                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
+                        historicalBalance += tx.amountPaise
+                    }
+                } else {
+                    if (tx.accountId == acc.id) {
+                        when (tx.type) {
+                            TransactionType.EXPENSE -> historicalBalance += tx.amountPaise
+                            TransactionType.INCOME -> historicalBalance -= tx.amountPaise
+                            TransactionType.TRANSFER -> historicalBalance += tx.amountPaise
+                        }
+                    }
+                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
+                        historicalBalance -= tx.amountPaise
+                    }
+                }
+            }
+            acc.copy(balancePaise = historicalBalance)
+        }
+
+        val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
+        val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
+
+        // 4. Compute trends per user rule:
+        // "encourage good spending with a green arrow facing upwards and bad spending with red arrow facing downwards"
+        // Spending: lower is good
+        val spendDiff = spending - prevSpending
+        val spendTrend = MetricTrend(
+            isPositive = spendDiff <= 0L,
+            text = if (spendDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(spendDiff))} vs last mo"
+        )
+
+        // Income: higher is good
+        val incDiff = income - prevIncome
+        val incTrend = MetricTrend(
+            isPositive = incDiff >= 0L,
+            text = if (incDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(incDiff))} vs last mo"
+        )
+
+        // Savings: higher is good
+        val savDiff = availableSavings - prevSavings
+        val savTrend = MetricTrend(
+            isPositive = savDiff >= 0L,
+            text = if (savDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(savDiff))} vs last mo"
+        )
+
+        // Card Dues: lower is good
+        val cardDiff = cards - prevCards
+        val cardTrend = MetricTrend(
+            isPositive = cardDiff <= 0L,
+            text = if (cardDiff == 0L) "No change vs last mo" else "${money(kotlin.math.abs(cardDiff))} vs last mo"
+        )
+
+        listOf(spendTrend, incTrend, savTrend, cardTrend)
+    }
     val pendingBills = remember(accounts, transactions, todayDate) {
         accounts.mapNotNull { account ->
             if (!account.isCreditCard) return@mapNotNull null
@@ -998,8 +1098,8 @@ private fun CreditCardBillAlertSection(
             }
         }
         item { SummaryCard("Net Worth", money(cash + activeFdPrincipal + owed - cards - loans), "") }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f)); SmallMetric("Income", money(income), Modifier.weight(1f)) } }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f)); SmallMetric("Card Dues", money(cards), Modifier.weight(1f)) } }
+        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f), spendingTrend); SmallMetric("Income", money(income), Modifier.weight(1f), incomeTrend) } }
+        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f), savingsTrend); SmallMetric("Card Dues", money(cards), Modifier.weight(1f), cardDuesTrend) } }
         if (pendingBills.isNotEmpty()) {
             item {
                 CreditCardBillAlertSection(
@@ -1579,6 +1679,19 @@ fun TransactionCard(
                     ) {
                         Text(
                             text = "Excluded from calculations",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                } else if (isIncome && !transaction.recordAsIncome) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "Not counted as income",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2630,7 +2743,17 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     }
 }
 
-@Composable private fun SmallMetric(title: String, value: String, modifier: Modifier) {
+data class MetricTrend(
+    val isPositive: Boolean,
+    val text: String
+)
+
+@Composable private fun SmallMetric(
+    title: String,
+    value: String,
+    modifier: Modifier,
+    trend: MetricTrend? = null
+) {
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(24.dp),
@@ -2661,6 +2784,30 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (trend != null) {
+                val trendColor = if (trend.isPositive) Color(0xFF4CAF50) else Color(0xFFE57373)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = if (trend.isPositive) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                        contentDescription = if (trend.isPositive) "Good trend" else "Bad trend",
+                        tint = trendColor,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        trend.text,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = trendColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
@@ -2679,7 +2826,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf("") }
-    var minBalance by remember { mutableStateOf("") }
+    var minBalance by remember { mutableStateOf("0") }
     var card by remember { mutableStateOf(false) }
     var lastFour by remember { mutableStateOf("") }; var limit by remember { mutableStateOf("") }; var cycle by remember { mutableStateOf("") }; var due by remember { mutableStateOf("") }
     var managing by remember { mutableStateOf<AccountEntity?>(null) }
@@ -2719,7 +2866,15 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Card name" else "Account name") }, singleLine = true)
                 OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, singleLine = true)
                 if (!card) {
-                    OutlinedTextField(minBalance, { minBalance = it }, Modifier.fillMaxWidth(), label = { Text("Minimum balance (₹)") }, singleLine = true)
+                    OutlinedTextField(
+                        minBalance,
+                        { minBalance = it },
+                        Modifier.fillMaxWidth(),
+                        label = { Text("Minimum balance (AMB) (₹)") },
+                        placeholder = { Text("0") },
+                        supportingText = { Text("0 if account has no minimum balance requirement") },
+                        singleLine = true
+                    )
                 }
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(card, { haptics.selection(); card = it }); Text("Credit card") }
                 if (card) {
@@ -2731,7 +2886,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     haptics.confirm()
                     val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
                     onAdd(name.trim(), card, parsePaise(opening), lastFour, parsePaise(limit).takeIf { card && it > 0 }, cycle.toIntOrNull()?.takeIf { card && it in 1..31 }, due.toIntOrNull()?.takeIf { card && it in 1..31 }, parsedMin)
-                    name = ""; opening = ""; minBalance = ""; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
+                    name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
                 }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save") }
             } }
         } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add account or card") } }
@@ -2745,11 +2900,9 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     "Credit card"
                 }
             } else {
-                if (account.interestRateBps > 0) {
-                    "Savings · ${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a."
-                } else {
-                    "Savings account"
-                }
+                val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
+                val ambText = if (account.minimumBalancePaise > 0L) "Min: ${money(account.minimumBalancePaise)}" else "Zero AMB"
+                listOfNotNull("Savings", rateText, ambText).joinToString(" · ")
             }
             ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
         }
@@ -2869,7 +3022,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             if (account.minimumBalancePaise > 0) {
                 if (account.minimumBalancePaise % 100L == 0L) (account.minimumBalancePaise / 100).toString()
                 else "%.2f".format(Locale.US, account.minimumBalancePaise / 100.0)
-            } else ""
+            } else "0"
         )
     }
     var interestRate by remember(account.id) {
@@ -2886,7 +3039,15 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
             OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, singleLine = true)
             if (!account.isCreditCard) {
-                OutlinedTextField(minBalance, { minBalance = it }, Modifier.fillMaxWidth(), label = { Text("Minimum balance (₹)") }, singleLine = true)
+                OutlinedTextField(
+                    minBalance,
+                    { minBalance = it },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Minimum balance (AMB) (₹)") },
+                    placeholder = { Text("0") },
+                    supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
+                    singleLine = true
+                )
                 OutlinedTextField(interestRate, { interestRate = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (% p.a.)") }, placeholder = { Text("e.g. 3.5") }, singleLine = true)
                 Text("Interest posting frequency", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

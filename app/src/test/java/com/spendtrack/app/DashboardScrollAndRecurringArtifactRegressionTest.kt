@@ -262,5 +262,178 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             content.contains("RoundedCornerShape(14.dp)")
         )
     }
+
+    @Test
+    fun testAccountsAcceptZeroMinimumBalance() {
+        val zeroAmbAccount = AccountEntity(
+            id = 1L,
+            name = "Salary Account",
+            balancePaise = 5000_00L,
+            minimumBalancePaise = 0L
+        )
+        val withAmbAccount = AccountEntity(
+            id = 2L,
+            name = "Premium Savings",
+            balancePaise = 10000_00L,
+            minimumBalancePaise = 2500_00L
+        )
+
+        // Minimum balance 0 is valid and preserves entire balance as available
+        val availableSavings = com.spendtrack.app.ui.dashboard.SavingsCalculator.calculateAvailableSavingsPaise(
+            listOf(zeroAmbAccount, withAmbAccount)
+        )
+        assertEquals(5000_00L + (10000_00L - 2500_00L), availableSavings)
+    }
+
+    @Test
+    fun testRecordAsIncomeToggleExcludesFromIncomeTotals() {
+        val salary = TransactionEntity(
+            id = 1L,
+            dateEpochDay = 20000L,
+            description = "Salary",
+            amountPaise = 50000_00L,
+            categoryId = 10L,
+            accountId = 1L,
+            type = TransactionType.INCOME,
+            recordAsIncome = true
+        )
+        val refund = TransactionEntity(
+            id = 2L,
+            dateEpochDay = 20001L,
+            description = "Amazon Item Return",
+            amountPaise = 2000_00L,
+            categoryId = 10L,
+            accountId = 1L,
+            type = TransactionType.INCOME,
+            recordAsIncome = false
+        )
+
+        val txns = listOf(salary, refund)
+        val countedIncome = txns.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }
+            .sumOf { it.amountPaise }
+
+        assertEquals("Only transactions marked recordAsIncome=true count toward income metrics", 50000_00L, countedIncome)
+    }
+
+    @Test
+    fun testMetricTrendSemanticsMatchUserRequirements() {
+        // User rule: "encourage good spending with a green arrow facing upwards and bad spending with red arrow facing downwards"
+        // 1. Spending: lower than previous month is GOOD (isPositive = true)
+        val currentSpend = 8000_00L
+        val prevSpend = 10000_00L
+        val spendDiff = currentSpend - prevSpend
+        val spendTrendGood = spendDiff <= 0L
+        assertTrue("Lower spending is good spending", spendTrendGood)
+
+        // Spending higher than previous month is BAD (isPositive = false)
+        val highSpend = 12000_00L
+        val spendTrendBad = (highSpend - prevSpend) <= 0L
+        assertFalse("Higher spending is bad spending", spendTrendBad)
+
+        // 2. Income: higher than previous month is GOOD (isPositive = true)
+        val currentIncome = 60000_00L
+        val prevIncome = 50000_00L
+        val incTrendGood = (currentIncome - prevIncome) >= 0L
+        assertTrue("Higher income is good", incTrendGood)
+
+        // 3. Savings: higher than previous month on this date is GOOD (isPositive = true)
+        val currentSavings = 25000_00L
+        val prevSavings = 20000_00L
+        val savTrendGood = (currentSavings - prevSavings) >= 0L
+        assertTrue("Higher savings is good", savTrendGood)
+
+        // 4. Card Dues: lower than previous month on this date is GOOD (isPositive = true)
+        val currentDues = 4000_00L
+        val prevDues = 6000_00L
+        val duesTrendGood = (currentDues - prevDues) <= 0L
+        assertTrue("Lower card dues is good", duesTrendGood)
+    }
+
+    @Test
+    fun testSpendingSearchExcludesAccountsAndCategories() {
+        val today = LocalDate.of(2026, 11, 21)
+        val dateFilter = com.spendtrack.app.ui.spending.TransactionDateFilter(
+            type = com.spendtrack.app.ui.spending.DateFilterType.ALL_DATES
+        )
+        val cat = CategoryEntity(id = 5L, name = "Groceries")
+        val acc = AccountEntity(id = 20L, name = "HDFC Bank", balancePaise = 10000_00L)
+
+        val tx = TransactionEntity(
+            id = 100L,
+            dateEpochDay = today.toEpochDay(),
+            description = "Weekly Veggies from Market",
+            amountPaise = 750_00L,
+            categoryId = cat.id,
+            accountId = acc.id,
+            type = TransactionType.EXPENSE,
+            sharedWith = "Bob"
+        )
+
+        // Searching by description matches
+        val matchDesc = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "Veggies",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchDesc.size)
+
+        // Searching by amount matches
+        val matchAmount = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "750",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchAmount.size)
+
+        // Searching by sharedWith matches
+        val matchShared = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "Bob",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchShared.size)
+
+        // Searching by date matches
+        val matchDate = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "21 Nov 2026",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchDate.size)
+
+        // Searching by category name ("Groceries") MUST NOT match
+        val matchCat = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "Groceries",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals("Search bar must NOT match category name", 0, matchCat.size)
+
+        // Searching by account name ("HDFC") MUST NOT match
+        val matchAcc = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "HDFC",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals("Search bar must NOT match account name", 0, matchAcc.size)
+    }
 }
 

@@ -45,6 +45,7 @@ fun AddTransactionScreen(
     var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }; var amount by remember(initial?.id) { mutableStateOf(initial?.let { "%.2f".format(java.util.Locale.US, it.amountPaise / 100.0) }.orEmpty()) }
     var transactionType by remember(initial?.id, initialType) { mutableStateOf(initial?.type ?: initialType) }
     var isExcludedFromCalculations by remember(initial?.id) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
+    var recordAsIncome by remember(initial?.id) { mutableStateOf(initial?.recordAsIncome ?: true) }
     var shared by remember(initial?.id) { mutableStateOf(initial?.isShared == true) }; var share by remember(initial?.id) { mutableStateOf(initial?.mySharePaise?.let { "%.2f".format(java.util.Locale.US, it / 100.0) }.orEmpty()) }; var sharedWith by remember(initial?.id) { mutableStateOf(initial?.sharedWith.orEmpty()) }
 
     // Multi-participant split state comes from the central people directory.
@@ -301,11 +302,20 @@ fun AddTransactionScreen(
             }
         }
 
-        TransactionToggleCard(
-            title = "Exlcude from Calculations",
-            checked = isExcludedFromCalculations,
-            onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
-        )
+        if (isIncome) {
+            TransactionToggleCard(
+                title = "Record as income",
+                description = "Count towards monthly income (turn off for returns or refunds)",
+                checked = recordAsIncome,
+                onCheckedChange = { haptics.selection(); recordAsIncome = it }
+            )
+        } else {
+            TransactionToggleCard(
+                title = "Exclude from calculations",
+                checked = isExcludedFromCalculations,
+                onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
+            )
+        }
 
         if (onSaveRecurring != null) {
             TransactionToggleCard(
@@ -447,7 +457,8 @@ fun AddTransactionScreen(
                                 mySharePaise = myShareFinal,
                                 sharedWith = finalSharedWith,
                                 isExcludedFromCalculations = isExcludedFromCalculations,
-                                splitDetails = finalSplitDetails
+                                splitDetails = finalSplitDetails,
+                                recordAsIncome = if (isIncome) recordAsIncome else true
                             )
                         )
                     }
@@ -465,7 +476,8 @@ fun AddTransactionScreen(
                         accountId = fromId,
                         type = TransactionType.TRANSFER,
                         destinationAccountId = toId,
-                        isExcludedFromCalculations = isExcludedFromCalculations
+                        isExcludedFromCalculations = isExcludedFromCalculations,
+                        recordAsIncome = true
                     )
                 )
             } else {
@@ -484,7 +496,8 @@ fun AddTransactionScreen(
                         mySharePaise = myShareFinal,
                         sharedWith = finalSharedWith,
                         isExcludedFromCalculations = isExcludedFromCalculations,
-                        splitDetails = finalSplitDetails
+                        splitDetails = finalSplitDetails,
+                        recordAsIncome = if (isIncome) recordAsIncome else true
                     )
                 )
             }

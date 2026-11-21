@@ -550,7 +550,9 @@ fun IncomeVsExpenseChart(
             if (t.type == TransactionType.EXPENSE) {
                 exp += (t.mySharePaise ?: t.amountPaise)
             } else if (t.type == TransactionType.INCOME) {
-                inc += t.amountPaise
+                if (t.recordAsIncome) {
+                    inc += t.amountPaise
+                }
             }
         }
         IncomeExpenseMetrics(exp, inc, exp + inc)

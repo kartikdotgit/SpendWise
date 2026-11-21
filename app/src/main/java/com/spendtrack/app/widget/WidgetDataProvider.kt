@@ -89,7 +89,9 @@ object WidgetDataProvider {
                         todaySpent += amt
                     }
                 } else if (t.type == TransactionType.INCOME) {
-                    monthIncome += t.amountPaise
+                    if (t.recordAsIncome) {
+                        monthIncome += t.amountPaise
+                    }
                 }
             }
 

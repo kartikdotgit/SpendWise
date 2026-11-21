@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.spending
 
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import java.time.LocalDate
@@ -98,6 +99,57 @@ data class TransactionDateFilter(
             return startEpochDay != null && endEpochDay != null && startEpochDay <= endEpochDay
         }
 
+        fun matchesTransactionQuery(t: TransactionEntity, query: String): Boolean {
+            val q = query.trim()
+            if (q.isEmpty()) return true
+
+            // 1. Description
+            if (t.description.contains(q, ignoreCase = true)) return true
+
+            // 2. Amount: exact rupees integer, decimal rupees, paise, share
+            val rupees = t.amountPaise / 100
+            val rupeesDecimal = "%.2f".format(Locale.US, t.amountPaise / 100.0)
+            val paiseStr = t.amountPaise.toString()
+            if (rupees.toString() == q || rupeesDecimal.contains(q) || paiseStr == q) return true
+            t.mySharePaise?.let { share ->
+                val shareRupees = share / 100
+                val shareDecimal = "%.2f".format(Locale.US, share / 100.0)
+                if (shareRupees.toString() == q || shareDecimal.contains(q) || share.toString() == q) return true
+            }
+
+            // 3. Shared with & split details
+            if (t.sharedWith.contains(q, ignoreCase = true)) return true
+            if (t.splitDetails.isNotBlank()) {
+                val split = SharedExpenseHelper.deserialize(t.splitDetails)
+                if (split != null) {
+                    if (split.payer.contains(q, ignoreCase = true)) return true
+                    if (split.participants.any { it.contains(q, ignoreCase = true) }) return true
+                    if (split.shares.keys.any { it.contains(q, ignoreCase = true) }) return true
+                } else if (t.splitDetails.contains(q, ignoreCase = true)) {
+                    return true
+                }
+            }
+
+            // 4. Date matching (ISO, d MMM yyyy, dd/MM/yyyy, month name, day of week)
+            val date = LocalDate.ofEpochDay(t.dateEpochDay)
+            if (date.toString().contains(q, ignoreCase = true)) return true
+            val dMmmYyyy = date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
+            val ddMmYyyy = date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH))
+            val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+            val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+            if (dMmmYyyy.contains(q, ignoreCase = true) ||
+                ddMmYyyy.contains(q, ignoreCase = true) ||
+                monthName.contains(q, ignoreCase = true) ||
+                dayOfWeek.contains(q, ignoreCase = true)) return true
+
+            // 5. Transaction type & metadata (e.g. "transfer", "expense", "income", "shared", "loan", "repayment")
+            if (t.type.name.contains(q, ignoreCase = true)) return true
+            if (t.isShared && "shared".contains(q, ignoreCase = true)) return true
+            if (t.isLoanRepayment && ("loan".contains(q, ignoreCase = true) || "repayment".contains(q, ignoreCase = true))) return true
+
+            return false
+        }
+
         fun filterTransactions(
             transactions: List<TransactionEntity>,
             categoryFilter: Long?,
@@ -113,9 +165,6 @@ data class TransactionDateFilter(
             val range = dateFilter.dateRangeEpochDays(today)
             val isCustomRange = dateFilter.type == DateFilterType.CUSTOM_RANGE
             val trimmedQuery = query.trim()
-            val hasQuery = trimmedQuery.isNotEmpty()
-            val categoryMap = if (hasQuery) categories.associateBy { it.id } else null
-            val accountMap = if (hasQuery) accounts.associateBy { it.id } else null
 
             return transactions.filter { t ->
                 val matchesCategory = categoryFilter == null || (t.type != TransactionType.TRANSFER && t.categoryId == categoryFilter)
@@ -137,15 +186,7 @@ data class TransactionDateFilter(
                 }
                 if (!matchesDate) return@filter false
 
-                if (!hasQuery) return@filter true
-
-                t.description.contains(trimmedQuery, ignoreCase = true) ||
-                    (t.type != TransactionType.TRANSFER && categoryMap?.get(t.categoryId)?.name?.contains(trimmedQuery, ignoreCase = true) == true) ||
-                    (t.type == TransactionType.TRANSFER && (
-                        "transfer".contains(trimmedQuery, ignoreCase = true) ||
-                        accountMap?.get(t.accountId)?.name?.contains(trimmedQuery, ignoreCase = true) == true ||
-                        accountMap?.get(t.destinationAccountId)?.name?.contains(trimmedQuery, ignoreCase = true) == true
-                    ))
+                matchesTransactionQuery(t, trimmedQuery)
             }
         }
 
