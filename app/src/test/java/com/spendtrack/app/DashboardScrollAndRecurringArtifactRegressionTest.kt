@@ -203,5 +203,64 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             content.contains("\"₹ \" + String.format")
         )
     }
+
+    @Test
+    fun testProportionateNumberTypography() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val sourceFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
+        val content = sourceFile!!.readText()
+
+        // 1. SummaryCard must use headlineSmall for Net Worth instead of headlineLarge
+        assertFalse(
+            "SummaryCard must not use oversized headlineLarge",
+            content.contains("typography.headlineLarge")
+        )
+        assertTrue(
+            "SummaryCard must use proportionate headlineSmall for Net Worth",
+            content.contains("style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge")
+        )
+
+        // 2. SmallMetric must use titleMedium instead of titleLarge
+        assertTrue(
+            "SmallMetric must use proportionate titleMedium for amount",
+            content.contains("style = MaterialTheme.typography.titleMedium,\n                    fontWeight = FontWeight.SemiBold,\n                    color = MaterialTheme.colorScheme.onSurface")
+        )
+
+        // 3. CreditCardBillAlertSection must not use headlineSmall for amount
+        assertFalse(
+            "Pending bill amount must not use oversized headlineSmall",
+            content.contains("money(bill.statementAmountPaise),\n                                style = MaterialTheme.typography.headlineSmall")
+        )
+    }
+
+    @Test
+    fun testSettingsMaterial3ExpressiveDesign() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val sourceFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
+        val content = sourceFile!!.readText()
+
+        // Must define and use SettingsGroupCard for Material 3 Expressive grouped containers
+        assertTrue(
+            "Settings must utilize SettingsGroupCard with Material 3 Expressive containers",
+            content.contains("private fun SettingsGroupCard(")
+        )
+        val groupCardCount = Regex("SettingsGroupCard\\s*\\{").findAll(content).count()
+        assertTrue(
+            "Settings and sub-screens must use SettingsGroupCard for grouped settings",
+            groupCardCount >= 4
+        )
+        assertTrue(
+            "Settings rows must feature squircle icon containers",
+            content.contains("RoundedCornerShape(14.dp)")
+        )
+    }
 }
 

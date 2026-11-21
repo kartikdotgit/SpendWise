@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Savings
@@ -771,8 +772,8 @@ private fun CreditCardBillAlertSection(
                             )
                             Text(
                                 text = money(bill.statementAmountPaise),
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
@@ -1528,7 +1529,8 @@ fun TransactionCard(
                     }
                     Text(
                         text = amountText,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = amountColor,
                         maxLines = 1,
                         softWrap = false
@@ -1883,11 +1885,32 @@ fun TransactionCard(
 private fun SettingsSectionHeader(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.titleSmall,
+        style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 4.dp)
+        modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp)
     )
+}
+
+@Composable
+private fun SettingsGroupCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
@@ -1895,6 +1918,8 @@ private fun SettingsRow(
     title: String,
     sub: String = "",
     icon: ImageVector? = null,
+    iconContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    iconTintColor: Color = MaterialTheme.colorScheme.primary,
     trailing: @Composable (() -> Unit)? = {
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1908,23 +1933,22 @@ private fun SettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (icon != null) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                    .size(42.dp)
+                    .background(iconContainerColor, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = iconTintColor,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1954,8 +1978,8 @@ private fun SettingsRow(
 @Composable
 private fun SettingsDivider() {
     HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        modifier = Modifier.padding(start = 56.dp)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+        modifier = Modifier.padding(start = 74.dp, end = 16.dp)
     )
 }
 
@@ -1987,62 +2011,192 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     val haptics = rememberSpendTrackHaptics()
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { haptics.click(); onBack() })
-                Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        // Section 1: Accounts & Balances
+        // SpendTrack App Overview Hero Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                )
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "SpendTrack",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "$accounts accounts · $categories categories",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 1: Accounts & Finances
         item { SettingsSectionHeader("Accounts & finances") }
-        item { SettingsRow("Accounts", "$accounts accounts and cards", Icons.Outlined.AccountBalance, onClick = { haptics.click(); onAccounts() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Categories", "$categories categories", Icons.Outlined.Category, onClick = { haptics.click(); onCategories() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Shared expenses", "Manage people for group expenses", Icons.Outlined.People, onClick = { haptics.click(); onSharedExpenses() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Fixed deposits", "$activeFdCount active deposits", Icons.Outlined.Savings, onClick = { haptics.click(); onFixedDeposits() }) }
+        item {
+            SettingsGroupCard {
+                SettingsRow(
+                    title = "Accounts",
+                    sub = "$accounts accounts and cards",
+                    icon = Icons.Outlined.AccountBalance,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.primary,
+                    onClick = { haptics.click(); onAccounts() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Categories",
+                    sub = "$categories categories",
+                    icon = Icons.Outlined.Category,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.primary,
+                    onClick = { haptics.click(); onCategories() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Shared expenses",
+                    sub = "Manage people for group expenses",
+                    icon = Icons.Outlined.People,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.primary,
+                    onClick = { haptics.click(); onSharedExpenses() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Fixed deposits",
+                    sub = "$activeFdCount active deposits",
+                    icon = Icons.Outlined.Savings,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.primary,
+                    onClick = { haptics.click(); onFixedDeposits() }
+                )
+            }
+        }
 
         // Section 2: Budgets & Automation
         item { SettingsSectionHeader("Budgets & automation") }
-        item { SettingsRow("Budget", "Category budgets", Icons.Outlined.PieChart, onClick = { haptics.click(); onBudgets() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Recurring transactions", "$activeRecurringCount active schedules", Icons.Outlined.Repeat, onClick = { haptics.click(); onRecurring() }) }
+        item {
+            SettingsGroupCard {
+                SettingsRow(
+                    title = "Budget",
+                    sub = "Category budgets",
+                    icon = Icons.Outlined.PieChart,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.secondary,
+                    onClick = { haptics.click(); onBudgets() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Recurring transactions",
+                    sub = "$activeRecurringCount active schedules",
+                    icon = Icons.Outlined.Repeat,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.secondary,
+                    onClick = { haptics.click(); onRecurring() }
+                )
+            }
+        }
 
         // Section 3: Preferences
         item { SettingsSectionHeader("Preferences") }
-        item { SettingsRow("Appearance", "Theme and display options", Icons.Outlined.Palette, onClick = { haptics.click(); onAppearance() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Alerts & reminders", "Card and loan notifications", Icons.Outlined.Notifications, onClick = { haptics.click(); onReminders() }) }
-        item { SettingsDivider() }
         item {
-            SettingsRow(
-                title = "Biometric authentication",
-                sub = "Require biometrics to open SpendTrack",
-                icon = Icons.Outlined.Fingerprint,
-                onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) },
-                trailing = {
-                    Switch(
-                        checked = biometricEnabled,
-                        onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
-                    )
-                }
-            )
+            SettingsGroupCard {
+                SettingsRow(
+                    title = "Appearance",
+                    sub = "Theme and display options",
+                    icon = Icons.Outlined.Palette,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.click(); onAppearance() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Alerts & reminders",
+                    sub = "Card and loan notifications",
+                    icon = Icons.Outlined.Notifications,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.click(); onReminders() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Biometric authentication",
+                    sub = "Require biometrics to open SpendTrack",
+                    icon = Icons.Outlined.Fingerprint,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) },
+                    trailing = {
+                        Switch(
+                            checked = biometricEnabled,
+                            onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
+                        )
+                    }
+                )
+            }
         }
 
         // Section 4: Data & App
         item { SettingsSectionHeader("Data & app") }
-        item { SettingsRow("Data", "Backup and restore", Icons.Outlined.Storage, onClick = { haptics.click(); onData() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("About", "App information and links", Icons.Outlined.Info, onClick = { haptics.click(); onAbout() }) }
+        item {
+            SettingsGroupCard {
+                SettingsRow(
+                    title = "Data",
+                    sub = "Backup and restore",
+                    icon = Icons.Outlined.Storage,
+                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    iconTintColor = MaterialTheme.colorScheme.primary,
+                    onClick = { haptics.click(); onData() }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "About",
+                    sub = "App information and links",
+                    icon = Icons.Outlined.Info,
+                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    iconTintColor = MaterialTheme.colorScheme.primary,
+                    onClick = { haptics.click(); onAbout() }
+                )
+            }
+        }
     }
 }
 
@@ -2057,58 +2211,64 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 12.dp)
             ) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Appearance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("Appearance", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
         item { SettingsSectionHeader("Theme") }
-        items(AppThemeMode.entries) { mode ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { haptics.selection(); onThemeModeChange(mode) }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                    Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        item {
+            SettingsGroupCard {
+                AppThemeMode.entries.forEachIndexed { index, mode ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { haptics.selection(); onThemeModeChange(mode) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        RadioButton(
+                            selected = themeMode == mode,
+                            onClick = { haptics.selection(); onThemeModeChange(mode) }
+                        )
+                    }
                 }
-                RadioButton(
-                    selected = themeMode == mode,
-                    onClick = { haptics.selection(); onThemeModeChange(mode) }
-                )
             }
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                modifier = Modifier.padding(start = 4.dp)
-            )
         }
         item { SettingsSectionHeader("Additional options") }
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("True black", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                    Text("Use pure black surfaces when dark theme is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("True black", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                        Text("Use pure black surfaces when dark theme is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
                 }
-                Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
             }
         }
     }
@@ -2127,45 +2287,79 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Text("About", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
-        item { Text("SpendTrack", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
-        item { SettingsRow("Read the README", "Project guide and feature details", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") }) }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item { SettingsRow("Latest release", "View the newest app release", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") }) }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item { SettingsRow("Report an issue", "Open a GitHub issue", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") }) }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
         item {
-            SettingsRow(
-                title = "Sponsor",
-                sub = "UPI · kartik.deshpande@slc",
-                icon = Icons.Outlined.Savings,
-                onClick = { open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
-                trailing = {
-                    TextButton(onClick = { copy("UPI ID", "kartik.deshpande@slc") }) { Text("Copy") }
-                }
-            )
-        }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { copy("Version", version) }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                Text("Version", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(version, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("SpendTrack", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Version $version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        item { SettingsSectionHeader("Links & resources") }
+        item {
+            SettingsGroupCard {
+                SettingsRow("Read the README", "Project guide and feature details", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") })
+                SettingsDivider()
+                SettingsRow("Latest release", "View the newest app release", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") })
+                SettingsDivider()
+                SettingsRow("Report an issue", "Open a GitHub issue", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") })
+                SettingsDivider()
+                SettingsRow(
+                    title = "Sponsor",
+                    sub = "UPI · kartik.deshpande@slc",
+                    icon = Icons.Outlined.Savings,
+                    onClick = { open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
+                    trailing = {
+                        TextButton(onClick = { copy("UPI ID", "kartik.deshpande@slc") }) { Text("Copy") }
+                    }
+                )
+            }
+        }
+        item { SettingsSectionHeader("App info") }
+        item {
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { copy("Version", version) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Version", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(version, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                }
             }
         }
     }
@@ -2181,51 +2375,53 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Alerts & reminders", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Text("Alerts & reminders", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
+        item { SettingsSectionHeader("Notification preferences") }
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Bill reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                    Text(if (isEnabled) "Notifications enabled" else "Notifications disabled", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Bill reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                        Text(if (isEnabled) "Notifications enabled" else "Notifications disabled", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = isEnabled, onCheckedChange = {
+                        haptics.selection()
+                        isEnabled = it
+                        ReminderPreferences.setNotificationsEnabled(context, it)
+                    })
                 }
-                Switch(checked = isEnabled, onCheckedChange = {
-                    haptics.selection()
-                    isEnabled = it
-                    ReminderPreferences.setNotificationsEnabled(context, it)
-                })
+                SettingsDivider()
+                SettingsRow(
+                    title = "Card reminders",
+                    sub = cardTimes.summary(),
+                    icon = Icons.Outlined.Notifications,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.click(); editing = ReminderType.CARD }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Loan reminders",
+                    sub = loanTimes.summary(),
+                    icon = Icons.Outlined.Notifications,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.click(); editing = ReminderType.LOAN }
+                )
             }
-        }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 4.dp)) }
-        item {
-            SettingsRow(
-                title = "Card reminders",
-                sub = cardTimes.summary(),
-                icon = Icons.Outlined.Notifications,
-                onClick = { haptics.click(); editing = ReminderType.CARD }
-            )
-        }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item {
-            SettingsRow(
-                title = "Loan reminders",
-                sub = loanTimes.summary(),
-                icon = Icons.Outlined.Notifications,
-                onClick = { haptics.click(); editing = ReminderType.LOAN }
-            )
         }
     }
     when (editing) {
@@ -2267,6 +2463,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     onBack: () -> Unit,
     onImportStatement: (() -> Unit)? = null
 ) {
+    val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     var pendingRestore by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
@@ -2282,25 +2479,100 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Text("Data & backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (onImportStatement != null) {
-            item { Button({ onImportStatement() }, Modifier.fillMaxWidth()) { Text("Import statement (PDF)") } }
-        }
-        item { OutlinedButton({ viewModel.exportBackup { result -> result.onSuccess(onCreateBackup).onFailure { status = "Backup failed: ${it.localizedMessage ?: "Unable to create backup"}" } } }, Modifier.fillMaxWidth()) { Text("Create backup") } }
+
         item {
-            OutlinedButton({
-                runCatching { onPickRestoreBackup() }
-                    .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
-            }, Modifier.fillMaxWidth()) { Text("Restore backup") }
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Storage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Data Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Automated nightly backups saved to Documents/SpendTrack Backups", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
-        if (status.isNotBlank()) item { Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+
+        item { SettingsSectionHeader("Backup & restore actions") }
+        item {
+            SettingsGroupCard {
+                if (onImportStatement != null) {
+                    SettingsRow(
+                        title = "Import statement",
+                        sub = "Parse bank or credit card statements (PDF)",
+                        icon = Icons.Outlined.Storage,
+                        onClick = { haptics.click(); onImportStatement() }
+                    )
+                    SettingsDivider()
+                }
+                SettingsRow(
+                    title = "Create backup",
+                    sub = "Export manual JSON backup file now",
+                    icon = Icons.Outlined.Storage,
+                    onClick = {
+                        haptics.click()
+                        viewModel.exportBackup { result ->
+                            result.onSuccess(onCreateBackup).onFailure { status = "Backup failed: ${it.localizedMessage ?: "Unable to create backup"}" }
+                        }
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Restore backup",
+                    sub = "Restore accounts and transactions from a JSON file",
+                    icon = Icons.Outlined.Storage,
+                    onClick = {
+                        haptics.click()
+                        runCatching { onPickRestoreBackup() }
+                            .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
+                    }
+                )
+            }
+        }
+
+        if (status.isNotBlank()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
     }
     pendingRestore?.let { text -> AlertDialog(onDismissRequest = { if (!isRestoring) pendingRestore = null }, title = { Text("Restore backup?") }, text = { Text("This replaces the current local data.") }, confirmButton = { TextButton({ isRestoring = true; viewModel.restoreBackup(text) { result -> isRestoring = false; status = result.fold({ "Backup restored" }, { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" }); pendingRestore = null } }, enabled = !isRestoring) { Text(if (isRestoring) "Restoring…" else "Restore") } }, dismissButton = { TextButton(onClick = { if (!isRestoring) pendingRestore = null }, enabled = !isRestoring) { Text("Cancel") } }) }
 }
@@ -2336,8 +2608,8 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             ) { targetVal ->
                 Text(
                     targetVal,
-                    style = if (isNetWorth) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
+                    style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -2367,7 +2639,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -2381,7 +2653,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             ) { targetVal ->
                 Text(
                     targetVal,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -2546,7 +2818,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
@@ -2806,7 +3078,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(category, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         ActionIcon(Icons.Default.Delete, "Delete budget", MaterialTheme.colorScheme.error) { haptics.reject(); onDelete(budget) }
                     }
@@ -2836,7 +3108,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                 progress = { repaid },
                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
             )
-            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("EMI ${money(loan.emiPaise)} · Due ${LocalDate.ofEpochDay(loan.nextDueEpochDay)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ActionIcon(Icons.Default.Edit, "Manage Loan", onClick = onManage)
@@ -2983,7 +3255,8 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                         )
                         Text(
                             text = money(owed.amountPaise),
-                            style = MaterialTheme.typography.titleLarge
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
                         if (owed.repaidAmountPaise > 0) {
                             Text(
@@ -3303,7 +3576,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(fullPayment, { haptics.selection(); fullPayment = it }); Text("Pay full outstanding") }
         Column(Modifier.fillMaxWidth().animateContentSize()) {
             if (!fullPayment) OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Payment amount (₹)") }, singleLine = true)
-            if (fullPayment && card != null) Text(money(card.balancePaise), style = MaterialTheme.typography.headlineMedium)
+            if (fullPayment && card != null) Text(money(card.balancePaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.weight(1f))
         Button(onClick = { haptics.confirm(); onPay(card!!.id, source!!.id, amountPaise) }, enabled = card != null && source != null && amountPaise in 1..(card?.balancePaise ?: 0), modifier = Modifier.fillMaxWidth()) { Text("Pay Bill") }

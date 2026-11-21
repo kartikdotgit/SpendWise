@@ -216,7 +216,7 @@ fun CategorySpendingDonut(
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Total spent", style = MaterialTheme.typography.labelMedium, color = onSurfaceVariant)
-                        Text(chartMoney(total), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = onSurface)
+                        Text(chartMoney(total), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = onSurface)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -343,7 +343,7 @@ fun DailyTransactionBarChart(
 
                     Text(
                         text = chartMoney(displayAmount),
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = onSurface,
                         maxLines = 1,
@@ -757,7 +757,7 @@ fun IncomeVsExpenseChart(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = chartMoney(incomePaise),
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = onSurface
                         )
@@ -982,7 +982,7 @@ fun SpendingTrendChart(
                 val displaySubtitle = selectedBucket?.fullLabel
                 Text(
                     text = chartMoney(displayAmount),
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = onSurface,
                     maxLines = 1,
