@@ -352,9 +352,10 @@ fun FixedDepositFormScreen(
     val rateBps = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt()
     val maturityAmountPaise = parsePaise(maturityAmount)
 
+    val initialMaturityPaise = initial?.maturityAmountPaise ?: 0L
     val calculatedMaturityAmountPaise = remember(principal, interestRate, startDateEpochDay, maturityDateEpochDay, frequency, isMatured) {
-        if (isMatured && initial != null) {
-            initial.maturityAmountPaise
+        if (isMatured) {
+            initialMaturityPaise
         } else {
             val p = parsePaise(principal)
             val r = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt()

@@ -738,5 +738,67 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("SmallMetric must render percentage text", content.contains("\"\${trend.percentage}%\""))
         assertTrue("Arrow and percentage text must share trendColor", content.contains("color = trendColor"))
     }
+
+    @Test
+    fun testSearchQueryDoesNotMatchEveryTransactionOnSingleLetter() {
+        val tx = TransactionEntity(
+            id = 1L,
+            dateEpochDay = LocalDate.of(2026, 11, 21).toEpochDay(),
+            description = "Pizza Hut",
+            amountPaise = 250000L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isShared = false
+        )
+
+        // Single letter "e" or "x" should NOT match just because type is EXPENSE
+        assertFalse("Single letter 'e' should not match EXPENSE type name",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "e"))
+        assertFalse("Two letters 'ex' should not match EXPENSE type name",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "ex"))
+
+        // Exact match or prefix 4+ chars should match
+        assertTrue("Exact 'expense' should match",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "expense"))
+        assertTrue("Prefix 'expe' should match",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "expe"))
+
+        // Description matches
+        assertTrue("Pizza should match description",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "pizza"))
+    }
+
+    @Test
+    fun testBudgetsExcludesExcludedTransactions() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue(
+            "BudgetsScreen must filter out isExcludedFromCalculations",
+            content.contains("t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations")
+        )
+    }
+
+    @Test
+    fun testSpendingScreenShowsAllDatesWhenNotAllDatesFilter() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue(
+            "displayedItems must not hide transactions when !isAllDatesFilter",
+            content.contains("if (loadAll || !isAllDatesFilter) visible")
+        )
+    }
 }
 

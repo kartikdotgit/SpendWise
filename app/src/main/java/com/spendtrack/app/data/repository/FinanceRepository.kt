@@ -582,8 +582,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun settleOwed(owed: com.spendtrack.app.data.local.OwedEntity, amountPaise: Long) = database.withTransaction {
-        val defaultAccount = database.accounts().observeAll().first().firstOrNull { !it.isCreditCard }
-            ?: database.accounts().observeAll().first().firstOrNull()
+        val accounts = database.accounts().observeAll().first()
+        val defaultAccount = accounts.firstOrNull { !it.isCreditCard } ?: accounts.firstOrNull()
         if (defaultAccount != null) {
             settleOwed(owed.id, amountPaise, defaultAccount.id)
         } else {
@@ -656,7 +656,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val desc = SavingsInterestPeriods.description(frequency, period)
 
         // Prevent duplicate interest posting on retry (matches internal and statement formats)
-        val existing = database.transactions().observeAll().first()
+        val endEpoch = period.end.toEpochDay()
+        val existing = database.transactions().getDateRange(endEpoch, endEpoch)
             .firstOrNull { tx ->
                 SavingsInterestCalculator.isDuplicateInterest(
                     tx = tx,
@@ -964,13 +965,13 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
         val interestPaise = (fd.maturityAmountPaise - fd.principalPaise).coerceAtLeast(0L)
         if (interestPaise > 0L) {
-            val category = database.categories().observeAll().first().find {
-                it.isIncomeCategory && (it.name.equals("FD Interest", ignoreCase = true) || it.name.equals("Interest", ignoreCase = true))
-            } ?: run {
-                val newCat = CategoryEntity(name = "FD Interest", isIncomeCategory = true)
-                val catId = database.categories().insert(newCat)
-                newCat.copy(id = catId)
-            }
+            val category = (database.categories().getByName("FD Interest")
+                ?: database.categories().getByName("Interest"))
+                ?: run {
+                    val newCat = CategoryEntity(name = "FD Interest", isIncomeCategory = true)
+                    val catId = database.categories().insert(newCat)
+                    newCat.copy(id = catId)
+                }
             database.transactions().insert(
                 TransactionEntity(
                     dateEpochDay = maturityEpochDay,
@@ -978,7 +979,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     amountPaise = interestPaise,
                     categoryId = category.id,
                     accountId = account.id,
-                    type = TransactionType.INCOME
+                    type = TransactionType.INCOME,
+                    recordAsIncome = category.recordAsIncome
                 )
             )
         }
@@ -1039,6 +1041,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         while (currentNext <= todayEpochDay && (schedule.endDateEpochDay == null || currentNext <= schedule.endDateEpochDay)) {
             val alreadyGenerated = database.recurringOccurrences().hasOccurrence(schedule.id, currentNext)
             if (!alreadyGenerated) {
+                val category = database.categories().getById(schedule.categoryId)
                 val transaction = TransactionEntity(
                     dateEpochDay = currentNext,
                     description = schedule.description,
@@ -1050,6 +1053,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     mySharePaise = schedule.mySharePaise,
                     sharedWith = schedule.sharedWith,
                     destinationAccountId = schedule.destinationAccountId,
+                    recordAsIncome = category?.recordAsIncome ?: true,
                 )
                 val txId = addTransaction(transaction)
                 database.recurringOccurrences().insert(

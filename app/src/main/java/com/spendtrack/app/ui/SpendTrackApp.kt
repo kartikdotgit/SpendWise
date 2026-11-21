@@ -36,7 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
@@ -726,7 +726,7 @@ private fun CreditCardBillAlertSection(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                val masked = card.maskedNumber?.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                                val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
                                 val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)}"
                                 val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)}"
                                 val cycleInfo = "$startLabel - $endLabel"
@@ -1198,12 +1198,11 @@ private fun CreditCardBillAlertSection(
         LocalDate.ofEpochDay(currentWeekMondayEpoch).minusWeeks(weeksBack.toLong()).toEpochDay()
     }
     val displayedItems = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
-        if (loadAll) visible
-        else if (isAllDatesFilter) visible.filter { it.dateEpochDay >= minEpochToShow }
+        if (loadAll || !isAllDatesFilter) visible
         else visible.filter { it.dateEpochDay >= minEpochToShow }
     }
-    val hasOlderTransactions = remember(visible, minEpochToShow, loadAll) {
-        !loadAll && visible.any { it.dateEpochDay < minEpochToShow }
+    val hasOlderTransactions = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
+        !loadAll && isAllDatesFilter && visible.any { it.dateEpochDay < minEpochToShow }
     }
     val classification = remember(transactions, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
         TransactionDateFilter.filterForChart(
@@ -2237,7 +2236,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 }
                 ActionIcon(
-                    icon = Icons.Outlined.HelpOutline,
+                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
                     description = "Help",
                     onClick = { haptics.click(); onAbout() }
                 )
@@ -3246,11 +3245,8 @@ data class MetricTrend(
         val endEpoch = parsedYm.atEndOfMonth().toEpochDay()
         val map = HashMap<Long, Long>()
         for (t in transactions) {
-            if (t.type == TransactionType.EXPENSE && t.dateEpochDay in startEpoch..endEpoch) {
-                val catId = t.categoryId
-                if (catId != null) {
-                    map[catId] = (map[catId] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
-                }
+            if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                map[t.categoryId] = (map[t.categoryId] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
             }
         }
         map
@@ -3369,7 +3365,7 @@ data class MetricTrend(
                     { repayment = it },
                     Modifier.fillMaxWidth(),
                     label = { Text("Principal repayment / EMI (₹)") },
-                    placeholder = { if (loan.emiPaise > 0) Text("EMI: ${money(loan.emiPaise)}") else null },
+                    placeholder = { if (loan.emiPaise > 0) Text("EMI: ${money(loan.emiPaise)}") },
                     singleLine = true
                 )
                 if (paymentAccounts.isNotEmpty()) {
@@ -3803,7 +3799,7 @@ data class MetricTrend(
             if (fullPayment && card != null) Text(money(card.balancePaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.weight(1f))
-        Button(onClick = { haptics.confirm(); onPay(card!!.id, source!!.id, amountPaise) }, enabled = card != null && source != null && amountPaise in 1..(card?.balancePaise ?: 0), modifier = Modifier.fillMaxWidth()) { Text("Pay Bill") }
+        Button(onClick = { haptics.confirm(); onPay(card!!.id, source!!.id, amountPaise) }, enabled = card != null && source != null && amountPaise in 1..card.balancePaise, modifier = Modifier.fillMaxWidth()) { Text("Pay Bill") }
     }
 }
 

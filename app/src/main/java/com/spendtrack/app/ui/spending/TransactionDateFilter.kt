@@ -133,19 +133,22 @@ data class TransactionDateFilter(
             // 4. Date matching (ISO, d MMM yyyy, dd/MM/yyyy, month name, day of week)
             val date = LocalDate.ofEpochDay(t.dateEpochDay)
             if (date.toString().contains(q, ignoreCase = true)) return true
-            val dMmmYyyy = date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
             val ddMmYyyy = date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH))
-            val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-            val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-            if (dMmmYyyy.contains(q, ignoreCase = true) ||
-                ddMmYyyy.contains(q, ignoreCase = true) ||
-                monthName.contains(q, ignoreCase = true) ||
-                dayOfWeek.contains(q, ignoreCase = true)) return true
+            if (ddMmYyyy.contains(q, ignoreCase = true)) return true
+            if (q.length >= 3) {
+                val dMmmYyyy = date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
+                val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                if (dMmmYyyy.contains(q, ignoreCase = true) ||
+                    monthName.contains(q, ignoreCase = true) ||
+                    dayOfWeek.contains(q, ignoreCase = true)) return true
+            }
 
-            // 5. Transaction type & metadata (e.g. "transfer", "expense", "income", "shared", "loan", "repayment")
-            if (t.type.name.contains(q, ignoreCase = true)) return true
-            if (t.isShared && "shared".contains(q, ignoreCase = true)) return true
-            if (t.isLoanRepayment && ("loan".contains(q, ignoreCase = true) || "repayment".contains(q, ignoreCase = true))) return true
+            // 5. Transaction type & metadata (exact match or prefix when 4+ characters)
+            if (t.type.name.equals(q, ignoreCase = true) || (q.length >= 4 && t.type.name.startsWith(q, ignoreCase = true))) return true
+            if (t.isShared && (q.equals("shared", ignoreCase = true) || (q.length >= 4 && "shared".startsWith(q, ignoreCase = true)))) return true
+            if (t.isLoanRepayment && (q.equals("loan", ignoreCase = true) || q.equals("repayment", ignoreCase = true) ||
+                    (q.length >= 4 && ("loan".startsWith(q, ignoreCase = true) || "repayment".startsWith(q, ignoreCase = true))))) return true
 
             return false
         }
