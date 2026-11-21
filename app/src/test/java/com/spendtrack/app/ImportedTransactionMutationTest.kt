@@ -482,6 +482,11 @@ class ImportedTransactionMutationTest {
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> =
                 flowOf(transactionsList.sortedByDescending { it.dateEpochDay }.take(limit))
+            override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
+                val updated = transactionsList.map { if (it.categoryId == categoryId) it.copy(recordAsIncome = recordAsIncome) else it }
+                transactionsList.clear()
+                transactionsList.addAll(updated)
+            }
         }
 
         private val _cardPaymentsDao = object : CardPaymentDao {

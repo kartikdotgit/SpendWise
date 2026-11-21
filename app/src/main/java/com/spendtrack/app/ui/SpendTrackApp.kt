@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
@@ -271,7 +274,7 @@ fun SpendTrackApp(
                         )
                     }
                     Overlay.ACCOUNTS -> AccountsScreen(accounts, onBack = { overlay = Overlay.NONE }, onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) }, onUpdate = viewModel::updateAccount, onDelete = viewModel::deleteAccount, onPayCard = { overlay = Overlay.CARD_PAYMENT })
-                    Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc -> viewModel.addCategory(name, inc) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
+                    Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc, rec -> viewModel.addCategory(name, inc, recordAsIncome = rec) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
                     Overlay.BUDGETS -> BudgetsScreen(budgets, categories, transactions, onBack = { overlay = Overlay.NONE }, onSave = viewModel::saveBudget, onDelete = viewModel::deleteBudget, ensureMonth = viewModel::ensureBudgetMonth)
                     Overlay.DATA -> DataScreen(viewModel, restoreBackupUri, onRestoreBackupUriConsumed, onPickRestoreBackup, onCreateBackup, onBack = { overlay = Overlay.NONE }, onImportStatement = { overlay = Overlay.IMPORT_STATEMENT })
                     Overlay.REMINDERS -> RemindersScreen(onBack = { overlay = Overlay.NONE })
@@ -2008,10 +2011,10 @@ fun TransactionCard(
 private fun SettingsSectionHeader(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp)
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)
     )
 }
 
@@ -2022,7 +2025,7 @@ private fun SettingsGroupCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer
         ),
@@ -2043,21 +2046,14 @@ private fun SettingsRow(
     icon: ImageVector? = null,
     iconContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     iconTintColor: Color = MaterialTheme.colorScheme.primary,
-    trailing: @Composable (() -> Unit)? = {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp)
-        )
-    },
+    trailing: @Composable (() -> Unit)? = null,
     onClick: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -2082,14 +2078,14 @@ private fun SettingsRow(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurface
             )
             if (sub.isNotBlank()) {
                 Text(
                     text = sub,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -2102,7 +2098,7 @@ private fun SettingsRow(
 private fun SettingsDivider() {
     HorizontalDivider(
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-        modifier = Modifier.padding(start = 74.dp, end = 16.dp)
+        modifier = Modifier.fillMaxWidth()
     )
 }
 
@@ -2132,6 +2128,73 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     onBiometricPreferenceChange: (Boolean) -> Unit
 ) {
     val haptics = rememberSpendTrackHaptics()
+    var searchQuery by remember { mutableStateOf("") }
+
+    data class SettingItem(
+        val title: String,
+        val sub: String,
+        val trailing: (@Composable () -> Unit)? = null,
+        val onClick: () -> Unit
+    )
+
+    data class SettingSection(
+        val header: String,
+        val items: List<SettingItem>
+    )
+
+    val allSections = listOf(
+        SettingSection(
+            header = "Basics",
+            items = listOf(
+                SettingItem("Accounts", "$accounts accounts and cards") { haptics.click(); onAccounts() },
+                SettingItem("Categories", "$categories categories") { haptics.click(); onCategories() },
+                SettingItem("Shared expenses", "Manage people for group expenses") { haptics.click(); onSharedExpenses() },
+                SettingItem("Fixed deposits", "$activeFdCount active deposits") { haptics.click(); onFixedDeposits() },
+                SettingItem("Budget", "Category budgets") { haptics.click(); onBudgets() },
+                SettingItem("Recurring transactions", "$activeRecurringCount active schedules") { haptics.click(); onRecurring() }
+            )
+        ),
+        SettingSection(
+            header = "Preferences",
+            items = listOf(
+                SettingItem("Appearance", "Theme and display options") { haptics.click(); onAppearance() },
+                SettingItem("Alerts & reminders", "Card and loan notifications") { haptics.click(); onReminders() },
+                SettingItem(
+                    title = "Biometric authentication",
+                    sub = "Require biometrics to open SpendTrack",
+                    trailing = {
+                        Switch(
+                            checked = biometricEnabled,
+                            onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
+                        )
+                    },
+                    onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) }
+                )
+            )
+        ),
+        SettingSection(
+            header = "Advanced",
+            items = listOf(
+                SettingItem("Data", "Backup and restore") { haptics.click(); onData() },
+                SettingItem("About", "App information and links") { haptics.click(); onAbout() }
+            )
+        )
+    )
+
+    val filteredSections = remember(searchQuery, allSections) {
+        val query = searchQuery.trim().lowercase()
+        if (query.isEmpty()) {
+            allSections
+        } else {
+            allSections.mapNotNull { sec ->
+                val matching = sec.items.filter {
+                    it.title.lowercase().contains(query) || it.sub.lowercase().contains(query)
+                }
+                if (matching.isNotEmpty()) sec.copy(items = matching) else null
+            }
+        }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
@@ -2141,183 +2204,100 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { haptics.click(); onBack() })
-                Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        // SpendTrack App Overview Hero Card
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                )
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AccountBalanceWallet,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "SpendTrack",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "$accounts accounts · $categories categories",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { haptics.click(); onBack() })
+                    Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
-
-        // Section 1: Accounts & Finances
-        item { SettingsSectionHeader("Accounts & finances") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Accounts",
-                    sub = "$accounts accounts and cards",
-                    icon = Icons.Outlined.AccountBalance,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.primary,
-                    onClick = { haptics.click(); onAccounts() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "Categories",
-                    sub = "$categories categories",
-                    icon = Icons.Outlined.Category,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.primary,
-                    onClick = { haptics.click(); onCategories() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "Shared expenses",
-                    sub = "Manage people for group expenses",
-                    icon = Icons.Outlined.People,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.primary,
-                    onClick = { haptics.click(); onSharedExpenses() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "Fixed deposits",
-                    sub = "$activeFdCount active deposits",
-                    icon = Icons.Outlined.Savings,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.primary,
-                    onClick = { haptics.click(); onFixedDeposits() }
-                )
-            }
-        }
-
-        // Section 2: Budgets & Automation
-        item { SettingsSectionHeader("Budgets & automation") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Budget",
-                    sub = "Category budgets",
-                    icon = Icons.Outlined.PieChart,
-                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.secondary,
-                    onClick = { haptics.click(); onBudgets() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "Recurring transactions",
-                    sub = "$activeRecurringCount active schedules",
-                    icon = Icons.Outlined.Repeat,
-                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.secondary,
-                    onClick = { haptics.click(); onRecurring() }
-                )
-            }
-        }
-
-        // Section 3: Preferences
-        item { SettingsSectionHeader("Preferences") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Appearance",
-                    sub = "Theme and display options",
-                    icon = Icons.Outlined.Palette,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.tertiary,
-                    onClick = { haptics.click(); onAppearance() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "Alerts & reminders",
-                    sub = "Card and loan notifications",
-                    icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.tertiary,
-                    onClick = { haptics.click(); onReminders() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "Biometric authentication",
-                    sub = "Require biometrics to open SpendTrack",
-                    icon = Icons.Outlined.Fingerprint,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.tertiary,
-                    onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) },
-                    trailing = {
-                        Switch(
-                            checked = biometricEnabled,
-                            onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
-                        )
-                    }
-                )
-            }
-        }
-
-        // Section 4: Data & App
-        item { SettingsSectionHeader("Data & app") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Data",
-                    sub = "Backup and restore",
-                    icon = Icons.Outlined.Storage,
-                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    iconTintColor = MaterialTheme.colorScheme.primary,
-                    onClick = { haptics.click(); onData() }
-                )
-                SettingsDivider()
-                SettingsRow(
-                    title = "About",
-                    sub = "App information and links",
-                    icon = Icons.Outlined.Info,
-                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    iconTintColor = MaterialTheme.colorScheme.primary,
+                ActionIcon(
+                    icon = Icons.Outlined.HelpOutline,
+                    description = "Help",
                     onClick = { haptics.click(); onAbout() }
                 )
+            }
+        }
+
+        // Chrome-style Pill Search Bar
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                placeholder = {
+                    Text(
+                        "Search settings",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Clear",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                )
+            )
+        }
+
+        if (filteredSections.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No settings found for \"$searchQuery\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            filteredSections.forEach { section ->
+                item { SettingsSectionHeader(section.header) }
+                item {
+                    SettingsGroupCard {
+                        section.items.forEachIndexed { index, item ->
+                            if (index > 0) {
+                                SettingsDivider()
+                            }
+                            SettingsRow(
+                                title = item.title,
+                                sub = item.sub,
+                                trailing = item.trailing,
+                                onClick = item.onClick
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -2910,11 +2890,12 @@ data class MetricTrend(
     managing?.let { AccountManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }, onPayCard = { managing = null; onPayCard() }) }
 }
 
-@Composable private fun CategoriesScreen(categories: List<CategoryEntity>, onBack: () -> Unit, onAdd: (String, Boolean) -> Unit, onUpdate: (CategoryEntity) -> Unit, onDelete: (CategoryEntity) -> Unit) {
+@Composable private fun CategoriesScreen(categories: List<CategoryEntity>, onBack: () -> Unit, onAdd: (String, Boolean, Boolean) -> Unit, onUpdate: (CategoryEntity) -> Unit, onDelete: (CategoryEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var income by remember { mutableStateOf(false) }
+    var recordAsIncome by remember { mutableStateOf(true) }
     var managing by remember { mutableStateOf<CategoryEntity?>(null) }
     val incomeCategories = categories.filter { it.isIncomeCategory }
     val expenseCategories = categories.filterNot { it.isIncomeCategory }
@@ -2939,14 +2920,38 @@ data class MetricTrend(
                     Text("Add category", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, singleLine = true)
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
-                    Button(onClick = { haptics.confirm(); onAdd(name.trim(), income); name = ""; income = false; adding = false }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save category") }
+                    AnimatedVisibility(visible = income) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Count towards monthly income (turn off for returns or refunds)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Button(onClick = { haptics.confirm(); onAdd(name.trim(), income, recordAsIncome); name = ""; income = false; recordAsIncome = true; adding = false }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save category") }
                 }
             }
         } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add category") } }
         item { Text("Income categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
         if (incomeCategories.isEmpty()) item { Text("No income categories", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(incomeCategories, key = { it.id }) { category ->
-            val subtitle = if (category.isDisabled) "Income · Disabled" else "Income"
+            val subtitle = when {
+                category.isDisabled -> "Income · Disabled"
+                !category.recordAsIncome -> "Income · Not counted as monthly income"
+                else -> "Income"
+            }
             ManageableCard(category.name, subtitle, "") { haptics.click(); managing = category }
         }
         item { Text("Expense categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
@@ -3137,6 +3142,7 @@ data class MetricTrend(
     val haptics = rememberSpendTrackHaptics()
     var name by remember(category.id) { mutableStateOf(category.name) }
     var income by remember(category.id) { mutableStateOf(category.isIncomeCategory) }
+    var recordAsIncome by remember(category.id) { mutableStateOf(category.recordAsIncome) }
     var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -3144,10 +3150,30 @@ data class MetricTrend(
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, singleLine = true)
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
+            AnimatedVisibility(visible = income) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                        .padding(vertical = 4.dp)
+                ) {
+                    Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Count towards monthly income (turn off for returns or refunds)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(disabled, { haptics.selection(); disabled = it }); Text("Disable category (hide from new transactions)") }
             Text("Default categories and categories used by transactions or budgets cannot be deleted.", style = MaterialTheme.typography.bodySmall)
         } },
-        confirmButton = { TextButton({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled)) }, enabled = name.isNotBlank()) { Text("Save") } },
+        confirmButton = { TextButton({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank()) { Text("Save") } },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!category.isSystemFallback) {

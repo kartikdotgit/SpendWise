@@ -436,8 +436,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         )
     }
 
-    suspend fun addCategory(name: String, income: Boolean, colorHex: String? = null, iconName: String? = null) {
-        database.categories().insert(CategoryEntity(name = name, isIncomeCategory = income, colorHex = colorHex, iconName = iconName))
+    suspend fun addCategory(name: String, income: Boolean, colorHex: String? = null, iconName: String? = null, recordAsIncome: Boolean = true) {
+        database.categories().insert(CategoryEntity(name = name, isIncomeCategory = income, colorHex = colorHex, iconName = iconName, recordAsIncome = recordAsIncome))
     }
 
     suspend fun updateAccount(account: AccountEntity) {
@@ -467,7 +467,12 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         true
     }
 
-    suspend fun updateCategory(category: CategoryEntity) = database.categories().update(category)
+    suspend fun updateCategory(category: CategoryEntity) = database.withTransaction {
+        database.categories().update(category)
+        if (category.isIncomeCategory) {
+            database.transactions().updateRecordAsIncomeForCategory(category.id, category.recordAsIncome)
+        }
+    }
 
     suspend fun deleteCategory(category: CategoryEntity): Boolean = database.withTransaction {
         if (category.isSystemFallback) return@withTransaction false

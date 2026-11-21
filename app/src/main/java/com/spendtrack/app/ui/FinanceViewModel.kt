@@ -114,8 +114,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.addAccount(name, card, opening, maskedNumber, creditLimit, statementCycle, dueDay, minimumBalance)
         notifyWidgets()
     }
-    fun addCategory(name: String, income: Boolean, colorHex: String? = null) = launchAction {
-        repository.addCategory(name, income, colorHex)
+    fun addCategory(name: String, income: Boolean, colorHex: String? = null, recordAsIncome: Boolean = true) = launchAction {
+        repository.addCategory(name, income, colorHex, recordAsIncome = recordAsIncome)
         notifyWidgets()
     }
     fun updateAccount(account: AccountEntity) = launchAction {

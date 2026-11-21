@@ -1507,6 +1507,11 @@ class ComprehensiveFeatureHardeningTest {
             list.filter { it.dateEpochDay in startEpochDay..endEpochDay }
         override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> =
             flowOf(list.sortedByDescending { it.dateEpochDay }.take(limit))
+        override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
+            val updated = list.map { if (it.categoryId == categoryId) it.copy(recordAsIncome = recordAsIncome) else it }
+            list.clear()
+            list.addAll(updated)
+        }
     }
 
     private class InMemoryCategoryDao(

@@ -56,6 +56,8 @@ interface TransactionDao {
     suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity>
     @Query("SELECT * FROM transactions ORDER BY dateEpochDay DESC, id DESC LIMIT :limit")
     fun observeRecent(limit: Int): Flow<List<TransactionEntity>>
+    @Query("UPDATE transactions SET recordAsIncome = :recordAsIncome WHERE categoryId = :categoryId")
+    suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean)
 }
 
 @Dao

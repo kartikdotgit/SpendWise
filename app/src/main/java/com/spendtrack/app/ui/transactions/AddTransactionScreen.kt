@@ -46,7 +46,6 @@ fun AddTransactionScreen(
     var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }; var amount by remember(initial?.id) { mutableStateOf(initial?.let { "%.2f".format(java.util.Locale.US, it.amountPaise / 100.0) }.orEmpty()) }
     var transactionType by remember(initial?.id, initialType) { mutableStateOf(initial?.type ?: initialType) }
     var isExcludedFromCalculations by remember(initial?.id) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
-    var recordAsIncome by remember(initial?.id) { mutableStateOf(initial?.recordAsIncome ?: true) }
     var shared by remember(initial?.id) { mutableStateOf(initial?.isShared == true) }; var share by remember(initial?.id) { mutableStateOf(initial?.mySharePaise?.let { "%.2f".format(java.util.Locale.US, it / 100.0) }.orEmpty()) }; var sharedWith by remember(initial?.id) { mutableStateOf(initial?.sharedWith.orEmpty()) }
 
     // Multi-participant split state comes from the central people directory.
@@ -199,7 +198,17 @@ fun AddTransactionScreen(
             SelectionMenu("Category", category?.name ?: "No matching category", categoryNames, categoryNames.isNotEmpty(), categoryMenuExpanded, { categoryMenuExpanded = it }) { categoryIndex = it }
             if (!isIncome) {
                 Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(shared, { haptics.selection(); shared = it }); Text("Shared expense") }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { haptics.selection(); shared = !shared }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(checked = shared, onCheckedChange = { haptics.selection(); shared = it })
+                        Spacer(Modifier.width(8.dp))
+                        Text("Shared expense", style = MaterialTheme.typography.bodyLarge)
+                    }
                     AnimatedVisibility(visible = shared) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Participants", style = MaterialTheme.typography.titleSmall)
@@ -305,43 +314,19 @@ fun AddTransactionScreen(
             }
         }
 
-        if (isIncome) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
-                    .padding(vertical = 4.dp)
-            ) {
-                Checkbox(
-                    checked = recordAsIncome,
-                    onCheckedChange = { haptics.selection(); recordAsIncome = it }
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text("Record as income", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Count towards monthly income (turn off for returns or refunds)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { haptics.selection(); isExcludedFromCalculations = !isExcludedFromCalculations }
-                    .padding(vertical = 4.dp)
-            ) {
-                Checkbox(
-                    checked = isExcludedFromCalculations,
-                    onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
-            }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { haptics.selection(); isExcludedFromCalculations = !isExcludedFromCalculations }
+                .padding(vertical = 4.dp)
+        ) {
+            Checkbox(
+                checked = isExcludedFromCalculations,
+                onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
         }
 
         if (onSaveRecurring != null) {
@@ -400,6 +385,8 @@ fun AddTransactionScreen(
         Spacer(Modifier.height(16.dp))
         Button({
             haptics.confirm()
+
+            val resolvedRecordAsIncome = if (isIncome) (category?.recordAsIncome ?: initial?.recordAsIncome ?: true) else true
 
             val finalSplitDetails = if (shared && !isIncome && !isTransfer) {
                 val sharesPaise = if (splitMethod == SplitMethod.EQUAL) {
@@ -485,7 +472,7 @@ fun AddTransactionScreen(
                                 sharedWith = finalSharedWith,
                                 isExcludedFromCalculations = isExcludedFromCalculations,
                                 splitDetails = finalSplitDetails,
-                                recordAsIncome = if (isIncome) recordAsIncome else true
+                                recordAsIncome = resolvedRecordAsIncome
                             )
                         )
                     }
@@ -524,7 +511,7 @@ fun AddTransactionScreen(
                         sharedWith = finalSharedWith,
                         isExcludedFromCalculations = isExcludedFromCalculations,
                         splitDetails = finalSplitDetails,
-                        recordAsIncome = if (isIncome) recordAsIncome else true
+                        recordAsIncome = resolvedRecordAsIncome
                     )
                 )
             }

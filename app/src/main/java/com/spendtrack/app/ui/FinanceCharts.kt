@@ -828,50 +828,32 @@ fun SpendingTrendChart(
         val today = LocalDate.now()
         when (period) {
             SpendingTrendPeriod.WEEK -> {
-                val anchor = today.plusWeeks(offset.toLong())
-                val monday = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                val dates = (0..6).map { monday.plusDays(it.toLong()) }
-                val dateMap = HashMap<Long, Long>()
-                val dateSet = dates.map { it.toEpochDay() }.toSet()
-                for (t in transactions) {
-                    if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-                        val amt = t.mySharePaise ?: t.amountPaise
-                        dateMap[t.dateEpochDay] = (dateMap[t.dateEpochDay] ?: 0L) + amt
+                val targetYm = YearMonth.now().plusMonths(offset.toLong())
+                val daysInMonth = targetYm.lengthOfMonth()
+                val weekRanges = mutableListOf(
+                    Pair(1, 7),
+                    Pair(8, 14),
+                    Pair(15, 21),
+                    Pair(22, 28)
+                )
+                if (daysInMonth > 28) {
+                    weekRanges.add(Pair(29, daysInMonth))
+                }
+                val monthName = targetYm.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+                val buckets = weekRanges.mapIndexed { idx, (startDay, endDay) ->
+                    val startEpoch = targetYm.atDay(startDay).toEpochDay()
+                    val endEpoch = targetYm.atDay(endDay).toEpochDay()
+                    var weekSpend = 0L
+                    for (t in transactions) {
+                        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                            weekSpend += t.mySharePaise ?: t.amountPaise
+                        }
                     }
-                }
-                val buckets = dates.map { d ->
-                    val amt = dateMap[d.toEpochDay()] ?: 0L
-                    val dayLabel = d.dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault())
-                    val full = d.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault()))
-                    TrendBucket(dayLabel, full, amt, isAnchor = d == today)
-                }
-                val total = buckets.sumOf { it.amountPaise }
-                val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
-                val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
-                val active = buckets.count { it.amountPaise > 0L }
-                val startFmt = dates.first().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
-                val endFmt = dates.last().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
-                val header = "$startFmt – $endFmt"
-                TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
-            }
-            SpendingTrendPeriod.MONTH -> {
-                val currentYm = YearMonth.now()
-                val targetYm = currentYm.plusMonths(offset.toLong())
-                val daysCount = targetYm.lengthOfMonth()
-                val dates = (1..daysCount).map { targetYm.atDay(it) }
-                val dateMap = HashMap<Long, Long>()
-                val dateSet = dates.map { it.toEpochDay() }.toSet()
-                for (t in transactions) {
-                    if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-                        val amt = t.mySharePaise ?: t.amountPaise
-                        dateMap[t.dateEpochDay] = (dateMap[t.dateEpochDay] ?: 0L) + amt
-                    }
-                }
-                val buckets = dates.map { d ->
-                    val amt = dateMap[d.toEpochDay()] ?: 0L
-                    val dayNum = d.dayOfMonth.toString()
-                    val full = d.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
-                    TrendBucket(dayNum, full, amt, isAnchor = d == today)
+                    val wNum = idx + 1
+                    val isAnchor = today.year == targetYm.year && today.month == targetYm.month && today.dayOfMonth in startDay..endDay
+                    val label = "W$wNum"
+                    val fullLabel = "Week $wNum ($startDay–$endDay $monthName)"
+                    TrendBucket(label, fullLabel, weekSpend, isAnchor)
                 }
                 val total = buckets.sumOf { it.amountPaise }
                 val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
@@ -880,7 +862,7 @@ fun SpendingTrendChart(
                 val header = targetYm.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
-            SpendingTrendPeriod.YEAR -> {
+            SpendingTrendPeriod.MONTH -> {
                 val currentYear = java.time.Year.now()
                 val targetYear = currentYear.plusYears(offset.toLong())
                 val months = (1..12).map { YearMonth.of(targetYear.value, it) }
@@ -897,15 +879,46 @@ fun SpendingTrendChart(
                 val currentYm = YearMonth.now()
                 val buckets = months.map { ym ->
                     val amt = monthMap[ym] ?: 0L
-                    val monthInit = ym.month.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault())
-                    val full = ym.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault()))
-                    TrendBucket(monthInit, full, amt, isAnchor = ym == currentYm)
+                    val monthShort = ym.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+                    val full = ym.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
+                    TrendBucket(monthShort, full, amt, isAnchor = ym == currentYm)
                 }
                 val total = buckets.sumOf { it.amountPaise }
                 val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
                 val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
                 val active = buckets.count { it.amountPaise > 0L }
                 val header = targetYear.value.toString()
+                TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
+            }
+            SpendingTrendPeriod.YEAR -> {
+                val currentFyStart = if (today.monthValue >= 4) today.year else today.year - 1
+                val anchorFyStart = currentFyStart + (offset * 5)
+                val fyStartYears = (4 downTo 0).map { anchorFyStart - it }
+                val buckets = fyStartYears.map { fyStartYear ->
+                    val fyEndYear = fyStartYear + 1
+                    val startEpoch = LocalDate.of(fyStartYear, 4, 1).toEpochDay()
+                    val endEpoch = LocalDate.of(fyEndYear, 3, 31).toEpochDay()
+                    var fySpend = 0L
+                    for (t in transactions) {
+                        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                            fySpend += t.mySharePaise ?: t.amountPaise
+                        }
+                    }
+                    val start2 = (fyStartYear % 100).toString().padStart(2, '0')
+                    val end2 = (fyEndYear % 100).toString().padStart(2, '0')
+                    val label = "FY $start2-$end2"
+                    val fullLabel = "FY $fyStartYear–$end2 (1 Apr $fyStartYear – 31 Mar $fyEndYear)"
+                    TrendBucket(label, fullLabel, fySpend, isAnchor = fyStartYear == currentFyStart)
+                }
+                val total = buckets.sumOf { it.amountPaise }
+                val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
+                val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
+                val active = buckets.count { it.amountPaise > 0L }
+                val firstFyStart = (fyStartYears.first() % 100).toString().padStart(2, '0')
+                val firstFyEnd = ((fyStartYears.first() + 1) % 100).toString().padStart(2, '0')
+                val lastFyStart = (fyStartYears.last() % 100).toString().padStart(2, '0')
+                val lastFyEnd = ((fyStartYears.last() + 1) % 100).toString().padStart(2, '0')
+                val header = "FY $firstFyStart-$firstFyEnd – FY $lastFyStart-$lastFyEnd"
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
         }
@@ -1156,23 +1169,18 @@ fun SpendingTrendChart(
                         }
 
                         // X-axis label logic
-                        val shouldDrawLabel = when (period) {
-                            SpendingTrendPeriod.WEEK -> true
-                            SpendingTrendPeriod.MONTH -> {
-                                val day = index + 1
-                                day == 1 || day == 8 || day == 15 || day == 22 || day == count
-                            }
-                            SpendingTrendPeriod.YEAR -> true
+                        val isHighlighted = isSelected || (selectedIndex == null && bucket.isAnchor)
+                        val textToDraw = if (period == SpendingTrendPeriod.MONTH && barWidth < 20.dp.toPx()) {
+                            bucket.label.take(1)
+                        } else {
+                            bucket.label
                         }
-                        if (shouldDrawLabel) {
-                            val isHighlighted = isSelected || (selectedIndex == null && bucket.isAnchor)
-                            drawContext.canvas.nativeCanvas.drawText(
-                                bucket.label,
-                                left + barWidth / 2f,
-                                size.height - 2.dp.toPx(),
-                                if (isHighlighted) labelActivePaint else labelPaint
-                            )
-                        }
+                        drawContext.canvas.nativeCanvas.drawText(
+                            textToDraw,
+                            left + barWidth / 2f,
+                            size.height - 2.dp.toPx(),
+                            if (isHighlighted) labelActivePaint else labelPaint
+                        )
                     }
                 }
             }

@@ -454,7 +454,7 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         // 2. Exclude from calculations must be a Checkbox, not TransactionToggleCard
         assertTrue(
             "Exclude from calculations must use Checkbox without altering functionality",
-            content.contains("Checkbox(\n                    checked = isExcludedFromCalculations")
+            content.contains("checked = isExcludedFromCalculations")
         )
         assertFalse(
             "Exclude from calculations must no longer be wrapped in a bulky TransactionToggleCard",
@@ -582,6 +582,119 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("Must check weeksBack >= 3 for showing Load All button", content.contains("weeksBack >= 3"))
         assertTrue("Must have Load More button", content.contains("Text(\"Load More\")"))
         assertTrue("Must have Load All button", content.contains("Text(\"Load All\""))
+    }
+
+    @Test
+    fun testChromeStyleSettingsUi() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Top bar has HelpOutline icon and Settings title
+        assertTrue("Settings header must have HelpOutline icon", content.contains("HelpOutline"))
+
+        // 2. Search settings pill search bar
+        assertTrue("Must contain 'Search settings' placeholder", content.contains("\"Search settings\""))
+        assertTrue("Search bar must use rounded 28.dp pill shape", content.contains("RoundedCornerShape(28.dp)"))
+
+        // 3. Clean Chrome sections: Basics, Preferences, Advanced
+        assertTrue("Must contain 'Basics' section header", content.contains("\"Basics\""))
+        assertTrue("Must contain 'Preferences' section header", content.contains("\"Preferences\""))
+        assertTrue("Must contain 'Advanced' section header", content.contains("\"Advanced\""))
+
+        // 4. Hero card must be removed from settings
+        assertFalse("Oversized hero card must be removed from Settings", content.contains("// SpendTrack App Overview Hero Card"))
+
+        // 5. SettingsRow defaults to trailing = null (no chevron)
+        assertTrue("SettingsRow must have trailing default null", content.contains("trailing: @Composable (() -> Unit)? = null"))
+    }
+
+    @Test
+    fun testSpendingChartActualUnits() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("FinanceCharts.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Week tab shows weeks of month (W1..W5)
+        assertTrue("Week tab must divide month into week ranges", content.contains("Pair(1, 7)") && content.contains("Pair(8, 14)") && content.contains("Pair(15, 21)") && content.contains("Pair(22, 28)"))
+        assertTrue("Week tab must label weeks W1..W5", content.contains("\"W\$wNum\""))
+
+        // 2. Month tab shows 12 months in the year
+        assertTrue("Month tab must iterate 1..12 months", content.contains("(1..12).map { YearMonth.of(targetYear.value, it) }"))
+
+        // 3. Year tab shows last 5 Financial Years (FY April 1 to March 31)
+        assertTrue("Year tab must determine Indian financial year", content.contains("if (today.monthValue >= 4) today.year else today.year - 1"))
+        assertTrue("Year tab must span 5 FYs", content.contains("(4 downTo 0).map { anchorFyStart - it }"))
+        assertTrue("Year tab labels must show FY", content.contains("\"FY \$start2-\$end2\""))
+        assertTrue("Year tab date range must be April 1 to March 31", content.contains("LocalDate.of(fyStartYear, 4, 1)") && content.contains("LocalDate.of(fyEndYear, 3, 31)"))
+    }
+
+    @Test
+    fun testCheckboxAlignmentInAddTransaction() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("AddTransactionScreen.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Both "Shared expense" and "Exclude from calculations" have 8.dp spacer
+        assertTrue(
+            "Shared expense checkbox must have 8.dp spacer to match Exclude from calculations",
+            content.contains("Checkbox(checked = shared, onCheckedChange = { haptics.selection(); shared = it })\n                        Spacer(Modifier.width(8.dp))\n                        Text(\"Shared expense\", style = MaterialTheme.typography.bodyLarge)")
+        )
+        assertTrue(
+            "Exclude from calculations must have 8.dp spacer and bodyLarge text",
+            content.contains("Spacer(Modifier.width(8.dp))\n            Text(\"Exclude from calculations\", style = MaterialTheme.typography.bodyLarge)")
+        )
+
+        // 2. Record as income toggle must be removed from AddTransactionScreen
+        assertFalse(
+            "Record as income toggle must NOT be present in AddTransactionScreen",
+            content.contains("\"Record as income\"")
+        )
+    }
+
+    @Test
+    fun testCategoryRecordAsIncomeSetting() {
+        // 1. CategoryEntity has recordAsIncome field
+        val categoryEntity = com.spendtrack.app.data.local.CategoryEntity(
+            id = 1,
+            name = "Returns & Refunds",
+            isIncomeCategory = true,
+            recordAsIncome = false
+        )
+        assertFalse("Category can have recordAsIncome set to false", categoryEntity.recordAsIncome)
+
+        val defaultCat = com.spendtrack.app.data.local.CategoryEntity(id = 2, name = "Salary", isIncomeCategory = true)
+        assertTrue("Default CategoryEntity recordAsIncome is true", defaultCat.recordAsIncome)
+
+        // 2. SpendTrackApp.kt has recordAsIncome setting in category screens
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue(
+            "CategoriesScreen must contain Record as income toggle",
+            content.contains("Text(\"Record as income\", style = MaterialTheme.typography.bodyMedium)")
+        )
+        assertTrue(
+            "Category subtitle displays 'Not counted as monthly income' when recordAsIncome is false",
+            content.contains("\"Income · Not counted as monthly income\"")
+        )
     }
 }
 

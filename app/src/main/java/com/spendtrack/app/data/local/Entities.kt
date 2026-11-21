@@ -34,6 +34,7 @@ data class CategoryEntity(
     val colorHex: String? = null,
     val iconName: String? = null,
     val isDisabled: Boolean = false,
+    val recordAsIncome: Boolean = true,
 )
 
 @Entity(
