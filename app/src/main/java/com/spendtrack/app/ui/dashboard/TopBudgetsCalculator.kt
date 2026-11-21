@@ -71,11 +71,8 @@ object TopBudgetsCalculator {
         val spendingByCategory = HashMap<Long, Long>()
         for (t in transactions) {
             if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
-                val catId = t.categoryId
-                if (catId != null) {
-                    val amount = t.mySharePaise ?: t.amountPaise
-                    spendingByCategory[catId] = (spendingByCategory[catId] ?: 0L) + amount
-                }
+                val amount = t.mySharePaise ?: t.amountPaise
+                spendingByCategory[t.categoryId] = (spendingByCategory[t.categoryId] ?: 0L) + amount
             }
         }
 

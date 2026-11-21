@@ -12,8 +12,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
         JSONObject().apply {
             put("format", "spendtrack-backup"); put("version", 1)
             put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay) }) } })
-            put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled) }) } })
-            put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails) }) } })
+            put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled); put("recordAsIncome",e.recordAsIncome) }) } })
+            put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome) }) } })
             put("budgets", JSONArray().also { array -> database.budgets().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("category",e.categoryId); put("month",e.monthKey); put("limit",e.limitPaise) }) } })
             put("loans", JSONArray().also { array -> database.loans().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("principal",e.originalPrincipalPaise); put("outstanding",e.currentOutstandingPaise); put("rate",e.interestRateBps); put("emi",e.emiPaise); put("due",e.nextDueEpochDay); put("tenure",e.remainingTenureMonths); put("paidPrincipal",e.principalPaidPaise); put("paidInterest",e.interestPaidPaise); put("netWorth",e.includeInNetWorth) }) } })
             put("owed", JSONArray().also { array -> database.owed().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("person",e.personName); put("amount",e.amountPaise); put("direction",e.direction.name); put("note",e.note); put("source",e.sourceTransactionId); put("originalAmountPaise",e.originalAmountPaise); put("repaidAmountPaise",e.repaidAmountPaise) }) } })
@@ -22,6 +22,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             put("fixedDeposits", JSONArray().also { array -> database.fixedDeposits().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("accountId",e.linkedAccountId); put("principal",e.principalPaise); put("rate",e.interestRateBps); put("startDate",e.startDateEpochDay); put("maturityDate",e.maturityDateEpochDay); put("maturityAmount",e.maturityAmountPaise); put("description",e.description); put("status",e.status.name); put("compoundingFrequency",e.compoundingFrequency.name); put("isExisting",e.isExisting) }) } })
             put("recurringTransactions", JSONArray().also { array -> database.recurringTransactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("frequency",e.frequency.name); put("startDate",e.startDateEpochDay); put("endDate",e.endDateEpochDay); put("nextOccurrence",e.nextOccurrenceEpochDay); put("isEnabled",e.isEnabled); put("isShared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId) }) } })
             put("recurringOccurrences", JSONArray().also { array -> database.recurringOccurrences().getAll().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("scheduleId",e.scheduleId); put("occurrenceDate",e.occurrenceEpochDay); put("transactionId",e.transactionId) }) } })
+            put("importHistory", JSONArray().also { array -> database.importHistory().getAll().forEach { e -> array.put(JSONObject().apply { put("id", e.id); put("filename", e.filename); put("fileHash", e.fileHash); put("format", e.format); put("accountId", e.accountId); put("timestamp", e.importTimestampEpochMs); put("imported", e.transactionsImported); put("skipped", e.duplicatesSkipped) }) } })
         }.toString(2)
     }
 
@@ -30,7 +31,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
         require(root.optString("format") == "spendtrack-backup" && root.optInt("version") == 1) { "Unsupported backup file" }
         fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
         database.withTransaction {
-            database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
+            database.importHistory().clear(); database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
             database.accounts().insertAll(array("accounts").objects { o ->
                 val isCard = o.getBoolean("card")
                 val minBalance = if (isCard) 0L else o.optLong("minimumBalancePaise", 0L).coerceAtLeast(0L)
@@ -59,7 +60,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     isSystemFallback = o.getBoolean("fallback"),
                     colorHex = o.optString("colorHex").takeIf { it.isNotBlank() },
                     iconName = o.optString("iconName").takeIf { it.isNotBlank() },
-                    isDisabled = o.optBoolean("isDisabled", false)
+                    isDisabled = o.optBoolean("isDisabled", false),
+                    recordAsIncome = o.optBoolean("recordAsIncome", true)
                 )
             })
             database.transactions().insertAll(array("transactions").objects { o ->
@@ -79,7 +81,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     isExcludedFromCalculations = o.optBoolean("isExcludedFromCalculations", o.optBoolean("isExcludedFromReports", false)),
                     originalExpenseId = o.longOrNull("originalExpenseId"),
                     isLoanRepayment = o.optBoolean("isLoanRepayment", o.optString("description").startsWith("Loan Repayment:")),
-                    splitDetails = o.optString("splitDetails", "")
+                    splitDetails = o.optString("splitDetails", ""),
+                    recordAsIncome = o.optBoolean("recordAsIncome", true)
                 )
             })
             database.budgets().insertAll(array("budgets").objects { o -> BudgetEntity(o.getLong("id"),o.getLong("category"),o.getString("month"),o.getLong("limit")) })
@@ -159,6 +162,18 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     transactionId = o.getLong("transactionId")
                 )
             })
+            database.importHistory().insertAll(array("importHistory").objects { o ->
+                ImportHistoryEntity(
+                    id = o.getLong("id"),
+                    filename = o.getString("filename"),
+                    fileHash = o.getString("fileHash"),
+                    format = o.getString("format"),
+                    accountId = o.getLong("accountId"),
+                    importTimestampEpochMs = o.getLong("timestamp"),
+                    transactionsImported = o.getInt("imported"),
+                    duplicatesSkipped = o.getInt("skipped")
+                )
+            })
             val historicalNames = database.owed().observeAll().first().map { it.personName } +
                 database.transactions().observeAll().first().flatMap { transaction ->
                     val split = SharedExpenseHelper.deserialize(transaction.splitDetails)
@@ -166,7 +181,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 }
             historicalNames.forEach { rawName ->
                 val name = rawName.trim().replace(Regex("\\s+"), " ")
-                if (name.isBlank() || name.equals("you", true) || name.equals("me", true) || name.equals("kartik", true)) return@forEach
+                if (name.isBlank() || name.equals("you", true) || name.equals("me", true)) return@forEach
                 val normalized = name.lowercase(java.util.Locale.ROOT)
                 if (database.people().getByNormalizedName(normalized) == null) {
                     database.people().insert(PersonEntity(name = name, normalizedName = normalized))

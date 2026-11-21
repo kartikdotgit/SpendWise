@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -24,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
@@ -32,7 +35,10 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Savings
@@ -56,6 +62,8 @@ import com.spendtrack.app.ui.spending.TransactionKindFilter
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
 import com.spendtrack.app.ui.spending.MonthSelectorDialog
+import com.spendtrack.app.ui.dashboard.PendingBill
+import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +101,7 @@ import com.spendtrack.app.ui.theme.SpendTrackTheme
 import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import androidx.compose.material.icons.outlined.Settings
 import com.spendtrack.app.ui.dashboard.SavingsCalculator
@@ -103,8 +112,8 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.runtime.LaunchedEffect
 
 private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES }
@@ -145,6 +154,7 @@ fun SpendTrackApp(
     }) { mutableStateOf(Overlay.NONE) }
     var transactionInitialType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
     var selectedCardPaymentCardId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedCardPaymentAmount by rememberSaveable { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(widgetAction) {
         when (widgetAction) {
@@ -187,7 +197,7 @@ fun SpendTrackApp(
     var spendingKindFilter by rememberSaveable { mutableStateOf(TransactionKindFilter.ALL.name) }
     var spendingMinimumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
     var spendingMaximumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingDateFilterType by rememberSaveable { mutableStateOf(DateFilterType.THIS_MONTH.name) }
+    var spendingDateFilterType by rememberSaveable { mutableStateOf(DateFilterType.ALL_DATES.name) }
     var spendingCustomStartDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var spendingCustomEndDay by rememberSaveable { mutableStateOf<Long?>(null) }
 
@@ -207,6 +217,15 @@ fun SpendTrackApp(
     val recurringTransactions by viewModel.recurringTransactions.collectAsState()
     val people by viewModel.people.collectAsState()
     val activePeople by viewModel.activePeople.collectAsState()
+    val errorMessage by viewModel.errorMessage.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(errorMessage) {
+        errorMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearError()
+        }
+    }
     BackHandler(enabled = overlay != Overlay.NONE || route != "home") {
         when {
             overlay != Overlay.NONE -> overlay = Overlay.NONE
@@ -258,8 +277,8 @@ fun SpendTrackApp(
                             onCreatePerson = viewModel::createPerson
                         )
                     }
-                    Overlay.ACCOUNTS -> AccountsScreen(accounts, onBack = { overlay = Overlay.NONE }, onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) }, onUpdate = viewModel::updateAccount, onDelete = viewModel::deleteAccount, onPayCard = { overlay = Overlay.CARD_PAYMENT })
-                    Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc -> viewModel.addCategory(name, inc) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
+                    Overlay.ACCOUNTS -> AccountsScreen(accounts, onBack = { overlay = Overlay.NONE }, onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) }, onUpdate = viewModel::updateAccount, onDelete = viewModel::deleteAccount, onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT })
+                    Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc, rec -> viewModel.addCategory(name, inc, recordAsIncome = rec) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
                     Overlay.BUDGETS -> BudgetsScreen(budgets, categories, transactions, onBack = { overlay = Overlay.NONE }, onSave = viewModel::saveBudget, onDelete = viewModel::deleteBudget, ensureMonth = viewModel::ensureBudgetMonth)
                     Overlay.DATA -> DataScreen(viewModel, restoreBackupUri, onRestoreBackupUriConsumed, onPickRestoreBackup, onCreateBackup, onBack = { overlay = Overlay.NONE }, onImportStatement = { overlay = Overlay.IMPORT_STATEMENT })
                     Overlay.REMINDERS -> RemindersScreen(onBack = { overlay = Overlay.NONE })
@@ -273,7 +292,23 @@ fun SpendTrackApp(
                     Overlay.ABOUT -> AboutScreen(onBack = { overlay = Overlay.NONE })
                     Overlay.ADD_LOAN -> AddLoanScreen(onBack = { overlay = Overlay.NONE }, onSave = { viewModel.addLoan(it); overlay = Overlay.NONE })
                     Overlay.ADD_OWED -> AddOwedScreen(people = activePeople, onBack = { overlay = Overlay.NONE }, onSave = { viewModel.addOwed(it); overlay = Overlay.NONE })
-                    Overlay.CARD_PAYMENT -> CardPaymentScreen(accounts, initialCardId = selectedCardPaymentCardId, onBack = { selectedCardPaymentCardId = null; overlay = Overlay.NONE }, onPay = { cardId, sourceId, amount -> viewModel.payCard(cardId, sourceId, amount, LocalDate.now().toEpochDay()); selectedCardPaymentCardId = null; overlay = Overlay.NONE })
+                    Overlay.CARD_PAYMENT -> CardPaymentScreen(
+                        accounts = accounts,
+                        transactions = transactions,
+                        initialCardId = selectedCardPaymentCardId,
+                        initialAmountPaise = selectedCardPaymentAmount,
+                        onBack = {
+                            selectedCardPaymentCardId = null
+                            selectedCardPaymentAmount = null
+                            overlay = Overlay.NONE
+                        },
+                        onPay = { cardId, sourceId, amount ->
+                            viewModel.payCard(cardId, sourceId, amount, LocalDate.now().toEpochDay())
+                            selectedCardPaymentCardId = null
+                            selectedCardPaymentAmount = null
+                            overlay = Overlay.NONE
+                        }
+                    )
                     Overlay.FIXED_DEPOSITS -> FixedDepositsScreen(
                         fixedDeposits = fixedDeposits,
                         accounts = accounts,
@@ -364,8 +399,9 @@ fun SpendTrackApp(
                                         bottomContentPadding = bottomContentPadding,
                                         selectedMonth = currentDashboardMonth,
                                         onMonthSelected = { dashboardMonthStr = it.toString() },
-                                        onPayCard = { card ->
-                                            selectedCardPaymentCardId = card.id
+                                        onPayCard = { bill ->
+                                            selectedCardPaymentCardId = bill.card.id
+                                            selectedCardPaymentAmount = bill.statementAmountPaise
                                             overlay = Overlay.CARD_PAYMENT
                                         },
                                         onSettings = {
@@ -376,7 +412,7 @@ fun SpendTrackApp(
                                     )
                                 }
                                 "spending" -> {
-                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.THIS_MONTH)
+                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
                                     val currentDateFilter = TransactionDateFilter(
                                         type = currentFilterType,
                                         customStartDateEpochDay = spendingCustomStartDay,
@@ -424,7 +460,7 @@ fun SpendTrackApp(
                                     },
                                     onUpdate = viewModel::updateAccount,
                                     onDelete = viewModel::deleteAccount,
-                                    onPayCard = { overlay = Overlay.CARD_PAYMENT },
+                                    onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT },
                                     onSettings = {
                                         previousRoute = route
                                         overlay = Overlay.NONE
@@ -491,6 +527,12 @@ fun SpendTrackApp(
                         }
                     }
                 }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = bottomContentPadding)
+                )
                 if (isAppLocked) BiometricLockScreen(onUnlockRequest)
             }
         }
@@ -543,6 +585,7 @@ fun SpendTrackApp(
                             animationSpec = tween(SpendTrackMotion.DurationFast),
                             label = "TabIconScale",
                         )
+                        val tabInteractionSource = remember { MutableInteractionSource() }
                         FilledIconButton(
                             onClick = {
                                 if (route != destination.route) {
@@ -550,7 +593,10 @@ fun SpendTrackApp(
                                     changeRoute(destination.route)
                                 }
                             },
-                            modifier = Modifier.size(44.dp),
+                            interactionSource = tabInteractionSource,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(tabInteractionSource, targetScale = 0.94f),
                             shape = CircleShape,
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = containerColor,
@@ -569,12 +615,6 @@ fun SpendTrackApp(
 
             // Measurable 1: Independent Large FAB positioned immediately to the right of the centered pill
             val fabInteractionSource = remember { MutableInteractionSource() }
-            val isFabPressed by fabInteractionSource.collectIsPressedAsState()
-            val fabScale by animateFloatAsState(
-                targetValue = if (isFabPressed) 0.92f else 1.0f,
-                animationSpec = tween(SpendTrackMotion.DurationFast),
-                label = "FabScale",
-            )
             FloatingActionButton(
                 onClick = {
                     haptics.click()
@@ -583,7 +623,7 @@ fun SpendTrackApp(
                 interactionSource = fabInteractionSource,
                 modifier = Modifier
                     .size(72.dp)
-                    .scale(fabScale),
+                    .pressScale(fabInteractionSource, targetScale = 0.96f),
                 shape = RoundedCornerShape(24.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -634,8 +674,8 @@ fun SpendTrackApp(
 
 @Composable
 private fun CreditCardBillAlertSection(
-    pendingBills: List<AccountEntity>,
-    onPayCard: (AccountEntity) -> Unit,
+    pendingBills: List<PendingBill>,
+    onPayCard: (PendingBill) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -650,7 +690,8 @@ private fun CreditCardBillAlertSection(
             modifier = Modifier.fillMaxWidth(),
             pageSpacing = 12.dp
         ) { page ->
-            val card = pendingBills[page]
+            val bill = pendingBills[page]
+            val card = bill.card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
@@ -692,8 +733,10 @@ private fun CreditCardBillAlertSection(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                val masked = card.maskedNumber?.takeIf { it.isNotBlank() }?.let { "•••• $it" }
-                                val cycleInfo = card.statementCycleDay?.let { "Statement generated on ${it}th" } ?: "Bill pending"
+                                val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                                val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)}"
+                                val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)}"
+                                val cycleInfo = "$startLabel - $endLabel"
                                 Text(
                                     text = listOfNotNull(masked, cycleInfo).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
@@ -740,16 +783,16 @@ private fun CreditCardBillAlertSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = money(card.balancePaise),
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
+                                text = money(bill.statementAmountPaise),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
                         Button(
                             onClick = {
                                 haptics.click()
-                                onPayCard(card)
+                                onPayCard(bill)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.error,
@@ -804,7 +847,7 @@ private fun CreditCardBillAlertSection(
     bottomContentPadding: Dp,
     selectedMonth: YearMonth,
     onMonthSelected: (YearMonth) -> Unit,
-    onPayCard: (AccountEntity) -> Unit,
+    onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -821,7 +864,7 @@ private fun CreditCardBillAlertSection(
         inMonth.filter { it.type == TransactionType.EXPENSE && !it.isExcludedFromCalculations }.sumOf { it.mySharePaise ?: it.amountPaise }
     }
     val income = remember(inMonth) {
-        inMonth.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations }.sumOf { it.amountPaise }
+        inMonth.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }.sumOf { it.amountPaise }
     }
     val cash = remember(accounts) {
         accounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
@@ -833,20 +876,112 @@ private fun CreditCardBillAlertSection(
         accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
     }
     val todayDate = remember { LocalDate.now() }
-    val pendingBills = remember(accounts, todayDate) {
-        accounts.filter { account ->
-            if (!account.isCreditCard || account.balancePaise <= 0L) {
-                false
-            } else {
-                val cycleDay = account.statementCycleDay ?: 1
-                val dueDay = account.dueDay
-                if (dueDay != null && dueDay < cycleDay) {
-                    todayDate.dayOfMonth >= cycleDay || todayDate.dayOfMonth <= dueDay
+    val (spendingTrend, incomeTrend, savingsTrend, cardDuesTrend) = remember(
+        selectedMonth, todayDate, isCurrentMonth, transactions, accounts, spending, income, availableSavings, cards
+    ) {
+        val comparisonDate = if (isCurrentMonth) {
+            todayDate.minusMonths(1)
+        } else {
+            val prevMonth = selectedMonth.minusMonths(1)
+            val day = todayDate.dayOfMonth.coerceAtMost(prevMonth.lengthOfMonth())
+            prevMonth.atDay(day)
+        }
+        val compareCutoffEpoch = comparisonDate.toEpochDay()
+        val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
+
+        // 1. Previous month spending MTD
+        val prevSpending = transactions.filter {
+            it.type == TransactionType.EXPENSE &&
+                !it.isExcludedFromCalculations &&
+                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
+        }.sumOf { it.mySharePaise ?: it.amountPaise }
+
+        // 2. Previous month income MTD
+        val prevIncome = transactions.filter {
+            it.type == TransactionType.INCOME &&
+                !it.isExcludedFromCalculations &&
+                it.recordAsIncome &&
+                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
+        }.sumOf { it.amountPaise }
+
+        // 3. Historical account balances on comparisonDate
+        val postComparisonTxns = transactions.filter {
+            it.dateEpochDay > compareCutoffEpoch &&
+                (!it.isExcludedFromCalculations || it.isLoanRepayment)
+        }
+        val historicalAccounts = accounts.map { acc ->
+            var historicalBalance = acc.balancePaise
+            for (tx in postComparisonTxns) {
+                if (acc.isCreditCard) {
+                    if (tx.accountId == acc.id) {
+                        when (tx.type) {
+                            TransactionType.EXPENSE -> historicalBalance -= tx.amountPaise
+                            TransactionType.INCOME -> historicalBalance += tx.amountPaise
+                            TransactionType.TRANSFER -> historicalBalance -= tx.amountPaise
+                        }
+                    }
+                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
+                        historicalBalance += tx.amountPaise
+                    }
                 } else {
-                    todayDate.dayOfMonth >= cycleDay
+                    if (tx.accountId == acc.id) {
+                        when (tx.type) {
+                            TransactionType.EXPENSE -> historicalBalance += tx.amountPaise
+                            TransactionType.INCOME -> historicalBalance -= tx.amountPaise
+                            TransactionType.TRANSFER -> historicalBalance += tx.amountPaise
+                        }
+                    }
+                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
+                        historicalBalance -= tx.amountPaise
+                    }
                 }
             }
+            acc.copy(balancePaise = historicalBalance)
         }
+
+        val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
+        val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
+
+        fun calcTrendPct(current: Long, previous: Long): Int {
+            if (previous <= 0L) return if (current > 0L) 100 else 0
+            val diff = kotlin.math.abs(current - previous)
+            return ((diff.toDouble() / previous.toDouble()) * 100).roundToInt().coerceAtMost(999)
+        }
+
+        // 4. Compute trends per user rule:
+        // "The arrows should be like this 🔺🔻 in red or green depening on situation with the percentage change in same color"
+        // Spending: lower is good (green), higher is bad (red)
+        val spendTrend = MetricTrend(
+            isPositive = spending <= prevSpending,
+            isUp = spending > prevSpending,
+            percentage = calcTrendPct(spending, prevSpending)
+        )
+
+        // Income: higher is good (green), lower is bad (red)
+        val incTrend = MetricTrend(
+            isPositive = income >= prevIncome,
+            isUp = income >= prevIncome,
+            percentage = calcTrendPct(income, prevIncome)
+        )
+
+        // Savings: higher is good (green), lower is bad (red)
+        val savTrend = MetricTrend(
+            isPositive = availableSavings >= prevSavings,
+            isUp = availableSavings >= prevSavings,
+            percentage = calcTrendPct(availableSavings, prevSavings)
+        )
+
+        // Card Dues: lower is good (green), higher is bad (red)
+        val cardTrend = MetricTrend(
+            isPositive = cards <= prevCards,
+            isUp = cards > prevCards,
+            percentage = calcTrendPct(cards, prevCards)
+        )
+
+        listOf(spendTrend, incTrend, savTrend, cardTrend)
+    }
+    val pendingBills = remember(accounts, transactions, todayDate) {
+        CreditCardBillCalculator.calculateAllPendingBills(accounts, transactions, todayDate)
     }
     val topBudgets = remember(budgets, categories, transactions, selectedMonth) {
         TopBudgetsCalculator.calculateTopBudgetCategories(budgets, categories, transactions, selectedMonth.toString())
@@ -904,12 +1039,6 @@ private fun CreditCardBillAlertSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.DateRange,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
                             val dayOfWeek = today.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
                             val dateText = if (isCurrentMonth) {
                                 "$dayOfWeek, ${today.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))}"
@@ -938,8 +1067,8 @@ private fun CreditCardBillAlertSection(
             }
         }
         item { SummaryCard("Net Worth", money(cash + activeFdPrincipal + owed - cards - loans), "") }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f)); SmallMetric("Income", money(income), Modifier.weight(1f)) } }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f)); SmallMetric("Card Dues", money(cards), Modifier.weight(1f)) } }
+        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f), spendingTrend); SmallMetric("Income", money(income), Modifier.weight(1f), incomeTrend) } }
+        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f), savingsTrend); SmallMetric("Card Dues", money(cards), Modifier.weight(1f), cardDuesTrend) } }
         if (pendingBills.isNotEmpty()) {
             item {
                 CreditCardBillAlertSection(
@@ -1024,15 +1153,22 @@ private fun CreditCardBillAlertSection(
     val currentWeekMondayEpoch = remember(today) {
         today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)).toEpochDay()
     }
+    val isAllDatesFilter = dateFilter.type == DateFilterType.ALL_DATES
     var weeksBack by rememberSaveable { mutableIntStateOf(0) }
+    var loadAll by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
+        weeksBack = 0
+        loadAll = false
+    }
     val minEpochToShow = remember(currentWeekMondayEpoch, weeksBack) {
         LocalDate.ofEpochDay(currentWeekMondayEpoch).minusWeeks(weeksBack.toLong()).toEpochDay()
     }
-    val displayedItems = remember(visible, minEpochToShow) {
-        visible.filter { it.dateEpochDay >= minEpochToShow }
+    val displayedItems = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
+        if (loadAll || !isAllDatesFilter) visible
+        else visible.filter { it.dateEpochDay >= minEpochToShow }
     }
-    val hasOlderTransactions = remember(visible, minEpochToShow) {
-        visible.any { it.dateEpochDay < minEpochToShow }
+    val hasOlderTransactions = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
+        !loadAll && isAllDatesFilter && visible.any { it.dateEpochDay < minEpochToShow }
     }
     val classification = remember(transactions, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
         TransactionDateFilter.filterForChart(
@@ -1347,7 +1483,7 @@ private fun CreditCardBillAlertSection(
                 SummaryCard(
                     "No Transactions This Week",
                     "",
-                    "Tap View More below to load previous weeks"
+                    "Tap Load More below to load previous weeks"
                 )
             }
         }
@@ -1364,14 +1500,40 @@ private fun CreditCardBillAlertSection(
         }
         if (hasOlderTransactions) {
             item {
-                OutlinedButton(
-                    onClick = {
-                        haptics.selection()
-                        weeksBack++
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                ) {
-                    Text("View More")
+                if (weeksBack >= 3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.selection()
+                                weeksBack++
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Load More")
+                        }
+                        Button(
+                            onClick = {
+                                haptics.selection()
+                                loadAll = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Load All", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.selection()
+                            weeksBack++
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                    ) {
+                        Text("Load More")
+                    }
                 }
             }
         }
@@ -1394,8 +1556,25 @@ fun TransactionCard(
     val isIncome = transaction.type == TransactionType.INCOME
     val dateText = formatDate(transaction.dateEpochDay)
 
+    val cardInteractionSource = remember { MutableInteractionSource() }
+    val cardModifier = if (onEdit != null) {
+        modifier
+            .fillMaxWidth()
+            .pressScale(cardInteractionSource, targetScale = 0.98f)
+            .clickable(
+                interactionSource = cardInteractionSource,
+                indication = null,
+                onClick = {
+                    haptics.selection()
+                    onEdit(transaction)
+                }
+            )
+    } else {
+        modifier.fillMaxWidth()
+    }
+
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = cardModifier,
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -1451,7 +1630,8 @@ fun TransactionCard(
                     }
                     Text(
                         text = amountText,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = amountColor,
                         maxLines = 1,
                         softWrap = false
@@ -1505,6 +1685,19 @@ fun TransactionCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
+                } else if (isIncome && !transaction.recordAsIncome) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "Not counted as income",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
                 if (!transaction.sharedWith.isNullOrBlank()) {
                     Text(
@@ -1523,9 +1716,13 @@ fun TransactionCard(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (onEdit != null) {
+                        val editInteractionSource = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = { haptics.click(); onEdit(transaction) },
-                            modifier = Modifier.size(44.dp)
+                            interactionSource = editInteractionSource,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(editInteractionSource, targetScale = 0.90f)
                         ) {
                             Icon(
                                 Icons.Default.Edit,
@@ -1536,9 +1733,13 @@ fun TransactionCard(
                         }
                     }
                     if (onDelete != null) {
+                        val deleteInteractionSource = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = { haptics.reject(); onDelete(transaction.id) },
-                            modifier = Modifier.size(44.dp)
+                            interactionSource = deleteInteractionSource,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(deleteInteractionSource, targetScale = 0.90f)
                         ) {
                             Icon(
                                 Icons.Default.Delete,
@@ -1736,7 +1937,7 @@ fun TransactionCard(
                     val balance = personOwed.sumOf { if (it.direction == OwedDirection.OWED_TO_ME) it.amountPaise else -it.amountPaise }
                     if (balance != 0L) Text(
                         "${if (balance > 0) "Owed to you" else "You owe"}: ${money(kotlin.math.abs(balance))}",
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.titleMedium
                     )
                 }
             }
@@ -1799,10 +2000,31 @@ private fun SettingsSectionHeader(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 4.dp)
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)
     )
+}
+
+@Composable
+private fun SettingsGroupCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
@@ -1810,36 +2032,30 @@ private fun SettingsRow(
     title: String,
     sub: String = "",
     icon: ImageVector? = null,
-    trailing: @Composable (() -> Unit)? = {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp)
-        )
-    },
+    iconContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    iconTintColor: Color = MaterialTheme.colorScheme.primary,
+    trailing: @Composable (() -> Unit)? = null,
     onClick: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (icon != null) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                    .size(42.dp)
+                    .background(iconContainerColor, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = iconTintColor,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1850,14 +2066,14 @@ private fun SettingsRow(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurface
             )
             if (sub.isNotBlank()) {
                 Text(
                     text = sub,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -1869,8 +2085,8 @@ private fun SettingsRow(
 @Composable
 private fun SettingsDivider() {
     HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        modifier = Modifier.padding(start = 56.dp)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
     )
 }
 
@@ -1900,64 +2116,178 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     onBiometricPreferenceChange: (Boolean) -> Unit
 ) {
     val haptics = rememberSpendTrackHaptics()
+    var searchQuery by remember { mutableStateOf("") }
+
+    data class SettingItem(
+        val title: String,
+        val sub: String,
+        val trailing: (@Composable () -> Unit)? = null,
+        val onClick: () -> Unit
+    )
+
+    data class SettingSection(
+        val header: String,
+        val items: List<SettingItem>
+    )
+
+    val allSections = listOf(
+        SettingSection(
+            header = "Basics",
+            items = listOf(
+                SettingItem("Accounts", "$accounts accounts and cards") { haptics.click(); onAccounts() },
+                SettingItem("Categories", "$categories categories") { haptics.click(); onCategories() },
+                SettingItem("Shared expenses", "Manage people for group expenses") { haptics.click(); onSharedExpenses() },
+                SettingItem("Fixed deposits", "$activeFdCount active deposits") { haptics.click(); onFixedDeposits() },
+                SettingItem("Budget", "Category budgets") { haptics.click(); onBudgets() },
+                SettingItem("Recurring transactions", "$activeRecurringCount active schedules") { haptics.click(); onRecurring() }
+            )
+        ),
+        SettingSection(
+            header = "Preferences",
+            items = listOf(
+                SettingItem("Appearance", "Theme and display options") { haptics.click(); onAppearance() },
+                SettingItem("Alerts & reminders", "Card and loan notifications") { haptics.click(); onReminders() },
+                SettingItem(
+                    title = "Biometric authentication",
+                    sub = "Require biometrics to open SpendTrack",
+                    trailing = {
+                        Switch(
+                            checked = biometricEnabled,
+                            onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
+                        )
+                    },
+                    onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) }
+                )
+            )
+        ),
+        SettingSection(
+            header = "Advanced",
+            items = listOf(
+                SettingItem("Data", "Backup and restore") { haptics.click(); onData() },
+                SettingItem("About", "App information and links") { haptics.click(); onAbout() }
+            )
+        )
+    )
+
+    val filteredSections = remember(searchQuery, allSections) {
+        val query = searchQuery.trim().lowercase()
+        if (query.isEmpty()) {
+            allSections
+        } else {
+            allSections.mapNotNull { sec ->
+                val matching = sec.items.filter {
+                    it.title.lowercase().contains(query) || it.sub.lowercase().contains(query)
+                }
+                if (matching.isNotEmpty()) sec.copy(items = matching) else null
+            }
+        }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { haptics.click(); onBack() })
-                Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { haptics.click(); onBack() })
+                    Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                }
+                ActionIcon(
+                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                    description = "Help",
+                    onClick = { haptics.click(); onAbout() }
+                )
             }
         }
 
-        // Section 1: Accounts & Balances
-        item { SettingsSectionHeader("Accounts & finances") }
-        item { SettingsRow("Accounts", "$accounts accounts and cards", Icons.Outlined.AccountBalance, onClick = { haptics.click(); onAccounts() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Categories", "$categories categories", Icons.Outlined.Category, onClick = { haptics.click(); onCategories() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Shared expenses", "Manage people for group expenses", Icons.Outlined.People, onClick = { haptics.click(); onSharedExpenses() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Fixed deposits", "$activeFdCount active deposits", Icons.Outlined.Savings, onClick = { haptics.click(); onFixedDeposits() }) }
-
-        // Section 2: Budgets & Automation
-        item { SettingsSectionHeader("Budgets & automation") }
-        item { SettingsRow("Budget", "Category budgets", Icons.Outlined.PieChart, onClick = { haptics.click(); onBudgets() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Recurring transactions", "$activeRecurringCount active schedules", Icons.Outlined.Repeat, onClick = { haptics.click(); onRecurring() }) }
-
-        // Section 3: Preferences
-        item { SettingsSectionHeader("Preferences") }
-        item { SettingsRow("Appearance", "Theme and display options", Icons.Outlined.Palette, onClick = { haptics.click(); onAppearance() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("Alerts & reminders", "Card and loan notifications", Icons.Outlined.Notifications, onClick = { haptics.click(); onReminders() }) }
-        item { SettingsDivider() }
+        // Chrome-style Pill Search Bar
         item {
-            SettingsRow(
-                title = "Biometric authentication",
-                sub = "Require biometrics to open SpendTrack",
-                icon = Icons.Outlined.Fingerprint,
-                onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) },
-                trailing = {
-                    Switch(
-                        checked = biometricEnabled,
-                        onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                placeholder = {
+                    Text(
+                        "Search settings",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Clear",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                )
             )
         }
 
-        // Section 4: Data & App
-        item { SettingsSectionHeader("Data & app") }
-        item { SettingsRow("Data", "Backup and restore", Icons.Outlined.Storage, onClick = { haptics.click(); onData() }) }
-        item { SettingsDivider() }
-        item { SettingsRow("About", "App information and links", Icons.Outlined.Info, onClick = { haptics.click(); onAbout() }) }
+        if (filteredSections.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No settings found for \"$searchQuery\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            filteredSections.forEach { section ->
+                item { SettingsSectionHeader(section.header) }
+                item {
+                    SettingsGroupCard {
+                        section.items.forEachIndexed { index, item ->
+                            if (index > 0) {
+                                SettingsDivider()
+                            }
+                            SettingsRow(
+                                title = item.title,
+                                sub = item.sub,
+                                trailing = item.trailing,
+                                onClick = item.onClick
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1972,58 +2302,64 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 12.dp)
             ) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Appearance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("Appearance", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
         item { SettingsSectionHeader("Theme") }
-        items(AppThemeMode.entries) { mode ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { haptics.selection(); onThemeModeChange(mode) }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                    Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        item {
+            SettingsGroupCard {
+                AppThemeMode.entries.forEachIndexed { index, mode ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { haptics.selection(); onThemeModeChange(mode) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        RadioButton(
+                            selected = themeMode == mode,
+                            onClick = { haptics.selection(); onThemeModeChange(mode) }
+                        )
+                    }
                 }
-                RadioButton(
-                    selected = themeMode == mode,
-                    onClick = { haptics.selection(); onThemeModeChange(mode) }
-                )
             }
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                modifier = Modifier.padding(start = 4.dp)
-            )
         }
         item { SettingsSectionHeader("Additional options") }
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("True black", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                    Text("Use pure black surfaces when dark theme is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("True black", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                        Text("Use pure black surfaces when dark theme is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
                 }
-                Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
             }
         }
     }
@@ -2042,45 +2378,79 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Text("About", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
-        item { Text("SpendTrack", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
-        item { SettingsRow("Read the README", "Project guide and feature details", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") }) }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item { SettingsRow("Latest release", "View the newest app release", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") }) }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item { SettingsRow("Report an issue", "Open a GitHub issue", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") }) }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
         item {
-            SettingsRow(
-                title = "Sponsor",
-                sub = "UPI · kartik.deshpande@slc",
-                icon = Icons.Outlined.Savings,
-                onClick = { open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
-                trailing = {
-                    TextButton(onClick = { copy("UPI ID", "kartik.deshpande@slc") }) { Text("Copy") }
-                }
-            )
-        }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { copy("Version", version) }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                Text("Version", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(version, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("SpendTrack", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Version $version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        item { SettingsSectionHeader("Links & resources") }
+        item {
+            SettingsGroupCard {
+                SettingsRow("Read the README", "Project guide and feature details", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") })
+                SettingsDivider()
+                SettingsRow("Latest release", "View the newest app release", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") })
+                SettingsDivider()
+                SettingsRow("Report an issue", "Open a GitHub issue", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") })
+                SettingsDivider()
+                SettingsRow(
+                    title = "Sponsor",
+                    sub = "UPI · kartik.deshpande@slc",
+                    icon = Icons.Outlined.Savings,
+                    onClick = { open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
+                    trailing = {
+                        TextButton(onClick = { copy("UPI ID", "kartik.deshpande@slc") }) { Text("Copy") }
+                    }
+                )
+            }
+        }
+        item { SettingsSectionHeader("App info") }
+        item {
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { copy("Version", version) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Version", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(version, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                }
             }
         }
     }
@@ -2096,51 +2466,53 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Alerts & reminders", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Text("Alerts & reminders", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
+        item { SettingsSectionHeader("Notification preferences") }
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Bill reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                    Text(if (isEnabled) "Notifications enabled" else "Notifications disabled", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsGroupCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Bill reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                        Text(if (isEnabled) "Notifications enabled" else "Notifications disabled", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = isEnabled, onCheckedChange = {
+                        haptics.selection()
+                        isEnabled = it
+                        ReminderPreferences.setNotificationsEnabled(context, it)
+                    })
                 }
-                Switch(checked = isEnabled, onCheckedChange = {
-                    haptics.selection()
-                    isEnabled = it
-                    ReminderPreferences.setNotificationsEnabled(context, it)
-                })
+                SettingsDivider()
+                SettingsRow(
+                    title = "Card reminders",
+                    sub = cardTimes.summary(),
+                    icon = Icons.Outlined.Notifications,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.click(); editing = ReminderType.CARD }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Loan reminders",
+                    sub = loanTimes.summary(),
+                    icon = Icons.Outlined.Notifications,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = { haptics.click(); editing = ReminderType.LOAN }
+                )
             }
-        }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 4.dp)) }
-        item {
-            SettingsRow(
-                title = "Card reminders",
-                sub = cardTimes.summary(),
-                icon = Icons.Outlined.Notifications,
-                onClick = { haptics.click(); editing = ReminderType.CARD }
-            )
-        }
-        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 56.dp)) }
-        item {
-            SettingsRow(
-                title = "Loan reminders",
-                sub = loanTimes.summary(),
-                icon = Icons.Outlined.Notifications,
-                onClick = { haptics.click(); editing = ReminderType.LOAN }
-            )
         }
     }
     when (editing) {
@@ -2182,6 +2554,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     onBack: () -> Unit,
     onImportStatement: (() -> Unit)? = null
 ) {
+    val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     var pendingRestore by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
@@ -2197,25 +2570,100 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Text("Data & backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (onImportStatement != null) {
-            item { Button({ onImportStatement() }, Modifier.fillMaxWidth()) { Text("Import statement (PDF)") } }
-        }
-        item { OutlinedButton({ viewModel.exportBackup { result -> result.onSuccess(onCreateBackup).onFailure { status = "Backup failed: ${it.localizedMessage ?: "Unable to create backup"}" } } }, Modifier.fillMaxWidth()) { Text("Create backup") } }
+
         item {
-            OutlinedButton({
-                runCatching { onPickRestoreBackup() }
-                    .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
-            }, Modifier.fillMaxWidth()) { Text("Restore backup") }
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Storage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Data Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Automated nightly backups saved to Documents/SpendTrack Backups", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
-        if (status.isNotBlank()) item { Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+
+        item { SettingsSectionHeader("Backup & restore actions") }
+        item {
+            SettingsGroupCard {
+                if (onImportStatement != null) {
+                    SettingsRow(
+                        title = "Import statement",
+                        sub = "Parse bank or credit card statements (PDF)",
+                        icon = Icons.Outlined.Storage,
+                        onClick = { haptics.click(); onImportStatement() }
+                    )
+                    SettingsDivider()
+                }
+                SettingsRow(
+                    title = "Create backup",
+                    sub = "Export manual JSON backup file now",
+                    icon = Icons.Outlined.Storage,
+                    onClick = {
+                        haptics.click()
+                        viewModel.exportBackup { result ->
+                            result.onSuccess(onCreateBackup).onFailure { status = "Backup failed: ${it.localizedMessage ?: "Unable to create backup"}" }
+                        }
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Restore backup",
+                    sub = "Restore accounts and transactions from a JSON file",
+                    icon = Icons.Outlined.Storage,
+                    onClick = {
+                        haptics.click()
+                        runCatching { onPickRestoreBackup() }
+                            .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
+                    }
+                )
+            }
+        }
+
+        if (status.isNotBlank()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
     }
     pendingRestore?.let { text -> AlertDialog(onDismissRequest = { if (!isRestoring) pendingRestore = null }, title = { Text("Restore backup?") }, text = { Text("This replaces the current local data.") }, confirmButton = { TextButton({ isRestoring = true; viewModel.restoreBackup(text) { result -> isRestoring = false; status = result.fold({ "Backup restored" }, { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" }); pendingRestore = null } }, enabled = !isRestoring) { Text(if (isRestoring) "Restoring…" else "Restore") } }, dismissButton = { TextButton(onClick = { if (!isRestoring) pendingRestore = null }, enabled = !isRestoring) { Text("Cancel") } }) }
 }
@@ -2237,8 +2685,8 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         ) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Normal,
                 color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 softWrap = false,
@@ -2251,8 +2699,8 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             ) { targetVal ->
                 Text(
                     targetVal,
-                    style = if (isNetWorth) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
+                    style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -2273,7 +2721,19 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     }
 }
 
-@Composable private fun SmallMetric(title: String, value: String, modifier: Modifier) {
+data class MetricTrend(
+    val isPositive: Boolean,
+    val isUp: Boolean = false,
+    val percentage: Int = 0,
+    val text: String = ""
+)
+
+@Composable private fun SmallMetric(
+    title: String,
+    value: String,
+    modifier: Modifier,
+    trend: MetricTrend? = null
+) {
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(24.dp),
@@ -2282,32 +2742,57 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-            AnimatedContent(
-                targetState = value,
-                transitionSpec = { SpendTrackMotion.numberTransition() },
-                label = "SmallMetricValue",
-            ) { targetVal ->
-                Text(
-                    targetVal,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AnimatedContent(
+                    targetState = value,
+                    transitionSpec = { SpendTrackMotion.numberTransition() },
+                    label = "SmallMetricValue",
+                ) { targetVal ->
+                    Text(
+                        targetVal,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (trend != null) {
+                    val trendColor = if (trend.isPositive) Color(0xFF4CAF50) else Color(0xFFE57373)
+                    val arrow = if (trend.isUp) "▲" else "▼"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = arrow,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = trendColor
+                        )
+                        Text(
+                            text = "${trend.percentage}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = trendColor
+                        )
+                    }
+                }
             }
         }
     }
 }
-@Composable private fun ActionDialog(close: () -> Unit) { AlertDialog(onDismissRequest = close, title = { Text("Add a loan or personal ledger entry") }, text = { Text("Loan and owed-entry forms are still to be completed.") }, confirmButton = { TextButton(close) { Text("OK") } }) }
 
 @Composable private fun AccountsScreen(
     accounts: List<AccountEntity>,
@@ -2316,14 +2801,14 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long) -> Unit,
     onUpdate: (AccountEntity) -> Unit,
     onDelete: (AccountEntity) -> Unit,
-    onPayCard: () -> Unit,
+    onPayCard: (AccountEntity) -> Unit,
     onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf("") }
-    var minBalance by remember { mutableStateOf("") }
+    var minBalance by remember { mutableStateOf("0") }
     var card by remember { mutableStateOf(false) }
     var lastFour by remember { mutableStateOf("") }; var limit by remember { mutableStateOf("") }; var cycle by remember { mutableStateOf("") }; var due by remember { mutableStateOf("") }
     var managing by remember { mutableStateOf<AccountEntity?>(null) }
@@ -2363,7 +2848,15 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Card name" else "Account name") }, singleLine = true)
                 OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, singleLine = true)
                 if (!card) {
-                    OutlinedTextField(minBalance, { minBalance = it }, Modifier.fillMaxWidth(), label = { Text("Minimum balance (₹)") }, singleLine = true)
+                    OutlinedTextField(
+                        minBalance,
+                        { minBalance = it },
+                        Modifier.fillMaxWidth(),
+                        label = { Text("Minimum balance (AMB) (₹)") },
+                        placeholder = { Text("0") },
+                        supportingText = { Text("0 if account has no minimum balance requirement") },
+                        singleLine = true
+                    )
                 }
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(card, { haptics.selection(); card = it }); Text("Credit card") }
                 if (card) {
@@ -2375,7 +2868,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     haptics.confirm()
                     val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
                     onAdd(name.trim(), card, parsePaise(opening), lastFour, parsePaise(limit).takeIf { card && it > 0 }, cycle.toIntOrNull()?.takeIf { card && it in 1..31 }, due.toIntOrNull()?.takeIf { card && it in 1..31 }, parsedMin)
-                    name = ""; opening = ""; minBalance = ""; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
+                    name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
                 }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save") }
             } }
         } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add account or card") } }
@@ -2389,23 +2882,22 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     "Credit card"
                 }
             } else {
-                if (account.interestRateBps > 0) {
-                    "Savings · ${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a."
-                } else {
-                    "Savings account"
-                }
+                val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
+                val ambText = if (account.minimumBalancePaise > 0L) "Min: ${money(account.minimumBalancePaise)}" else "Zero AMB"
+                listOfNotNull("Savings", rateText, ambText).joinToString(" · ")
             }
             ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
         }
     }
-    managing?.let { AccountManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }, onPayCard = { managing = null; onPayCard() }) }
+    managing?.let { AccountManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }, onPayCard = { card -> managing = null; onPayCard(card) }) }
 }
 
-@Composable private fun CategoriesScreen(categories: List<CategoryEntity>, onBack: () -> Unit, onAdd: (String, Boolean) -> Unit, onUpdate: (CategoryEntity) -> Unit, onDelete: (CategoryEntity) -> Unit) {
+@Composable private fun CategoriesScreen(categories: List<CategoryEntity>, onBack: () -> Unit, onAdd: (String, Boolean, Boolean) -> Unit, onUpdate: (CategoryEntity) -> Unit, onDelete: (CategoryEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var income by remember { mutableStateOf(false) }
+    var recordAsIncome by remember { mutableStateOf(true) }
     var managing by remember { mutableStateOf<CategoryEntity?>(null) }
     val incomeCategories = categories.filter { it.isIncomeCategory }
     val expenseCategories = categories.filterNot { it.isIncomeCategory }
@@ -2430,14 +2922,38 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     Text("Add category", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, singleLine = true)
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
-                    Button(onClick = { haptics.confirm(); onAdd(name.trim(), income); name = ""; income = false; adding = false }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save category") }
+                    AnimatedVisibility(visible = income) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Count towards monthly income (turn off for returns or refunds)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Button(onClick = { haptics.confirm(); onAdd(name.trim(), income, recordAsIncome); name = ""; income = false; recordAsIncome = true; adding = false }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save category") }
                 }
             }
         } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add category") } }
         item { Text("Income categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
         if (incomeCategories.isEmpty()) item { Text("No income categories", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(incomeCategories, key = { it.id }) { category ->
-            val subtitle = if (category.isDisabled) "Income · Disabled" else "Income"
+            val subtitle = when {
+                category.isDisabled -> "Income · Disabled"
+                !category.recordAsIncome -> "Income · Not counted as monthly income"
+                else -> "Income"
+            }
             ManageableCard(category.name, subtitle, "") { haptics.click(); managing = category }
         }
         item { Text("Expense categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
@@ -2462,7 +2978,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
@@ -2504,7 +3020,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     }
 }
 
-@Composable private fun AccountManageDialog(account: AccountEntity, onDismiss: () -> Unit, onSave: (AccountEntity) -> Unit, onDelete: () -> Unit, onPayCard: () -> Unit) {
+@Composable private fun AccountManageDialog(account: AccountEntity, onDismiss: () -> Unit, onSave: (AccountEntity) -> Unit, onDelete: () -> Unit, onPayCard: (AccountEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var name by remember(account.id) { mutableStateOf(account.name) }
     var balance by remember(account.id) { mutableStateOf("%.2f".format(Locale.US, account.balancePaise / 100.0)) }
@@ -2513,7 +3029,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             if (account.minimumBalancePaise > 0) {
                 if (account.minimumBalancePaise % 100L == 0L) (account.minimumBalancePaise / 100).toString()
                 else "%.2f".format(Locale.US, account.minimumBalancePaise / 100.0)
-            } else ""
+            } else "0"
         )
     }
     var interestRate by remember(account.id) {
@@ -2530,7 +3046,15 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
             OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, singleLine = true)
             if (!account.isCreditCard) {
-                OutlinedTextField(minBalance, { minBalance = it }, Modifier.fillMaxWidth(), label = { Text("Minimum balance (₹)") }, singleLine = true)
+                OutlinedTextField(
+                    minBalance,
+                    { minBalance = it },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Minimum balance (AMB) (₹)") },
+                    placeholder = { Text("0") },
+                    supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
+                    singleLine = true
+                )
                 OutlinedTextField(interestRate, { interestRate = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (% p.a.)") }, placeholder = { Text("e.g. 3.5") }, singleLine = true)
                 Text("Interest posting frequency", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -2556,7 +3080,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             ) {
                 if (account.isCreditCard) {
                     Button(
-                        onClick = { haptics.click(); onPayCard() },
+                        onClick = { haptics.click(); onPayCard(account) },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -2620,6 +3144,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     val haptics = rememberSpendTrackHaptics()
     var name by remember(category.id) { mutableStateOf(category.name) }
     var income by remember(category.id) { mutableStateOf(category.isIncomeCategory) }
+    var recordAsIncome by remember(category.id) { mutableStateOf(category.recordAsIncome) }
     var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2627,10 +3152,30 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, singleLine = true)
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
+            AnimatedVisibility(visible = income) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                        .padding(vertical = 4.dp)
+                ) {
+                    Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Count towards monthly income (turn off for returns or refunds)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(disabled, { haptics.selection(); disabled = it }); Text("Disable category (hide from new transactions)") }
             Text("Default categories and categories used by transactions or budgets cannot be deleted.", style = MaterialTheme.typography.bodySmall)
         } },
-        confirmButton = { TextButton({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled)) }, enabled = name.isNotBlank()) { Text("Save") } },
+        confirmButton = { TextButton({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank()) { Text("Save") } },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!category.isSystemFallback) {
@@ -2666,11 +3211,8 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         val endEpoch = parsedYm.atEndOfMonth().toEpochDay()
         val map = HashMap<Long, Long>()
         for (t in transactions) {
-            if (t.type == TransactionType.EXPENSE && t.dateEpochDay in startEpoch..endEpoch) {
-                val catId = t.categoryId
-                if (catId != null) {
-                    map[catId] = (map[catId] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
-                }
+            if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                map[t.categoryId] = (map[t.categoryId] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
             }
         }
         map
@@ -2722,7 +3264,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(category, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         ActionIcon(Icons.Default.Delete, "Delete budget", MaterialTheme.colorScheme.error) { haptics.reject(); onDelete(budget) }
                     }
@@ -2752,7 +3294,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                 progress = { repaid },
                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
             )
-            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("EMI ${money(loan.emiPaise)} · Due ${LocalDate.ofEpochDay(loan.nextDueEpochDay)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ActionIcon(Icons.Default.Edit, "Manage Loan", onClick = onManage)
@@ -2789,7 +3331,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     { repayment = it },
                     Modifier.fillMaxWidth(),
                     label = { Text("Principal repayment / EMI (₹)") },
-                    placeholder = { if (loan.emiPaise > 0) Text("EMI: ${money(loan.emiPaise)}") else null },
+                    placeholder = { if (loan.emiPaise > 0) Text("EMI: ${money(loan.emiPaise)}") },
                     singleLine = true
                 )
                 if (paymentAccounts.isNotEmpty()) {
@@ -2894,12 +3436,13 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     ) {
                         Text(
                             text = if (isIncoming) "Owed to you" else "You owe",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
                             text = money(owed.amountPaise),
-                            style = MaterialTheme.typography.titleLarge
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
                         if (owed.repaidAmountPaise > 0) {
                             Text(
@@ -3141,7 +3684,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     var dueEpochDay by remember { mutableLongStateOf(LocalDate.now().plusMonths(1).toEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
     val toPaise = { value: String -> parsePaise(value) }
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Add loan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, singleLine = true)
@@ -3165,7 +3708,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     var person by remember { mutableStateOf("") }; var amount by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }; var owesMe by remember { mutableStateOf(true) }
     var personMenu by remember { mutableStateOf(false) }
     val paise = parsePaise(amount)
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Add owed entry", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
         ExposedDropdownMenuBox(expanded = personMenu, onExpandedChange = { personMenu = it }) {
@@ -3192,7 +3735,17 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     }
 }
 
-@Composable private fun CardPaymentScreen(accounts: List<AccountEntity>, initialCardId: Long? = null, onBack: () -> Unit, onPay: (Long, Long, Long) -> Unit) {
+private enum class CardPaymentMode { STATEMENT, FULL, CUSTOM }
+
+@Composable
+private fun CardPaymentScreen(
+    accounts: List<AccountEntity>,
+    transactions: List<TransactionEntity> = emptyList(),
+    initialCardId: Long? = null,
+    initialAmountPaise: Long? = null,
+    onBack: () -> Unit,
+    onPay: (Long, Long, Long) -> Unit
+) {
     val haptics = rememberSpendTrackHaptics()
     val cards = accounts.filter { it.isCreditCard && it.balancePaise > 0 }
     val sources = accounts.filterNot { it.isCreditCard }
@@ -3200,56 +3753,268 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         val found = cards.indexOfFirst { it.id == initialCardId }
         if (found >= 0) found else 0
     }
-    var cardIndex by remember(initialCardIndex) { mutableIntStateOf(initialCardIndex) }; var sourceIndex by remember { mutableIntStateOf(0) }
-    var cardMenu by remember { mutableStateOf(false) }; var sourceMenu by remember { mutableStateOf(false) }
-    var fullPayment by remember { mutableStateOf(true) }; var amount by remember { mutableStateOf("") }
-    val card = cards.getOrNull(cardIndex); val source = sources.getOrNull(sourceIndex)
-    val amountPaise = if (fullPayment) card?.balancePaise ?: 0 else parsePaise(amount)
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Pay Card Bill", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
-        Box(Modifier.fillMaxWidth()) {
-            OutlinedButton({ cardMenu = true }, Modifier.fillMaxWidth(), enabled = cards.isNotEmpty()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Credit card"); Text(card?.name ?: "No card due") } }
-            DropdownMenu(cardMenu, { cardMenu = false }) { cards.forEachIndexed { index, item -> DropdownMenuItem({ Text("${item.name} · ${money(item.balancePaise)}") }, { haptics.selection(); cardIndex = index; cardMenu = false }) } }
-        }
-        Box(Modifier.fillMaxWidth()) {
-            OutlinedButton({ sourceMenu = true }, Modifier.fillMaxWidth(), enabled = sources.isNotEmpty()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Pay from"); Text(source?.name ?: "No account") } }
-            DropdownMenu(sourceMenu, { sourceMenu = false }) { sources.forEachIndexed { index, item -> DropdownMenuItem({ Text(item.name) }, { haptics.selection(); sourceIndex = index; sourceMenu = false }) } }
-        }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(fullPayment, { haptics.selection(); fullPayment = it }); Text("Pay full outstanding") }
-        Column(Modifier.fillMaxWidth().animateContentSize()) {
-            if (!fullPayment) OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Payment amount (₹)") }, singleLine = true)
-            if (fullPayment && card != null) Text(money(card.balancePaise), style = MaterialTheme.typography.headlineMedium)
-        }
-        Spacer(Modifier.weight(1f))
-        Button(onClick = { haptics.confirm(); onPay(card!!.id, source!!.id, amountPaise) }, enabled = card != null && source != null && amountPaise in 1..(card?.balancePaise ?: 0), modifier = Modifier.fillMaxWidth()) { Text("Pay Bill") }
-    }
-}
+    var cardIndex by remember(initialCardIndex) { mutableIntStateOf(initialCardIndex) }
+    var sourceIndex by remember { mutableIntStateOf(0) }
+    var cardMenu by remember { mutableStateOf(false) }
+    var sourceMenu by remember { mutableStateOf(false) }
 
-fun formatIndianMoney(paise: Long): String {
-    val absPaise = Math.abs(paise)
-    val rupees = absPaise / 100
-    val remPaise = (absPaise % 100).toInt()
-    val paiseStr = if (remPaise < 10) "0$remPaise" else "$remPaise"
-    val rupeeStr = rupees.toString()
-    val formattedRupees = if (rupeeStr.length <= 3) {
-        rupeeStr
-    } else {
-        val lastThree = rupeeStr.takeLast(3)
-        val rest = rupeeStr.dropLast(3)
-        val sb = java.lang.StringBuilder(rupeeStr.length + (rest.length / 2) + 1)
-        for (i in rest.indices) {
-            if (i > 0 && (rest.length - i) % 2 == 0) {
-                sb.append(',')
+    val card = cards.getOrNull(cardIndex)
+    val source = sources.getOrNull(sourceIndex)
+
+    val pendingBill = remember(card, transactions) {
+        card?.let { CreditCardBillCalculator.calculatePendingBill(it, transactions) }
+    }
+    val statementAmountPaise = remember(pendingBill, card, initialAmountPaise) {
+        val calculated = pendingBill?.statementAmountPaise
+        if (calculated != null && calculated > 0L) calculated
+        else if (initialAmountPaise != null && initialAmountPaise > 0L) initialAmountPaise
+        else card?.balancePaise ?: 0L
+    }
+    val fullOutstandingPaise = card?.balancePaise ?: 0L
+
+    var paymentMode by remember(card?.id, statementAmountPaise) {
+        mutableStateOf(CardPaymentMode.STATEMENT)
+    }
+    var customAmount by remember(card?.id) { mutableStateOf("") }
+
+    val amountPaise = when (paymentMode) {
+        CardPaymentMode.STATEMENT -> statementAmountPaise
+        CardPaymentMode.FULL -> fullOutstandingPaise
+        CardPaymentMode.CUSTOM -> parsePaise(customAmount)
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 16.dp)
+    ) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
+                Text("Pay Card Bill", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             }
-            sb.append(rest[i])
-        }
-        sb.append(',').append(lastThree).toString()
-    }
-    return (if (paise < 0) "−" else "") + "₹" + formattedRupees + "." + paiseStr
-}
 
-fun money(paise: Long): String = formatIndianMoney(paise)
+            // Card selector
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { haptics.click(); cardMenu = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = cards.isNotEmpty()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Credit card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(card?.name ?: "No card due", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        }
+                        if (card != null) {
+                            Text(money(statementAmountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                DropdownMenu(cardMenu, { cardMenu = false }) {
+                    cards.forEachIndexed { index, item ->
+                        val itemBill = CreditCardBillCalculator.calculatePendingBill(item, transactions)
+                        val billAmt = itemBill?.statementAmountPaise ?: item.balancePaise
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(item.name, fontWeight = FontWeight.Medium)
+                                    Text("Statement: ${money(billAmt)} · Total: ${money(item.balancePaise)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                haptics.selection()
+                                cardIndex = index
+                                cardMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Pay From Source Account
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { haptics.click(); sourceMenu = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = sources.isNotEmpty()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Pay from", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(source?.name ?: "No account", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        }
+                        if (source != null) {
+                            Text(money(source.balancePaise), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                    sources.forEachIndexed { index, item ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(item.name)
+                                    Text(money(item.balancePaise), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                haptics.selection()
+                                sourceIndex = index
+                                sourceMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Amount options
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = paymentMode == CardPaymentMode.STATEMENT,
+                    onClick = { haptics.selection(); paymentMode = CardPaymentMode.STATEMENT },
+                    label = { Text("Statement bill") },
+                    shape = RoundedCornerShape(12.dp)
+                )
+                if (fullOutstandingPaise > statementAmountPaise && statementAmountPaise > 0L) {
+                    FilterChip(
+                        selected = paymentMode == CardPaymentMode.FULL,
+                        onClick = { haptics.selection(); paymentMode = CardPaymentMode.FULL },
+                        label = { Text("Full balance") },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+                FilterChip(
+                    selected = paymentMode == CardPaymentMode.CUSTOM,
+                    onClick = { haptics.selection(); paymentMode = CardPaymentMode.CUSTOM },
+                    label = { Text("Custom") },
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+
+            // Amount details card
+            Column(Modifier.fillMaxWidth().animateContentSize()) {
+                when (paymentMode) {
+                    CardPaymentMode.STATEMENT -> {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Statement Bill Amount",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    money(statementAmountPaise),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                if (fullOutstandingPaise > statementAmountPaise) {
+                                    val unbilled = fullOutstandingPaise - statementAmountPaise
+                                    Text(
+                                        "Total card balance: ${money(fullOutstandingPaise)} (${money(unbilled)} unbilled post-statement charges)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    CardPaymentMode.FULL -> {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Full Outstanding Balance",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    money(fullOutstandingPaise),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "Includes all posted transactions to date",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    CardPaymentMode.CUSTOM -> {
+                        OutlinedTextField(
+                            value = customAmount,
+                            onValueChange = { customAmount = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Payment amount (₹)") },
+                            placeholder = { Text(formatPaiseInput(statementAmountPaise)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Docked Action Button at the bottom
+        Button(
+            onClick = {
+                haptics.confirm()
+                onPay(card!!.id, source!!.id, amountPaise)
+            },
+            enabled = card != null && source != null && amountPaise in 1..fullOutstandingPaise,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            Text(
+                if (amountPaise > 0) "Pay ${money(amountPaise)}" else "Pay Bill",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
 
 private fun formatPaiseInput(paise: Long): String = "${paise / 100}.${(paise % 100).toString().padStart(2, '0')}"
 

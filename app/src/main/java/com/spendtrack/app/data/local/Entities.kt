@@ -34,6 +34,7 @@ data class CategoryEntity(
     val colorHex: String? = null,
     val iconName: String? = null,
     val isDisabled: Boolean = false,
+    val recordAsIncome: Boolean = true,
 )
 
 @Entity(
@@ -64,6 +65,8 @@ data class TransactionEntity(
     val originalExpenseId: Long? = null,
     val isLoanRepayment: Boolean = false,
     val splitDetails: String = "",
+    @ColumnInfo(name = "recordAsIncome")
+    val recordAsIncome: Boolean = true,
 ) {
     val isExcludedFromReports: Boolean
         get() = isExcludedFromCalculations

@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.transactions
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -83,7 +84,7 @@ fun AddTransactionScreen(
             set.addAll(initial.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() })
         } else {
             set.add("You")
-            val firstOther = availableMembers.firstOrNull { !it.equals("You", ignoreCase = true) && !it.equals("Kartik", ignoreCase = true) && !it.equals("Me", ignoreCase = true) }
+            val firstOther = availableMembers.firstOrNull { !it.equals("You", ignoreCase = true) && !it.equals("Me", ignoreCase = true) }
             if (firstOther != null) {
                 set.add(firstOther)
             }
@@ -164,6 +165,8 @@ fun AddTransactionScreen(
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 20.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -195,7 +198,17 @@ fun AddTransactionScreen(
             SelectionMenu("Category", category?.name ?: "No matching category", categoryNames, categoryNames.isNotEmpty(), categoryMenuExpanded, { categoryMenuExpanded = it }) { categoryIndex = it }
             if (!isIncome) {
                 Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(shared, { haptics.selection(); shared = it }); Text("Shared expense") }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { haptics.selection(); shared = !shared }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(checked = shared, onCheckedChange = { haptics.selection(); shared = it })
+                        Spacer(Modifier.width(8.dp))
+                        Text("Shared expense", style = MaterialTheme.typography.bodyLarge)
+                    }
                     AnimatedVisibility(visible = shared) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Participants", style = MaterialTheme.typography.titleSmall)
@@ -301,11 +314,20 @@ fun AddTransactionScreen(
             }
         }
 
-        TransactionToggleCard(
-            title = "Exlcude from Calculations",
-            checked = isExcludedFromCalculations,
-            onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { haptics.selection(); isExcludedFromCalculations = !isExcludedFromCalculations }
+                .padding(vertical = 4.dp)
+        ) {
+            Checkbox(
+                checked = isExcludedFromCalculations,
+                onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
+        }
 
         if (onSaveRecurring != null) {
             TransactionToggleCard(
@@ -364,6 +386,8 @@ fun AddTransactionScreen(
         Button({
             haptics.confirm()
 
+            val resolvedRecordAsIncome = if (isIncome) (category?.recordAsIncome ?: initial?.recordAsIncome ?: true) else true
+
             val finalSplitDetails = if (shared && !isIncome && !isTransfer) {
                 val sharesPaise = if (splitMethod == SplitMethod.EQUAL) {
                     equalShares
@@ -383,17 +407,16 @@ fun AddTransactionScreen(
             val finalSharedWith = if (shared && !isIncome && !isTransfer) {
                 selectedParticipants.filter {
                     !it.equals("You", ignoreCase = true) &&
-                    !it.equals("Kartik", ignoreCase = true) &&
                     !it.equals("Me", ignoreCase = true)
                 }.joinToString(", ")
             } else ""
 
             val myShareFinal = if (shared && !isIncome && !isTransfer) {
                 if (splitMethod == SplitMethod.EQUAL) {
-                    equalShares["You"] ?: equalShares["Kartik"] ?: equalShares["Me"]
+                    equalShares["You"] ?: equalShares["Me"]
                         ?: if (selectedParticipants.isNotEmpty()) paise / selectedParticipants.size else paise
                 } else {
-                    parsePaise(customShares["You"] ?: customShares["Kartik"] ?: customShares["Me"].orEmpty())
+                    parsePaise(customShares["You"] ?: customShares["Me"].orEmpty())
                 }
             } else null
 
@@ -448,7 +471,8 @@ fun AddTransactionScreen(
                                 mySharePaise = myShareFinal,
                                 sharedWith = finalSharedWith,
                                 isExcludedFromCalculations = isExcludedFromCalculations,
-                                splitDetails = finalSplitDetails
+                                splitDetails = finalSplitDetails,
+                                recordAsIncome = resolvedRecordAsIncome
                             )
                         )
                     }
@@ -466,7 +490,8 @@ fun AddTransactionScreen(
                         accountId = fromId,
                         type = TransactionType.TRANSFER,
                         destinationAccountId = toId,
-                        isExcludedFromCalculations = isExcludedFromCalculations
+                        isExcludedFromCalculations = isExcludedFromCalculations,
+                        recordAsIncome = true
                     )
                 )
             } else {
@@ -485,7 +510,8 @@ fun AddTransactionScreen(
                         mySharePaise = myShareFinal,
                         sharedWith = finalSharedWith,
                         isExcludedFromCalculations = isExcludedFromCalculations,
-                        splitDetails = finalSplitDetails
+                        splitDetails = finalSplitDetails,
+                        recordAsIncome = resolvedRecordAsIncome
                     )
                 )
             }
@@ -496,6 +522,7 @@ fun AddTransactionScreen(
                 else "Save Changes"
             )
         }
+        Spacer(Modifier.height(32.dp))
     }
     if (showDatePicker) {
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = LocalDate.ofEpochDay(dateEpochDay).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())

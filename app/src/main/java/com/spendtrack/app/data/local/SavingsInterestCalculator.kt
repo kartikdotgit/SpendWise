@@ -87,6 +87,35 @@ object SavingsInterestCalculator {
     }
 
     /**
+     * Calculates daily interest for a given balance and annual interest rate in bps:
+     * accrual = (balancePaise * interestRateBps) / (10000 * daysInYear) + subPaisaRemainder
+     *
+     * Round to nearest integer paisa (HALF_UP).
+     * Remainder is kept bounded in [-0.5, 0.5] to prevent truncation loss
+     * without any risk of accumulating historical drift or huge numbers.
+     */
+    fun calculateDailyInterestPaise(
+        balancePaise: Long,
+        interestRateBps: Int,
+        daysInYear: Int = 365,
+        subPaisaRemainder: Double = 0.0
+    ): Pair<Long, Double> {
+        if (balancePaise <= 0L || interestRateBps <= 0) return Pair(0L, 0.0)
+
+        val rate = BigDecimal(interestRateBps).divide(BigDecimal(10000), 12, RoundingMode.HALF_UP)
+        val dayAccrual = BigDecimal(balancePaise)
+            .multiply(rate)
+            .divide(BigDecimal(daysInYear), 12, RoundingMode.HALF_UP)
+            .add(BigDecimal.valueOf(subPaisaRemainder))
+
+        val payoutPaise = dayAccrual.setScale(0, RoundingMode.HALF_UP).toLong()
+        val newRemainder = dayAccrual.subtract(BigDecimal.valueOf(payoutPaise)).toDouble()
+            .coerceIn(-0.5, 0.5)
+
+        return Pair(maxOf(0L, payoutPaise), newRemainder)
+    }
+
+    /**
      * Calculates daily interest using month-to-date cumulative sub-paisa carryover:
      * Payout_t = round(sum_{k=1}^t Accrued_k) - sum_{k=1}^{t-1} Payout_k
      *

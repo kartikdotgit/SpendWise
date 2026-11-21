@@ -23,7 +23,10 @@ import com.spendtrack.app.data.local.SavingsInterestPeriods
 import com.spendtrack.app.data.local.PersonEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Local-only accounting gateway. Balance-changing writes run atomically. */
@@ -44,7 +47,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
     private suspend fun ensurePerson(name: String) {
         val clean = name.trim().replace(Regex("\\s+"), " ")
-        if (clean.isBlank() || clean.equals("you", true) || clean.equals("me", true) || clean.equals("kartik", true)) return
+        if (clean.isBlank() || clean.equals("you", true) || clean.equals("me", true)) return
         val key = normalizePersonName(clean)
         val existing = database.people().getByNormalizedName(key)
         if (existing == null) database.people().insert(PersonEntity(name = clean, normalizedName = key))
@@ -333,11 +336,11 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val split = SharedExpenseHelper.deserialize(transaction.splitDetails)
         if (split != null && split.shares.isNotEmpty()) {
             val payer = split.payer
-            val isUserPayer = payer.equals("You", ignoreCase = true) || payer.equals("Kartik", ignoreCase = true) || payer.equals("Me", ignoreCase = true)
+            val isUserPayer = payer.equals("You", ignoreCase = true) || payer.equals("Me", ignoreCase = true)
             if (isUserPayer) {
                 // I paid for the group -> participants owe me their shares
                 for ((person, share) in split.shares) {
-                    if (!person.equals(payer, ignoreCase = true) && !person.equals("You", ignoreCase = true) && !person.equals("Kartik", ignoreCase = true) && !person.equals("Me", ignoreCase = true) && share > 0L) {
+                    if (!person.equals(payer, ignoreCase = true) && !person.equals("You", ignoreCase = true) && !person.equals("Me", ignoreCase = true) && share > 0L) {
                         database.owed().insert(
                             OwedEntity(
                                 personName = person.trim(),
@@ -353,7 +356,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 }
             } else {
                 // Another person paid -> I owe the payer my share
-                val myShare = split.shares["You"] ?: split.shares["Kartik"] ?: split.shares["Me"] ?: (transaction.mySharePaise ?: 0L)
+                val myShare = split.shares["You"] ?: split.shares["Me"] ?: (transaction.mySharePaise ?: 0L)
                 if (myShare > 0L) {
                     database.owed().insert(
                         OwedEntity(
@@ -433,8 +436,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         )
     }
 
-    suspend fun addCategory(name: String, income: Boolean, colorHex: String? = null, iconName: String? = null) {
-        database.categories().insert(CategoryEntity(name = name, isIncomeCategory = income, colorHex = colorHex, iconName = iconName))
+    suspend fun addCategory(name: String, income: Boolean, colorHex: String? = null, iconName: String? = null, recordAsIncome: Boolean = true) {
+        database.categories().insert(CategoryEntity(name = name, isIncomeCategory = income, colorHex = colorHex, iconName = iconName, recordAsIncome = recordAsIncome))
     }
 
     suspend fun updateAccount(account: AccountEntity) {
@@ -464,7 +467,12 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         true
     }
 
-    suspend fun updateCategory(category: CategoryEntity) = database.categories().update(category)
+    suspend fun updateCategory(category: CategoryEntity) = database.withTransaction {
+        database.categories().update(category)
+        if (category.isIncomeCategory) {
+            database.transactions().updateRecordAsIncomeForCategory(category.id, category.recordAsIncome)
+        }
+    }
 
     suspend fun deleteCategory(category: CategoryEntity): Boolean = database.withTransaction {
         if (category.isSystemFallback) return@withTransaction false
@@ -574,8 +582,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun settleOwed(owed: com.spendtrack.app.data.local.OwedEntity, amountPaise: Long) = database.withTransaction {
-        val defaultAccount = database.accounts().observeAll().first().firstOrNull { !it.isCreditCard }
-            ?: database.accounts().observeAll().first().firstOrNull()
+        val accounts = database.accounts().observeAll().first()
+        val defaultAccount = accounts.firstOrNull { !it.isCreditCard } ?: accounts.firstOrNull()
         if (defaultAccount != null) {
             settleOwed(owed.id, amountPaise, defaultAccount.id)
         } else {
@@ -648,7 +656,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val desc = SavingsInterestPeriods.description(frequency, period)
 
         // Prevent duplicate interest posting on retry (matches internal and statement formats)
-        val existing = database.transactions().observeAll().first()
+        val endEpoch = period.end.toEpochDay()
+        val existing = database.transactions().getDateRange(endEpoch, endEpoch)
             .firstOrNull { tx ->
                 SavingsInterestCalculator.isDuplicateInterest(
                     tx = tx,
@@ -708,6 +717,52 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 ?: SavingsInterestPeriods.containing(through, frequency).start
             var currentBalance = account.balancePaise
             var cursor = account.lastInterestPostingEpochDay
+
+            if (nextDay.isAfter(through)) return@forEach
+
+            val accountTransactions = allTransactions.asSequence()
+                .filter { !it.isExcludedFromCalculations && (it.accountId == account.id || it.destinationAccountId == account.id) }
+                .map { transaction ->
+                    if (transaction.type == TransactionType.TRANSFER && transaction.accountId != account.id) {
+                        transaction.copy(type = TransactionType.INCOME, destinationAccountId = null)
+                    } else transaction
+                }
+                .toList()
+
+            val startEpoch = minOf(
+                account.lastInterestPostingEpochDay ?: nextDay.toEpochDay(),
+                nextDay.toEpochDay()
+            )
+
+            // Reconstruct daily closing balances once across the entire period to be processed
+            val dailyBalances = SavingsInterestCalculator.reconstructDailyBalances(
+                currentBalancePaise = account.balancePaise,
+                todayEpochDay = today.toEpochDay(),
+                accountTransactions = accountTransactions,
+                startEpochDay = startEpoch,
+                endEpochDay = through.toEpochDay(),
+            ).toMutableMap()
+
+            // For daily compounding / sub-paisa carryover: derive initial remainder from previous interest credit if available
+            var subPaisaRemainder = 0.0
+            if (frequency == InterestCreditFrequency.DAILY && account.lastInterestPostingEpochDay != null) {
+                val prevDay = account.lastInterestPostingEpochDay
+                val prevBal = dailyBalances[prevDay] ?: account.balancePaise
+                val prevDateFormatted = LocalDate.ofEpochDay(prevDay).format(DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH))
+                val prevTx = allTransactions.firstOrNull { tx ->
+                    tx.accountId == account.id && tx.type == TransactionType.INCOME &&
+                    tx.description.contains("interest", ignoreCase = true) &&
+                    tx.description.contains(prevDateFormatted, ignoreCase = true)
+                }
+                if (prevTx != null && prevBal > 0L) {
+                    val prevRate = BigDecimal(account.interestRateBps).divide(BigDecimal(10000), 12, RoundingMode.HALF_UP)
+                    val daysInYear = if (LocalDate.ofEpochDay(prevDay).isLeapYear) 366 else 365
+                    val prevAccrual = BigDecimal(prevBal).multiply(prevRate)
+                        .divide(BigDecimal(daysInYear), 12, RoundingMode.HALF_UP).toDouble()
+                    subPaisaRemainder = (prevAccrual - prevTx.amountPaise).coerceIn(-0.5, 0.5)
+                }
+            }
+
             while (!nextDay.isAfter(through)) {
                 val period = SavingsInterestPeriods.containing(nextDay, frequency)
                 if (period.end.isAfter(through)) break
@@ -722,46 +777,17 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     )
                 }
                 if (!duplicate) {
-                    val accountTransactions = allTransactions.asSequence()
-                        .filter { !it.isExcludedFromCalculations && (it.accountId == account.id || it.destinationAccountId == account.id) }
-                        .map { transaction ->
-                            if (transaction.type == TransactionType.TRANSFER && transaction.accountId != account.id) {
-                                transaction.copy(type = TransactionType.INCOME, destinationAccountId = null)
-                            } else transaction
-                        }
-                        .toList()
-
-                    val interest = if (isSliceAccount && frequency == InterestCreditFrequency.DAILY) {
-                        val monthStart = period.end.withDayOfMonth(1)
-                        val balances = SavingsInterestCalculator.reconstructDailyBalances(
-                            currentBalancePaise = currentBalance,
-                            todayEpochDay = today.toEpochDay(),
-                            accountTransactions = accountTransactions,
-                            startEpochDay = monthStart.toEpochDay(),
-                            endEpochDay = period.end.toEpochDay(),
-                        )
-                        val catId = categoryId
-                        val alreadyPaidInMonth = allTransactions.asSequence()
-                            .filter { it.accountId == account.id && it.type == TransactionType.INCOME && !it.isExcludedFromCalculations }
-                            .filter { (catId != null && it.categoryId == catId) || it.description.contains("interest", ignoreCase = true) }
-                            .filter { tx ->
-                                val parsed = SavingsInterestCalculator.parseInterestDate(tx.description)
-                                if (parsed != null) {
-                                    parsed.year == period.end.year && parsed.month == period.end.month && parsed.isBefore(period.end)
-                                } else {
-                                    val txDate = LocalDate.ofEpochDay(tx.dateEpochDay)
-                                    txDate.year == period.end.year && txDate.month == period.end.month && txDate.isBefore(period.end)
-                                }
-                            }
-                            .sumOf { it.amountPaise }
-
-                        SavingsInterestCalculator.calculateCumulativeDailyInterestPaise(
-                            dailyBalances = balances,
-                            fallbackBalancePaise = currentBalance,
+                    val interest = if (frequency == InterestCreditFrequency.DAILY) {
+                        val dayBalance = dailyBalances[period.end.toEpochDay()] ?: currentBalance
+                        val daysInYear = if (period.end.isLeapYear) 366 else 365
+                        val (payout, newRem) = SavingsInterestCalculator.calculateDailyInterestPaise(
+                            balancePaise = dayBalance,
                             interestRateBps = account.interestRateBps,
-                            targetEpochDay = period.end.toEpochDay(),
-                            alreadyPaidInMonthPaise = alreadyPaidInMonth,
+                            daysInYear = daysInYear,
+                            subPaisaRemainder = subPaisaRemainder
                         )
+                        subPaisaRemainder = newRem
+                        payout
                     } else {
                         val balances = SavingsInterestCalculator.reconstructDailyBalances(
                             currentBalancePaise = currentBalance,
@@ -784,13 +810,26 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     if (interest > 0L) {
                         if (categoryId == null) categoryId = database.categories().insert(CategoryEntity(name = "Interest", isIncomeCategory = true))
                         currentBalance += interest
+                        val postingDate = if (frequency == InterestCreditFrequency.DAILY) {
+                            minOf(period.end.plusDays(1), today)
+                        } else {
+                            today
+                        }
                         val transaction = TransactionEntity(
-                            dateEpochDay = today.toEpochDay(), description = description, amountPaise = interest,
+                            dateEpochDay = postingDate.toEpochDay(), description = description, amountPaise = interest,
                             categoryId = requireNotNull(categoryId), accountId = account.id, type = TransactionType.INCOME
                         )
                         val txId = database.transactions().insert(transaction)
                         allTransactions += transaction.copy(id = txId)
                         postedCount++
+
+                        // Update daily balances for subsequent days so daily compounding is reflected during multi-day catch-up
+                        if (frequency == InterestCreditFrequency.DAILY) {
+                            val postingEpochDay = postingDate.toEpochDay()
+                            for (d in postingEpochDay..through.toEpochDay()) {
+                                dailyBalances[d] = (dailyBalances[d] ?: currentBalance) + interest
+                            }
+                        }
                     }
                 }
                 cursor = period.end.toEpochDay()
@@ -926,13 +965,13 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
         val interestPaise = (fd.maturityAmountPaise - fd.principalPaise).coerceAtLeast(0L)
         if (interestPaise > 0L) {
-            val category = database.categories().observeAll().first().find {
-                it.isIncomeCategory && (it.name.equals("FD Interest", ignoreCase = true) || it.name.equals("Interest", ignoreCase = true))
-            } ?: run {
-                val newCat = CategoryEntity(name = "FD Interest", isIncomeCategory = true)
-                val catId = database.categories().insert(newCat)
-                newCat.copy(id = catId)
-            }
+            val category = (database.categories().getByName("FD Interest")
+                ?: database.categories().getByName("Interest"))
+                ?: run {
+                    val newCat = CategoryEntity(name = "FD Interest", isIncomeCategory = true)
+                    val catId = database.categories().insert(newCat)
+                    newCat.copy(id = catId)
+                }
             database.transactions().insert(
                 TransactionEntity(
                     dateEpochDay = maturityEpochDay,
@@ -940,7 +979,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     amountPaise = interestPaise,
                     categoryId = category.id,
                     accountId = account.id,
-                    type = TransactionType.INCOME
+                    type = TransactionType.INCOME,
+                    recordAsIncome = category.recordAsIncome
                 )
             )
         }
@@ -1001,6 +1041,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         while (currentNext <= todayEpochDay && (schedule.endDateEpochDay == null || currentNext <= schedule.endDateEpochDay)) {
             val alreadyGenerated = database.recurringOccurrences().hasOccurrence(schedule.id, currentNext)
             if (!alreadyGenerated) {
+                val category = database.categories().getById(schedule.categoryId)
                 val transaction = TransactionEntity(
                     dateEpochDay = currentNext,
                     description = schedule.description,
@@ -1012,6 +1053,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     mySharePaise = schedule.mySharePaise,
                     sharedWith = schedule.sharedWith,
                     destinationAccountId = schedule.destinationAccountId,
+                    recordAsIncome = category?.recordAsIncome ?: true,
                 )
                 val txId = addTransaction(transaction)
                 database.recurringOccurrences().insert(

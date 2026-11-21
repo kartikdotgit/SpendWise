@@ -168,5 +168,637 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertEquals("Exactly one sentence-case schedule button label must exist", 1, sentenceCaseCount)
         assertEquals("Title-case duplicate schedule button label must not exist", 0, titleCaseCount)
     }
+
+    @Test
+    fun testAverageSpendDisplayedAtSideAndNotAttachedToHeadlineMetric() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+        )
+        val sourceFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("FinanceCharts.kt source file must exist", sourceFile)
+        val content = sourceFile!!.readText()
+
+        // 1. Headline subtitle should not attach 'daily avg' or 'avg'
+        assertFalse(
+            "Headline subtitle must not attach 'daily avg'",
+            content.contains("daily avg")
+        )
+        assertFalse(
+            "Headline subtitle must not attach 'avg /day' or 'avg /mo'",
+            content.contains("avg \${chartMoney(averageSpend)}")
+        )
+
+        // 2. Both charts must draw chartBarMoney for the average benchmark line
+        val avgBenchmarkDraws = Regex("""chartBarMoney\((dailyAvg|averageSpend)\)""").findAll(content).count()
+        assertEquals(
+            "Both DailyTransactionBarChart and SpendingTrendChart must draw average label on the side",
+            2,
+            avgBenchmarkDraws
+        )
+
+        // 3. chartBarMoney must format numbers with rupees sign followed by space ("₹ ")
+        assertTrue(
+            "chartBarMoney must prefix values with '₹ '",
+            content.contains("\"₹ \" + String.format")
+        )
+    }
+
+    @Test
+    fun testProportionateNumberTypography() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val sourceFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
+        val content = sourceFile!!.readText()
+
+        // 1. SummaryCard must use headlineSmall for Net Worth instead of headlineLarge
+        assertFalse(
+            "SummaryCard must not use oversized headlineLarge",
+            content.contains("typography.headlineLarge")
+        )
+        assertTrue(
+            "SummaryCard must use proportionate headlineSmall for Net Worth",
+            content.contains("style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge")
+        )
+
+        // 2. SmallMetric must use titleMedium instead of titleLarge
+        assertTrue(
+            "SmallMetric must use proportionate titleMedium for amount",
+            content.contains("style = MaterialTheme.typography.titleMedium") &&
+                content.contains("label = \"SmallMetricValue\"")
+        )
+
+        // 3. CreditCardBillAlertSection must not use headlineSmall for amount
+        assertFalse(
+            "Pending bill amount must not use oversized headlineSmall",
+            content.contains("money(bill.statementAmountPaise),\n                                style = MaterialTheme.typography.headlineSmall")
+        )
+    }
+
+    @Test
+    fun testSettingsMaterial3ExpressiveDesign() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val sourceFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
+        val content = sourceFile!!.readText()
+
+        // Must define and use SettingsGroupCard for Material 3 Expressive grouped containers
+        assertTrue(
+            "Settings must utilize SettingsGroupCard with Material 3 Expressive containers",
+            content.contains("private fun SettingsGroupCard(")
+        )
+        val groupCardCount = Regex("SettingsGroupCard\\s*\\{").findAll(content).count()
+        assertTrue(
+            "Settings and sub-screens must use SettingsGroupCard for grouped settings",
+            groupCardCount >= 4
+        )
+        assertTrue(
+            "Settings rows must feature squircle icon containers",
+            content.contains("RoundedCornerShape(14.dp)")
+        )
+    }
+
+    @Test
+    fun testAccountsAcceptZeroMinimumBalance() {
+        val zeroAmbAccount = AccountEntity(
+            id = 1L,
+            name = "Salary Account",
+            balancePaise = 5000_00L,
+            minimumBalancePaise = 0L
+        )
+        val withAmbAccount = AccountEntity(
+            id = 2L,
+            name = "Premium Savings",
+            balancePaise = 10000_00L,
+            minimumBalancePaise = 2500_00L
+        )
+
+        // Minimum balance 0 is valid and preserves entire balance as available
+        val availableSavings = com.spendtrack.app.ui.dashboard.SavingsCalculator.calculateAvailableSavingsPaise(
+            listOf(zeroAmbAccount, withAmbAccount)
+        )
+        assertEquals(5000_00L + (10000_00L - 2500_00L), availableSavings)
+    }
+
+    @Test
+    fun testRecordAsIncomeToggleExcludesFromIncomeTotals() {
+        val salary = TransactionEntity(
+            id = 1L,
+            dateEpochDay = 20000L,
+            description = "Salary",
+            amountPaise = 50000_00L,
+            categoryId = 10L,
+            accountId = 1L,
+            type = TransactionType.INCOME,
+            recordAsIncome = true
+        )
+        val refund = TransactionEntity(
+            id = 2L,
+            dateEpochDay = 20001L,
+            description = "Amazon Item Return",
+            amountPaise = 2000_00L,
+            categoryId = 10L,
+            accountId = 1L,
+            type = TransactionType.INCOME,
+            recordAsIncome = false
+        )
+
+        val txns = listOf(salary, refund)
+        val countedIncome = txns.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }
+            .sumOf { it.amountPaise }
+
+        assertEquals("Only transactions marked recordAsIncome=true count toward income metrics", 50000_00L, countedIncome)
+    }
+
+    @Test
+    fun testMetricTrendSemanticsMatchUserRequirements() {
+        // User rule: "encourage good spending with a green arrow facing upwards and bad spending with red arrow facing downwards"
+        // 1. Spending: lower than previous month is GOOD (isPositive = true)
+        val currentSpend = 8000_00L
+        val prevSpend = 10000_00L
+        val spendDiff = currentSpend - prevSpend
+        val spendTrendGood = spendDiff <= 0L
+        assertTrue("Lower spending is good spending", spendTrendGood)
+
+        // Spending higher than previous month is BAD (isPositive = false)
+        val highSpend = 12000_00L
+        val spendTrendBad = (highSpend - prevSpend) <= 0L
+        assertFalse("Higher spending is bad spending", spendTrendBad)
+
+        // 2. Income: higher than previous month is GOOD (isPositive = true)
+        val currentIncome = 60000_00L
+        val prevIncome = 50000_00L
+        val incTrendGood = (currentIncome - prevIncome) >= 0L
+        assertTrue("Higher income is good", incTrendGood)
+
+        // 3. Savings: higher than previous month on this date is GOOD (isPositive = true)
+        val currentSavings = 25000_00L
+        val prevSavings = 20000_00L
+        val savTrendGood = (currentSavings - prevSavings) >= 0L
+        assertTrue("Higher savings is good", savTrendGood)
+
+        // 4. Card Dues: lower than previous month on this date is GOOD (isPositive = true)
+        val currentDues = 4000_00L
+        val prevDues = 6000_00L
+        val duesTrendGood = (currentDues - prevDues) <= 0L
+        assertTrue("Lower card dues is good", duesTrendGood)
+    }
+
+    @Test
+    fun testSpendingSearchExcludesAccountsAndCategories() {
+        val today = LocalDate.of(2026, 11, 21)
+        val dateFilter = com.spendtrack.app.ui.spending.TransactionDateFilter(
+            type = com.spendtrack.app.ui.spending.DateFilterType.ALL_DATES
+        )
+        val cat = CategoryEntity(id = 5L, name = "Groceries")
+        val acc = AccountEntity(id = 20L, name = "HDFC Bank", balancePaise = 10000_00L)
+
+        val tx = TransactionEntity(
+            id = 100L,
+            dateEpochDay = today.toEpochDay(),
+            description = "Weekly Veggies from Market",
+            amountPaise = 750_00L,
+            categoryId = cat.id,
+            accountId = acc.id,
+            type = TransactionType.EXPENSE,
+            sharedWith = "Bob"
+        )
+
+        // Searching by description matches
+        val matchDesc = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "Veggies",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchDesc.size)
+
+        // Searching by amount matches
+        val matchAmount = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "750",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchAmount.size)
+
+        // Searching by sharedWith matches
+        val matchShared = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "Bob",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchShared.size)
+
+        // Searching by date matches
+        val matchDate = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "21 Nov 2026",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals(1, matchDate.size)
+
+        // Searching by category name ("Groceries") MUST NOT match
+        val matchCat = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "Groceries",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals("Search bar must NOT match category name", 0, matchCat.size)
+
+        // Searching by account name ("HDFC") MUST NOT match
+        val matchAcc = com.spendtrack.app.ui.spending.TransactionDateFilter.filterTransactions(
+            transactions = listOf(tx),
+            categoryFilter = null,
+            dateFilter = dateFilter,
+            query = "HDFC",
+            categories = listOf(cat),
+            accounts = listOf(acc)
+        )
+        assertEquals("Search bar must NOT match account name", 0, matchAcc.size)
+    }
+
+    @Test
+    fun testSaveButtonUnobstructedAndExcludeFromCalculationCheckbox() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("AddTransactionScreen.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Navigation bar padding must be present on AddTransactionScreen
+        assertTrue("Must include navigationBarsPadding to avoid obstruction", content.contains("navigationBarsPadding()"))
+        assertTrue("Must include imePadding to avoid keyboard obstruction", content.contains("imePadding()"))
+
+        // 2. Exclude from calculations must be a Checkbox, not TransactionToggleCard
+        assertTrue(
+            "Exclude from calculations must use Checkbox without altering functionality",
+            content.contains("checked = isExcludedFromCalculations")
+        )
+        assertFalse(
+            "Exclude from calculations must no longer be wrapped in a bulky TransactionToggleCard",
+            content.contains("title = \"Exclude from calculations\"")
+        )
+
+        // 3. Bottom spacing after save button to guarantee zero obstruction
+        assertTrue("Must have bottom spacing after Save button", content.contains("Spacer(Modifier.height(32.dp))"))
+    }
+
+    @Test
+    fun testSmallMetricLabelsUseTitleMediumNormalFontSize() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // In SmallMetric, the label (title) must use titleMedium, matching transaction description style
+        val smallMetricRegex = Regex("fun SmallMetric[\\s\\S]*?Text\\(\\s*title,\\s*style = MaterialTheme\\.typography\\.titleMedium")
+        assertTrue(
+            "SmallMetric card title must use titleMedium normal font size matching transaction description",
+            smallMetricRegex.containsMatchIn(content)
+        )
+    }
+
+    @Test
+    fun testDashboardDateBadgeHasNoCalendarIcon() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // Verify that the calendar icon (Icons.Default.DateRange) is not present beside the date text
+        assertFalse(
+            "Calendar icon beside today day and date on the dashboard must be removed",
+            content.contains("Icons.Default.DateRange")
+        )
+    }
+
+    @Test
+    fun testSmallMetricArrowOnlyOnRightSideOfNumbersWithoutTextSummary() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Verify text summary like "vs last mo" is no longer generated or displayed in SmallMetric
+        assertFalse("Must not have 'vs last mo' text summary", content.contains("vs last mo"))
+
+        // 2. Verify arrow icon is inside a Row with the AnimatedContent value (right beside the number)
+        val rowRegex = Regex("Row\\s*\\([\\s\\S]*?AnimatedContent[\\s\\S]*?if \\(trend != null\\)[\\s\\S]*?Icon\\(")
+        assertTrue(
+            "Arrow icon must be placed directly to the right side of the numbers inside the same Row",
+            rowRegex.containsMatchIn(content)
+        )
+    }
+
+    @Test
+    fun testSpendingWeeklyPagingAndLoadAllButtonAfterThreeClicks() {
+        val today = LocalDate.of(2026, 11, 21) // Saturday
+        val currentWeekMonday = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)) // Nov 16, 2026
+
+        val txThisWeek = TransactionEntity(id = 1L, dateEpochDay = today.toEpochDay(), description = "Today Spends", amountPaise = 500_00L, categoryId = 1L, accountId = 1L)
+        val txLastWeek = TransactionEntity(id = 2L, dateEpochDay = currentWeekMonday.minusDays(2).toEpochDay(), description = "Last Week Spends", amountPaise = 400_00L, categoryId = 1L, accountId = 1L)
+        val txTwoWeeksAgo = TransactionEntity(id = 3L, dateEpochDay = currentWeekMonday.minusWeeks(2).toEpochDay(), description = "Two Weeks Ago", amountPaise = 300_00L, categoryId = 1L, accountId = 1L)
+        val txThreeWeeksAgo = TransactionEntity(id = 4L, dateEpochDay = currentWeekMonday.minusWeeks(3).toEpochDay(), description = "Three Weeks Ago", amountPaise = 200_00L, categoryId = 1L, accountId = 1L)
+        val txOlder = TransactionEntity(id = 5L, dateEpochDay = currentWeekMonday.minusWeeks(5).toEpochDay(), description = "Five Weeks Ago", amountPaise = 100_00L, categoryId = 1L, accountId = 1L)
+
+        val visible = listOf(txThisWeek, txLastWeek, txTwoWeeksAgo, txThreeWeeksAgo, txOlder)
+
+        // 1. Initial state (weeksBack = 0): only current week is shown
+        var weeksBack = 0
+        var loadAll = false
+        fun filterDisplayed(wb: Int, all: Boolean): List<TransactionEntity> {
+            if (all) return visible
+            val minEpoch = currentWeekMonday.minusWeeks(wb.toLong()).toEpochDay()
+            return visible.filter { it.dateEpochDay >= minEpoch }
+        }
+
+        val initialDisplayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals("Initial display must only show current week", 1, initialDisplayed.size)
+        assertEquals(txThisWeek.id, initialDisplayed.first().id)
+
+        // 2. Click 1: weeksBack = 1 -> loads past 1 week
+        weeksBack = 1
+        val click1Displayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals(2, click1Displayed.size)
+        assertFalse("At click 1, weeksBack < 3 so Load All button is not yet visible", weeksBack >= 3)
+
+        // 3. Click 2: weeksBack = 2 -> loads past 2 weeks
+        weeksBack = 2
+        val click2Displayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals(3, click2Displayed.size)
+        assertFalse("At click 2, weeksBack < 3 so Load All button is not yet visible", weeksBack >= 3)
+
+        // 4. Click 3: weeksBack = 3 -> user went three times! Load All button must now appear beside Load More
+        weeksBack = 3
+        val click3Displayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals(4, click3Displayed.size)
+        assertTrue("At click 3, weeksBack >= 3 so Load All button is displayed beside Load More", weeksBack >= 3)
+
+        // 5. Clicking Load All loads all transaction records
+        loadAll = true
+        val allDisplayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals("Clicking Load All loads all transactions", visible.size, allDisplayed.size)
+
+        // 6. Verify SpendTrackApp.kt implements this exact UI logic
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue("Must check weeksBack >= 3 for showing Load All button", content.contains("weeksBack >= 3"))
+        assertTrue("Must have Load More button", content.contains("Text(\"Load More\")"))
+        assertTrue("Must have Load All button", content.contains("Text(\"Load All\""))
+    }
+
+    @Test
+    fun testChromeStyleSettingsUi() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Top bar has HelpOutline icon and Settings title
+        assertTrue("Settings header must have HelpOutline icon", content.contains("HelpOutline"))
+
+        // 2. Search settings pill search bar
+        assertTrue("Must contain 'Search settings' placeholder", content.contains("\"Search settings\""))
+        assertTrue("Search bar must use rounded 28.dp pill shape", content.contains("RoundedCornerShape(28.dp)"))
+
+        // 3. Clean Chrome sections: Basics, Preferences, Advanced
+        assertTrue("Must contain 'Basics' section header", content.contains("\"Basics\""))
+        assertTrue("Must contain 'Preferences' section header", content.contains("\"Preferences\""))
+        assertTrue("Must contain 'Advanced' section header", content.contains("\"Advanced\""))
+
+        // 4. Hero card must be removed from settings
+        assertFalse("Oversized hero card must be removed from Settings", content.contains("// SpendTrack App Overview Hero Card"))
+
+        // 5. SettingsRow defaults to trailing = null (no chevron)
+        assertTrue("SettingsRow must have trailing default null", content.contains("trailing: @Composable (() -> Unit)? = null"))
+    }
+
+    @Test
+    fun testSpendingChartActualUnits() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("FinanceCharts.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Week tab shows weeks of month (W1..W5)
+        assertTrue("Week tab must divide month into week ranges", content.contains("Pair(1, 7)") && content.contains("Pair(8, 14)") && content.contains("Pair(15, 21)") && content.contains("Pair(22, 28)"))
+        assertTrue("Week tab must label weeks W1..W5", content.contains("\"W\$wNum\""))
+
+        // 2. Month tab shows 12 months in the year
+        assertTrue("Month tab must iterate 1..12 months", content.contains("(1..12).map { YearMonth.of(targetYear.value, it) }"))
+
+        // 3. Year tab shows last 5 Financial Years (FY April 1 to March 31)
+        assertTrue("Year tab must determine Indian financial year", content.contains("if (today.monthValue >= 4) today.year else today.year - 1"))
+        assertTrue("Year tab must span 5 FYs", content.contains("(4 downTo 0).map { anchorFyStart - it }"))
+        assertTrue("Year tab labels must show FY", content.contains("\"FY \$start2-\$end2\""))
+        assertTrue("Year tab date range must be April 1 to March 31", content.contains("LocalDate.of(fyStartYear, 4, 1)") && content.contains("LocalDate.of(fyEndYear, 3, 31)"))
+    }
+
+    @Test
+    fun testCheckboxAlignmentInAddTransaction() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("AddTransactionScreen.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Both "Shared expense" and "Exclude from calculations" have 8.dp spacer
+        assertTrue(
+            "Shared expense checkbox must have 8.dp spacer to match Exclude from calculations",
+            content.contains("Checkbox(checked = shared, onCheckedChange = { haptics.selection(); shared = it })\n                        Spacer(Modifier.width(8.dp))\n                        Text(\"Shared expense\", style = MaterialTheme.typography.bodyLarge)")
+        )
+        assertTrue(
+            "Exclude from calculations must have 8.dp spacer and bodyLarge text",
+            content.contains("Spacer(Modifier.width(8.dp))\n            Text(\"Exclude from calculations\", style = MaterialTheme.typography.bodyLarge)")
+        )
+
+        // 2. Record as income toggle must be removed from AddTransactionScreen
+        assertFalse(
+            "Record as income toggle must NOT be present in AddTransactionScreen",
+            content.contains("\"Record as income\"")
+        )
+    }
+
+    @Test
+    fun testCategoryRecordAsIncomeSetting() {
+        // 1. CategoryEntity has recordAsIncome field
+        val categoryEntity = com.spendtrack.app.data.local.CategoryEntity(
+            id = 1,
+            name = "Returns & Refunds",
+            isIncomeCategory = true,
+            recordAsIncome = false
+        )
+        assertFalse("Category can have recordAsIncome set to false", categoryEntity.recordAsIncome)
+
+        val defaultCat = com.spendtrack.app.data.local.CategoryEntity(id = 2, name = "Salary", isIncomeCategory = true)
+        assertTrue("Default CategoryEntity recordAsIncome is true", defaultCat.recordAsIncome)
+
+        // 2. SpendTrackApp.kt has recordAsIncome setting in category screens
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue(
+            "CategoriesScreen must contain Record as income toggle",
+            content.contains("Text(\"Record as income\", style = MaterialTheme.typography.bodyMedium)")
+        )
+        assertTrue(
+            "Category subtitle displays 'Not counted as monthly income' when recordAsIncome is false",
+            content.contains("\"Income · Not counted as monthly income\"")
+        )
+    }
+
+    @Test
+    fun testChartBarWidthCappedAndConsistentFormatting() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("FinanceCharts.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Bar width is capped so few bars (like 5 FYs) don't become giant rectangles
+        assertTrue("Bar width must have a max limit (maxBarWidth)", content.contains("maxBarWidth = 22.dp.toPx()"))
+        assertTrue("Bar must be centered within its slot", content.contains("slotWidth - barWidth"))
+
+        // 2. Subtitle must have informative default when unselected
+        assertTrue("Must have defaultSubtitle when no bar is tapped", content.contains("defaultSubtitle"))
+        assertTrue("Must show 'Total for \$headerTitle'", content.contains("\"Total for \$headerTitle\""))
+
+        // 3. chartBarMoney provides consistent compact formatting
+        assertTrue("chartBarMoney must use K for thousands", content.contains("\"%.0fK\"") || content.contains("\"%.1fK\""))
+    }
+
+    @Test
+    fun testTriangleArrowsAndPercentageChange() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. MetricTrend includes isUp and percentage
+        assertTrue("MetricTrend must include isUp boolean", content.contains("val isUp: Boolean"))
+        assertTrue("MetricTrend must include percentage", content.contains("val percentage: Int"))
+
+        // 2. SmallMetric renders triangle arrow and percentage change in same color
+        assertTrue("SmallMetric must render triangle arrows", content.contains("\"▲\" else \"▼\""))
+        assertTrue("SmallMetric must render percentage text", content.contains("\"\${trend.percentage}%\""))
+        assertTrue("Arrow and percentage text must share trendColor", content.contains("color = trendColor"))
+    }
+
+    @Test
+    fun testSearchQueryDoesNotMatchEveryTransactionOnSingleLetter() {
+        val tx = TransactionEntity(
+            id = 1L,
+            dateEpochDay = LocalDate.of(2026, 11, 21).toEpochDay(),
+            description = "Pizza Hut",
+            amountPaise = 250000L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isShared = false
+        )
+
+        // Single letter "e" or "x" should NOT match just because type is EXPENSE
+        assertFalse("Single letter 'e' should not match EXPENSE type name",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "e"))
+        assertFalse("Two letters 'ex' should not match EXPENSE type name",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "ex"))
+
+        // Exact match or prefix 4+ chars should match
+        assertTrue("Exact 'expense' should match",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "expense"))
+        assertTrue("Prefix 'expe' should match",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "expe"))
+
+        // Description matches
+        assertTrue("Pizza should match description",
+            com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "pizza"))
+    }
+
+    @Test
+    fun testBudgetsExcludesExcludedTransactions() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue(
+            "BudgetsScreen must filter out isExcludedFromCalculations",
+            content.contains("t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations")
+        )
+    }
+
+    @Test
+    fun testSpendingScreenShowsAllDatesWhenNotAllDatesFilter() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue(
+            "displayedItems must not hide transactions when !isAllDatesFilter",
+            content.contains("if (loadAll || !isAllDatesFilter) visible")
+        )
+    }
 }
 

@@ -216,7 +216,7 @@ fun CategorySpendingDonut(
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Total spent", style = MaterialTheme.typography.labelMedium, color = onSurfaceVariant)
-                        Text(chartMoney(total), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = onSurface)
+                        Text(chartMoney(total), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = onSurface)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -338,26 +338,28 @@ fun DailyTransactionBarChart(
                     val displaySubtitle = if (selectedIndex != null && selectedIndex!! in dates.indices) {
                         dates[selectedIndex!!].format(labelFormatter)
                     } else {
-                        "daily avg ${chartMoney(dailyAvg)}"
+                        null
                     }
 
                     Text(
                         text = chartMoney(displayAmount),
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = onSurface,
                         maxLines = 1,
                         softWrap = false
                     )
-                    Text(
-                        text = displaySubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 3.dp),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (displaySubtitle != null) {
+                        Text(
+                            text = displaySubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -418,6 +420,11 @@ fun DailyTransactionBarChart(
                         textSize = 10.sp.toPx()
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
+                    val avgAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary.toArgb()
+                        textSize = 10.sp.toPx()
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                    }
                     val dayPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = onSurfaceVariant.toArgb()
                         textSize = 11.sp.toPx()
@@ -432,6 +439,11 @@ fun DailyTransactionBarChart(
 
                     // 1. Horizontal guidelines & right-aligned Y-axis labels
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                    val targetAvgY = if (dailyAvg > 0L) {
+                        baseline - (chartHeight * (dailyAvg.toFloat() / maxValue.toFloat()))
+                    } else null
+                    val minLabelDistance = 12.dp.toPx()
+
                     val yLevels = listOf(
                         Pair(chartTop, maxValue),
                         Pair(chartTop + chartHeight / 2f, maxValue / 2),
@@ -445,12 +457,15 @@ fun DailyTransactionBarChart(
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = dashEffect
                         )
-                        drawContext.canvas.nativeCanvas.drawText(
-                            chartBarMoney(value),
-                            size.width,
-                            y + 3.5.dp.toPx(),
-                            yAxisPaint
-                        )
+                        val collidesWithAvg = targetAvgY != null && kotlin.math.abs(y - targetAvgY) < minLabelDistance
+                        if (!collidesWithAvg) {
+                            drawContext.canvas.nativeCanvas.drawText(
+                                chartBarMoney(value),
+                                size.width,
+                                y + 3.5.dp.toPx(),
+                                yAxisPaint
+                            )
+                        }
                     }
 
                     // 2. Average Benchmark Line (Google Health reference style)
@@ -462,6 +477,12 @@ fun DailyTransactionBarChart(
                             end = androidx.compose.ui.geometry.Offset(chartWidth, avgY),
                             strokeWidth = 1.5.dp.toPx(),
                             pathEffect = dashEffect
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            chartBarMoney(dailyAvg),
+                            size.width,
+                            avgY + 3.5.dp.toPx(),
+                            avgAxisPaint
                         )
                     }
 
@@ -529,7 +550,9 @@ fun IncomeVsExpenseChart(
             if (t.type == TransactionType.EXPENSE) {
                 exp += (t.mySharePaise ?: t.amountPaise)
             } else if (t.type == TransactionType.INCOME) {
-                inc += t.amountPaise
+                if (t.recordAsIncome) {
+                    inc += t.amountPaise
+                }
             }
         }
         IncomeExpenseMetrics(exp, inc, exp + inc)
@@ -736,7 +759,7 @@ fun IncomeVsExpenseChart(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = chartMoney(incomePaise),
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = onSurface
                         )
@@ -805,50 +828,32 @@ fun SpendingTrendChart(
         val today = LocalDate.now()
         when (period) {
             SpendingTrendPeriod.WEEK -> {
-                val anchor = today.plusWeeks(offset.toLong())
-                val monday = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                val dates = (0..6).map { monday.plusDays(it.toLong()) }
-                val dateMap = HashMap<Long, Long>()
-                val dateSet = dates.map { it.toEpochDay() }.toSet()
-                for (t in transactions) {
-                    if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-                        val amt = t.mySharePaise ?: t.amountPaise
-                        dateMap[t.dateEpochDay] = (dateMap[t.dateEpochDay] ?: 0L) + amt
+                val targetYm = YearMonth.now().plusMonths(offset.toLong())
+                val daysInMonth = targetYm.lengthOfMonth()
+                val weekRanges = mutableListOf(
+                    Pair(1, 7),
+                    Pair(8, 14),
+                    Pair(15, 21),
+                    Pair(22, 28)
+                )
+                if (daysInMonth > 28) {
+                    weekRanges.add(Pair(29, daysInMonth))
+                }
+                val monthName = targetYm.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+                val buckets = weekRanges.mapIndexed { idx, (startDay, endDay) ->
+                    val startEpoch = targetYm.atDay(startDay).toEpochDay()
+                    val endEpoch = targetYm.atDay(endDay).toEpochDay()
+                    var weekSpend = 0L
+                    for (t in transactions) {
+                        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                            weekSpend += t.mySharePaise ?: t.amountPaise
+                        }
                     }
-                }
-                val buckets = dates.map { d ->
-                    val amt = dateMap[d.toEpochDay()] ?: 0L
-                    val dayLabel = d.dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault())
-                    val full = d.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault()))
-                    TrendBucket(dayLabel, full, amt, isAnchor = d == today)
-                }
-                val total = buckets.sumOf { it.amountPaise }
-                val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
-                val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
-                val active = buckets.count { it.amountPaise > 0L }
-                val startFmt = dates.first().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
-                val endFmt = dates.last().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
-                val header = "$startFmt – $endFmt"
-                TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
-            }
-            SpendingTrendPeriod.MONTH -> {
-                val currentYm = YearMonth.now()
-                val targetYm = currentYm.plusMonths(offset.toLong())
-                val daysCount = targetYm.lengthOfMonth()
-                val dates = (1..daysCount).map { targetYm.atDay(it) }
-                val dateMap = HashMap<Long, Long>()
-                val dateSet = dates.map { it.toEpochDay() }.toSet()
-                for (t in transactions) {
-                    if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-                        val amt = t.mySharePaise ?: t.amountPaise
-                        dateMap[t.dateEpochDay] = (dateMap[t.dateEpochDay] ?: 0L) + amt
-                    }
-                }
-                val buckets = dates.map { d ->
-                    val amt = dateMap[d.toEpochDay()] ?: 0L
-                    val dayNum = d.dayOfMonth.toString()
-                    val full = d.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
-                    TrendBucket(dayNum, full, amt, isAnchor = d == today)
+                    val wNum = idx + 1
+                    val isAnchor = today.year == targetYm.year && today.month == targetYm.month && today.dayOfMonth in startDay..endDay
+                    val label = "W$wNum"
+                    val fullLabel = "Week $wNum ($startDay–$endDay $monthName)"
+                    TrendBucket(label, fullLabel, weekSpend, isAnchor)
                 }
                 val total = buckets.sumOf { it.amountPaise }
                 val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
@@ -857,7 +862,7 @@ fun SpendingTrendChart(
                 val header = targetYm.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
-            SpendingTrendPeriod.YEAR -> {
+            SpendingTrendPeriod.MONTH -> {
                 val currentYear = java.time.Year.now()
                 val targetYear = currentYear.plusYears(offset.toLong())
                 val months = (1..12).map { YearMonth.of(targetYear.value, it) }
@@ -874,15 +879,46 @@ fun SpendingTrendChart(
                 val currentYm = YearMonth.now()
                 val buckets = months.map { ym ->
                     val amt = monthMap[ym] ?: 0L
-                    val monthInit = ym.month.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault())
-                    val full = ym.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault()))
-                    TrendBucket(monthInit, full, amt, isAnchor = ym == currentYm)
+                    val monthShort = ym.month.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+                    val full = ym.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
+                    TrendBucket(monthShort, full, amt, isAnchor = ym == currentYm)
                 }
                 val total = buckets.sumOf { it.amountPaise }
                 val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
                 val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
                 val active = buckets.count { it.amountPaise > 0L }
                 val header = targetYear.value.toString()
+                TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
+            }
+            SpendingTrendPeriod.YEAR -> {
+                val currentFyStart = if (today.monthValue >= 4) today.year else today.year - 1
+                val anchorFyStart = currentFyStart + (offset * 5)
+                val fyStartYears = (4 downTo 0).map { anchorFyStart - it }
+                val buckets = fyStartYears.map { fyStartYear ->
+                    val fyEndYear = fyStartYear + 1
+                    val startEpoch = LocalDate.of(fyStartYear, 4, 1).toEpochDay()
+                    val endEpoch = LocalDate.of(fyEndYear, 3, 31).toEpochDay()
+                    var fySpend = 0L
+                    for (t in transactions) {
+                        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                            fySpend += t.mySharePaise ?: t.amountPaise
+                        }
+                    }
+                    val start2 = (fyStartYear % 100).toString().padStart(2, '0')
+                    val end2 = (fyEndYear % 100).toString().padStart(2, '0')
+                    val label = "FY $start2-$end2"
+                    val fullLabel = "FY $fyStartYear–$end2 (1 Apr $fyStartYear – 31 Mar $fyEndYear)"
+                    TrendBucket(label, fullLabel, fySpend, isAnchor = fyStartYear == currentFyStart)
+                }
+                val total = buckets.sumOf { it.amountPaise }
+                val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
+                val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
+                val active = buckets.count { it.amountPaise > 0L }
+                val firstFyStart = (fyStartYears.first() % 100).toString().padStart(2, '0')
+                val firstFyEnd = ((fyStartYears.first() + 1) % 100).toString().padStart(2, '0')
+                val lastFyStart = (fyStartYears.last() % 100).toString().padStart(2, '0')
+                val lastFyEnd = ((fyStartYears.last() + 1) % 100).toString().padStart(2, '0')
+                val header = "FY $firstFyStart-$firstFyEnd – FY $lastFyStart-$lastFyEnd"
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
         }
@@ -953,19 +989,20 @@ fun SpendingTrendChart(
 
             // Big Metric Display (Google Health style)
             val selectedBucket = selectedIndex?.let { if (it in buckets.indices) buckets[it] else null }
+            val defaultSubtitle = when (period) {
+                SpendingTrendPeriod.WEEK -> "Total for $headerTitle"
+                SpendingTrendPeriod.MONTH -> "Total for $headerTitle"
+                SpendingTrendPeriod.YEAR -> "Total for $headerTitle"
+            }
+            val displayAmount = selectedBucket?.amountPaise ?: totalSpend
+            val displaySubtitle = selectedBucket?.fullLabel ?: defaultSubtitle
             Row(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val displayAmount = selectedBucket?.amountPaise ?: totalSpend
-                val displaySubtitle = if (selectedBucket != null) {
-                    selectedBucket.fullLabel
-                } else {
-                    "avg ${chartMoney(averageSpend)}/${if (period == SpendingTrendPeriod.YEAR) "mo" else "day"}"
-                }
                 Text(
                     text = chartMoney(displayAmount),
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = onSurface,
                     maxLines = 1,
@@ -1008,12 +1045,11 @@ fun SpendingTrendChart(
                         .height(180.dp)
                         .pointerInput(period, offset, buckets) {
                             detectTapGestures { tapOffset ->
-                                val yAxisWidth = 36.dp.toPx()
+                                val yAxisWidth = 42.dp.toPx()
                                 val chartWidth = size.width - yAxisWidth
                                 val count = buckets.size
-                                val gap = if (count > 20) 2.dp.toPx() else 8.dp.toPx()
-                                val barWidth = (chartWidth - gap * (count - 1)) / count
-                                val clicked = (tapOffset.x / (barWidth + gap)).toInt().coerceIn(0, count - 1)
+                                val slotWidth = chartWidth / count
+                                val clicked = (tapOffset.x / slotWidth).toInt().coerceIn(0, count - 1)
                                 haptics.selection()
                                 selectedIndex = if (selectedIndex == clicked) null else clicked
                             }
@@ -1021,11 +1057,13 @@ fun SpendingTrendChart(
                 ) {
                     if (size.width <= 0f || size.height <= 0f || buckets.isEmpty()) return@Canvas
 
-                    val yAxisWidth = 36.dp.toPx()
+                    val yAxisWidth = 42.dp.toPx()
                     val chartWidth = size.width - yAxisWidth
                     val count = buckets.size
-                    val gap = if (count > 20) 2.dp.toPx() else 8.dp.toPx()
-                    val barWidth = (chartWidth - gap * (count - 1)) / count
+                    val slotWidth = chartWidth / count
+                    val maxBarWidth = 22.dp.toPx()
+                    val rawBarWidth = if (count > 20) slotWidth - 2.dp.toPx() else slotWidth - 8.dp.toPx()
+                    val barWidth = rawBarWidth.coerceIn(4.dp.toPx(), maxBarWidth)
                     if (barWidth <= 0f) return@Canvas
 
                     val baseline = size.height - 24.dp.toPx()
@@ -1034,6 +1072,11 @@ fun SpendingTrendChart(
 
                     val yAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = onSurfaceVariant.copy(alpha = 0.7f).toArgb()
+                        textSize = 10.sp.toPx()
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                    }
+                    val avgAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary.toArgb()
                         textSize = 10.sp.toPx()
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
@@ -1051,6 +1094,11 @@ fun SpendingTrendChart(
 
                     // 1. Horizontal dashed guidelines & right-aligned Y-axis labels
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                    val targetAvgY = if (averageSpend > 0L) {
+                        baseline - (chartHeight * (averageSpend.toFloat() / maxValue.toFloat()))
+                    } else null
+                    val minLabelDistance = 12.dp.toPx()
+
                     val yLevels = listOf(
                         Pair(chartTop, maxValue),
                         Pair(chartTop + chartHeight / 2f, maxValue / 2),
@@ -1064,12 +1112,15 @@ fun SpendingTrendChart(
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = dashEffect
                         )
-                        drawContext.canvas.nativeCanvas.drawText(
-                            chartBarMoney(value),
-                            size.width,
-                            y + 3.5.dp.toPx(),
-                            yAxisPaint
-                        )
+                        val collidesWithAvg = targetAvgY != null && kotlin.math.abs(y - targetAvgY) < minLabelDistance
+                        if (!collidesWithAvg) {
+                            drawContext.canvas.nativeCanvas.drawText(
+                                chartBarMoney(value),
+                                size.width,
+                                y + 3.5.dp.toPx(),
+                                yAxisPaint
+                            )
+                        }
                     }
 
                     // 2. Average Benchmark Line
@@ -1082,17 +1133,23 @@ fun SpendingTrendChart(
                             strokeWidth = 1.5.dp.toPx(),
                             pathEffect = dashEffect
                         )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            chartBarMoney(averageSpend),
+                            size.width,
+                            avgY + 3.5.dp.toPx(),
+                            avgAxisPaint
+                        )
                     }
 
                     // 3. Capsule Bars
-                    val pillRadius = (barWidth / 2f).coerceAtMost(8.dp.toPx())
+                    val pillRadius = barWidth / 2f
                     buckets.forEachIndexed { index, bucket ->
-                        val left = index * (barWidth + gap)
+                        val left = index * slotWidth + (slotWidth - barWidth) / 2f
                         val isSelected = selectedIndex == index
                         val barColor = when {
-                            selectedIndex != null -> if (isSelected) primary else primary.copy(alpha = 0.28f)
+                            selectedIndex != null -> if (isSelected) primary else primary.copy(alpha = 0.25f)
                             bucket.isAnchor -> primary
-                            else -> primary.copy(alpha = 0.38f)
+                            else -> primary.copy(alpha = 0.65f)
                         }
 
                         if (bucket.amountPaise > 0L) {
@@ -1116,23 +1173,18 @@ fun SpendingTrendChart(
                         }
 
                         // X-axis label logic
-                        val shouldDrawLabel = when (period) {
-                            SpendingTrendPeriod.WEEK -> true
-                            SpendingTrendPeriod.MONTH -> {
-                                val day = index + 1
-                                day == 1 || day == 8 || day == 15 || day == 22 || day == count
-                            }
-                            SpendingTrendPeriod.YEAR -> true
+                        val isHighlighted = isSelected || (selectedIndex == null && bucket.isAnchor)
+                        val textToDraw = if (period == SpendingTrendPeriod.MONTH && barWidth < 20.dp.toPx()) {
+                            bucket.label.take(1)
+                        } else {
+                            bucket.label
                         }
-                        if (shouldDrawLabel) {
-                            val isHighlighted = isSelected || (selectedIndex == null && bucket.isAnchor)
-                            drawContext.canvas.nativeCanvas.drawText(
-                                bucket.label,
-                                left + barWidth / 2f,
-                                size.height - 2.dp.toPx(),
-                                if (isHighlighted) labelActivePaint else labelPaint
-                            )
-                        }
+                        drawContext.canvas.nativeCanvas.drawText(
+                            textToDraw,
+                            left + barWidth / 2f,
+                            size.height - 2.dp.toPx(),
+                            if (isHighlighted) labelActivePaint else labelPaint
+                        )
                     }
                 }
             }
@@ -1205,9 +1257,20 @@ private fun chartMoney(paise: Long) = "₹" + String.format(Locale.US, "%,.2f", 
 private fun chartBarMoney(paise: Long): String {
     val rupees = paise / 100.0
     return when {
-        rupees >= 100_000 -> "₹" + String.format(Locale.US, "%.1fL", rupees / 100_000)
-        rupees >= 10_000 -> "₹" + String.format(Locale.US, "%.1fK", rupees / 1_000)
-        rupees % 1.0 == 0.0 -> "₹" + String.format(Locale.US, "%.0f", rupees)
-        else -> "₹" + String.format(Locale.US, "%.2f", rupees)
+        rupees >= 100_000 -> {
+            val lakhs = rupees / 100_000.0
+            if (kotlin.math.abs(lakhs - kotlin.math.round(lakhs)) < 0.05) "₹ " + String.format(Locale.US, "%.0fL", kotlin.math.round(lakhs))
+            else "₹ " + String.format(Locale.US, "%.1fL", lakhs)
+        }
+        rupees >= 1_000 -> {
+            val thousands = rupees / 1_000.0
+            if (thousands >= 10.0 || kotlin.math.abs(thousands - kotlin.math.round(thousands)) < 0.05) {
+                "₹ " + String.format(Locale.US, "%.0fK", kotlin.math.round(thousands))
+            } else {
+                "₹ " + String.format(Locale.US, "%.1fK", thousands)
+            }
+        }
+        rupees >= 1.0 || rupees == 0.0 -> "₹ " + String.format(Locale.US, "%.0f", kotlin.math.round(rupees))
+        else -> "₹ " + String.format(Locale.US, "%.2f", rupees)
     }
 }

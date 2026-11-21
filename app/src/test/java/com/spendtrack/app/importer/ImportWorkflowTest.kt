@@ -842,6 +842,11 @@ class ImportWorkflowTest {
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> =
                 flowOf(transactionsList.sortedByDescending { it.dateEpochDay }.take(limit))
+            override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
+                val updated = transactionsList.map { if (it.categoryId == categoryId) it.copy(recordAsIncome = recordAsIncome) else it }
+                transactionsList.clear()
+                transactionsList.addAll(updated)
+            }
         }
 
         private val _cardPaymentsDao = object : CardPaymentDao {
@@ -861,8 +866,15 @@ class ImportWorkflowTest {
                 importHistoryList.add(history.copy(id = id))
                 return id
             }
+            override suspend fun insertAll(entities: List<ImportHistoryEntity>) {
+                importHistoryList.addAll(entities)
+            }
+            override suspend fun getAll(): List<ImportHistoryEntity> = importHistoryList.toList()
             override suspend fun getByFileHash(hash: String): ImportHistoryEntity? =
                 importHistoryList.firstOrNull { it.fileHash == hash }
+            override suspend fun clear() {
+                importHistoryList.clear()
+            }
         }
 
         private val _categoriesDao = object : CategoryDao {

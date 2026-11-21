@@ -143,7 +143,7 @@ fun FixedDepositsScreen(
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Active principal", style = MaterialTheme.typography.titleMedium)
-                        Text(money(activePrincipalPaise), style = MaterialTheme.typography.headlineMedium)
+                        Text(money(activePrincipalPaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         Text(
                             "${activeDeposits.size} Active · ${maturedDeposits.size} Matured · Maturity Value: ${formatMaturityAmount(activeMaturityPaise)}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -352,9 +352,10 @@ fun FixedDepositFormScreen(
     val rateBps = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt()
     val maturityAmountPaise = parsePaise(maturityAmount)
 
+    val initialMaturityPaise = initial?.maturityAmountPaise ?: 0L
     val calculatedMaturityAmountPaise = remember(principal, interestRate, startDateEpochDay, maturityDateEpochDay, frequency, isMatured) {
-        if (isMatured && initial != null) {
-            initial.maturityAmountPaise
+        if (isMatured) {
+            initialMaturityPaise
         } else {
             val p = parsePaise(principal)
             val r = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt()

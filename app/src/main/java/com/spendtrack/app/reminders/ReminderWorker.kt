@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -14,6 +15,8 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.repository.FinanceRepository
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Duration
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
@@ -25,21 +28,25 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         repository.matureDueDeposits(today.toEpochDay())
         repository.processDueRecurringTransactions(today.toEpochDay())
         repository.processDueSavingsInterest(today)
+        com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(applicationContext, database, today)
+        com.spendtrack.app.widget.SpendTrackWidgetUpdater.updateAll(applicationContext)
 
         if (!ReminderPreferences.isNotificationsEnabled(applicationContext)) {
             return Result.success()
         }
+        ReminderPreferences.pruneOldNotifications(applicationContext)
 
         val cardLeadTimes = ReminderPreferences.cardLeadTimes(applicationContext)
         val loanLeadTimes = ReminderPreferences.loanLeadTimes(applicationContext)
         database.accounts().observeAll().first().filter { it.isCreditCard && it.dueDay != null }.forEach { card ->
             // Skip already paid credit card bills
             if (card.balancePaise <= 0L) return@forEach
+            val dueDay = card.dueDay ?: return@forEach
 
-            var due = today.withDayOfMonth(card.dueDay!!.coerceAtMost(today.lengthOfMonth()))
+            var due = today.withDayOfMonth(dueDay.coerceAtMost(today.lengthOfMonth()))
             if (due.isBefore(today)) {
                 val nextMonth = due.plusMonths(1)
-                due = nextMonth.withDayOfMonth(card.dueDay!!.coerceAtMost(nextMonth.lengthOfMonth()))
+                due = nextMonth.withDayOfMonth(dueDay.coerceAtMost(nextMonth.lengthOfMonth()))
             }
             val daysUntil = ChronoUnit.DAYS.between(today, due)
             val notifKey = "card_${card.id}_${due}_${daysUntil}"
@@ -62,16 +69,35 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (ReminderPreferences.hasBeenNotified(applicationContext, notifKey)) return
 
         val manager = applicationContext.getSystemService<NotificationManager>() ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "SpendTrack reminders", NotificationManager.IMPORTANCE_DEFAULT))
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) android.app.Notification.Builder(applicationContext, CHANNEL_ID) else android.app.Notification.Builder(applicationContext)
-        manager.notify(id, builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(text).setAutoCancel(true).build())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "SpendTrack reminders", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val builder = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+        manager.notify(id, builder.build())
         ReminderPreferences.markNotified(applicationContext, notifKey)
     }
 
     companion object {
         private const val CHANNEL_ID = "spendtrack_reminders"
         fun schedule(context: Context) {
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("spendtrack-reminders", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.DAYS).build())
+            val now = LocalDateTime.now()
+            // Schedule for 00:05 (5 minutes after midnight) to ensure date has rolled over
+            val nextMidnight = now.toLocalDate().plusDays(1).atTime(0, 5)
+            val initialDelayMillis = Duration.between(now, nextMidnight).toMillis().coerceAtLeast(0L)
+
+            val workRequest = PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.DAYS)
+                .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "spendtrack-reminders",
+                ExistingPeriodicWorkPolicy.UPDATE,
+                workRequest
+            )
         }
     }
 }

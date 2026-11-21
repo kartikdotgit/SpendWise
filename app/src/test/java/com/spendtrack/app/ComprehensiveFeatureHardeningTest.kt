@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 import java.time.LocalDate
 
 class ComprehensiveFeatureHardeningTest {
@@ -342,6 +343,71 @@ class ComprehensiveFeatureHardeningTest {
             alreadyPaidInMonthPaise = payoutDay1
         )
         assertEquals(148L, payoutDay2)
+    }
+
+    @Test
+    fun testCalculateDailyInterestPaiseMatchesStatementAndCarriesRemainder() {
+        // ₹9,782.54 at 550 bps (5.50% p.a.)
+        // Daily accrual = 978254 * 0.055 / 365 = 147.40816 paise
+        // Remainder should carry over and bump payout from 147p to 148p on day 7
+        val balancePaise = 978_254L
+        val rateBps = 550
+        var remainder = 0.0
+        val results = mutableListOf<Long>()
+
+        for (day in 1..7) {
+            val (payout, newRem) = SavingsInterestCalculator.calculateDailyInterestPaise(
+                balancePaise = balancePaise,
+                interestRateBps = rateBps,
+                daysInYear = 365,
+                subPaisaRemainder = remainder
+            )
+            results.add(payout)
+            remainder = newRem
+        }
+
+        // Total over 7 days: 978254 * 0.055 / 365 * 7 = 1031.857 -> exactly 1032 paise
+        // Sub-paisa carryover accurately pays 148p on days 2, 4, 7 without truncation loss
+        assertEquals(listOf(147L, 148L, 147L, 148L, 147L, 147L, 148L), results)
+        assertEquals(1032L, results.sum())
+    }
+
+    @Test
+    fun testSliceSfbMultiDayCatchupCalculatesCorrectDailyAmounts() = runBlocking {
+        val env = createTestEnvironment()
+        val accountId = env.accountsDao.insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice SFB - 7164",
+                balancePaise = 971_620L,
+                interestRateBps = 550,
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 15).toEpochDay()
+            )
+        )
+        // Today is Nov 21; catch-up processes Nov 16 through Nov 20 (5 days)
+        val today = LocalDate.of(2026, 11, 21)
+
+        val postedCount = env.repository.processDueSavingsInterest(today)
+        assertEquals(5, postedCount)
+
+        val txs = env.transactionsDao.observeAll().first().filter { it.accountId == accountId }.sortedBy { it.dateEpochDay }
+        assertEquals(5, txs.size)
+
+        // Verify each day is within reasonable daily bounds (~₹1.46 - ₹1.47), NOT ₹19+
+        txs.forEach { tx ->
+            assertTrue("Interest amount ${tx.amountPaise} must be between 140 and 150 paise", tx.amountPaise in 140L..150L)
+        }
+
+        // Verify dates match the day after accrual
+        assertEquals("Interest for 16-Nov-2026", txs[0].description)
+        assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), txs[0].dateEpochDay)
+
+        assertEquals("Interest for 20-Nov-2026", txs[4].description)
+        assertEquals(LocalDate.of(2026, 11, 21).toEpochDay(), txs[4].dateEpochDay)
+
+        // Verify running again is a no-op
+        assertEquals(0, env.repository.processDueSavingsInterest(today))
     }
 
     @Test
@@ -1026,6 +1092,228 @@ class ComprehensiveFeatureHardeningTest {
         assertEquals(1500L, restoredOwed.repaidAmountPaise)
     }
 
+    @Test
+    fun testPostingDateSeparationAndBalanceReconstruction() = runBlocking {
+        val env = createTestEnvironment()
+        val accountId = env.accountsDao.insert(
+            AccountEntity(
+                id = 10L,
+                name = "Slice SFB - 7164",
+                balancePaise = 1_000_000L, // ₹10,000.00
+                interestRateBps = 550,      // 5.50%
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 15).toEpochDay()
+            )
+        )
+
+        // Today is Nov 18; processDueSavingsInterest will process Nov 16 and Nov 17
+        val today = LocalDate.of(2026, 11, 18)
+        val postedCount = env.repository.processDueSavingsInterest(today)
+        assertEquals(2, postedCount)
+
+        val txs = env.transactionsDao.observeAll().first().filter { it.accountId == accountId }.sortedBy { it.dateEpochDay }
+        assertEquals(2, txs.size)
+
+        // Tx 1: Interest for 16-Nov earned on 16-Nov closing balance, posted on 17-Nov
+        assertEquals("Interest for 16-Nov-2026", txs[0].description)
+        assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), txs[0].dateEpochDay)
+        val int16 = txs[0].amountPaise
+
+        // Tx 2: Interest for 17-Nov earned on 17-Nov closing balance (compounded with int16), posted on 18-Nov
+        assertEquals("Interest for 17-Nov-2026", txs[1].description)
+        assertEquals(LocalDate.of(2026, 11, 18).toEpochDay(), txs[1].dateEpochDay)
+        val int17 = txs[1].amountPaise
+
+        // Verify account balance in database is 10,000 + int16 + int17
+        val updatedAccount = env.accountsDao.getById(accountId)!!
+        assertEquals(1_000_000L + int16 + int17, updatedAccount.balancePaise)
+        assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), updatedAccount.lastInterestPostingEpochDay)
+
+        // Reconstruct daily balances backwards from updated balance
+        val reconstructed = SavingsInterestCalculator.reconstructDailyBalances(
+            currentBalancePaise = updatedAccount.balancePaise,
+            todayEpochDay = today.toEpochDay(),
+            accountTransactions = txs,
+            startEpochDay = LocalDate.of(2026, 11, 15).toEpochDay(),
+            endEpochDay = today.toEpochDay()
+        )
+
+        // 15-Nov: closing balance must be original 10,000 (neither int16 nor int17 was posted yet)
+        assertEquals(1_000_000L, reconstructed[LocalDate.of(2026, 11, 15).toEpochDay()])
+        // 16-Nov: closing balance must still be original 10,000 (int16 is posted on 17-Nov morning!)
+        assertEquals(1_000_000L, reconstructed[LocalDate.of(2026, 11, 16).toEpochDay()])
+        // 17-Nov: closing balance includes int16, but NOT int17 (int17 is posted on 18-Nov morning!)
+        assertEquals(1_000_000L + int16, reconstructed[LocalDate.of(2026, 11, 17).toEpochDay()])
+        // 18-Nov: closing balance includes both int16 and int17
+        assertEquals(1_000_000L + int16 + int17, reconstructed[LocalDate.of(2026, 11, 18).toEpochDay()])
+
+        // Verify duplicate detection against imported statement:
+        // Statement imported transaction for 16-Nov interest has date = 17-Nov
+        val statementTx = com.spendtrack.app.importer.model.NormalizedTransaction(
+            dateEpochDay = LocalDate.of(2026, 11, 17).toEpochDay(),
+            amountPaise = int16,
+            direction = com.spendtrack.app.importer.model.Direction.CREDIT,
+            rawNarration = "Interest Cr. for 16-Nov-2026",
+            normalizedMerchant = "",
+            referenceNumber = "2026111712345",
+            transactionType = com.spendtrack.app.importer.model.ImporterTransactionType.UNKNOWN,
+            sourceAccountId = accountId,
+            balanceAfterPaise = 1_000_000L + int16,
+            sourceFilename = "slice_statement.pdf",
+            parserIdentifier = "SLICE_SAVINGS_V1",
+            duplicateFingerprint = "fp1"
+        )
+        val flagged = com.spendtrack.app.importer.duplicate.DuplicateDetector.flagDuplicates(
+            listOf(statementTx),
+            txs
+        )
+        assertEquals(com.spendtrack.app.importer.model.ImportStatus.DUPLICATE, flagged[0].status)
+    }
+
+    @Test
+    fun testPendingCreditCardBillCalculationAndHidingWhenPaid() = runBlocking {
+        val env = createTestEnvironment()
+        // Slice Credit Card with statement cycle day 15
+        val cardId = env.accountsDao.insert(
+            AccountEntity(
+                id = 13L,
+                name = "Slice Credit Card - 4831",
+                balancePaise = 620_080L, // Statement bill as of Nov 15: ₹6,200.80
+                isCreditCard = true,
+                statementCycleDay = 15,
+                dueDay = 1
+            )
+        )
+        val bankId = env.accountsDao.insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice SFB - 7164",
+                balancePaise = 1_000_000L,
+                isCreditCard = false
+            )
+        )
+
+        // Nov 16: User pays ₹100 towards the card
+        env.repository.payCard(cardId = cardId, sourceId = bankId, amountPaise = 10_000L, dateEpochDay = LocalDate.of(2026, 11, 16).toEpochDay())
+
+        // Nov 20: User spends ₹899 on Jio Prepaid, receives ₹75 spark cashback
+        env.repository.addTransaction(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 11, 20).toEpochDay(),
+                description = "Jio Prepaid",
+                amountPaise = 89_900L,
+                categoryId = 1L,
+                accountId = cardId,
+                type = TransactionType.EXPENSE
+            )
+        )
+        env.repository.addTransaction(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 11, 20).toEpochDay(),
+                description = "spark cashback",
+                amountPaise = 7_500L,
+                categoryId = 1L,
+                accountId = cardId,
+                type = TransactionType.INCOME
+            )
+        )
+
+        val updatedCard = env.accountsDao.getById(cardId)!!
+        // Card balance is 6200.80 - 100.00 + 899.00 - 75.00 = ₹6,924.80 (692,480 paise)
+        assertEquals(692_480L, updatedCard.balancePaise)
+
+        val txs = env.transactionsDao.observeAll().first()
+
+        // Today is Nov 21
+        val today = LocalDate.of(2026, 11, 21)
+        val cycleDay = updatedCard.statementCycleDay ?: 1
+        val currStatementDate = if (today.dayOfMonth >= cycleDay) today.withDayOfMonth(cycleDay) else today.minusMonths(1).withDayOfMonth(cycleDay)
+        val periodEndEpoch = currStatementDate.toEpochDay() // Nov 15
+
+        val postStatementTxns = txs.filter { it.accountId == cardId && it.dateEpochDay > periodEndEpoch && !it.isExcludedFromCalculations }
+        val postStatementExpenses = postStatementTxns.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountPaise }
+        val postStatementRefunds = postStatementTxns.filter { it.type == TransactionType.INCOME }.sumOf { it.amountPaise }
+        val netPostStatementSpends = (postStatementExpenses - postStatementRefunds).coerceAtLeast(0L)
+
+        // Net post-statement spends must be 899 - 75 = ₹824.00 (82,400 paise)
+        assertEquals(82_400L, netPostStatementSpends)
+
+        // Unpaid statement bill must be exactly 6924.80 - 824.00 = ₹6,100.80 (610,080 paise)
+        val unpaidBill = (updatedCard.balancePaise - netPostStatementSpends).coerceAtLeast(0L)
+        assertEquals(610_080L, unpaidBill)
+
+        // When the user pays the remaining ₹6,100.80, the unpaid bill becomes 0 and card hides
+        env.repository.payCard(cardId = cardId, sourceId = bankId, amountPaise = 610_080L, dateEpochDay = today.toEpochDay())
+        val cardAfterFullPayment = env.accountsDao.getById(cardId)!!
+        assertEquals(82_400L, cardAfterFullPayment.balancePaise) // only unbilled spends remain
+
+        val unpaidAfterPayment = (cardAfterFullPayment.balancePaise - netPostStatementSpends).coerceAtLeast(0L)
+        assertEquals(0L, unpaidAfterPayment)
+    }
+
+    @Test
+    fun testDailyBackupGenerationAfterInterestAndPruning(): Unit = runBlocking {
+        val env = createTestEnvironment()
+        val accountId = env.accountsDao.insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice SFB - 7164",
+                balancePaise = 971_620L,
+                interestRateBps = 550,
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 19).toEpochDay()
+            )
+        )
+
+        // Today is Nov 21: midnight worker credits interest for Nov 20
+        val today = LocalDate.of(2026, 11, 21)
+        val postedCount = env.repository.processDueSavingsInterest(today)
+        assertEquals(1, postedCount)
+
+        // Create temporary backup directory
+        val tempDir = java.nio.file.Files.createTempDirectory("spendtrack_test_backups").toFile()
+        val backupDir = File(tempDir, com.spendtrack.app.data.backup.DailyBackupManager.BACKUP_DIR_NAME).apply { mkdirs() }
+
+        // Seed an expired backup (>30 days) and a recent backup (within 30 days)
+        val expiredFile = File(backupDir, com.spendtrack.app.data.backup.DailyBackupManager.backupFileName(today.minusDays(35))).apply { writeText("{}") }
+        val recentFile = File(backupDir, com.spendtrack.app.data.backup.DailyBackupManager.backupFileName(today.minusDays(10))).apply { writeText("{}") }
+        assertTrue(expiredFile.exists())
+        assertTrue(recentFile.exists())
+
+        // Execute daily backup immediately after interest is credited
+        val result = com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
+            context = null,
+            database = env.database,
+            today = today,
+            customBackupDir = backupDir
+        )
+
+        assertTrue(result.isSuccess)
+        val backupFile = result.getOrThrow()
+        assertTrue(backupFile.exists())
+        assertEquals("spendtrack-backup-2026-11-21.json", backupFile.name)
+
+        // Verify expired file (>30 days) was pruned, recent file (<=30 days) was kept
+        assertFalse("Backup older than 30 days must be pruned", expiredFile.exists())
+        assertTrue("Backup within 30 days must be retained", recentFile.exists())
+
+        // Verify exported backup contains updated account balance and the interest transaction
+        val json = org.json.JSONObject(backupFile.readText())
+        val accounts = json.getJSONArray("accounts")
+        assertEquals(1, accounts.length())
+        val accountJson = accounts.getJSONObject(0)
+        assertEquals(2L, accountJson.getLong("id"))
+        assertEquals("Slice SFB - 7164", accountJson.getString("name"))
+
+        val txs = json.getJSONArray("transactions")
+        assertEquals(1, txs.length())
+        val txJson = txs.getJSONObject(0)
+        assertEquals("Interest for 20-Nov-2026", txJson.getString("description"))
+        assertEquals(today.toEpochDay(), txJson.getLong("date")) // Posted on Nov 21
+
+        tempDir.deleteRecursively()
+    }
+
     // =========================================================================
     // IN-MEMORY TEST ENVIRONMENT SETUP
     // =========================================================================
@@ -1067,6 +1355,14 @@ class ComprehensiveFeatureHardeningTest {
         val recurringOccurrencesDao = InMemoryRecurringOccurrenceDao(recurringOccurrencesList)
         val cardPaymentsDao = InMemoryCardPaymentDao(cardPaymentsList)
         val peopleDao = InMemoryPersonDao()
+        val importHistoryList = mutableListOf<com.spendtrack.app.data.local.ImportHistoryEntity>()
+        val importHistoryDao = object : com.spendtrack.app.data.local.ImportHistoryDao {
+            override suspend fun insert(history: com.spendtrack.app.data.local.ImportHistoryEntity): Long = 1L
+            override suspend fun insertAll(entities: List<com.spendtrack.app.data.local.ImportHistoryEntity>) { importHistoryList.addAll(entities) }
+            override suspend fun getAll(): List<com.spendtrack.app.data.local.ImportHistoryEntity> = importHistoryList.toList()
+            override suspend fun getByFileHash(hash: String): com.spendtrack.app.data.local.ImportHistoryEntity? = null
+            override suspend fun clear() { importHistoryList.clear() }
+        }
 
         val dummyDb = java.lang.reflect.Proxy.newProxyInstance(
             androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
@@ -1119,7 +1415,7 @@ class ComprehensiveFeatureHardeningTest {
             override fun fixedDeposits(): FixedDepositDao = fixedDepositsDao
             override fun recurringTransactions(): RecurringTransactionDao = recurringDao
             override fun recurringOccurrences(): RecurringOccurrenceDao = recurringOccurrencesDao
-            override fun importHistory(): ImportHistoryDao = error("Not needed")
+            override fun importHistory(): com.spendtrack.app.data.local.ImportHistoryDao = importHistoryDao
             override fun people(): PersonDao = peopleDao
 
             override fun inTransaction(): Boolean = true
@@ -1211,6 +1507,11 @@ class ComprehensiveFeatureHardeningTest {
             list.filter { it.dateEpochDay in startEpochDay..endEpochDay }
         override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> =
             flowOf(list.sortedByDescending { it.dateEpochDay }.take(limit))
+        override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
+            val updated = list.map { if (it.categoryId == categoryId) it.copy(recordAsIncome = recordAsIncome) else it }
+            list.clear()
+            list.addAll(updated)
+        }
     }
 
     private class InMemoryCategoryDao(

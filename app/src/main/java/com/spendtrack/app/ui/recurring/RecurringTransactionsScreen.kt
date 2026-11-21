@@ -88,7 +88,8 @@ fun RecurringTransactionsScreen(
                     Text("Scheduled commitments", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "${activeSchedules.size} Active · ${pausedSchedules.size} Paused",
-                        style = MaterialTheme.typography.headlineMedium
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         "Transactions generate automatically on their scheduled dates.",
@@ -187,7 +188,8 @@ fun RecurringTransactionsScreen(
                         }
                         Text(
                             money(schedule.amountPaise),
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = when (schedule.type) {
                                 TransactionType.INCOME -> MaterialTheme.colorScheme.primary
                                 TransactionType.EXPENSE -> MaterialTheme.colorScheme.onSurface
