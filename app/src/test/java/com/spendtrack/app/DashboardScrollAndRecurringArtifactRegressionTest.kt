@@ -481,5 +481,22 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             smallMetricRegex.containsMatchIn(content)
         )
     }
+
+    @Test
+    fun testDashboardDateBadgeHasNoCalendarIcon() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // Verify that the calendar icon (Icons.Default.DateRange) is not present beside the date text
+        assertFalse(
+            "Calendar icon beside today day and date on the dashboard must be removed",
+            content.contains("Icons.Default.DateRange")
+        )
+    }
 }
 
