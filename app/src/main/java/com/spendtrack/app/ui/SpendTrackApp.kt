@@ -190,7 +190,7 @@ fun SpendTrackApp(
     var spendingKindFilter by rememberSaveable { mutableStateOf(TransactionKindFilter.ALL.name) }
     var spendingMinimumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
     var spendingMaximumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingDateFilterType by rememberSaveable { mutableStateOf(DateFilterType.THIS_MONTH.name) }
+    var spendingDateFilterType by rememberSaveable { mutableStateOf(DateFilterType.ALL_DATES.name) }
     var spendingCustomStartDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var spendingCustomEndDay by rememberSaveable { mutableStateOf<Long?>(null) }
 
@@ -388,7 +388,7 @@ fun SpendTrackApp(
                                     )
                                 }
                                 "spending" -> {
-                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.THIS_MONTH)
+                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
                                     val currentDateFilter = TransactionDateFilter(
                                         type = currentFilterType,
                                         customStartDateEpochDay = spendingCustomStartDay,
@@ -1163,14 +1163,21 @@ private fun CreditCardBillAlertSection(
     }
     val isAllDatesFilter = dateFilter.type == DateFilterType.ALL_DATES
     var weeksBack by rememberSaveable { mutableIntStateOf(0) }
+    var loadAll by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
+        weeksBack = 0
+        loadAll = false
+    }
     val minEpochToShow = remember(currentWeekMondayEpoch, weeksBack) {
         LocalDate.ofEpochDay(currentWeekMondayEpoch).minusWeeks(weeksBack.toLong()).toEpochDay()
     }
-    val displayedItems = remember(visible, minEpochToShow, isAllDatesFilter) {
-        if (isAllDatesFilter) visible.filter { it.dateEpochDay >= minEpochToShow } else visible
+    val displayedItems = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
+        if (loadAll) visible
+        else if (isAllDatesFilter) visible.filter { it.dateEpochDay >= minEpochToShow }
+        else visible.filter { it.dateEpochDay >= minEpochToShow }
     }
-    val hasOlderTransactions = remember(visible, minEpochToShow, isAllDatesFilter) {
-        isAllDatesFilter && visible.any { it.dateEpochDay < minEpochToShow }
+    val hasOlderTransactions = remember(visible, minEpochToShow, loadAll) {
+        !loadAll && visible.any { it.dateEpochDay < minEpochToShow }
     }
     val classification = remember(transactions, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
         TransactionDateFilter.filterForChart(
@@ -1485,7 +1492,7 @@ private fun CreditCardBillAlertSection(
                 SummaryCard(
                     "No Transactions This Week",
                     "",
-                    "Tap View More below to load previous weeks"
+                    "Tap Load More below to load previous weeks"
                 )
             }
         }
@@ -1502,14 +1509,40 @@ private fun CreditCardBillAlertSection(
         }
         if (hasOlderTransactions) {
             item {
-                OutlinedButton(
-                    onClick = {
-                        haptics.selection()
-                        weeksBack++
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                ) {
-                    Text("View More")
+                if (weeksBack >= 3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.selection()
+                                weeksBack++
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Load More")
+                        }
+                        Button(
+                            onClick = {
+                                haptics.selection()
+                                loadAll = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Load All", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.selection()
+                            weeksBack++
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                    ) {
+                        Text("Load More")
+                    }
                 }
             }
         }

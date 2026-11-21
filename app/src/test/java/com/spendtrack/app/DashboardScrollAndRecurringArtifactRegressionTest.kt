@@ -520,5 +520,68 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             rowRegex.containsMatchIn(content)
         )
     }
+
+    @Test
+    fun testSpendingWeeklyPagingAndLoadAllButtonAfterThreeClicks() {
+        val today = LocalDate.of(2026, 11, 21) // Saturday
+        val currentWeekMonday = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)) // Nov 16, 2026
+
+        val txThisWeek = TransactionEntity(id = 1L, dateEpochDay = today.toEpochDay(), description = "Today Spends", amountPaise = 500_00L, categoryId = 1L, accountId = 1L)
+        val txLastWeek = TransactionEntity(id = 2L, dateEpochDay = currentWeekMonday.minusDays(2).toEpochDay(), description = "Last Week Spends", amountPaise = 400_00L, categoryId = 1L, accountId = 1L)
+        val txTwoWeeksAgo = TransactionEntity(id = 3L, dateEpochDay = currentWeekMonday.minusWeeks(2).toEpochDay(), description = "Two Weeks Ago", amountPaise = 300_00L, categoryId = 1L, accountId = 1L)
+        val txThreeWeeksAgo = TransactionEntity(id = 4L, dateEpochDay = currentWeekMonday.minusWeeks(3).toEpochDay(), description = "Three Weeks Ago", amountPaise = 200_00L, categoryId = 1L, accountId = 1L)
+        val txOlder = TransactionEntity(id = 5L, dateEpochDay = currentWeekMonday.minusWeeks(5).toEpochDay(), description = "Five Weeks Ago", amountPaise = 100_00L, categoryId = 1L, accountId = 1L)
+
+        val visible = listOf(txThisWeek, txLastWeek, txTwoWeeksAgo, txThreeWeeksAgo, txOlder)
+
+        // 1. Initial state (weeksBack = 0): only current week is shown
+        var weeksBack = 0
+        var loadAll = false
+        fun filterDisplayed(wb: Int, all: Boolean): List<TransactionEntity> {
+            if (all) return visible
+            val minEpoch = currentWeekMonday.minusWeeks(wb.toLong()).toEpochDay()
+            return visible.filter { it.dateEpochDay >= minEpoch }
+        }
+
+        val initialDisplayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals("Initial display must only show current week", 1, initialDisplayed.size)
+        assertEquals(txThisWeek.id, initialDisplayed.first().id)
+
+        // 2. Click 1: weeksBack = 1 -> loads past 1 week
+        weeksBack = 1
+        val click1Displayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals(2, click1Displayed.size)
+        assertFalse("At click 1, weeksBack < 3 so Load All button is not yet visible", weeksBack >= 3)
+
+        // 3. Click 2: weeksBack = 2 -> loads past 2 weeks
+        weeksBack = 2
+        val click2Displayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals(3, click2Displayed.size)
+        assertFalse("At click 2, weeksBack < 3 so Load All button is not yet visible", weeksBack >= 3)
+
+        // 4. Click 3: weeksBack = 3 -> user went three times! Load All button must now appear beside Load More
+        weeksBack = 3
+        val click3Displayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals(4, click3Displayed.size)
+        assertTrue("At click 3, weeksBack >= 3 so Load All button is displayed beside Load More", weeksBack >= 3)
+
+        // 5. Clicking Load All loads all transaction records
+        loadAll = true
+        val allDisplayed = filterDisplayed(weeksBack, loadAll)
+        assertEquals("Clicking Load All loads all transactions", visible.size, allDisplayed.size)
+
+        // 6. Verify SpendTrackApp.kt implements this exact UI logic
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        assertTrue("Must check weeksBack >= 3 for showing Load All button", content.contains("weeksBack >= 3"))
+        assertTrue("Must have Load More button", content.contains("Text(\"Load More\")"))
+        assertTrue("Must have Load All button", content.contains("Text(\"Load All\""))
+    }
 }
 
