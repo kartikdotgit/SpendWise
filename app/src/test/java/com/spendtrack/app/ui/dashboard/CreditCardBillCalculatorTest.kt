@@ -1,0 +1,147 @@
+package com.spendtrack.app.ui.dashboard
+
+import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.TransactionType
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.time.LocalDate
+
+class CreditCardBillCalculatorTest {
+
+    @Test
+    fun testPendingBillReturnsStatementAmountExcludingPostStatementCharges() {
+        val card = AccountEntity(
+            id = 1L,
+            name = "Slice Credit Card",
+            isCreditCard = true,
+            balancePaise = 697680L, // Total balance ₹6,976.80
+            statementCycleDay = 15,
+            dueDay = 5
+        )
+
+        val today = LocalDate.of(2026, 11, 21) // Nov 21, cycle day is 15th (statement was Nov 15)
+
+        val txns = listOf(
+            // Pre-statement spend (Nov 10)
+            TransactionEntity(
+                id = 101L,
+                dateEpochDay = LocalDate.of(2026, 11, 10).toEpochDay(),
+                description = "Grocery Store",
+                amountPaise = 610080L,
+                categoryId = 1L,
+                accountId = card.id,
+                type = TransactionType.EXPENSE
+            ),
+            // Post-statement spend (Nov 18, after Nov 15 statement date)
+            TransactionEntity(
+                id = 102L,
+                dateEpochDay = LocalDate.of(2026, 11, 18).toEpochDay(),
+                description = "Coffee Shop",
+                amountPaise = 87600L, // ₹876.00 unbilled
+                categoryId = 1L,
+                accountId = card.id,
+                type = TransactionType.EXPENSE
+            )
+        )
+
+        val bill = CreditCardBillCalculator.calculatePendingBill(card, txns, today)
+        assertNotNull("Pending bill must be generated for card with unpaid statement balance", bill)
+        assertEquals("Statement amount must only be ₹6,100.80 (excluding post-statement ₹876.00)", 610080L, bill!!.statementAmountPaise)
+        assertEquals(LocalDate.of(2026, 10, 15), bill.prevStatementDate)
+        assertEquals(LocalDate.of(2026, 11, 15), bill.currStatementDate)
+    }
+
+    @Test
+    fun testPendingBillReturnsNullWhenCardBalanceIsZero() {
+        val card = AccountEntity(
+            id = 2L,
+            name = "Zero Balance Card",
+            isCreditCard = true,
+            balancePaise = 0L,
+            statementCycleDay = 15
+        )
+
+        val bill = CreditCardBillCalculator.calculatePendingBill(card, emptyList())
+        assertNull("Pending bill must be null when card balance is zero", bill)
+    }
+
+    @Test
+    fun testPendingBillReturnsNullForNonCreditCard() {
+        val account = AccountEntity(
+            id = 3L,
+            name = "HDFC Bank",
+            isCreditCard = false,
+            balancePaise = 5000000L
+        )
+
+        val bill = CreditCardBillCalculator.calculatePendingBill(account, emptyList())
+        assertNull("Pending bill must be null for non-credit-card accounts", bill)
+    }
+
+    @Test
+    fun testPendingBillFactorsInPostStatementRefunds() {
+        val card = AccountEntity(
+            id = 4L,
+            name = "ICICI Card",
+            isCreditCard = true,
+            balancePaise = 500000L, // ₹5,000.00
+            statementCycleDay = 10
+        )
+
+        val today = LocalDate.of(2026, 11, 21)
+
+        val txns = listOf(
+            // Post-statement charge: ₹1,500.00
+            TransactionEntity(
+                id = 201L,
+                dateEpochDay = LocalDate.of(2026, 11, 12).toEpochDay(),
+                description = "Clothes",
+                amountPaise = 150000L,
+                categoryId = 1L,
+                accountId = card.id,
+                type = TransactionType.EXPENSE
+            ),
+            // Post-statement refund: ₹500.00
+            TransactionEntity(
+                id = 202L,
+                dateEpochDay = LocalDate.of(2026, 11, 14).toEpochDay(),
+                description = "Return",
+                amountPaise = 50000L,
+                categoryId = 1L,
+                accountId = card.id,
+                type = TransactionType.INCOME
+            )
+        )
+        // Net post-statement = 1500 - 500 = 1000
+        // Unpaid statement = 5000 - 1000 = 4000
+        val bill = CreditCardBillCalculator.calculatePendingBill(card, txns, today)
+        assertNotNull(bill)
+        assertEquals(400000L, bill!!.statementAmountPaise)
+    }
+
+    @Test
+    fun testCardPaymentScreenHasNavPaddingAndStatementDefault() {
+        val candidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", file)
+        val content = file!!.readText()
+
+        // 1. Navigation bars padding & IME padding present in CardPaymentScreen
+        assertTrue("CardPaymentScreen must include navigationBarsPadding()", content.contains(".navigationBarsPadding()"))
+        assertTrue("CardPaymentScreen must include imePadding()", content.contains(".imePadding()"))
+
+        // 2. Default payment mode must be STATEMENT
+        assertTrue("Payment mode must default to STATEMENT", content.contains("mutableStateOf(CardPaymentMode.STATEMENT)"))
+
+        // 3. Statement amount text must be shown
+        assertTrue("Must display Statement Bill Amount", content.contains("\"Statement Bill Amount\""))
+
+        // 4. Button shows exact payment amount
+        assertTrue("Pay button must display payment amount", content.contains("\"Pay \${money(amountPaise)}\""))
+    }
+}

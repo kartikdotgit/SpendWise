@@ -62,6 +62,8 @@ import com.spendtrack.app.ui.spending.TransactionKindFilter
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
 import com.spendtrack.app.ui.spending.MonthSelectorDialog
+import com.spendtrack.app.ui.dashboard.PendingBill
+import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
@@ -152,6 +154,7 @@ fun SpendTrackApp(
     }) { mutableStateOf(Overlay.NONE) }
     var transactionInitialType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
     var selectedCardPaymentCardId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedCardPaymentAmount by rememberSaveable { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(widgetAction) {
         when (widgetAction) {
@@ -274,7 +277,7 @@ fun SpendTrackApp(
                             onCreatePerson = viewModel::createPerson
                         )
                     }
-                    Overlay.ACCOUNTS -> AccountsScreen(accounts, onBack = { overlay = Overlay.NONE }, onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) }, onUpdate = viewModel::updateAccount, onDelete = viewModel::deleteAccount, onPayCard = { overlay = Overlay.CARD_PAYMENT })
+                    Overlay.ACCOUNTS -> AccountsScreen(accounts, onBack = { overlay = Overlay.NONE }, onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) }, onUpdate = viewModel::updateAccount, onDelete = viewModel::deleteAccount, onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT })
                     Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc, rec -> viewModel.addCategory(name, inc, recordAsIncome = rec) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
                     Overlay.BUDGETS -> BudgetsScreen(budgets, categories, transactions, onBack = { overlay = Overlay.NONE }, onSave = viewModel::saveBudget, onDelete = viewModel::deleteBudget, ensureMonth = viewModel::ensureBudgetMonth)
                     Overlay.DATA -> DataScreen(viewModel, restoreBackupUri, onRestoreBackupUriConsumed, onPickRestoreBackup, onCreateBackup, onBack = { overlay = Overlay.NONE }, onImportStatement = { overlay = Overlay.IMPORT_STATEMENT })
@@ -289,7 +292,23 @@ fun SpendTrackApp(
                     Overlay.ABOUT -> AboutScreen(onBack = { overlay = Overlay.NONE })
                     Overlay.ADD_LOAN -> AddLoanScreen(onBack = { overlay = Overlay.NONE }, onSave = { viewModel.addLoan(it); overlay = Overlay.NONE })
                     Overlay.ADD_OWED -> AddOwedScreen(people = activePeople, onBack = { overlay = Overlay.NONE }, onSave = { viewModel.addOwed(it); overlay = Overlay.NONE })
-                    Overlay.CARD_PAYMENT -> CardPaymentScreen(accounts, initialCardId = selectedCardPaymentCardId, onBack = { selectedCardPaymentCardId = null; overlay = Overlay.NONE }, onPay = { cardId, sourceId, amount -> viewModel.payCard(cardId, sourceId, amount, LocalDate.now().toEpochDay()); selectedCardPaymentCardId = null; overlay = Overlay.NONE })
+                    Overlay.CARD_PAYMENT -> CardPaymentScreen(
+                        accounts = accounts,
+                        transactions = transactions,
+                        initialCardId = selectedCardPaymentCardId,
+                        initialAmountPaise = selectedCardPaymentAmount,
+                        onBack = {
+                            selectedCardPaymentCardId = null
+                            selectedCardPaymentAmount = null
+                            overlay = Overlay.NONE
+                        },
+                        onPay = { cardId, sourceId, amount ->
+                            viewModel.payCard(cardId, sourceId, amount, LocalDate.now().toEpochDay())
+                            selectedCardPaymentCardId = null
+                            selectedCardPaymentAmount = null
+                            overlay = Overlay.NONE
+                        }
+                    )
                     Overlay.FIXED_DEPOSITS -> FixedDepositsScreen(
                         fixedDeposits = fixedDeposits,
                         accounts = accounts,
@@ -380,8 +399,9 @@ fun SpendTrackApp(
                                         bottomContentPadding = bottomContentPadding,
                                         selectedMonth = currentDashboardMonth,
                                         onMonthSelected = { dashboardMonthStr = it.toString() },
-                                        onPayCard = { card ->
-                                            selectedCardPaymentCardId = card.id
+                                        onPayCard = { bill ->
+                                            selectedCardPaymentCardId = bill.card.id
+                                            selectedCardPaymentAmount = bill.statementAmountPaise
                                             overlay = Overlay.CARD_PAYMENT
                                         },
                                         onSettings = {
@@ -440,7 +460,7 @@ fun SpendTrackApp(
                                     },
                                     onUpdate = viewModel::updateAccount,
                                     onDelete = viewModel::deleteAccount,
-                                    onPayCard = { overlay = Overlay.CARD_PAYMENT },
+                                    onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT },
                                     onSettings = {
                                         previousRoute = route
                                         overlay = Overlay.NONE
@@ -652,23 +672,10 @@ fun SpendTrackApp(
     }
 }
 
-/**
- * Holds a credit-card account together with its statement-period bill amount.
- * [prevStatementDate] and [currStatementDate] are the two statement generation dates
- * (e.g. 15 Oct and 15 Nov) shown in the UI label. The charge window runs from the day
- * after [prevStatementDate] through [currStatementDate] inclusive.
- */
-private data class PendingBill(
-    val card: AccountEntity,
-    val statementAmountPaise: Long,
-    val prevStatementDate: LocalDate,
-    val currStatementDate: LocalDate,
-)
-
 @Composable
 private fun CreditCardBillAlertSection(
     pendingBills: List<PendingBill>,
-    onPayCard: (AccountEntity) -> Unit,
+    onPayCard: (PendingBill) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -785,7 +792,7 @@ private fun CreditCardBillAlertSection(
                         Button(
                             onClick = {
                                 haptics.click()
-                                onPayCard(card)
+                                onPayCard(bill)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.error,
@@ -840,7 +847,7 @@ private fun CreditCardBillAlertSection(
     bottomContentPadding: Dp,
     selectedMonth: YearMonth,
     onMonthSelected: (YearMonth) -> Unit,
-    onPayCard: (AccountEntity) -> Unit,
+    onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -974,48 +981,7 @@ private fun CreditCardBillAlertSection(
         listOf(spendTrend, incTrend, savTrend, cardTrend)
     }
     val pendingBills = remember(accounts, transactions, todayDate) {
-        accounts.mapNotNull { account ->
-            if (!account.isCreditCard) return@mapNotNull null
-            val cycleDay = account.statementCycleDay ?: 1
-
-            // The two statement generation dates bounding the current bill
-            val currStatementDate = if (todayDate.dayOfMonth >= cycleDay) {
-                todayDate.withDayOfMonth(cycleDay)
-            } else {
-                todayDate.minusMonths(1).withDayOfMonth(cycleDay)
-            }
-            val prevStatementDate = currStatementDate.minusMonths(1)
-
-            val periodEndEpoch = currStatementDate.toEpochDay()
-
-            // Net post-statement charges (expenses minus refunds/cashbacks) on this card.
-            // Spends made after the statement date are unbilled and belong to the next cycle.
-            val postStatementTxns = transactions.filter { tx ->
-                tx.accountId == account.id &&
-                tx.dateEpochDay > periodEndEpoch &&
-                !tx.isExcludedFromCalculations
-            }
-            val postStatementExpenses = postStatementTxns
-                .filter { it.type == TransactionType.EXPENSE }
-                .sumOf { it.amountPaise }
-            val postStatementRefunds = postStatementTxns
-                .filter { it.type == TransactionType.INCOME }
-                .sumOf { it.amountPaise }
-            val netPostStatementSpends = (postStatementExpenses - postStatementRefunds).coerceAtLeast(0L)
-
-            // The unpaid statement bill is the card's current balance minus any unbilled
-            // charges incurred after the statement generation date.
-            // Any payments made after the statement date reduce balancePaise directly.
-            // When payments cover the statement bill, unpaid becomes 0 and the card hides.
-            val unpaid = (account.balancePaise - netPostStatementSpends).coerceAtLeast(0L)
-            if (unpaid <= 0L) null
-            else PendingBill(
-                card = account,
-                statementAmountPaise = unpaid,
-                prevStatementDate = prevStatementDate,
-                currStatementDate = currStatementDate,
-            )
-        }
+        CreditCardBillCalculator.calculateAllPendingBills(accounts, transactions, todayDate)
     }
     val topBudgets = remember(budgets, categories, transactions, selectedMonth) {
         TopBudgetsCalculator.calculateTopBudgetCategories(budgets, categories, transactions, selectedMonth.toString())
@@ -2835,7 +2801,7 @@ data class MetricTrend(
     onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long) -> Unit,
     onUpdate: (AccountEntity) -> Unit,
     onDelete: (AccountEntity) -> Unit,
-    onPayCard: () -> Unit,
+    onPayCard: (AccountEntity) -> Unit,
     onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -2923,7 +2889,7 @@ data class MetricTrend(
             ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
         }
     }
-    managing?.let { AccountManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }, onPayCard = { managing = null; onPayCard() }) }
+    managing?.let { AccountManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }, onPayCard = { card -> managing = null; onPayCard(card) }) }
 }
 
 @Composable private fun CategoriesScreen(categories: List<CategoryEntity>, onBack: () -> Unit, onAdd: (String, Boolean, Boolean) -> Unit, onUpdate: (CategoryEntity) -> Unit, onDelete: (CategoryEntity) -> Unit) {
@@ -3054,7 +3020,7 @@ data class MetricTrend(
     }
 }
 
-@Composable private fun AccountManageDialog(account: AccountEntity, onDismiss: () -> Unit, onSave: (AccountEntity) -> Unit, onDelete: () -> Unit, onPayCard: () -> Unit) {
+@Composable private fun AccountManageDialog(account: AccountEntity, onDismiss: () -> Unit, onSave: (AccountEntity) -> Unit, onDelete: () -> Unit, onPayCard: (AccountEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var name by remember(account.id) { mutableStateOf(account.name) }
     var balance by remember(account.id) { mutableStateOf("%.2f".format(Locale.US, account.balancePaise / 100.0)) }
@@ -3114,7 +3080,7 @@ data class MetricTrend(
             ) {
                 if (account.isCreditCard) {
                     Button(
-                        onClick = { haptics.click(); onPayCard() },
+                        onClick = { haptics.click(); onPayCard(account) },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -3718,7 +3684,7 @@ data class MetricTrend(
     var dueEpochDay by remember { mutableLongStateOf(LocalDate.now().plusMonths(1).toEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
     val toPaise = { value: String -> parsePaise(value) }
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Add loan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, singleLine = true)
@@ -3742,7 +3708,7 @@ data class MetricTrend(
     var person by remember { mutableStateOf("") }; var amount by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }; var owesMe by remember { mutableStateOf(true) }
     var personMenu by remember { mutableStateOf(false) }
     val paise = parsePaise(amount)
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Add owed entry", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
         ExposedDropdownMenuBox(expanded = personMenu, onExpandedChange = { personMenu = it }) {
@@ -3769,7 +3735,17 @@ data class MetricTrend(
     }
 }
 
-@Composable private fun CardPaymentScreen(accounts: List<AccountEntity>, initialCardId: Long? = null, onBack: () -> Unit, onPay: (Long, Long, Long) -> Unit) {
+private enum class CardPaymentMode { STATEMENT, FULL, CUSTOM }
+
+@Composable
+private fun CardPaymentScreen(
+    accounts: List<AccountEntity>,
+    transactions: List<TransactionEntity> = emptyList(),
+    initialCardId: Long? = null,
+    initialAmountPaise: Long? = null,
+    onBack: () -> Unit,
+    onPay: (Long, Long, Long) -> Unit
+) {
     val haptics = rememberSpendTrackHaptics()
     val cards = accounts.filter { it.isCreditCard && it.balancePaise > 0 }
     val sources = accounts.filterNot { it.isCreditCard }
@@ -3777,29 +3753,266 @@ data class MetricTrend(
         val found = cards.indexOfFirst { it.id == initialCardId }
         if (found >= 0) found else 0
     }
-    var cardIndex by remember(initialCardIndex) { mutableIntStateOf(initialCardIndex) }; var sourceIndex by remember { mutableIntStateOf(0) }
-    var cardMenu by remember { mutableStateOf(false) }; var sourceMenu by remember { mutableStateOf(false) }
-    var fullPayment by remember { mutableStateOf(true) }; var amount by remember { mutableStateOf("") }
-    val card = cards.getOrNull(cardIndex); val source = sources.getOrNull(sourceIndex)
-    val amountPaise = if (fullPayment) card?.balancePaise ?: 0 else parsePaise(amount)
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Pay Card Bill", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
-        Box(Modifier.fillMaxWidth()) {
-            OutlinedButton({ cardMenu = true }, Modifier.fillMaxWidth(), enabled = cards.isNotEmpty()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Credit card"); Text(card?.name ?: "No card due") } }
-            DropdownMenu(cardMenu, { cardMenu = false }) { cards.forEachIndexed { index, item -> DropdownMenuItem({ Text("${item.name} · ${money(item.balancePaise)}") }, { haptics.selection(); cardIndex = index; cardMenu = false }) } }
+    var cardIndex by remember(initialCardIndex) { mutableIntStateOf(initialCardIndex) }
+    var sourceIndex by remember { mutableIntStateOf(0) }
+    var cardMenu by remember { mutableStateOf(false) }
+    var sourceMenu by remember { mutableStateOf(false) }
+
+    val card = cards.getOrNull(cardIndex)
+    val source = sources.getOrNull(sourceIndex)
+
+    val pendingBill = remember(card, transactions) {
+        card?.let { CreditCardBillCalculator.calculatePendingBill(it, transactions) }
+    }
+    val statementAmountPaise = remember(pendingBill, card, initialAmountPaise) {
+        val calculated = pendingBill?.statementAmountPaise
+        if (calculated != null && calculated > 0L) calculated
+        else if (initialAmountPaise != null && initialAmountPaise > 0L) initialAmountPaise
+        else card?.balancePaise ?: 0L
+    }
+    val fullOutstandingPaise = card?.balancePaise ?: 0L
+
+    var paymentMode by remember(card?.id, statementAmountPaise) {
+        mutableStateOf(CardPaymentMode.STATEMENT)
+    }
+    var customAmount by remember(card?.id) { mutableStateOf("") }
+
+    val amountPaise = when (paymentMode) {
+        CardPaymentMode.STATEMENT -> statementAmountPaise
+        CardPaymentMode.FULL -> fullOutstandingPaise
+        CardPaymentMode.CUSTOM -> parsePaise(customAmount)
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 16.dp)
+    ) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
+                Text("Pay Card Bill", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            }
+
+            // Card selector
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { haptics.click(); cardMenu = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = cards.isNotEmpty()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Credit card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(card?.name ?: "No card due", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        }
+                        if (card != null) {
+                            Text(money(statementAmountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                DropdownMenu(cardMenu, { cardMenu = false }) {
+                    cards.forEachIndexed { index, item ->
+                        val itemBill = CreditCardBillCalculator.calculatePendingBill(item, transactions)
+                        val billAmt = itemBill?.statementAmountPaise ?: item.balancePaise
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(item.name, fontWeight = FontWeight.Medium)
+                                    Text("Statement: ${money(billAmt)} · Total: ${money(item.balancePaise)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                haptics.selection()
+                                cardIndex = index
+                                cardMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Pay From Source Account
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { haptics.click(); sourceMenu = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = sources.isNotEmpty()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Pay from", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(source?.name ?: "No account", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        }
+                        if (source != null) {
+                            Text(money(source.balancePaise), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                    sources.forEachIndexed { index, item ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(item.name)
+                                    Text(money(item.balancePaise), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                haptics.selection()
+                                sourceIndex = index
+                                sourceMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Amount options
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = paymentMode == CardPaymentMode.STATEMENT,
+                    onClick = { haptics.selection(); paymentMode = CardPaymentMode.STATEMENT },
+                    label = { Text("Statement bill") },
+                    shape = RoundedCornerShape(12.dp)
+                )
+                if (fullOutstandingPaise > statementAmountPaise && statementAmountPaise > 0L) {
+                    FilterChip(
+                        selected = paymentMode == CardPaymentMode.FULL,
+                        onClick = { haptics.selection(); paymentMode = CardPaymentMode.FULL },
+                        label = { Text("Full balance") },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+                FilterChip(
+                    selected = paymentMode == CardPaymentMode.CUSTOM,
+                    onClick = { haptics.selection(); paymentMode = CardPaymentMode.CUSTOM },
+                    label = { Text("Custom") },
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+
+            // Amount details card
+            Column(Modifier.fillMaxWidth().animateContentSize()) {
+                when (paymentMode) {
+                    CardPaymentMode.STATEMENT -> {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Statement Bill Amount",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    money(statementAmountPaise),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                if (fullOutstandingPaise > statementAmountPaise) {
+                                    val unbilled = fullOutstandingPaise - statementAmountPaise
+                                    Text(
+                                        "Total card balance: ${money(fullOutstandingPaise)} (${money(unbilled)} unbilled post-statement charges)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    CardPaymentMode.FULL -> {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Full Outstanding Balance",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    money(fullOutstandingPaise),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "Includes all posted transactions to date",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    CardPaymentMode.CUSTOM -> {
+                        OutlinedTextField(
+                            value = customAmount,
+                            onValueChange = { customAmount = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Payment amount (₹)") },
+                            placeholder = { Text(formatPaiseInput(statementAmountPaise)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+                }
+            }
         }
-        Box(Modifier.fillMaxWidth()) {
-            OutlinedButton({ sourceMenu = true }, Modifier.fillMaxWidth(), enabled = sources.isNotEmpty()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Pay from"); Text(source?.name ?: "No account") } }
-            DropdownMenu(sourceMenu, { sourceMenu = false }) { sources.forEachIndexed { index, item -> DropdownMenuItem({ Text(item.name) }, { haptics.selection(); sourceIndex = index; sourceMenu = false }) } }
+
+        // Docked Action Button at the bottom
+        Button(
+            onClick = {
+                haptics.confirm()
+                onPay(card!!.id, source!!.id, amountPaise)
+            },
+            enabled = card != null && source != null && amountPaise in 1..fullOutstandingPaise,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            Text(
+                if (amountPaise > 0) "Pay ${money(amountPaise)}" else "Pay Bill",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
         }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(fullPayment, { haptics.selection(); fullPayment = it }); Text("Pay full outstanding") }
-        Column(Modifier.fillMaxWidth().animateContentSize()) {
-            if (!fullPayment) OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Payment amount (₹)") }, singleLine = true)
-            if (fullPayment && card != null) Text(money(card.balancePaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.weight(1f))
-        Button(onClick = { haptics.confirm(); onPay(card!!.id, source!!.id, amountPaise) }, enabled = card != null && source != null && amountPaise in 1..card.balancePaise, modifier = Modifier.fillMaxWidth()) { Text("Pay Bill") }
     }
 }
 
