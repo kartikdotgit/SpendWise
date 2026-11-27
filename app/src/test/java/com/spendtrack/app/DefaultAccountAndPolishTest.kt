@@ -164,6 +164,13 @@ class DefaultAccountAndPolishTest {
         assertTrue(recurringSource.contains("titleMedium"))
         assertTrue(recurringSource.contains("bodySmall"))
         assertTrue(recurringSource.contains("maxLines = 2"))
+
+        val fdSource = readMainSource("ui/fd/FixedDepositsScreen.kt")
+        assertTrue(fdSource.contains("titleLarge.copy(fontSize = 19.sp)"))
+        assertTrue(fdSource.contains("style = MaterialTheme.typography.titleMedium"))
+        assertTrue(fdSource.contains("style = MaterialTheme.typography.labelSmall"))
+        assertTrue(fdSource.contains("style = MaterialTheme.typography.bodySmall"))
+        assertTrue(fdSource.contains("maxLines = 2"))
     }
 
     @Test

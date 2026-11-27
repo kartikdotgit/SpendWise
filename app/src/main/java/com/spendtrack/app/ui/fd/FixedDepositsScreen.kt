@@ -23,6 +23,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CompoundingFrequency
 import com.spendtrack.app.data.local.FixedDepositCalculator
@@ -141,6 +143,7 @@ fun FixedDepositsScreen(
                 ExpressiveScreenHeader(
                     title = "Fixed deposits",
                     subtitle = "${activeDeposits.size} active deposits",
+                    titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
                     onBack = onBack
                 )
             }
@@ -152,9 +155,9 @@ fun FixedDepositsScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(20.dp),
+                        Modifier.fillMaxWidth().padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         ExpressiveTonalIconBadge(
                             icon = Icons.Outlined.Savings,
@@ -162,12 +165,12 @@ fun FixedDepositsScreen(
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             polygon = MaterialShapes.Cookie12Sided,
-                            size = 54.dp,
-                            iconSize = 26.dp
+                            size = 46.dp,
+                            iconSize = 22.dp
                         )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Active principal", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(money(activePrincipalPaise), style = MaterialTheme.typography.headlineSmall.tabular(), fontWeight = FontWeight.Bold)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Active principal", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(money(activePrincipalPaise), style = MaterialTheme.typography.titleLarge.tabular(), fontWeight = FontWeight.Bold)
                             Text(
                                 "${activeDeposits.size} Active · ${maturedDeposits.size} Matured · Maturity: ${formatMaturityAmount(activeMaturityPaise)}",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
@@ -225,15 +228,26 @@ fun FixedDepositsScreen(
                     shape = MaterialTheme.shapes.extraLarge,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(fd.name, style = MaterialTheme.typography.titleLarge)
-                                Text("Linked account: $accountName", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    fd.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "Linked account: $accountName",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (fd.isExisting) {
@@ -270,18 +284,18 @@ fun FixedDepositsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Principal", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(money(fd.principalPaise), style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
+                            Column(modifier = Modifier.weight(1.25f)) {
+                                Text("Principal", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(money(fd.principalPaise), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
-                            Column(modifier = Modifier.weight(1.2f)) {
-                                Text("Interest rate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(String.format(Locale.US, "%.2f%%", fd.interestRateBps / 100.0), style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
-                                Text(fd.compoundingFrequency.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(modifier = Modifier.weight(0.95f)) {
+                                Text("Interest rate", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(String.format(Locale.US, "%.2f%%", fd.interestRateBps / 100.0), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(fd.compoundingFrequency.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
                             Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
-                                Text("Maturity amount", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
-                                Text(formatMaturityAmount(fd.maturityAmountPaise), style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End)
+                                Text("Maturity amount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, maxLines = 1)
+                                Text(formatMaturityAmount(fd.maturityAmountPaise), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -445,6 +459,7 @@ fun FixedDepositFormScreen(
         Spacer(Modifier.height(8.dp))
         ExpressiveScreenHeader(
             title = if (initial == null) "Add Fixed Deposit" else if (isMatured) "Edit Matured Deposit" else "Edit Fixed Deposit",
+            titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
             onBack = onBack
         )
 
