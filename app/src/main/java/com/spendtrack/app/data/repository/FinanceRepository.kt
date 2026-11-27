@@ -174,7 +174,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 database.accounts().update(account.copy(balancePaise = account.balancePaise + delta))
             }
             recordSharedRecovery(transaction.copy(id = id))
-            if (!(transaction.type == TransactionType.INCOME && transaction.description.startsWith("Interest for "))) {
+            if (!(transaction.type == TransactionType.INCOME && SavingsInterestCalculator.isAutomatedInterestDescription(transaction.description))) {
                 recalculateSliceAccountInterestIfNeeded(transaction.accountId, transaction.dateEpochDay)
             }
             id
@@ -184,7 +184,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     suspend fun deleteTransaction(id: Long) = database.withTransaction {
         val transaction = database.transactions().getById(id) ?: return@withTransaction
         val account = database.accounts().getById(transaction.accountId)
-        val isAutomatedInterest = transaction.type == TransactionType.INCOME && transaction.description.startsWith("Interest for ")
+        val isAutomatedInterest = transaction.type == TransactionType.INCOME &&
+            SavingsInterestCalculator.isAutomatedInterestDescription(transaction.description)
         if (transaction.type == TransactionType.TRANSFER) {
             val destAccount = transaction.destinationAccountId?.let { database.accounts().getById(it) }
             database.transactions().delete(transaction)
@@ -803,7 +804,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         require(!account.isCreditCard) { "Interest cannot be posted to a credit card" }
         require(amountPaise > 0) { "Interest amount must be positive" }
 
-        val isSliceAccount = account.name.contains("slice", ignoreCase = true)
+        val isSliceAccount = SavingsInterestCalculator.isSliceSfbAccount(account)
         val frequency = if (isSliceAccount) InterestCreditFrequency.DAILY
             else runCatching { InterestCreditFrequency.valueOf(account.interestCreditFrequency) }
                 .getOrDefault(InterestCreditFrequency.QUARTERLY)
@@ -812,7 +813,11 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             LocalDate.ofEpochDay(calculationPeriodEndEpochDay)
         )
         require(!period.end.isBefore(period.start)) { "Invalid interest calculation period" }
-        val desc = SavingsInterestPeriods.description(frequency, period)
+        val desc = if (isSliceAccount && frequency == InterestCreditFrequency.DAILY) {
+            SavingsInterestPeriods.sliceDailyDescription(period.end)
+        } else {
+            SavingsInterestPeriods.description(frequency, period)
+        }
 
         // Prevent duplicate interest posting on retry (matches internal and statement formats)
         val endEpoch = period.end.toEpochDay()
@@ -831,11 +836,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         }
 
         val existingInterestCategory = database.categories().getByName("Interest")
-        val catId = if (existingInterestCategory != null) {
-            existingInterestCategory.id
-        } else {
-            database.categories().insert(CategoryEntity(name = "Interest", isIncomeCategory = true))
-        }
+        val catId = existingInterestCategory?.id
+            ?: database.categories().insert(CategoryEntity(name = "Interest", isIncomeCategory = true))
+        val recordAsIncome = existingInterestCategory?.recordAsIncome ?: true
 
         // Credit to the savings account
         database.accounts().update(
@@ -853,7 +856,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             categoryId = catId,
             accountId = accountId,
             type = TransactionType.INCOME,
-            isExcludedFromCalculations = false
+            isExcludedFromCalculations = false,
+            recordAsIncome = recordAsIncome
         )
         database.transactions().insert(tx)
     }
@@ -1155,7 +1159,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             val automatedInterests = allTransactions.filter { tx ->
                 tx.accountId == accountId &&
                     tx.type == TransactionType.INCOME &&
-                    tx.description.startsWith("Interest for ")
+                    SavingsInterestCalculator.isAutomatedInterestDescription(tx.description)
             }
             val earliestExistingAccrual = automatedInterests
                 .mapNotNull { SavingsInterestCalculator.parseInterestDate(it.description)?.toEpochDay() }
@@ -1275,12 +1279,17 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             }
 
             var categoryId = initialCategoryId
+            var interestRecordAsIncome: Boolean? = null
             var postedCount = 0
 
             while (!nextDay.isAfter(through)) {
                 val period = SavingsInterestPeriods.containing(nextDay, frequency)
                 if (period.end.isAfter(through)) break
-                val description = SavingsInterestPeriods.description(frequency, period)
+                val description = if (isSliceAccount && frequency == InterestCreditFrequency.DAILY) {
+                    SavingsInterestPeriods.sliceDailyDescription(period.end)
+                } else {
+                    SavingsInterestPeriods.description(frequency, period)
+                }
                 val duplicate = allTransactions.any { tx ->
                     SavingsInterestCalculator.isDuplicateInterest(
                         tx = tx,
@@ -1334,7 +1343,13 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     }
 
                     if (interest >= 1L) {
-                        if (categoryId == null) categoryId = database.categories().insert(CategoryEntity(name = "Interest", isIncomeCategory = true))
+                        if (categoryId == null) {
+                            val newCategory = CategoryEntity(name = "Interest", isIncomeCategory = true)
+                            categoryId = database.categories().insert(newCategory)
+                            interestRecordAsIncome = newCategory.recordAsIncome
+                        } else if (interestRecordAsIncome == null) {
+                            interestRecordAsIncome = database.categories().getByName("Interest")?.recordAsIncome ?: true
+                        }
                         currentBalance += interest
                         val postingDate = if (frequency == InterestCreditFrequency.DAILY) {
                             minOf(period.end.plusDays(1), today)
@@ -1347,7 +1362,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                             amountPaise = interest,
                             categoryId = requireNotNull(categoryId),
                             accountId = account.id,
-                            type = TransactionType.INCOME
+                            type = TransactionType.INCOME,
+                            recordAsIncome = interestRecordAsIncome
                         )
                         val txId = database.transactions().insert(transaction)
                         allTransactions += transaction.copy(id = txId)

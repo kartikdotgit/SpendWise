@@ -3226,7 +3226,7 @@ private fun SettingsFixedDepositBanner(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "Fixed deposits",
+                    text = "Fixed Deposits",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onTertiaryContainer
@@ -3242,7 +3242,7 @@ private fun SettingsFixedDepositBanner(
                 color = colors.onTertiaryContainer.copy(alpha = 0.14f)
             ) {
                 Text(
-                    text = "$activeFdCount active",
+                    text = "$activeFdCount",
                     style = MaterialTheme.typography.labelLarge.tabular(),
                     fontWeight = FontWeight.Bold,
                     color = colors.onTertiaryContainer,
@@ -3411,11 +3411,11 @@ private fun SettingsUtilityTile(
 
     val showAccountsHero = matches("Accounts", "Bank accounts, wallets & cards")
     val showCategoriesHero = matches("Categories", "Expense & income labels")
-    val showFdBanner = matches("Fixed deposits", "Track maturity & interest yield")
+    val showFdBanner = matches("Fixed Deposits", "Track maturity & interest yield")
 
     val utilityItems = listOf(
         MoneyUtilitySpec(
-            title = "Shared expenses",
+            title = "Shared Expenses",
             sub = "Participants for splits",
             icon = Icons.Outlined.People,
             iconContainerColor = colors.tertiaryContainer,
@@ -3431,16 +3431,16 @@ private fun SettingsUtilityTile(
             onClick = { haptics.click(); onBudgets() }
         ),
         MoneyUtilitySpec(
-            title = "Recurring transactions",
+            title = "Recurring Transactions",
             sub = "Schedules & EMIs",
             icon = Icons.Outlined.Repeat,
             iconContainerColor = colors.primaryContainer,
             iconTintColor = colors.onPrimaryContainer,
-            badgeText = "$activeRecurringCount active",
+            badgeText = "$activeRecurringCount",
             onClick = { haptics.click(); onRecurring() }
         ),
         MoneyUtilitySpec(
-            title = "Alerts & reminders",
+            title = "Alerts and Reminders",
             sub = "Card bills & loan alerts",
             icon = Icons.Outlined.Notifications,
             iconContainerColor = colors.tertiaryContainer,
@@ -3491,7 +3491,7 @@ private fun SettingsUtilityTile(
             onClick = { haptics.click(); onAppearance() }
         ),
         PreferenceSpec(
-            title = "Biometric authentication",
+            title = "Biometric Authentication",
             sub = "Require biometrics to open SpendTrack",
             icon = Icons.Outlined.Fingerprint,
             iconContainerColor = colors.secondaryContainer,
@@ -3523,7 +3523,7 @@ private fun SettingsUtilityTile(
         ),
     ).filter { matches(it.title, it.sub) }
 
-    val showDataCard = matches("Data", "Statement import, backup & restore Import statement Backup & restore")
+    val showDataCard = matches("Data", "Statement import, backup & restore Import Statement Backup and Restore")
     val showAboutCard = matches("About", "App version, links & release info")
 
     val hasMoneyContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.MONEY) &&
@@ -3890,7 +3890,7 @@ private fun SettingsUtilityTile(
                                             )
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                text = "Import statement",
+                                                text = "Import Statement",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = colors.onPrimaryContainer,
@@ -3910,7 +3910,7 @@ private fun SettingsUtilityTile(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Text(
-                                                text = "Backup & restore",
+                                                text = "Backup and Restore",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = colors.onSecondaryContainer,
@@ -4829,9 +4829,11 @@ data class MetricTrend(
     var name by remember { mutableStateOf("") }
     var income by remember { mutableStateOf(false) }
     var recordAsIncome by remember { mutableStateOf(true) }
+    var showIncomeTab by remember { mutableStateOf(false) }
     var managing by remember { mutableStateOf<CategoryEntity?>(null) }
     val incomeCategories = categories.filter { it.isIncomeCategory }
     val expenseCategories = categories.filterNot { it.isIncomeCategory }
+    val visibleCategories = if (showIncomeTab) incomeCategories else expenseCategories
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
@@ -4858,7 +4860,10 @@ data class MetricTrend(
                     ExpressiveConnectedButtonGroup(
                         options = listOf(false, true),
                         selected = income,
-                        onSelect = { income = it },
+                        onSelect = {
+                            income = it
+                            showIncomeTab = it
+                        },
                         label = { if (it) "Income" else "Expense" },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -4884,7 +4889,16 @@ data class MetricTrend(
                         }
                     }
                     Button(
-                        onClick = { haptics.confirm(); onAdd(name.trim(), income, recordAsIncome); name = ""; income = false; recordAsIncome = true; adding = false },
+                        onClick = {
+                            haptics.confirm()
+                            val createdAsIncome = income
+                            onAdd(name.trim(), createdAsIncome, recordAsIncome)
+                            showIncomeTab = createdAsIncome
+                            name = ""
+                            income = false
+                            recordAsIncome = true
+                            adding = false
+                        },
                         enabled = name.isNotBlank(),
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.fillMaxWidth().height(50.dp)
@@ -4894,7 +4908,11 @@ data class MetricTrend(
         } else item {
             val addInteraction = remember { MutableInteractionSource() }
             Button(
-                onClick = { haptics.click(); adding = true },
+                onClick = {
+                    haptics.click()
+                    income = showIncomeTab
+                    adding = true
+                },
                 shapes = ButtonDefaults.shapes(),
                 interactionSource = addInteraction,
                 modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
@@ -4904,21 +4922,32 @@ data class MetricTrend(
                 Text("Add category")
             }
         }
-        item { ExpressiveSectionTitle("Income categories", badgeText = "${incomeCategories.size}") }
-        if (incomeCategories.isEmpty()) item { Text("No income categories", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        items(incomeCategories, key = { it.id }) { category ->
-            val subtitle = when {
-                category.isDisabled -> "Income · Disabled"
-                !category.recordAsIncome -> "Income · Not counted as monthly income"
-                else -> "Income"
-            }
-            ManageableCard(category.name, subtitle, "") { haptics.click(); managing = category }
+        item {
+            ExpressiveConnectedButtonGroup(
+                options = listOf(false, true),
+                selected = showIncomeTab,
+                onSelect = {
+                    showIncomeTab = it
+                    if (adding) income = it
+                },
+                label = { isIncome ->
+                    if (isIncome) "Income (${incomeCategories.size})"
+                    else "Expense (${expenseCategories.size})"
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-        item { ExpressiveSectionTitle("Expense categories", badgeText = "${expenseCategories.size}") }
-        if (expenseCategories.isEmpty()) item { Text("No expense categories", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        items(expenseCategories, key = { it.id }) { category ->
-            val subtitle = if (category.isDisabled) "Expense · Disabled" else "Expense"
-            ManageableCard(category.name, subtitle, "") { haptics.click(); managing = category }
+        if (visibleCategories.isEmpty()) {
+            item {
+                Text(
+                    text = if (showIncomeTab) "No income categories" else "No expense categories",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        items(visibleCategories, key = { it.id }) { category ->
+            val subtitle = if (category.isDisabled) "Disabled" else ""
+            ManageableCard(category.name, "", subtitle) { haptics.click(); managing = category }
         }
     }
     managing?.let { CategoryManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }) }
@@ -4944,7 +4973,7 @@ data class MetricTrend(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(value, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
+                if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)

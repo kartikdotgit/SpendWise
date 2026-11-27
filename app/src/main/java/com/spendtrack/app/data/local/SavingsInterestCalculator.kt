@@ -3,6 +3,7 @@ package com.spendtrack.app.data.local
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.Year
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
@@ -24,7 +25,24 @@ data class SavingsInterestPeriod(val start: LocalDate, val end: LocalDate)
 data class EffectiveInterestRate(
     val effectiveFromEpochDay: Long,
     val annualRateBps: Int,
-)
+) {
+    constructor(
+        effectiveFrom: LocalDate,
+        annualRatePercent: BigDecimal,
+    ) : this(
+        effectiveFromEpochDay = effectiveFrom.toEpochDay(),
+        annualRateBps = annualRatePercent
+            .multiply(BigDecimal(100))
+            .setScale(0, RoundingMode.HALF_UP)
+            .intValueExact(),
+    )
+
+    val effectiveFrom: LocalDate
+        get() = LocalDate.ofEpochDay(effectiveFromEpochDay)
+
+    val annualRatePercent: BigDecimal
+        get() = BigDecimal.valueOf(annualRateBps.toLong(), 2)
+}
 
 object SavingsInterestPeriods {
     private val formatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
@@ -50,17 +68,24 @@ object SavingsInterestPeriods {
     fun description(frequency: InterestCreditFrequency, period: SavingsInterestPeriod): String =
         if (frequency == InterestCreditFrequency.DAILY) "Interest for ${period.end.format(formatter)}"
         else "Interest for ${period.start.format(formatter)} - ${period.end.format(formatter)}"
+
+    fun sliceDailyDescription(accrualDate: LocalDate): String =
+        "Interest Cr. for ${accrualDate.format(formatter)}"
 }
 
 object SavingsInterestCalculator {
 
     private val interestDateRegex = Regex("""(\d{2}-[A-Za-z]{3}-\d{4})""")
     private val interestDateFormatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
+    private val MIN_POSTING_RUPEES = BigDecimal("0.01")
 
-    /** RBI Repo-linked Slice SFB schedule: 5.25% p.a. before 7 Oct 2026, 5.50% p.a. from 7 Oct 2026. */
+    /** RBI Repo-linked Slice SFB schedule: 5.25% p.a. through 06 Oct 2026, 5.50% p.a. from 07 Oct 2026. */
+    val SLICE_INITIAL_EFFECTIVE_DATE: LocalDate = LocalDate.of(2025, 12, 1)
     val SLICE_OCT_2026_EFFECTIVE_DATE: LocalDate = LocalDate.of(2026, 10, 7)
     const val SLICE_PRE_OCT_2026_RATE_BPS: Int = 525
     const val SLICE_OCT_2026_RATE_BPS: Int = 550
+    val SLICE_PRE_OCT_2026_RATE_PERCENT: BigDecimal = BigDecimal("5.25")
+    val SLICE_OCT_2026_RATE_PERCENT: BigDecimal = BigDecimal("5.50")
 
     fun isSliceSfbAccount(account: AccountEntity): Boolean =
         !account.isCreditCard && (
@@ -68,9 +93,12 @@ object SavingsInterestCalculator {
                 account.bank.contains("slice", ignoreCase = true)
             )
 
+    fun isAutomatedInterestDescription(description: String): Boolean =
+        description.startsWith("Interest Cr. for ") || description.startsWith("Interest for ")
+
     fun defaultSliceRateSchedule(): List<EffectiveInterestRate> = listOf(
-        EffectiveInterestRate(LocalDate.of(1970, 1, 1).toEpochDay(), SLICE_PRE_OCT_2026_RATE_BPS),
-        EffectiveInterestRate(SLICE_OCT_2026_EFFECTIVE_DATE.toEpochDay(), SLICE_OCT_2026_RATE_BPS),
+        EffectiveInterestRate(SLICE_INITIAL_EFFECTIVE_DATE, SLICE_PRE_OCT_2026_RATE_PERCENT),
+        EffectiveInterestRate(SLICE_OCT_2026_EFFECTIVE_DATE, SLICE_OCT_2026_RATE_PERCENT),
     )
 
     fun defaultSliceRateScheduleSerialized(): String = serializeRateSchedule(defaultSliceRateSchedule())
@@ -113,6 +141,17 @@ object SavingsInterestCalculator {
         return serializeRateSchedule(current.values.toList())
     }
 
+    fun resolveEffectiveRatePercent(
+        history: List<EffectiveInterestRate>,
+        accrualDate: LocalDate,
+    ): BigDecimal {
+        if (history.isEmpty()) return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+        val sorted = history.sortedBy { it.effectiveFromEpochDay }
+        val epochDay = accrualDate.toEpochDay()
+        val active = sorted.lastOrNull { it.effectiveFromEpochDay <= epochDay } ?: sorted.first()
+        return active.annualRatePercent
+    }
+
     /**
      * Resolves the annual interest rate in basis points effective on [date] for [account].
      * Slice SFB accounts automatically apply the date-effective RBI Repo schedule unless
@@ -124,7 +163,8 @@ object SavingsInterestCalculator {
         if (parsed.isNotEmpty()) {
             val epochDay = date.toEpochDay()
             return parsed.lastOrNull { it.effectiveFromEpochDay <= epochDay }?.annualRateBps
-                ?: account.interestRateBps.coerceAtLeast(0)
+                ?: if (isSliceSfbAccount(account)) parsed.first().annualRateBps
+                else account.interestRateBps.coerceAtLeast(0)
         }
         if (isSliceSfbAccount(account)) {
             if (account.interestRateBps <= 0) return 0
@@ -138,6 +178,9 @@ object SavingsInterestCalculator {
         }
         return account.interestRateBps.coerceAtLeast(0)
     }
+
+    fun effectiveRatePercentForDate(account: AccountEntity, date: LocalDate): BigDecimal =
+        BigDecimal.valueOf(effectiveRateBpsForDate(account, date).toLong(), 2)
 
     /**
      * Extracts and parses the date for which interest was earned from transaction descriptions
@@ -163,9 +206,8 @@ object SavingsInterestCalculator {
         if (tx.accountId != accountId || tx.type != TransactionType.INCOME) return false
         if (tx.description == periodDescription) return true
         if (frequency == InterestCreditFrequency.DAILY) {
-            val dateStr = date.format(interestDateFormatter)
             val descLower = tx.description.lowercase(Locale.ENGLISH)
-            if (descLower.contains("interest") && descLower.contains(dateStr.lowercase(Locale.ENGLISH))) {
+            if (descLower.contains("interest") && parseInterestDate(tx.description) == date) {
                 return true
             }
         }
@@ -173,10 +215,34 @@ object SavingsInterestCalculator {
     }
 
     /**
-     * Exact fixed-point nominal daily interest for Slice SFB:
-     * Daily Interest(D) = (EOD_Balance(D) * Annual_Rate(D) / 100) / Days_In_Year(D)
-     * Rounded to 2 decimal places (1 paisa) using ROUND_HALF_UP.
-     * Skips posting (< ₹0.01) by returning 0L when rounded amount < 1 paisa.
+     * Exact verified Slice SFB nominal daily interest formula using end-to-end [BigDecimal] math:
+     * DailyInterest(T) = EOD_Balance(T) * AnnualRatePercent(T) / (100 * DaysInYear(T))
+     * Uses intermediate scale >= 10 with [RoundingMode.HALF_UP], rounded to scale 2 on final result.
+     * Returns 0.00 if EOD_Balance(T) <= 0 or rounded daily interest < ₹0.01.
+     */
+    fun calculateNominalDailyInterestRupees(
+        eodBalanceRupees: BigDecimal,
+        annualRatePercent: BigDecimal,
+        accrualDate: LocalDate,
+    ): BigDecimal {
+        if (eodBalanceRupees <= BigDecimal.ZERO || annualRatePercent <= BigDecimal.ZERO) {
+            return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+        }
+        val daysInYear = Year.of(accrualDate.year).length()
+        val dailyInterestRupees = eodBalanceRupees
+            .multiply(annualRatePercent)
+            .divide(BigDecimal.valueOf(100L * daysInYear), 16, RoundingMode.HALF_UP)
+            .setScale(2, RoundingMode.HALF_UP)
+
+        return if (dailyInterestRupees < MIN_POSTING_RUPEES) {
+            BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+        } else {
+            dailyInterestRupees
+        }
+    }
+
+    /**
+     * Integer-paise bridge around [calculateNominalDailyInterestRupees] for Room entity storage.
      */
     fun calculateNominalDailyInterestPaise(
         eodBalancePaise: Long,
@@ -184,20 +250,11 @@ object SavingsInterestCalculator {
         date: LocalDate,
     ): Long {
         if (eodBalancePaise <= 0L || annualRateBps <= 0) return 0L
-
-        val daysInYear = date.lengthOfYear() // 365, or 366 in leap years
-        val balanceRupees = BigDecimal.valueOf(eodBalancePaise, 2)
-        val annualRatePercent = BigDecimal.valueOf(annualRateBps.toLong(), 2)
-        val dailyInterestRupees = balanceRupees
-            .multiply(annualRatePercent)
-            .divide(BigDecimal(100L * daysInYear), 16, RoundingMode.HALF_UP)
-
-        val payoutPaise = dailyInterestRupees
-            .setScale(2, RoundingMode.HALF_UP)
-            .movePointRight(2)
-            .longValueExact()
-
-        return if (payoutPaise < 1L) 0L else payoutPaise
+        return calculateNominalDailyInterestRupees(
+            eodBalanceRupees = BigDecimal.valueOf(eodBalancePaise, 2),
+            annualRatePercent = BigDecimal.valueOf(annualRateBps.toLong(), 2),
+            accrualDate = date,
+        ).movePointRight(2).longValueExact()
     }
 
     /**
@@ -355,7 +412,7 @@ object SavingsInterestCalculator {
         var runningBalance = currentBalancePaise
         for (day in maxTxEpochDay downTo startEpochDay) {
             if (day in startEpochDay..endEpochDay) {
-                result[day] = runningBalance.coerceAtLeast(0L)
+                result[day] = runningBalance
             }
             val dayChange = netChangeByDay[day] ?: 0L
             runningBalance -= dayChange

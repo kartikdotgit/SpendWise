@@ -608,7 +608,7 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("Must contain 'Preferences' section header", content.contains("\"Preferences\""))
         assertTrue("Must contain 'Advanced' section header", content.contains("\"Advanced\""))
         assertTrue("Must contain Sculpted Hero Tiles", content.contains("SettingsSculptedHeroTile("))
-        assertTrue("Must contain Data Split Button primary action", content.contains("\"Import statement\""))
+        assertTrue("Must contain Data Split Button primary action", content.contains("\"Import Statement\""))
 
         // 4. Hero card must be removed from settings
         assertFalse("Oversized hero card must be removed from Settings", content.contains("// SpendTrack App Overview Hero Card"))
@@ -700,9 +700,13 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             "CategoriesScreen must contain Record as income toggle",
             content.contains("Text(\"Record as income\", style = MaterialTheme.typography.bodyMedium)")
         )
+        assertFalse(
+            "CategoriesScreen must not display 'Not counted as monthly income' label",
+            content.contains("Not counted as monthly income")
+        )
         assertTrue(
-            "Category subtitle displays 'Not counted as monthly income' when recordAsIncome is false",
-            content.contains("\"Income · Not counted as monthly income\"")
+            "CategoriesScreen must divide Expense and Income categories via connected button group",
+            content.contains("var showIncomeTab by remember") && content.contains("if (value.isNotBlank()) Text(value")
         )
     }
 

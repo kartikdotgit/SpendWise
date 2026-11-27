@@ -270,7 +270,16 @@ class DefaultAccountAndPolishTest {
         assertTrue(appSource.contains("SettingsSculptedHeroTile("))
         assertTrue(appSource.contains("SettingsFixedDepositBanner("))
         assertTrue(appSource.contains("SettingsUtilityTile("))
-        assertTrue(appSource.contains("Import statement"))
-        assertTrue(appSource.contains("Backup & restore"))
+        assertTrue(appSource.contains("Fixed Deposits"))
+        assertTrue(appSource.contains("Shared Expenses"))
+        assertTrue(appSource.contains("Recurring Transactions"))
+        assertTrue(appSource.contains("Alerts and Reminders"))
+        assertTrue(appSource.contains("Biometric Authentication"))
+        assertTrue(appSource.contains("Import Statement"))
+        assertTrue(appSource.contains("Backup and Restore"))
+        assertTrue(appSource.contains("text = \"\$activeFdCount\""))
+        assertTrue(appSource.contains("badgeText = \"\$activeRecurringCount\""))
+        assertFalse(appSource.contains("\$activeFdCount active"))
+        assertFalse(appSource.contains("\$activeRecurringCount active"))
     }
 }

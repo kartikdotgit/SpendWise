@@ -400,10 +400,10 @@ class ComprehensiveFeatureHardeningTest {
         }
 
         // Verify dates match the day after accrual
-        assertEquals("Interest for 16-Nov-2026", txs[0].description)
+        assertEquals("Interest Cr. for 16-Nov-2026", txs[0].description)
         assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), txs[0].dateEpochDay)
 
-        assertEquals("Interest for 20-Nov-2026", txs[4].description)
+        assertEquals("Interest Cr. for 20-Nov-2026", txs[4].description)
         assertEquals(LocalDate.of(2026, 11, 21).toEpochDay(), txs[4].dateEpochDay)
 
         // Verify running again is a no-op
@@ -1115,12 +1115,12 @@ class ComprehensiveFeatureHardeningTest {
         assertEquals(2, txs.size)
 
         // Tx 1: Interest for 16-Nov earned on 16-Nov closing balance, posted on 17-Nov
-        assertEquals("Interest for 16-Nov-2026", txs[0].description)
+        assertEquals("Interest Cr. for 16-Nov-2026", txs[0].description)
         assertEquals(LocalDate.of(2026, 11, 17).toEpochDay(), txs[0].dateEpochDay)
         val int16 = txs[0].amountPaise
 
         // Tx 2: Interest for 17-Nov earned on 17-Nov closing balance (compounded with int16), posted on 18-Nov
-        assertEquals("Interest for 17-Nov-2026", txs[1].description)
+        assertEquals("Interest Cr. for 17-Nov-2026", txs[1].description)
         assertEquals(LocalDate.of(2026, 11, 18).toEpochDay(), txs[1].dateEpochDay)
         val int17 = txs[1].amountPaise
 
@@ -1308,7 +1308,7 @@ class ComprehensiveFeatureHardeningTest {
         val txs = json.getJSONArray("transactions")
         assertEquals(1, txs.length())
         val txJson = txs.getJSONObject(0)
-        assertEquals("Interest for 20-Nov-2026", txJson.getString("description"))
+        assertEquals("Interest Cr. for 20-Nov-2026", txJson.getString("description"))
         assertEquals(today.toEpochDay(), txJson.getLong("date")) // Posted on Nov 21
 
         tempDir.deleteRecursively()
@@ -1357,14 +1357,14 @@ class ComprehensiveFeatureHardeningTest {
         val txs = env.transactionsDao.observeAll().first().filter { it.accountId == sliceId }.sortedBy { it.dateEpochDay }
         assertEquals(4, txs.size)
         // Oct 5 & 6 at 5.25%: 10000 * 0.0525 / 365 = ₹1.4383 -> 144p
-        assertEquals("Interest for 05-Oct-2026", txs[0].description)
+        assertEquals("Interest Cr. for 05-Oct-2026", txs[0].description)
         assertEquals(144L, txs[0].amountPaise)
-        assertEquals("Interest for 06-Oct-2026", txs[1].description)
+        assertEquals("Interest Cr. for 06-Oct-2026", txs[1].description)
         assertEquals(144L, txs[1].amountPaise)
         // Oct 7 & 8 at 5.50%: ~10002.88 * 0.055 / 365 = ₹1.5072 -> 151p
-        assertEquals("Interest for 07-Oct-2026", txs[2].description)
+        assertEquals("Interest Cr. for 07-Oct-2026", txs[2].description)
         assertEquals(151L, txs[2].amountPaise)
-        assertEquals("Interest for 08-Oct-2026", txs[3].description)
+        assertEquals("Interest Cr. for 08-Oct-2026", txs[3].description)
         assertEquals(151L, txs[3].amountPaise)
     }
 
@@ -1409,7 +1409,7 @@ class ComprehensiveFeatureHardeningTest {
         val today = LocalDate.of(2026, 11, 17)
         val posted = env.repository.processDueSavingsInterest(today)
         assertEquals(1, posted)
-        val interestTx = env.transactionsDao.observeAll().first().single { it.accountId == sliceId && it.description == "Interest for 16-Nov-2026" }
+        val interestTx = env.transactionsDao.observeAll().first().single { it.accountId == sliceId && it.description == "Interest Cr. for 16-Nov-2026" }
         // ₹20,000 * 5.50% / 365 = ₹3.01369 -> 301 paise
         assertEquals(301L, interestTx.amountPaise)
     }
@@ -1431,7 +1431,7 @@ class ComprehensiveFeatureHardeningTest {
         // Initial postings up to today=19 Nov (accrual 16, 17, 18 Nov)
         val day17 = LocalDate.of(2026, 11, 17).toEpochDay()
         env.repository.processDueSavingsInterest(LocalDate.of(2026, 11, 19))
-        val day17InitialInt = env.transactionsDao.observeAll().first().single { it.description == "Interest for 17-Nov-2026" }.amountPaise
+        val day17InitialInt = env.transactionsDao.observeAll().first().single { it.description == "Interest Cr. for 17-Nov-2026" }.amountPaise
         assertEquals(151L, day17InitialInt) // on ₹10,001.51
 
         // 1. Add backdated +₹10,000 deposit on Nov 17 -> cascades recalculation using system clock's yesterday cutoff;
@@ -1447,20 +1447,20 @@ class ComprehensiveFeatureHardeningTest {
             )
         )
         env.repository.recalculateSliceInterestFrom(sliceId, day17, LocalDate.of(2026, 11, 19))
-        val day17AfterAdd = env.transactionsDao.observeAll().first().single { it.description == "Interest for 17-Nov-2026" }.amountPaise
+        val day17AfterAdd = env.transactionsDao.observeAll().first().single { it.description == "Interest Cr. for 17-Nov-2026" }.amountPaise
         assertEquals(301L, day17AfterAdd) // ~₹20,001.51 * 5.5% / 365 = 301p
 
         // 2. Edit backdated deposit to +₹20,000 -> ~₹30,001.51 * 5.5% / 365 = 452p
         val savedTx = env.transactionsDao.getById(backdatedTxId)!!
         env.repository.updateTransaction(savedTx.copy(amountPaise = 2_000_000L))
         env.repository.recalculateSliceInterestFrom(sliceId, day17, LocalDate.of(2026, 11, 19))
-        val day17AfterEdit = env.transactionsDao.observeAll().first().single { it.description == "Interest for 17-Nov-2026" }.amountPaise
+        val day17AfterEdit = env.transactionsDao.observeAll().first().single { it.description == "Interest Cr. for 17-Nov-2026" }.amountPaise
         assertEquals(452L, day17AfterEdit)
 
         // 3. Delete backdated deposit -> reverts back to 151p without duplicate transactions
         env.repository.deleteTransaction(backdatedTxId)
         env.repository.recalculateSliceInterestFrom(sliceId, day17, LocalDate.of(2026, 11, 19))
-        val day17AfterDelete = env.transactionsDao.observeAll().first().filter { it.description == "Interest for 17-Nov-2026" }
+        val day17AfterDelete = env.transactionsDao.observeAll().first().filter { it.description == "Interest Cr. for 17-Nov-2026" }
         assertEquals(1, day17AfterDelete.size)
         assertEquals(151L, day17AfterDelete.single().amountPaise)
     }
@@ -1543,7 +1543,7 @@ class ComprehensiveFeatureHardeningTest {
         val day17 = LocalDate.of(2026, 11, 17).toEpochDay()
         env.repository.processDueSavingsInterest(LocalDate.of(2026, 11, 19))
         val day17BeforeMaturity = env.transactionsDao.observeAll().first()
-            .single { it.description == "Interest for 17-Nov-2026" }.amountPaise
+            .single { it.description == "Interest Cr. for 17-Nov-2026" }.amountPaise
         assertEquals(151L, day17BeforeMaturity)
 
         env.repository.matureFixedDeposit(fdId, day17)
@@ -1551,8 +1551,150 @@ class ComprehensiveFeatureHardeningTest {
 
         // After ₹10,500 FD maturity inflow on Nov 17, EOD on Nov 17 becomes ₹20,501.51 -> 309p
         val day17AfterMaturity = env.transactionsDao.observeAll().first()
-            .single { it.description == "Interest for 17-Nov-2026" }.amountPaise
+            .single { it.description == "Interest Cr. for 17-Nov-2026" }.amountPaise
         assertEquals(309L, day17AfterMaturity)
+    }
+
+    @Test
+    fun testSliceCatchUpCompoundingAndIdempotencyAcrossMay8And9Boundary() = runBlocking {
+        val env = createTestEnvironment()
+        val repo = env.repository
+        val sliceId = env.accountsDao.insert(
+            AccountEntity(
+                name = "Slice SFB",
+                bank = "Slice Small Finance Bank",
+                balancePaise = 4553_57L,
+                interestRateBps = 525,
+                interestRateSchedule = SavingsInterestCalculator.defaultSliceRateScheduleSerialized(),
+                interestCreditFrequency = "DAILY",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 5, 7).toEpochDay()
+            )
+        )
+
+        val postedFirst = repo.processDueSavingsInterest(LocalDate.of(2026, 5, 10))
+        assertEquals(2, postedFirst)
+
+        val txs = env.transactionsDao.observeAll().first()
+            .filter { it.accountId == sliceId }
+            .sortedBy { it.dateEpochDay }
+        assertEquals(2, txs.size)
+        assertEquals("Interest Cr. for 08-May-2026", txs[0].description)
+        assertEquals(LocalDate.of(2026, 5, 9).toEpochDay(), txs[0].dateEpochDay)
+        assertEquals(65L, txs[0].amountPaise)
+
+        // Day 8's Rs 0.65 credited on May 9 pushes EOD(May 9) to Rs 4,554.22 -> Rs 0.66
+        assertEquals("Interest Cr. for 09-May-2026", txs[1].description)
+        assertEquals(LocalDate.of(2026, 5, 10).toEpochDay(), txs[1].dateEpochDay)
+        assertEquals(66L, txs[1].amountPaise)
+
+        val updatedAccount = env.accountsDao.getById(sliceId)!!
+        assertEquals(4554_88L, updatedAccount.balancePaise)
+
+        val postedSecond = repo.processDueSavingsInterest(LocalDate.of(2026, 5, 10))
+        assertEquals(0, postedSecond)
+        assertEquals(2, env.transactionsDao.observeAll().first().count { it.accountId == sliceId })
+    }
+
+    @Test
+    fun testSliceStrictEodExcludesDayPlusOneTransactionsDuringCatchUp() = runBlocking {
+        val env = createTestEnvironment()
+        val repo = env.repository
+        val otherCatId = env.categoriesDao.insert(CategoryEntity(name = "Salary", isIncomeCategory = true))
+        val sliceId = env.accountsDao.insert(
+            AccountEntity(
+                name = "Slice SFB",
+                bank = "Slice Small Finance Bank",
+                balancePaise = 10531_32L,
+                interestRateBps = 550,
+                interestRateSchedule = SavingsInterestCalculator.defaultSliceRateScheduleSerialized(),
+                interestCreditFrequency = "DAILY",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 11, 25).toEpochDay()
+            )
+        )
+        // Deposit dated T+1 (27 Nov 2026) already present when batch runs on 27 Nov 2026
+        env.transactionsDao.insert(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 11, 27).toEpochDay(),
+                description = "UPI Deposit on Batch Day",
+                amountPaise = 10000_00L,
+                categoryId = otherCatId,
+                accountId = sliceId,
+                type = TransactionType.INCOME
+            )
+        )
+
+        val posted = repo.processDueSavingsInterest(LocalDate.of(2026, 11, 27))
+        assertEquals(1, posted)
+
+        val interestTx = env.transactionsDao.observeAll().first()
+            .single { it.accountId == sliceId && it.description == "Interest Cr. for 26-Nov-2026" }
+        // Computed strictly on EOD(26 Nov) = Rs 531.32 @ 5.50% -> Rs 0.08 (excludes 27 Nov Rs 10,000)
+        assertEquals(8L, interestTx.amountPaise)
+        assertEquals(LocalDate.of(2026, 11, 27).toEpochDay(), interestTx.dateEpochDay)
+        assertEquals(10531_40L, env.accountsDao.getById(sliceId)!!.balancePaise)
+    }
+
+    @Test
+    fun testSliceSubPaisaAndNegativeBalancesSkipPosting() = runBlocking {
+        val env = createTestEnvironment()
+        val repo = env.repository
+        val lowBalId = env.accountsDao.insert(
+            AccountEntity(
+                name = "Slice SFB Low",
+                bank = "Slice Small Finance Bank",
+                balancePaise = 52L,
+                interestRateBps = 525,
+                interestRateSchedule = SavingsInterestCalculator.defaultSliceRateScheduleSerialized(),
+                interestCreditFrequency = "DAILY",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 7, 29).toEpochDay()
+            )
+        )
+        val negBalId = env.accountsDao.insert(
+            AccountEntity(
+                name = "Slice SFB Neg",
+                bank = "Slice Small Finance Bank",
+                balancePaise = -500_00L,
+                interestRateBps = 525,
+                interestRateSchedule = SavingsInterestCalculator.defaultSliceRateScheduleSerialized(),
+                interestCreditFrequency = "DAILY",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 7, 29).toEpochDay()
+            )
+        )
+
+        val posted = repo.processDueSavingsInterest(LocalDate.of(2026, 7, 31))
+        assertEquals(0, posted)
+        assertTrue(env.transactionsDao.observeAll().first().isEmpty())
+        assertEquals(52L, env.accountsDao.getById(lowBalId)!!.balancePaise)
+        assertEquals(-500_00L, env.accountsDao.getById(negBalId)!!.balancePaise)
+    }
+
+    @Test
+    fun testSliceInterestInheritsInterestCategoryRecordAsIncomeSetting() = runBlocking {
+        val env = createTestEnvironment()
+        val repo = env.repository
+        val interestCatId = env.categoriesDao.insert(
+            CategoryEntity(name = "Interest", isIncomeCategory = true, recordAsIncome = false)
+        )
+        val sliceId = env.accountsDao.insert(
+            AccountEntity(
+                name = "Slice SFB",
+                bank = "Slice Small Finance Bank",
+                balancePaise = 16702_00L,
+                interestRateBps = 525,
+                interestRateSchedule = SavingsInterestCalculator.defaultSliceRateScheduleSerialized(),
+                interestCreditFrequency = "DAILY",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 4, 3).toEpochDay()
+            )
+        )
+
+        val posted = repo.processDueSavingsInterest(LocalDate.of(2026, 4, 5))
+        assertEquals(1, posted)
+        val tx = env.transactionsDao.observeAll().first().single { it.accountId == sliceId }
+        assertEquals("Interest Cr. for 04-Apr-2026", tx.description)
+        assertEquals(240L, tx.amountPaise)
+        assertEquals(interestCatId, tx.categoryId)
+        assertEquals(TransactionType.INCOME, tx.type)
+        assertFalse(tx.recordAsIncome)
     }
 
     // =========================================================================
