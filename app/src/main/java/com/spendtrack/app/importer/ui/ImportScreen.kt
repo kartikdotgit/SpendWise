@@ -2,14 +2,23 @@ package com.spendtrack.app.importer.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -31,6 +40,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveDateButton
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveSelectionField
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.parsePaise
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
@@ -50,7 +67,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ImportScreen(
     viewModel: ImportViewModel,
@@ -101,13 +118,25 @@ fun ImportScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (state is ImportState.Review || state is ImportState.AccountMapping) {
-                            viewModel.cancelImport()
-                        } else {
-                            onBack()
-                        }
-                    }, modifier = Modifier.size(40.dp)) {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (state is ImportState.Review || state is ImportState.AccountMapping) {
+                                viewModel.cancelImport()
+                            } else {
+                                onBack()
+                            }
+                        },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        interactionSource = backInteraction,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .size(44.dp)
+                            .pressScale(backInteraction, SpendTrackMotion.ScaleIcon)
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
                     }
                 }
@@ -119,7 +148,18 @@ fun ImportScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            when (val s = state) {
+            AnimatedContent(
+                targetState = state,
+                contentKey = { it::class },
+                transitionSpec = {
+                    (fadeIn(tween(180, easing = SpendTrackMotion.EaseOut)) +
+                        scaleIn(initialScale = 0.97f, animationSpec = tween(180, easing = SpendTrackMotion.EaseOut))) togetherWith
+                        (fadeOut(tween(120, easing = SpendTrackMotion.EaseOut)) +
+                            scaleOut(targetScale = 0.98f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)))
+                },
+                label = "ImportStageTransition"
+            ) { s ->
+                when (s) {
                 is ImportState.Idle -> {
                     IdleStage(
                         onSelectFiles = onPickFiles
@@ -183,6 +223,7 @@ fun ImportScreen(
                         onDismiss = { viewModel.reset() }
                     )
                 }
+                }
             }
 
             // Edit Transaction Dialog
@@ -212,64 +253,100 @@ fun ImportScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun IdleStage(onSelectFiles: () -> Unit) {
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Default.Description,
-            contentDescription = null,
-            modifier = Modifier.size(72.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Import Statement",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Select one or more PDF bank or credit card statements. All parsing is done 100% locally on your device.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        Button(
-            onClick = onSelectFiles,
+        Card(
+            shape = MaterialTheme.shapes.extraExtraLarge,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.Default.FileOpen, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Select PDF Statements")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ExpressiveTonalIconBadge(
+                    icon = Icons.Default.Description,
+                    contentDescription = null,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    polygon = MaterialShapes.Cookie12Sided,
+                    size = 84.dp,
+                    iconSize = 38.dp
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                Text(
+                    text = "Import Statement",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Select one or more PDF bank or credit card statements. All parsing is done 100% locally on your device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                Button(
+                    onClick = onSelectFiles,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                ) {
+                    Icon(Icons.Default.FileOpen, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Select PDF Statements")
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LoadingStage(message: String) {
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.Center
     ) {
-        CircularProgressIndicator()
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Card(
+            shape = MaterialTheme.shapes.extraExtraLarge,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 36.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ContainedLoadingIndicator(modifier = Modifier.size(64.dp))
+                Spacer(modifier = Modifier.height(18.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun AccountMappingStage(
     files: List<StatementFileEntry>,
@@ -286,12 +363,11 @@ private fun AccountMappingStage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Text(
                 text = "Select Target Account",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
+                style = MaterialTheme.typography.headlineSmall
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -302,27 +378,33 @@ private fun AccountMappingStage(
             Spacer(modifier = Modifier.height(16.dp))
 
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize(),
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(files) { file ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.padding(18.dp)) {
                             Text(
                                 text = file.filename,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Detected: ${file.format.name.replace('_', ' ')}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = file.format.name.replace('_', ' '),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.height(12.dp))
 
                             val selectedAccountId = mappings[file.filename] ?: 0L
@@ -330,24 +412,12 @@ private fun AccountMappingStage(
                             val currentAccount = accounts.firstOrNull { it.id == selectedAccountId }
 
                             Box(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedCard(
-                                    onClick = { expanded = true },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = currentAccount?.name ?: "Select an account...",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                    }
-                                }
+                                ExpressiveSelectionField(
+                                    label = "Target Account",
+                                    value = currentAccount?.name ?: "Select an account...",
+                                    expanded = expanded,
+                                    onClick = { expanded = true }
+                                )
                                 DropdownMenu(
                                     expanded = expanded,
                                     onDismissRequest = { expanded = false }
@@ -372,45 +442,53 @@ private fun AccountMappingStage(
         // Bottom Action Bar
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shadowElevation = 8.dp,
-            color = MaterialTheme.colorScheme.surface
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Cancel",
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
-                    )
-                }
-                Button(
-                    onClick = onProceed,
-                    modifier = Modifier.weight(1.8f),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = "Continue to Review",
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
-                    )
+                    val cancelInteraction = remember { MutableInteractionSource() }
+                    val proceedInteraction = remember { MutableInteractionSource() }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier.weight(1f).pressScale(cancelInteraction, SpendTrackMotion.ScaleButton),
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = cancelInteraction,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    }
+                    Button(
+                        onClick = onProceed,
+                        modifier = Modifier.weight(1.8f).pressScale(proceedInteraction, SpendTrackMotion.ScaleButton),
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = proceedInteraction,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "Continue to Review",
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ReviewStage(
     batch: ImportBatch,
@@ -449,16 +527,16 @@ private fun ReviewStage(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "Parsed Statements (${batch.files.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 batch.files.forEach { file ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -473,7 +551,7 @@ private fun ReviewStage(
                         )
                         Text(
                             text = "${file.transactionCount} txns · ${if (file.isReconciled) "Reconciled" else "Checked"}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
                             color = if (file.isReconciled) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -488,23 +566,34 @@ private fun ReviewStage(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
+            val acceptAllInteraction = remember { MutableInteractionSource() }
+            val removeDupsInteraction = remember { MutableInteractionSource() }
+            FilledTonalButton(
                 onClick = onAcceptAllHighConfidence,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = acceptAllInteraction,
+                modifier = Modifier.weight(1f).pressScale(acceptAllInteraction, SpendTrackMotion.ScaleButton),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Text("Accept New (${batch.transactions.count { it.status == ImportStatus.NEW && it.reviewStatus == ReviewStatus.PENDING }})", style = MaterialTheme.typography.labelSmall)
             }
             OutlinedButton(
                 onClick = onRemoveAllDuplicates,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = removeDupsInteraction,
+                modifier = Modifier.weight(1f).pressScale(removeDupsInteraction, SpendTrackMotion.ScaleButton),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Text("Remove Duplicates", style = MaterialTheme.typography.labelSmall)
             }
         }
 
         // Filter Chips Bar (horizontally scrollable to prevent wrapping on narrow screens)
+        val filterChipColors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -512,24 +601,44 @@ private fun ReviewStage(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val allChipInt = remember { MutableInteractionSource() }
+            val pendingChipInt = remember { MutableInteractionSource() }
+            val acceptedChipInt = remember { MutableInteractionSource() }
+            val removedChipInt = remember { MutableInteractionSource() }
             FilterChip(
                 selected = currentFilter == ReviewFilter.ALL,
                 onClick = { onFilterSelected(ReviewFilter.ALL) },
+                interactionSource = allChipInt,
+                shape = CircleShape,
+                colors = filterChipColors,
+                modifier = Modifier.pressScale(allChipInt, SpendTrackMotion.ScaleButton),
                 label = { Text("All ($totalCount)", maxLines = 1) }
             )
             FilterChip(
                 selected = currentFilter == ReviewFilter.PENDING,
                 onClick = { onFilterSelected(ReviewFilter.PENDING) },
+                interactionSource = pendingChipInt,
+                shape = CircleShape,
+                colors = filterChipColors,
+                modifier = Modifier.pressScale(pendingChipInt, SpendTrackMotion.ScaleButton),
                 label = { Text("Pending ($pendingCount)", maxLines = 1) }
             )
             FilterChip(
                 selected = currentFilter == ReviewFilter.ACCEPTED,
                 onClick = { onFilterSelected(ReviewFilter.ACCEPTED) },
+                interactionSource = acceptedChipInt,
+                shape = CircleShape,
+                colors = filterChipColors,
+                modifier = Modifier.pressScale(acceptedChipInt, SpendTrackMotion.ScaleButton),
                 label = { Text("Accepted ($acceptedCount)", maxLines = 1) }
             )
             FilterChip(
                 selected = currentFilter == ReviewFilter.REMOVED,
                 onClick = { onFilterSelected(ReviewFilter.REMOVED) },
+                interactionSource = removedChipInt,
+                shape = CircleShape,
+                colors = filterChipColors,
+                modifier = Modifier.pressScale(removedChipInt, SpendTrackMotion.ScaleButton),
                 label = { Text("Removed ($removedCount)", maxLines = 1) }
             )
         }
@@ -540,22 +649,16 @@ private fun ReviewStage(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (filteredTransactions.isEmpty()) {
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No transactions in this view.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    ExpressiveEmptyStateCard(
+                        title = "No transactions here",
+                        message = "Switch the review filter above to inspect other parsed entries.",
+                        icon = Icons.Default.Description,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
                 }
             } else {
                 items(filteredTransactions, key = { it.id }) { tx ->
@@ -578,33 +681,47 @@ private fun ReviewStage(
         // Bottom Action Bar
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shadowElevation = 8.dp,
-            color = MaterialTheme.colorScheme.surface
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(onClick = onDiscard) {
-                    Text("Discard")
-                }
-
-                Button(
-                    onClick = onConfirmImport,
-                    enabled = acceptedCount > 0
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.CloudUpload, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Import $acceptedCount ${if (acceptedCount == 1) "Txn" else "Txns"}")
+                    val discardInt = remember { MutableInteractionSource() }
+                    val confirmInt = remember { MutableInteractionSource() }
+                    OutlinedButton(
+                        onClick = onDiscard,
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = discardInt,
+                        modifier = Modifier.pressScale(discardInt, SpendTrackMotion.ScaleButton)
+                    ) {
+                        Text("Discard")
+                    }
+
+                    Button(
+                        onClick = onConfirmImport,
+                        enabled = acceptedCount > 0,
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = confirmInt,
+                        modifier = Modifier.pressScale(confirmInt, SpendTrackMotion.ScaleButton)
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Import $acceptedCount ${if (acceptedCount == 1) "Txn" else "Txns"}")
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TransactionReviewCard(
     transaction: NormalizedTransaction,
@@ -616,21 +733,19 @@ private fun TransactionReviewCard(
     onEdit: () -> Unit
 ) {
     val isRemoved = transaction.reviewStatus == ReviewStatus.REMOVED
-    val isAccepted = transaction.isAccepted
 
     val cardColor = when (transaction.reviewStatus) {
-        ReviewStatus.REMOVED -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-        ReviewStatus.ACCEPTED, ReviewStatus.EDITED -> MaterialTheme.colorScheme.surface
-        ReviewStatus.PENDING -> MaterialTheme.colorScheme.surface
+        ReviewStatus.REMOVED -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
+        ReviewStatus.ACCEPTED, ReviewStatus.EDITED -> MaterialTheme.colorScheme.surfaceContainerLow
+        ReviewStatus.PENDING -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isRemoved) 0.dp else 2.dp)
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = cardColor)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             // Header: Date and Amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -643,7 +758,7 @@ private fun TransactionReviewCard(
 
                 Text(
                     text = dateStr,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
@@ -655,7 +770,7 @@ private fun TransactionReviewCard(
 
                 Text(
                     text = "${if (isPositive) "+" else "-"}$formattedAmount",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.tabular(),
                     fontWeight = FontWeight.Bold,
                     color = if (isPositive) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurface
                 )
@@ -682,7 +797,7 @@ private fun TransactionReviewCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Account & Category & Badges
             Row(
@@ -690,14 +805,27 @@ private fun TransactionReviewCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AssistChip(
-                    onClick = {},
-                    label = { Text(accountName, style = MaterialTheme.typography.labelSmall) }
-                )
-                AssistChip(
-                    onClick = {},
-                    label = { Text(categoryName, style = MaterialTheme.typography.labelSmall) }
-                )
+                Surface(
+                    shape = RoundedCornerShape(100),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        accountName,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(100),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        categoryName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
 
                 // Status Pill
                 val statusText = when (transaction.reviewStatus) {
@@ -726,7 +854,7 @@ private fun TransactionReviewCard(
                     text = "• $statusText",
                     style = MaterialTheme.typography.labelSmall,
                     color = statusColor,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
             }
 
@@ -739,26 +867,27 @@ private fun TransactionReviewCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (transaction.reviewStatus == ReviewStatus.PENDING) {
-                    TextButton(onClick = onRemove) {
+                    TextButton(onClick = onRemove, shapes = ButtonDefaults.shapes()) {
                         Text("Remove", color = MaterialTheme.colorScheme.error)
                     }
                     Spacer(modifier = Modifier.width(4.dp))
-                    TextButton(onClick = onEdit) {
+                    TextButton(onClick = onEdit, shapes = ButtonDefaults.shapes()) {
                         Text("Edit")
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     Button(
                         onClick = onAccept,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text("Accept")
                     }
                 } else {
-                    TextButton(onClick = onUndo) {
+                    TextButton(onClick = onUndo, shapes = ButtonDefaults.shapes()) {
                         Text("Undo")
                     }
                     Spacer(modifier = Modifier.width(4.dp))
-                    TextButton(onClick = onEdit) {
+                    TextButton(onClick = onEdit, shapes = ButtonDefaults.shapes()) {
                         Text("Edit")
                     }
                 }
@@ -767,7 +896,7 @@ private fun TransactionReviewCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EditTransactionDialog(
     transaction: NormalizedTransaction,
@@ -810,9 +939,9 @@ private fun EditTransactionDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .wrapContentHeight(),
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraExtraLarge,
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),
             elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
         ) {
@@ -824,66 +953,48 @@ private fun EditTransactionDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Header
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Edit Transaction",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = "Edit Transaction",
+                    style = MaterialTheme.typography.titleLarge
+                )
 
-                // Transaction Type Chips
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedType == ImporterTransactionType.EXPENSE,
-                        onClick = {
-                            focusManager.clearFocus()
-                            selectedType = ImporterTransactionType.EXPENSE
-                        },
-                        label = { Text("Expense") }
-                    )
-                    FilterChip(
-                        selected = selectedType == ImporterTransactionType.INCOME,
-                        onClick = {
-                            focusManager.clearFocus()
-                            selectedType = ImporterTransactionType.INCOME
-                        },
-                        label = { Text("Income") }
-                    )
-                    FilterChip(
-                        selected = selectedType == ImporterTransactionType.TRANSFER,
-                        onClick = {
-                            focusManager.clearFocus()
-                            selectedType = ImporterTransactionType.TRANSFER
-                        },
-                        label = { Text("Transfer") }
-                    )
-                }
+                // Transaction Type Connected Group
+                val importTypeOptions = listOf(
+                    ImporterTransactionType.EXPENSE,
+                    ImporterTransactionType.INCOME,
+                    ImporterTransactionType.TRANSFER
+                )
+                val normalizedType = if (selectedType in importTypeOptions) selectedType else ImporterTransactionType.EXPENSE
+                ExpressiveConnectedButtonGroup(
+                    options = importTypeOptions,
+                    selected = normalizedType,
+                    onSelect = { type ->
+                        focusManager.clearFocus()
+                        selectedType = type
+                    },
+                    label = { type ->
+                        when (type) {
+                            ImporterTransactionType.EXPENSE -> "Expense"
+                            ImporterTransactionType.INCOME -> "Income"
+                            ImporterTransactionType.TRANSFER -> "Transfer"
+                            else -> type.name
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 // Date Picker Button
                 val dateFormatted = runCatching {
                     LocalDate.ofEpochDay(selectedDateEpochDay).format(DateTimeFormatter.ofPattern("dd MMM yyyy"))
                 }.getOrDefault("")
-                OutlinedButton(
+                ExpressiveDateButton(
+                    label = "Date",
+                    dateText = dateFormatted,
                     onClick = {
                         focusManager.clearFocus()
                         showDatePicker = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Date")
-                        Text(dateFormatted, color = MaterialTheme.colorScheme.primary)
                     }
-                }
+                )
 
                 // Merchant / Narration text field
                 OutlinedTextField(
@@ -891,7 +1002,7 @@ private fun EditTransactionDialog(
                     onValueChange = { merchant = it },
                     label = { Text("Merchant / Narration") },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.medium,
                     singleLine = true
                 )
 
@@ -909,7 +1020,7 @@ private fun EditTransactionDialog(
                         )
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true
                 )
@@ -919,43 +1030,15 @@ private fun EditTransactionDialog(
                     var catExpanded by remember { mutableStateOf(false) }
                     val currentCategory = categories.firstOrNull { it.id == selectedCategoryId }
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedCard(
+                        ExpressiveSelectionField(
+                            label = "Category",
+                            value = currentCategory?.name ?: "None / Uncategorized",
+                            expanded = catExpanded,
                             onClick = {
                                 focusManager.clearFocus()
                                 catExpanded = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Category",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = currentCategory?.name ?: "None / Uncategorized",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = if (currentCategory != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Default.ArrowDropDown,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
-                        }
+                        )
                         DropdownMenu(
                             expanded = catExpanded,
                             onDismissRequest = { catExpanded = false },
@@ -988,43 +1071,15 @@ private fun EditTransactionDialog(
                 var accExpanded by remember { mutableStateOf(false) }
                 val currentAccount = accounts.firstOrNull { it.id == selectedSourceAccountId }
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedCard(
+                    ExpressiveSelectionField(
+                        label = if (selectedType == ImporterTransactionType.TRANSFER) "From Account" else "Account",
+                        value = currentAccount?.let { "${it.name}${if (it.isCreditCard) " (Credit Card)" else ""}" } ?: "Select Account",
+                        expanded = accExpanded,
                         onClick = {
                             focusManager.clearFocus()
                             accExpanded = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (selectedType == ImporterTransactionType.TRANSFER) "From Account" else "Account",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = currentAccount?.let { "${it.name}${if (it.isCreditCard) " (Credit Card)" else ""}" } ?: "Select Account",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (currentAccount != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
-                    }
+                    )
                     DropdownMenu(
                         expanded = accExpanded,
                         onDismissRequest = { accExpanded = false },
@@ -1048,43 +1103,15 @@ private fun EditTransactionDialog(
                     var dstExpanded by remember { mutableStateOf(false) }
                     val currentDstAccount = accounts.firstOrNull { it.id == selectedDestAccountId }
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedCard(
+                        ExpressiveSelectionField(
+                            label = "To Account",
+                            value = currentDstAccount?.let { "${it.name}${if (it.isCreditCard) " (Credit Card)" else ""}" } ?: "Select Destination Account",
+                            expanded = dstExpanded,
                             onClick = {
                                 focusManager.clearFocus()
                                 dstExpanded = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "To Account",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = currentDstAccount?.let { "${it.name}${if (it.isCreditCard) " (Credit Card)" else ""}" } ?: "Select Destination Account",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = if (currentDstAccount != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Default.ArrowDropDown,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
-                        }
+                        )
                         DropdownMenu(
                             expanded = dstExpanded,
                             onDismissRequest = { dstExpanded = false },
@@ -1133,7 +1160,7 @@ private fun EditTransactionDialog(
                             onDismiss()
                         },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(vertical = 12.dp)
                     ) {
                         Text("Cancel", textAlign = TextAlign.Center, maxLines = 1)
@@ -1155,7 +1182,7 @@ private fun EditTransactionDialog(
                             )
                         },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(vertical = 12.dp)
                     ) {
                         Text("Save", textAlign = TextAlign.Center, maxLines = 1)
@@ -1204,6 +1231,7 @@ private fun parsePaiseFromInput(input: String): Long {
     return parsePaise(input)
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SuccessStage(
     successState: ImportState.Success,
@@ -1216,25 +1244,28 @@ private fun SuccessStage(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Default.CheckCircle,
+        ExpressiveTonalIconBadge(
+            icon = Icons.Default.CheckCircle,
             contentDescription = "Success",
-            tint = Color(0xFF2E7D32),
-            modifier = Modifier.size(72.dp)
+            containerColor = Color(0xFF2E7D32).copy(alpha = 0.14f),
+            contentColor = Color(0xFF2E7D32),
+            polygon = MaterialShapes.Cookie9Sided,
+            size = 84.dp,
+            iconSize = 40.dp
         )
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "Import Successful!",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.headlineSmall
         )
         Spacer(modifier = Modifier.height(16.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatRow("Imported Transactions", "${successState.importedCount}")
                 if (successState.excludedCount > 0) {
                     StatRow("Excluded Transactions", "${successState.excludedCount}")
@@ -1254,7 +1285,10 @@ private fun SuccessStage(
         Spacer(modifier = Modifier.height(24.dp))
         Button(
             onClick = onDone,
-            modifier = Modifier.fillMaxWidth()
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
         ) {
             Text("Done")
         }
@@ -1268,10 +1302,11 @@ private fun StatRow(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(text = value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+        Text(text = value, style = MaterialTheme.typography.bodyMedium.tabular(), fontWeight = FontWeight.Bold)
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ErrorStage(
     message: String,
@@ -1284,29 +1319,35 @@ private fun ErrorStage(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Default.ErrorOutline,
+        ExpressiveTonalIconBadge(
+            icon = Icons.Default.ErrorOutline,
             contentDescription = "Error",
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(72.dp)
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.error,
+            polygon = MaterialShapes.Cookie9Sided,
+            size = 84.dp,
+            iconSize = 40.dp
         )
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "Import Failed",
             style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.error
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = message,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(24.dp))
         Button(
             onClick = onDismiss,
-            modifier = Modifier.fillMaxWidth()
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
         ) {
             Text("Dismiss")
         }

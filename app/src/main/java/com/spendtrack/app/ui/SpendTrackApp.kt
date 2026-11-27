@@ -6,10 +6,17 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.scale
@@ -32,8 +39,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
@@ -102,21 +111,44 @@ import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
+import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveDateButton
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveSectionTitle
+import com.spendtrack.app.ui.components.ExpressiveSelectionField
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import com.spendtrack.app.ui.dashboard.NetWorthBreakdownScreen
+import com.spendtrack.app.ui.dashboard.NetWorthCalculator
 import com.spendtrack.app.ui.dashboard.SavingsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoryCard
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoriesEmptyCard
+import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
+import com.spendtrack.app.ui.ledger.PersonLedgerSummary
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 
-private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES }
+private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN }
 private enum class ReminderType { CARD, LOAN }
 
 @Composable
@@ -139,6 +171,11 @@ fun SpendTrackApp(
     val context = LocalContext.current
     var themeMode by rememberSaveable { mutableStateOf(ThemePreferences.mode(context)) }
     var trueBlack by rememberSaveable { mutableStateOf(ThemePreferences.isTrueBlackEnabled(context)) }
+    var defaultAccountId by rememberSaveable { mutableStateOf(DefaultAccountPreferences.getDefaultAccountId(context)) }
+    val selectDefaultAccount: (Long?) -> Unit = { accountId ->
+        defaultAccountId = accountId
+        DefaultAccountPreferences.setDefaultAccountId(context, accountId)
+    }
     val darkTheme = when (themeMode) {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
         AppThemeMode.LIGHT -> false
@@ -186,9 +223,16 @@ fun SpendTrackApp(
                 route = "spending"
                 onWidgetActionConsumed()
             }
+            "accounts" -> {
+                overlay = Overlay.NONE
+                route = "accounts"
+                onWidgetActionConsumed()
+            }
         }
     }
     var editingTransactionId by rememberSaveable { mutableLongStateOf(0L) }
+    var selectedLedgerPersonKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedTransactionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var dashboardMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     val spendingListState = rememberLazyListState()
     var spendingQuery by rememberSaveable { mutableStateOf("") }
@@ -208,6 +252,12 @@ fun SpendTrackApp(
     val floatingControlsHeight = maxOf(measuredControlsHeight, minControlsHeight)
     val bottomContentPadding = floatingControlsHeight + 28.dp
     val accounts by viewModel.accounts.collectAsState()
+    LaunchedEffect(accounts, defaultAccountId) {
+        val currentDefaultId = defaultAccountId
+        if (currentDefaultId != null && accounts.isNotEmpty() && accounts.none { it.id == currentDefaultId }) {
+            selectDefaultAccount(null)
+        }
+    }
     val categories by viewModel.categories.collectAsState()
     val transactions by viewModel.transactions.collectAsState()
     val loans by viewModel.loans.collectAsState()
@@ -248,6 +298,7 @@ fun SpendTrackApp(
                         accounts = accounts,
                         categories = categories,
                         initialType = transactionInitialType,
+                        defaultAccountId = defaultAccountId,
                         onSaved = {
                             viewModel.addTransaction(it)
                             transactionInitialType = TransactionType.EXPENSE
@@ -269,6 +320,7 @@ fun SpendTrackApp(
                         AddTransactionScreen(
                             accounts = accounts,
                             categories = categories,
+                            defaultAccountId = defaultAccountId,
                             onSaved = { viewModel.updateTransaction(it); overlay = Overlay.NONE },
                             onCancel = { overlay = Overlay.NONE },
                             initial = transaction,
@@ -277,7 +329,16 @@ fun SpendTrackApp(
                             onCreatePerson = viewModel::createPerson
                         )
                     }
-                    Overlay.ACCOUNTS -> AccountsScreen(accounts, onBack = { overlay = Overlay.NONE }, onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) }, onUpdate = viewModel::updateAccount, onDelete = viewModel::deleteAccount, onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT })
+                    Overlay.ACCOUNTS -> AccountsScreen(
+                        accounts = accounts,
+                        defaultAccountId = defaultAccountId,
+                        onSetDefaultAccount = selectDefaultAccount,
+                        onBack = { overlay = Overlay.NONE },
+                        onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) },
+                        onUpdate = viewModel::updateAccount,
+                        onDelete = viewModel::deleteAccount,
+                        onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT }
+                    )
                     Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc, rec -> viewModel.addCategory(name, inc, recordAsIncome = rec) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
                     Overlay.BUDGETS -> BudgetsScreen(budgets, categories, transactions, onBack = { overlay = Overlay.NONE }, onSave = viewModel::saveBudget, onDelete = viewModel::deleteBudget, ensureMonth = viewModel::ensureBudgetMonth)
                     Overlay.DATA -> DataScreen(viewModel, restoreBackupUri, onRestoreBackupUriConsumed, onPickRestoreBackup, onCreateBackup, onBack = { overlay = Overlay.NONE }, onImportStatement = { overlay = Overlay.IMPORT_STATEMENT })
@@ -376,84 +437,246 @@ fun SpendTrackApp(
                         onSetActive = viewModel::setPersonActive,
                         onDelete = viewModel::deletePerson
                     )
+                    Overlay.PERSON_LEDGER_DETAIL -> {
+                        val personSummary = remember(owed, selectedLedgerPersonKey) {
+                            PersonalLedgerCalculator.consolidateByPerson(owed)
+                                .firstOrNull { it.normalizedName == selectedLedgerPersonKey }
+                        }
+                        if (personSummary != null) {
+                            PersonLedgerDetailScreen(
+                                summary = personSummary,
+                                transactions = transactions,
+                                accounts = accounts,
+                                bottomContentPadding = 0.dp,
+                                onBack = { overlay = Overlay.NONE },
+                                onUpdateOwed = viewModel::updateOwed,
+                                onDeleteOwed = viewModel::deleteOwed,
+                                onSettleOwed = { owedId, amount, accId -> viewModel.settleOwed(owedId, amount, accId) },
+                                onSettlePersonNet = { personKey, amount, accId -> viewModel.settlePersonNet(personKey, amount, accId) },
+                                onSquareOffPerson = viewModel::squareOffPerson,
+                                onNavigateToOriginalTransaction = { txId ->
+                                    val targetTx = transactions.firstOrNull { it.id == txId }
+                                    if (targetTx != null) {
+                                        val currentDateFilter = TransactionDateFilter(
+                                            type = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES),
+                                            customStartDateEpochDay = spendingCustomStartDay,
+                                            customEndDateEpochDay = spendingCustomEndDay
+                                        )
+                                        val currentKind = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }.getOrDefault(TransactionKindFilter.ALL)
+                                        val currentlyVisible = TransactionDateFilter.filterTransactions(
+                                            transactions = transactions,
+                                            categoryFilter = spendingCategoryFilter,
+                                            dateFilter = currentDateFilter,
+                                            query = spendingQuery,
+                                            categories = categories,
+                                            accounts = accounts,
+                                            accountFilter = spendingAccountFilter,
+                                            kindFilter = currentKind,
+                                            amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise)
+                                        ).any { it.id == txId }
+                                        if (!currentlyVisible) {
+                                            spendingQuery = ""
+                                            spendingCategoryFilter = null
+                                            spendingAccountFilter = null
+                                            spendingKindFilter = TransactionKindFilter.ALL.name
+                                            spendingMinimumPaise = null
+                                            spendingMaximumPaise = null
+                                            spendingDateFilterType = DateFilterType.ALL_DATES.name
+                                            spendingCustomStartDay = null
+                                            spendingCustomEndDay = null
+                                        }
+                                        focusedTransactionId = txId
+                                        overlay = Overlay.NONE
+                                        route = "spending"
+                                    }
+                                }
+                            )
+                        } else {
+                            LaunchedEffect(Unit) { overlay = Overlay.NONE }
+                        }
+                    }
+                    Overlay.NET_WORTH_BREAKDOWN -> {
+                        val currentDashboardMonth = remember(dashboardMonthStr) {
+                            runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now())
+                        }
+                        val breakdown = remember(accounts, transactions, fixedDeposits, loans, owed, currentDashboardMonth) {
+                            NetWorthCalculator.calculate(
+                                accounts = accounts,
+                                transactions = transactions,
+                                fixedDeposits = fixedDeposits,
+                                loans = loans,
+                                owed = owed,
+                                selectedMonth = currentDashboardMonth
+                            )
+                        }
+                        NetWorthBreakdownScreen(
+                            breakdown = breakdown,
+                            onBack = { overlay = Overlay.NONE }
+                        )
+                    }
                     else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                        val topLevelRoutes = remember { listOf("home", "spending", "loans_owed") }
+                        var warmupInactiveTabs by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) {
+                            kotlinx.coroutines.yield()
+                            warmupInactiveTabs = true
+                        }
+                        val isTopLevelTab = route in topLevelRoutes
                         AnimatedContent(
-                            targetState = route,
-                            transitionSpec = { SpendTrackMotion.routeTransition(initialState, targetState) },
+                            targetState = if (isTopLevelTab) "tabs" else route,
+                            transitionSpec = {
+                                SpendTrackMotion.routeTransition(initialState, targetState)
+                                    .using(SizeTransform(clip = false))
+                            },
                             label = "RouteTransition",
                         ) { currentRoute ->
                             when (currentRoute) {
-                                "home" -> {
-                                    val activeFdPrincipal = remember(fixedDeposits) { fixedDeposits.filter { it.status == FixedDepositStatus.ACTIVE }.sumOf { it.principalPaise } }
-                                    val currentDashboardMonth = remember(dashboardMonthStr) { runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now()) }
-                                    val loansTotal = remember(loans) { loans.filter { it.includeInNetWorth }.sumOf { it.currentOutstandingPaise } }
-                                    val owedTotal = remember(owed) { owed.sumOf { if (it.direction == OwedDirection.OWED_TO_ME) it.amountPaise else -it.amountPaise } }
-                                    Dashboard(
-                                        transactions = transactions,
-                                        accounts = accounts,
-                                        categories = categories,
-                                        budgets = budgets,
-                                        loans = loansTotal,
-                                        owed = owedTotal,
-                                        activeFdPrincipal = activeFdPrincipal,
-                                        bottomContentPadding = bottomContentPadding,
-                                        selectedMonth = currentDashboardMonth,
-                                        onMonthSelected = { dashboardMonthStr = it.toString() },
-                                        onPayCard = { bill ->
-                                            selectedCardPaymentCardId = bill.card.id
-                                            selectedCardPaymentAmount = bill.statementAmountPaise
-                                            overlay = Overlay.CARD_PAYMENT
-                                        },
-                                        onSettings = {
-                                            previousRoute = route
-                                            overlay = Overlay.NONE
-                                            route = "settings"
+                                "tabs" -> {
+                                    val slidePx = with(LocalDensity.current) { 18.dp.toPx() }
+                                    var lastTabRoute by remember { mutableStateOf(if (route in topLevelRoutes) route else "home") }
+                                    var slideDirection by remember { mutableIntStateOf(1) }
+                                    if (route in topLevelRoutes && route != lastTabRoute) {
+                                        slideDirection = if (topLevelRoutes.indexOf(route) >= topLevelRoutes.indexOf(lastTabRoute)) 1 else -1
+                                        lastTabRoute = route
+                                    }
+                                    val activeTabRoute = if (route in topLevelRoutes) route else lastTabRoute
+                                    Box(Modifier.fillMaxSize()) {
+                                        topLevelRoutes.forEach { tabRoute ->
+                                            val isSelectedTab = activeTabRoute == tabRoute
+                                            var hasMounted by remember(tabRoute) { mutableStateOf(isSelectedTab) }
+                                            if (isSelectedTab || warmupInactiveTabs) {
+                                                hasMounted = true
+                                            }
+                                            if (hasMounted) {
+                                                val tabAlpha by animateFloatAsState(
+                                                    targetValue = if (isSelectedTab) 1f else 0f,
+                                                    animationSpec = tween(
+                                                        durationMillis = if (isSelectedTab) 170 else 110,
+                                                        easing = SpendTrackMotion.EaseOut
+                                                    ),
+                                                    label = "TabAlpha_$tabRoute"
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .zIndex(if (isSelectedTab) 1f else 0f)
+                                                        .layout { measurable, constraints ->
+                                                            val placeable = measurable.measure(constraints)
+                                                            layout(placeable.width, placeable.height) {
+                                                                if (tabAlpha > 0.001f || isSelectedTab) {
+                                                                    placeable.placeRelative(0, 0)
+                                                                }
+                                                            }
+                                                        }
+                                                        .graphicsLayer {
+                                                            alpha = tabAlpha
+                                                            translationX = if (isSelectedTab) {
+                                                                (1f - tabAlpha) * slideDirection * slidePx
+                                                            } else {
+                                                                -(1f - tabAlpha) * slideDirection * slidePx * 0.7f
+                                                            }
+                                                        }
+                                                ) {
+                                                    when (tabRoute) {
+                                                        "home" -> {
+                                                            val currentDashboardMonth = remember(dashboardMonthStr) { runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now()) }
+                                                            Dashboard(
+                                                                transactions = transactions,
+                                                                accounts = accounts,
+                                                                categories = categories,
+                                                                budgets = budgets,
+                                                                fixedDeposits = fixedDeposits,
+                                                                loans = loans,
+                                                                owed = owed,
+                                                                bottomContentPadding = bottomContentPadding,
+                                                                selectedMonth = currentDashboardMonth,
+                                                                onMonthSelected = { dashboardMonthStr = it.toString() },
+                                                                onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
+                                                                onPayCard = { bill ->
+                                                                    selectedCardPaymentCardId = bill.card.id
+                                                                    selectedCardPaymentAmount = bill.statementAmountPaise
+                                                                    overlay = Overlay.CARD_PAYMENT
+                                                                },
+                                                                onSettings = {
+                                                                    previousRoute = route
+                                                                    overlay = Overlay.NONE
+                                                                    route = "settings"
+                                                                }
+                                                            )
+                                                        }
+                                                        "spending" -> {
+                                                            val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
+                                                            val currentDateFilter = TransactionDateFilter(
+                                                                type = currentFilterType,
+                                                                customStartDateEpochDay = spendingCustomStartDay,
+                                                                customEndDateEpochDay = spendingCustomEndDay
+                                                            )
+                                                            val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
+                                                                .getOrDefault(TransactionKindFilter.ALL)
+                                                            Spending(
+                                                                transactions = transactions,
+                                                                categories = categories,
+                                                                accounts = accounts,
+                                                                remove = viewModel::deleteTransaction,
+                                                                bottomContentPadding = bottomContentPadding,
+                                                                listState = spendingListState,
+                                                                query = spendingQuery,
+                                                                onQueryChange = { spendingQuery = it },
+                                                                categoryFilter = spendingCategoryFilter,
+                                                                onCategoryFilterChange = { spendingCategoryFilter = it },
+                                                                accountFilter = spendingAccountFilter,
+                                                                onAccountFilterChange = { spendingAccountFilter = it },
+                                                                kindFilter = currentKindFilter,
+                                                                onKindFilterChange = { spendingKindFilter = it.name },
+                                                                amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
+                                                                onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
+                                                                dateFilter = currentDateFilter,
+                                                                onDateFilterChange = { newFilter ->
+                                                                    spendingDateFilterType = newFilter.type.name
+                                                                    spendingCustomStartDay = newFilter.customStartDateEpochDay
+                                                                    spendingCustomEndDay = newFilter.customEndDateEpochDay
+                                                                },
+                                                                onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
+                                                                onSettings = {
+                                                                    previousRoute = route
+                                                                    overlay = Overlay.NONE
+                                                                    route = "settings"
+                                                                },
+                                                                focusedTransactionId = focusedTransactionId,
+                                                                onFocusedTransactionConsumed = { focusedTransactionId = null }
+                                                            )
+                                                        }
+                                                        "loans_owed" -> LoansOwed(
+                                                            loans = loans,
+                                                            owed = owed,
+                                                            accounts = accounts,
+                                                            transactions = transactions,
+                                                            bottomContentPadding = bottomContentPadding,
+                                                            onUpdateLoan = viewModel::updateLoan,
+                                                            onDeleteLoan = viewModel::deleteLoan,
+                                                            onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
+                                                            onOpenPersonLedger = { personKey ->
+                                                                selectedLedgerPersonKey = personKey
+                                                                overlay = Overlay.PERSON_LEDGER_DETAIL
+                                                            },
+                                                            onSquareOffPerson = viewModel::squareOffPerson,
+                                                            onSettings = {
+                                                                previousRoute = route
+                                                                overlay = Overlay.NONE
+                                                                route = "settings"
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
-                                    )
-                                }
-                                "spending" -> {
-                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
-                                    val currentDateFilter = TransactionDateFilter(
-                                        type = currentFilterType,
-                                        customStartDateEpochDay = spendingCustomStartDay,
-                                        customEndDateEpochDay = spendingCustomEndDay
-                                    )
-                                    val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
-                                        .getOrDefault(TransactionKindFilter.ALL)
-                                    Spending(
-                                        transactions = transactions,
-                                        categories = categories,
-                                        accounts = accounts,
-                                        remove = viewModel::deleteTransaction,
-                                        bottomContentPadding = bottomContentPadding,
-                                        listState = spendingListState,
-                                        query = spendingQuery,
-                                        onQueryChange = { spendingQuery = it },
-                                        categoryFilter = spendingCategoryFilter,
-                                        onCategoryFilterChange = { spendingCategoryFilter = it },
-                                        accountFilter = spendingAccountFilter,
-                                        onAccountFilterChange = { spendingAccountFilter = it },
-                                        kindFilter = currentKindFilter,
-                                        onKindFilterChange = { spendingKindFilter = it.name },
-                                        amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                        onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
-                                        dateFilter = currentDateFilter,
-                                        onDateFilterChange = { newFilter ->
-                                            spendingDateFilterType = newFilter.type.name
-                                            spendingCustomStartDay = newFilter.customStartDateEpochDay
-                                            spendingCustomEndDay = newFilter.customEndDateEpochDay
-                                        },
-                                        onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
-                                        onSettings = {
-                                            previousRoute = route
-                                            overlay = Overlay.NONE
-                                            route = "settings"
-                                        }
-                                    )
+                                    }
                                 }
                                 "accounts" -> AccountsScreen(
                                     accounts = accounts,
                                     bottomContentPadding = bottomContentPadding,
+                                    defaultAccountId = defaultAccountId,
+                                    onSetDefaultAccount = selectDefaultAccount,
                                     onBack = { route = "home" },
                                     onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal ->
                                         viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal)
@@ -461,23 +684,6 @@ fun SpendTrackApp(
                                     onUpdate = viewModel::updateAccount,
                                     onDelete = viewModel::deleteAccount,
                                     onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT },
-                                    onSettings = {
-                                        previousRoute = route
-                                        overlay = Overlay.NONE
-                                        route = "settings"
-                                    }
-                                )
-                                "loans_owed" -> LoansOwed(
-                                    loans = loans,
-                                    owed = owed,
-                                    accounts = accounts,
-                                    bottomContentPadding = bottomContentPadding,
-                                    onUpdateLoan = viewModel::updateLoan,
-                                    onDeleteLoan = viewModel::deleteLoan,
-                                    onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
-                                    onUpdateOwed = viewModel::updateOwed,
-                                    onDeleteOwed = viewModel::deleteOwed,
-                                    onSettleOwed = { owedId, amount, accId -> viewModel.settleOwed(owedId, amount, accId) },
                                     onSettings = {
                                         previousRoute = route
                                         overlay = Overlay.NONE
@@ -504,12 +710,15 @@ fun SpendTrackApp(
                                         onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
                                         onBudgets = { overlay = Overlay.BUDGETS },
                                         onData = { overlay = Overlay.DATA },
+                                        onImportStatement = { overlay = Overlay.IMPORT_STATEMENT },
                                         onReminders = { overlay = Overlay.REMINDERS },
                                         onAppearance = { overlay = Overlay.APPEARANCE },
                                         onAbout = { overlay = Overlay.ABOUT },
                                         onSharedExpenses = { overlay = Overlay.SHARED_EXPENSES },
                                         biometricEnabled = biometricEnabled,
-                                        onBiometricPreferenceChange = onBiometricPreferenceChange
+                                        onBiometricPreferenceChange = onBiometricPreferenceChange,
+                                        themeMode = themeMode,
+                                        trueBlack = trueBlack
                                     )
                                 }
                             }
@@ -540,80 +749,156 @@ fun SpendTrackApp(
 }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun BiometricLockScreen(onUnlock: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clickable(onClick = {}).statusBarsPadding().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+    val haptics = rememberSpendTrackHaptics()
+    val unlockInteraction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(onClick = {})
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text("SpendTrack is locked", style = MaterialTheme.typography.headlineSmall)
-        Spacer(Modifier.height(16.dp))
-        Button(onClick = onUnlock) { Text("Unlock with biometrics") }
+        Card(
+            shape = MaterialTheme.shapes.extraExtraLarge,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                ExpressiveTonalIconBadge(
+                    icon = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    polygon = MaterialShapes.Cookie9Sided,
+                    size = 76.dp,
+                    iconSize = 34.dp
+                )
+                Text(
+                    "SpendTrack is locked",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    "Authenticate to access your balances, budgets, and recent activity.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        haptics.click()
+                        onUnlock()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    interactionSource = unlockInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .pressScale(unlockInteraction, targetScale = SpendTrackMotion.ScaleButton)
+                ) {
+                    Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unlock with biometrics", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun FloatingControls(route: String, modifier: Modifier = Modifier, changeRoute: (String) -> Unit, add: () -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     Layout(
         content = {
-            // Measurable 0: Navigation Pill (contains ONLY Home, Spending, Ledger)
+            // Measurable 0: Expressive Floating Navigation Pill (Home, Spending, Ledger)
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
+                shadowElevation = 10.dp,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    topLevelDestinations.forEach { destination ->
-                        val isSelected = route == destination.route
-                        val containerColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                            animationSpec = tween(SpendTrackMotion.DurationFast),
-                            label = "TabContainerColor",
-                        )
-                        val contentColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            animationSpec = tween(SpendTrackMotion.DurationFast),
-                            label = "TabContentColor",
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.05f else 1.0f,
-                            animationSpec = tween(SpendTrackMotion.DurationFast),
-                            label = "TabIconScale",
-                        )
-                        val tabInteractionSource = remember { MutableInteractionSource() }
-                        FilledIconButton(
-                            onClick = {
-                                if (route != destination.route) {
-                                    haptics.selection()
-                                    changeRoute(destination.route)
-                                }
-                            },
-                            interactionSource = tabInteractionSource,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .pressScale(tabInteractionSource, targetScale = 0.94f),
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = containerColor,
-                                contentColor = contentColor,
-                            ),
-                        ) {
-                            Icon(
-                                destination.icon,
-                                contentDescription = destination.label,
-                                modifier = Modifier.size(24.dp).scale(iconScale),
+                val selectedTabIndex = topLevelDestinations.indexOfFirst { it.route == route }.coerceAtLeast(0)
+                val slotWidthDp = 54.dp
+                val slotHeightDp = 46.dp
+                val slotGapDp = 6.dp
+                val slotPitchPx = with(LocalDensity.current) { (slotWidthDp + slotGapDp).toPx() }
+                val indicatorTranslationPx by animateFloatAsState(
+                    targetValue = selectedTabIndex * slotPitchPx,
+                    animationSpec = tween(durationMillis = 190, easing = SpendTrackMotion.EaseOut),
+                    label = "FloatingNavIndicatorX",
+                )
+                Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    // Composite-only sliding capsule indicator avoids per-frame relayout during tab switches
+                    Box(
+                        modifier = Modifier
+                            .size(width = slotWidthDp, height = slotHeightDp)
+                            .graphicsLayer { translationX = indicatorTranslationPx }
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(slotGapDp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        topLevelDestinations.forEach { destination ->
+                            val isSelected = route == destination.route
+                            val contentColor by animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(durationMillis = 160, easing = SpendTrackMotion.EaseOut),
+                                label = "TabContentColor",
                             )
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (isSelected) 1.08f else 1.0f,
+                                animationSpec = tween(durationMillis = 160, easing = SpendTrackMotion.EaseOut),
+                                label = "TabIconScale",
+                            )
+                            val tabInteractionSource = remember { MutableInteractionSource() }
+                            FilledIconButton(
+                                onClick = {
+                                    if (route != destination.route) {
+                                        haptics.selection()
+                                        changeRoute(destination.route)
+                                    }
+                                },
+                                interactionSource = tabInteractionSource,
+                                modifier = Modifier
+                                    .size(width = slotWidthDp, height = slotHeightDp)
+                                    .pressScale(tabInteractionSource, targetScale = SpendTrackMotion.ScaleIcon),
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Transparent,
+                                    contentColor = contentColor,
+                                ),
+                            ) {
+                                Icon(
+                                    destination.icon,
+                                    contentDescription = destination.label,
+                                    modifier = Modifier
+                                        .size(23.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        },
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Measurable 1: Independent Large FAB positioned immediately to the right of the centered pill
+            // Measurable 1: Independent Expressive FAB positioned immediately to the right of the centered pill
             val fabInteractionSource = remember { MutableInteractionSource() }
             FloatingActionButton(
                 onClick = {
@@ -623,19 +908,19 @@ fun SpendTrackApp(
                 interactionSource = fabInteractionSource,
                 modifier = Modifier
                     .size(72.dp)
-                    .pressScale(fabInteractionSource, targetScale = 0.96f),
-                shape = RoundedCornerShape(24.dp),
+                    .pressScale(fabInteractionSource, targetScale = SpendTrackMotion.ScaleIcon),
+                shape = MaterialTheme.shapes.largeIncreased,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 elevation = FloatingActionButtonDefaults.elevation(
                     defaultElevation = 6.dp,
-                    pressedElevation = 8.dp,
+                    pressedElevation = 10.dp,
                 ),
             ) {
                 Icon(
                     Icons.Default.Add,
                     contentDescription = "Add Transaction",
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(30.dp),
                 )
             }
         },
@@ -672,6 +957,7 @@ fun SpendTrackApp(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CreditCardBillAlertSection(
     pendingBills: List<PendingBill>,
@@ -692,11 +978,12 @@ private fun CreditCardBillAlertSection(
         ) { page ->
             val bill = pendingBills[page]
             val card = bill.card
+            val payInteraction = remember { MutableInteractionSource() }
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
                 )
             ) {
                 Column(
@@ -710,27 +997,21 @@ private fun CreditCardBillAlertSection(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.15f),
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Payments,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
+                            ExpressiveTonalIconBadge(
+                                icon = Icons.Default.Payments,
+                                contentDescription = null,
+                                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                                contentColor = MaterialTheme.colorScheme.error,
+                                polygon = MaterialShapes.Cookie9Sided,
+                                size = 42.dp,
+                                iconSize = 20.dp
+                            )
                             Column {
                                 Text(
                                     text = card.name,
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
@@ -746,18 +1027,17 @@ private fun CreditCardBillAlertSection(
                         }
                         if (pendingBills.size > 1) {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
                                         text = "${page + 1}/${pendingBills.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabular(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Icon(
@@ -784,8 +1064,8 @@ private fun CreditCardBillAlertSection(
                             )
                             Text(
                                 text = money(bill.statementAmountPaise),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.titleLarge.tabular(),
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
@@ -794,12 +1074,14 @@ private fun CreditCardBillAlertSection(
                                 haptics.click()
                                 onPayCard(bill)
                             },
+                            shapes = ButtonDefaults.shapes(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.error,
                                 contentColor = MaterialTheme.colorScheme.onError
                             ),
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+                            interactionSource = payInteraction,
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            modifier = Modifier.pressScale(payInteraction)
                         ) {
                             Text(
                                 text = "Pay Now",
@@ -819,15 +1101,20 @@ private fun CreditCardBillAlertSection(
             ) {
                 repeat(pendingBills.size) { index ->
                     val isCurrent = pagerState.currentPage == index
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = if (isCurrent) 22.dp else 7.dp,
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "BillPagerDotWidth"
+                    )
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 3.dp)
-                            .height(6.dp)
-                            .width(if (isCurrent) 18.dp else 6.dp)
+                            .height(7.dp)
+                            .width(indicatorWidth)
                             .clip(CircleShape)
                             .background(
                                 if (isCurrent) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                             )
                     )
                 }
@@ -841,12 +1128,13 @@ private fun CreditCardBillAlertSection(
     accounts: List<AccountEntity>,
     categories: List<CategoryEntity>,
     budgets: List<BudgetEntity>,
-    loans: Long,
-    owed: Long,
-    activeFdPrincipal: Long,
+    fixedDeposits: List<FixedDepositEntity>,
+    loans: List<LoanEntity>,
+    owed: List<OwedEntity>,
     bottomContentPadding: Dp,
     selectedMonth: YearMonth,
     onMonthSelected: (YearMonth) -> Unit,
+    onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit
 ) {
@@ -866,9 +1154,6 @@ private fun CreditCardBillAlertSection(
     val income = remember(inMonth) {
         inMonth.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }.sumOf { it.amountPaise }
     }
-    val cash = remember(accounts) {
-        accounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
-    }
     val availableSavings = remember(accounts) {
         SavingsCalculator.calculateAvailableSavingsPaise(accounts)
     }
@@ -876,16 +1161,29 @@ private fun CreditCardBillAlertSection(
         accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
     }
     val todayDate = remember { LocalDate.now() }
-    val (spendingTrend, incomeTrend, savingsTrend, cardDuesTrend) = remember(
-        selectedMonth, todayDate, isCurrentMonth, transactions, accounts, spending, income, availableSavings, cards
+    val comparisonDate = remember(selectedMonth, todayDate) {
+        NetWorthCalculator.resolveComparisonDate(selectedMonth, todayDate)
+    }
+    val historicalAccounts = remember(accounts, transactions, comparisonDate) {
+        NetWorthCalculator.reconstructHistoricalAccounts(accounts, transactions, comparisonDate.toEpochDay())
+    }
+    val netWorthBreakdown = remember(
+        accounts, transactions, fixedDeposits, loans, owed, selectedMonth, todayDate, historicalAccounts
     ) {
-        val comparisonDate = if (isCurrentMonth) {
-            todayDate.minusMonths(1)
-        } else {
-            val prevMonth = selectedMonth.minusMonths(1)
-            val day = todayDate.dayOfMonth.coerceAtMost(prevMonth.lengthOfMonth())
-            prevMonth.atDay(day)
-        }
+        NetWorthCalculator.calculate(
+            accounts = accounts,
+            transactions = transactions,
+            fixedDeposits = fixedDeposits,
+            loans = loans,
+            owed = owed,
+            selectedMonth = selectedMonth,
+            todayDate = todayDate,
+            historicalAccountsOverride = historicalAccounts
+        )
+    }
+    val (spendingTrend, incomeTrend, savingsTrend, cardDuesTrend) = remember(
+        comparisonDate, historicalAccounts, transactions, spending, income, availableSavings, cards
+    ) {
         val compareCutoffEpoch = comparisonDate.toEpochDay()
         val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
 
@@ -903,41 +1201,6 @@ private fun CreditCardBillAlertSection(
                 it.recordAsIncome &&
                 it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
         }.sumOf { it.amountPaise }
-
-        // 3. Historical account balances on comparisonDate
-        val postComparisonTxns = transactions.filter {
-            it.dateEpochDay > compareCutoffEpoch &&
-                (!it.isExcludedFromCalculations || it.isLoanRepayment)
-        }
-        val historicalAccounts = accounts.map { acc ->
-            var historicalBalance = acc.balancePaise
-            for (tx in postComparisonTxns) {
-                if (acc.isCreditCard) {
-                    if (tx.accountId == acc.id) {
-                        when (tx.type) {
-                            TransactionType.EXPENSE -> historicalBalance -= tx.amountPaise
-                            TransactionType.INCOME -> historicalBalance += tx.amountPaise
-                            TransactionType.TRANSFER -> historicalBalance -= tx.amountPaise
-                        }
-                    }
-                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
-                        historicalBalance += tx.amountPaise
-                    }
-                } else {
-                    if (tx.accountId == acc.id) {
-                        when (tx.type) {
-                            TransactionType.EXPENSE -> historicalBalance += tx.amountPaise
-                            TransactionType.INCOME -> historicalBalance -= tx.amountPaise
-                            TransactionType.TRANSFER -> historicalBalance += tx.amountPaise
-                        }
-                    }
-                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
-                        historicalBalance -= tx.amountPaise
-                    }
-                }
-            }
-            acc.copy(balancePaise = historicalBalance)
-        }
 
         val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
         val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
@@ -1017,27 +1280,28 @@ private fun CreditCardBillAlertSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         "Dashboard",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Medium
+                        style = MaterialTheme.typography.headlineMedium
                     )
                     val today = remember { LocalDate.now() }
                     val isCurrentMonth = selectedMonth == YearMonth.from(today)
+                    val monthChipInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = {
                             haptics.selection()
                             showMonthPicker = true
                         },
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                        modifier = Modifier.padding(top = 2.dp)
+                        interactionSource = monthChipInteraction,
+                        shape = RoundedCornerShape(100),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.pressScale(monthChipInteraction)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
                             val dayOfWeek = today.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
                             val dateText = if (isCurrentMonth) {
@@ -1048,27 +1312,47 @@ private fun CreditCardBillAlertSection(
                             }
                             Text(
                                 text = dateText,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.primary
+                                style = MaterialTheme.typography.labelLarge.tabular(),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Icon(
                                 imageVector = Icons.Default.ArrowDropDown,
                                 contentDescription = "Select Month",
                                 modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
                     }
                 }
-                IconButton(onClick = { haptics.selection(); onSettings() }) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                val settingsInteraction = remember { MutableInteractionSource() }
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                FilledTonalIconButton(
+                    onClick = { haptics.selection(); onSettings() },
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    interactionSource = settingsInteraction,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(settingsInteraction)
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                 }
             }
         }
-        item { SummaryCard("Net Worth", money(cash + activeFdPrincipal + owed - cards - loans), "") }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f), spendingTrend); SmallMetric("Income", money(income), Modifier.weight(1f), incomeTrend) } }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f), savingsTrend); SmallMetric("Card Dues", money(cards), Modifier.weight(1f), cardDuesTrend) } }
+        item {
+            SummaryCard(
+                title = "Net Worth",
+                value = money(netWorthBreakdown.netWorthPaise),
+                sub = "",
+                trend = netWorthBreakdown.trend,
+                onClick = onOpenNetWorthBreakdown
+            )
+        }
+        item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f).fillMaxHeight(), spendingTrend); SmallMetric("Income", money(income), Modifier.weight(1f).fillMaxHeight(), incomeTrend) } }
+        item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f).fillMaxHeight(), savingsTrend); SmallMetric("Card Dues", money(cards), Modifier.weight(1f).fillMaxHeight(), cardDuesTrend) } }
         if (pendingBills.isNotEmpty()) {
             item {
                 CreditCardBillAlertSection(
@@ -1078,7 +1362,12 @@ private fun CreditCardBillAlertSection(
             }
         }
         item { DailyTransactionBarChart(transactions, selectedMonth = selectedMonth) }
-        item { Text("Top Budgets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
+        item {
+            ExpressiveSectionTitle(
+                title = "Top Budgets",
+                badgeText = if (topBudgets.isNotEmpty()) "${topBudgets.size}" else null
+            )
+        }
         if (topBudgets.isEmpty()) {
             item { TopBudgetCategoriesEmptyCard() }
         } else {
@@ -1086,9 +1375,20 @@ private fun CreditCardBillAlertSection(
                 TopBudgetCategoryCard(item)
             }
         }
-        item { Text("Recent Activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
+        item {
+            ExpressiveSectionTitle(
+                title = "Recent Activity",
+                badgeText = if (transactions.isNotEmpty()) "${minOf(transactions.size, 5)}" else null
+            )
+        }
         if (transactions.isEmpty()) {
-            item { SummaryCard("No Transactions Yet", "", "Tap + to record your first transaction") }
+            item {
+                ExpressiveEmptyStateCard(
+                    title = "No Transactions Yet",
+                    message = "Tap + to record your first transaction",
+                    icon = Icons.Outlined.AccountBalanceWallet
+                )
+            }
         } else {
             items(transactions.take(5), key = { "recent_tx_${it.id}" }) { t ->
                 TransactionCard(
@@ -1123,7 +1423,9 @@ private fun CreditCardBillAlertSection(
     dateFilter: TransactionDateFilter,
     onDateFilterChange: (TransactionDateFilter) -> Unit,
     onEdit: (TransactionEntity) -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    focusedTransactionId: Long? = null,
+    onFocusedTransactionConsumed: () -> Unit = {}
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
@@ -1154,11 +1456,25 @@ private fun CreditCardBillAlertSection(
         today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)).toEpochDay()
     }
     val isAllDatesFilter = dateFilter.type == DateFilterType.ALL_DATES
+    val hasActiveFilter = query.isNotBlank() ||
+        categoryFilter != null ||
+        accountFilter != null ||
+        kindFilter != TransactionKindFilter.ALL ||
+        amountRange.isActive ||
+        dateFilter.type != DateFilterType.ALL_DATES
     var weeksBack by rememberSaveable { mutableIntStateOf(0) }
     var loadAll by rememberSaveable { mutableStateOf(false) }
+    val currentFocusedId by rememberUpdatedState(focusedTransactionId)
     LaunchedEffect(query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
-        weeksBack = 0
-        loadAll = false
+        if (currentFocusedId == null) {
+            weeksBack = 0
+            loadAll = false
+        }
+    }
+    LaunchedEffect(focusedTransactionId) {
+        if (focusedTransactionId != null) {
+            loadAll = true
+        }
     }
     val minEpochToShow = remember(currentWeekMondayEpoch, weeksBack) {
         LocalDate.ofEpochDay(currentWeekMondayEpoch).minusWeeks(weeksBack.toLong()).toEpochDay()
@@ -1170,15 +1486,16 @@ private fun CreditCardBillAlertSection(
     val hasOlderTransactions = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
         !loadAll && isAllDatesFilter && visible.any { it.dateEpochDay < minEpochToShow }
     }
-    val classification = remember(transactions, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
-        TransactionDateFilter.filterForChart(
-            transactions = transactions,
-            categoryFilter = categoryFilter,
-            dateFilter = dateFilter,
-            accountFilter = accountFilter,
-            kindFilter = kindFilter,
-            amountRange = amountRange
-        )
+    val canQuickRevealPast = displayedItems.isEmpty() && visible.isNotEmpty() && hasActiveFilter && visible.size < 10
+    LaunchedEffect(focusedTransactionId, displayedItems) {
+        val targetId = focusedTransactionId ?: return@LaunchedEffect
+        val idx = displayedItems.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            // 6 fixed header items precede items(displayedItems) in Spending LazyColumn when non-empty
+            listState.animateScrollToItem((6 + idx).coerceAtLeast(0))
+            kotlinx.coroutines.delay(2600)
+            onFocusedTransactionConsumed()
+        }
     }
 
     if (showCustomDateRangeDialog) {
@@ -1208,7 +1525,9 @@ private fun CreditCardBillAlertSection(
         val validRange = validMinimum && validMaximum && (minPaise == null || maxPaise == null || minPaise <= maxPaise)
         AlertDialog(
             onDismissRequest = { showAmountRangeDialog = false },
-            title = { Text("Amount Range") },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Amount Range", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -1216,6 +1535,7 @@ private fun CreditCardBillAlertSection(
                         onValueChange = { minimumAmountText = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Minimum amount (₹)") },
+                        shape = MaterialTheme.shapes.medium,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         isError = !validMinimum
@@ -1225,6 +1545,7 @@ private fun CreditCardBillAlertSection(
                         onValueChange = { maximumAmountText = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Maximum amount (₹)") },
+                        shape = MaterialTheme.shapes.medium,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         isError = !validMaximum
@@ -1237,22 +1558,29 @@ private fun CreditCardBillAlertSection(
             confirmButton = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = {
-                        minimumAmountText = ""
-                        maximumAmountText = ""
-                        onAmountRangeChange(TransactionAmountRange())
-                        showAmountRangeDialog = false
-                    }) { Text("Clear") }
-                    TextButton(onClick = { showAmountRangeDialog = false }) { Text("Cancel") }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     TextButton(
+                        onClick = {
+                            minimumAmountText = ""
+                            maximumAmountText = ""
+                            onAmountRangeChange(TransactionAmountRange())
+                            showAmountRangeDialog = false
+                        },
+                        shapes = ButtonDefaults.shapes()
+                    ) { Text("Clear") }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    TextButton(onClick = { showAmountRangeDialog = false }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    Button(
                         onClick = {
                             onAmountRangeChange(TransactionAmountRange(minPaise, maxPaise))
                             showAmountRangeDialog = false
                         },
-                        enabled = validRange
+                        enabled = validRange,
+                        shapes = ButtonDefaults.shapes()
                     ) { Text("Apply") }
                 }
             },
@@ -1280,12 +1608,24 @@ private fun CreditCardBillAlertSection(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "Spending",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Medium
+                        style = MaterialTheme.typography.headlineMedium
                     )
                 }
-                IconButton(onClick = { haptics.selection(); onSettings() }) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                val settingsInteraction = remember { MutableInteractionSource() }
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                FilledTonalIconButton(
+                    onClick = { haptics.selection(); onSettings() },
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    interactionSource = settingsInteraction,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                 }
             }
         }
@@ -1294,22 +1634,58 @@ private fun CreditCardBillAlertSection(
                 value = query,
                 onValueChange = onQueryChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search transactions") },
+                placeholder = { Text("Search transactions", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                trailingIcon = {
+                    AnimatedVisibility(
+                        visible = query.isNotEmpty(),
+                        enter = fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) + scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)),
+                        exit = fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) + scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                    ) {
+                        IconButton(onClick = { haptics.click(); onQueryChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
                 singleLine = true,
-                shape = MaterialTheme.shapes.large
+                shape = RoundedCornerShape(28.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent
+                )
             )
         }
-        item { SpendingTrendChart(transactions = transactions) }
         item {
+            SpendingAnalyticsCard(
+                transactions = transactions,
+                categories = categories,
+                onApplyCategoryFilter = { catId ->
+                    onCategoryFilterChange(if (categoryFilter == catId) null else catId)
+                }
+            )
+        }
+        item {
+            val pillChipColors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.weight(1f)) {
+                    val catChipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = categoryFilter != null,
                         onClick = { haptics.selection(); categoryExpanded = true },
+                        interactionSource = catChipInteraction,
+                        shape = CircleShape,
+                        colors = pillChipColors,
                         label = {
                             Text(
                                 categories.find { it.id == categoryFilter }?.name ?: "All Categories",
@@ -1320,7 +1696,7 @@ private fun CreditCardBillAlertSection(
                         trailingIcon = {
                             Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().pressScale(catChipInteraction, SpendTrackMotion.ScaleButton)
                     )
                     DropdownMenu(
                         expanded = categoryExpanded,
@@ -1347,9 +1723,13 @@ private fun CreditCardBillAlertSection(
                     }
                 }
                 Box(Modifier.weight(1f)) {
+                    val dateChipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = dateFilter.type != DateFilterType.ALL_DATES,
                         onClick = { haptics.selection(); dateExpanded = true },
+                        interactionSource = dateChipInteraction,
+                        shape = CircleShape,
+                        colors = pillChipColors,
                         label = {
                             Text(
                                 dateFilter.label(),
@@ -1360,7 +1740,7 @@ private fun CreditCardBillAlertSection(
                         trailingIcon = {
                             Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().pressScale(dateChipInteraction, SpendTrackMotion.ScaleButton)
                     )
                     DropdownMenu(
                         expanded = dateExpanded,
@@ -1411,12 +1791,22 @@ private fun CreditCardBillAlertSection(
             }
         }
         item {
+            val pillChipColors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 var accountExpanded by remember { mutableStateOf(false) }
                 Box(Modifier.weight(1f)) {
+                    val accChipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = accountFilter != null,
                         onClick = { haptics.selection(); accountExpanded = true },
+                        interactionSource = accChipInteraction,
+                        shape = CircleShape,
+                        colors = pillChipColors,
                         label = {
                             Text(
                                 accountFilter?.let { id -> accounts.find { it.id == id }?.name }?.let { "Payment: $it" } ?: "Payment Method",
@@ -1425,7 +1815,7 @@ private fun CreditCardBillAlertSection(
                             )
                         },
                         trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().pressScale(accChipInteraction, SpendTrackMotion.ScaleButton)
                     )
                     DropdownMenu(expanded = accountExpanded, onDismissRequest = { accountExpanded = false }) {
                         DropdownMenuItem(
@@ -1440,9 +1830,13 @@ private fun CreditCardBillAlertSection(
                         }
                     }
                 }
+                val amountChipInteraction = remember { MutableInteractionSource() }
                 FilterChip(
                     selected = amountRange.isActive,
                     onClick = { haptics.selection(); showAmountRangeDialog = true },
+                    interactionSource = amountChipInteraction,
+                    shape = CircleShape,
+                    colors = pillChipColors,
                     label = {
                         Text(
                             amountRange.toLabel(),
@@ -1450,41 +1844,57 @@ private fun CreditCardBillAlertSection(
                             overflow = TextOverflow.Ellipsis
                         )
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).pressScale(amountChipInteraction, SpendTrackMotion.ScaleButton)
                 )
             }
         }
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TransactionKindFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = kindFilter == filter,
-                        onClick = { haptics.selection(); onKindFilterChange(filter) },
-                        label = {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(filter.name.lowercase().replaceFirstChar { it.uppercase() })
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            ExpressiveConnectedButtonGroup(
+                options = TransactionKindFilter.entries.toList(),
+                selected = kindFilter,
+                onSelect = onKindFilterChange,
+                label = { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         if (visible.isEmpty()) {
             item {
-                SummaryCard(
-                    if (transactions.isEmpty()) "No Transactions Yet" else "No Matching Transactions",
-                    "",
-                    if (transactions.isEmpty()) "Tap + to record your first transaction" else "Try adjusting your search or filters"
+                ExpressiveEmptyStateCard(
+                    title = if (transactions.isEmpty()) "No Transactions Yet" else "No Matching Transactions",
+                    message = if (transactions.isEmpty()) "Tap + to record your first transaction" else "Try adjusting your search or filters",
+                    icon = Icons.Outlined.AccountBalanceWallet
                 )
             }
         } else if (displayedItems.isEmpty()) {
             item {
-                SummaryCard(
-                    "No Transactions This Week",
-                    "",
-                    "Tap Load More below to load previous weeks"
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ExpressiveEmptyStateCard(
+                        title = "No transactions in current week",
+                        message = if (canQuickRevealPast) {
+                            "${visible.size} matching transaction${if (visible.size == 1) "" else "s"} found in past weeks"
+                        } else {
+                            "Tap Load More below to load previous weeks"
+                        },
+                        icon = Icons.Outlined.AccountBalanceWallet
+                    )
+                    if (canQuickRevealPast) {
+                        val revealInteraction = remember { MutableInteractionSource() }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        Button(
+                            onClick = {
+                                haptics.selection()
+                                loadAll = true
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            interactionSource = revealInteraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressScale(revealInteraction)
+                        ) {
+                            Text("Show Past Transactions (${visible.size})")
+                        }
+                    }
+                }
             }
         }
         items(displayedItems, key = { it.id }) { t ->
@@ -1495,42 +1905,62 @@ private fun CreditCardBillAlertSection(
                 accountMap = accountMap,
                 categoryMap = categoryMap,
                 onEdit = onEdit,
-                onDelete = remove
+                onDelete = remove,
+                isHighlighted = t.id == focusedTransactionId
             )
         }
-        if (hasOlderTransactions) {
+        if (hasOlderTransactions && !canQuickRevealPast) {
             item {
                 if (weeksBack >= 3) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        val moreInteraction = remember { MutableInteractionSource() }
+                        val allInteraction = remember { MutableInteractionSource() }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        FilledTonalButton(
                             onClick = {
                                 haptics.selection()
                                 weeksBack++
                             },
-                            modifier = Modifier.weight(1f)
+                            shapes = ButtonDefaults.shapes(),
+                            interactionSource = moreInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScale(moreInteraction)
                         ) {
                             Text("Load More")
                         }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
                             onClick = {
                                 haptics.selection()
                                 loadAll = true
                             },
-                            modifier = Modifier.weight(1f)
+                            shapes = ButtonDefaults.shapes(),
+                            interactionSource = allInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScale(allInteraction)
                         ) {
                             Text("Load All", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 } else {
-                    OutlinedButton(
+                    val moreInteraction = remember { MutableInteractionSource() }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    FilledTonalButton(
                         onClick = {
                             haptics.selection()
                             weeksBack++
                         },
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = moreInteraction,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .pressScale(moreInteraction)
                     ) {
                         Text("Load More")
                     }
@@ -1540,6 +1970,7 @@ private fun CreditCardBillAlertSection(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TransactionCard(
     transaction: TransactionEntity,
@@ -1550,6 +1981,7 @@ fun TransactionCard(
     onDelete: ((Long) -> Unit)? = null,
     accountMap: Map<Long, AccountEntity>? = null,
     categoryMap: Map<Long, CategoryEntity>? = null,
+    isHighlighted: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val isTransfer = transaction.type == TransactionType.TRANSFER
@@ -1560,7 +1992,7 @@ fun TransactionCard(
     val cardModifier = if (onEdit != null) {
         modifier
             .fillMaxWidth()
-            .pressScale(cardInteractionSource, targetScale = 0.98f)
+            .pressScale(cardInteractionSource, targetScale = 0.985f)
             .clickable(
                 interactionSource = cardInteractionSource,
                 indication = null,
@@ -1573,26 +2005,64 @@ fun TransactionCard(
         modifier.fillMaxWidth()
     }
 
+    val badgeContainer = when {
+        isTransfer -> MaterialTheme.colorScheme.secondaryContainer
+        isIncome -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val badgeContent = when {
+        isTransfer -> MaterialTheme.colorScheme.onSecondaryContainer
+        isIncome -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val badgeIcon = when {
+        isTransfer -> Icons.Rounded.SwapHoriz
+        isIncome -> Icons.Default.ArrowDownward
+        else -> Icons.Default.ArrowUpward
+    }
+    val badgeShape = when {
+        isTransfer -> MaterialShapes.Circle
+        isIncome -> MaterialShapes.Cookie9Sided
+        else -> MaterialShapes.Clover4Leaf
+    }
+
+    val cardContainer by animateColorAsState(
+        targetValue = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        animationSpec = tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
+        label = "TxHighlightContainer"
+    )
     Card(
         modifier = cardModifier,
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        shape = MaterialTheme.shapes.extraLarge,
+        border = if (isHighlighted) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        colors = CardDefaults.cardColors(containerColor = cardContainer)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 16.dp,
-                    top = 16.dp,
+                    start = 14.dp,
+                    top = 14.dp,
                     end = if (onEdit != null || onDelete != null) 8.dp else 16.dp,
-                    bottom = 16.dp
+                    bottom = 14.dp
                 ),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            ExpressiveTonalIconBadge(
+                icon = badgeIcon,
+                contentDescription = null,
+                containerColor = badgeContainer,
+                contentColor = badgeContent,
+                polygon = badgeShape,
+                size = 40.dp,
+                iconSize = 18.dp
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = if (onEdit != null || onDelete != null) 8.dp else 0.dp),
+                    .padding(end = if (onEdit != null || onDelete != null) 4.dp else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // Primary line: description/type yields space first, amount gets guaranteed width
@@ -1615,7 +2085,7 @@ fun TransactionCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f, fill = false)
-                            .padding(end = 12.dp)
+                            .padding(end = 10.dp)
                     )
                     val absPaise = Math.abs(transaction.amountPaise)
                     val amountText = when {
@@ -1630,8 +2100,8 @@ fun TransactionCard(
                     }
                     Text(
                         text = amountText,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium.tabular(),
+                        fontWeight = FontWeight.Bold,
                         color = amountColor,
                         maxLines = 1,
                         softWrap = false
@@ -1672,33 +2142,6 @@ fun TransactionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (transaction.isExcludedFromCalculations) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.extraSmall,
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = "Excluded from calculations",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                } else if (isIncome && !transaction.recordAsIncome) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.extraSmall,
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = "Not counted as income",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
                 if (!transaction.sharedWith.isNullOrBlank()) {
                     Text(
                         text = "Shared with: ${transaction.sharedWith}",
@@ -1719,16 +2162,17 @@ fun TransactionCard(
                         val editInteractionSource = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = { haptics.click(); onEdit(transaction) },
+                            shapes = IconButtonDefaults.shapes(),
                             interactionSource = editInteractionSource,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(40.dp)
                                 .pressScale(editInteractionSource, targetScale = 0.90f)
                         ) {
                             Icon(
                                 Icons.Default.Edit,
                                 contentDescription = "Edit Transaction",
                                 tint = LocalContentColor.current,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -1736,16 +2180,17 @@ fun TransactionCard(
                         val deleteInteractionSource = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = { haptics.reject(); onDelete(transaction.id) },
+                            shapes = IconButtonDefaults.shapes(),
                             interactionSource = deleteInteractionSource,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(40.dp)
                                 .pressScale(deleteInteractionSource, targetScale = 0.90f)
                         ) {
                             Icon(
                                 Icons.Default.Delete,
                                 contentDescription = "Delete Transaction",
                                 tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -1759,23 +2204,24 @@ fun TransactionCard(
     loans: List<LoanEntity>,
     owed: List<OwedEntity>,
     accounts: List<AccountEntity> = emptyList(),
+    transactions: List<TransactionEntity> = emptyList(),
     bottomContentPadding: Dp,
     onUpdateLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (LoanEntity) -> Unit,
     onRepayLoan: (Long, Long, Long) -> Unit,
-    onUpdateOwed: (OwedEntity) -> Unit,
-    onDeleteOwed: (OwedEntity) -> Unit,
-    onSettleOwed: (Long, Long, Long) -> Unit,
+    onOpenPersonLedger: (String) -> Unit,
+    onSquareOffPerson: (String) -> Unit,
     onSettings: () -> Unit
 ) {
     val haptics = rememberSpendTrackHaptics()
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val owedToMe = remember(owed) { owed.filter { it.direction == OwedDirection.OWED_TO_ME }.sumOf { it.amountPaise } }
-    val iOwe = remember(owed) { owed.filter { it.direction == OwedDirection.I_OWE }.sumOf { it.amountPaise } }
+    val personSummaries = remember(owed) { PersonalLedgerCalculator.consolidateByPerson(owed) }
+    val visiblePersonSummaries = remember(personSummaries) { PersonalLedgerCalculator.filterActive(personSummaries) }
+    val (owedToMe, iOwe) = remember(personSummaries) { PersonalLedgerCalculator.calculateTotals(personSummaries) }
     var managingLoan by remember { mutableStateOf<LoanEntity?>(null) }
-    var managingOwed by remember { mutableStateOf<OwedEntity?>(null) }
-    var settlingOwed by remember { mutableStateOf<OwedEntity?>(null) }
+    var historyLoan by remember { mutableStateOf<LoanEntity?>(null) }
+    var squaringOffSummary by remember { mutableStateOf<PersonLedgerSummary?>(null) }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
@@ -1796,39 +2242,99 @@ fun TransactionCard(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "Ledger",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Medium
+                        style = MaterialTheme.typography.headlineMedium
                     )
                 }
-                IconButton(onClick = { haptics.selection(); onSettings() }) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                val settingsInteraction = remember { MutableInteractionSource() }
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                FilledTonalIconButton(
+                    onClick = { haptics.selection(); onSettings() },
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    interactionSource = settingsInteraction,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(settingsInteraction)
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                 }
             }
         }
-        item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Owed to you", money(owedToMe), Modifier.weight(1f)); SmallMetric("You owe", money(iOwe), Modifier.weight(1f)) } }
-        item { Text("Loans", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
+        item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Owed to you", money(owedToMe), Modifier.weight(1f).fillMaxHeight()); SmallMetric("You owe", money(iOwe), Modifier.weight(1f).fillMaxHeight()) } }
+        item {
+            ExpressiveSectionTitle(
+                title = "Loans",
+                badgeText = if (loans.isNotEmpty()) "${loans.size}" else null
+            )
+        }
         if (loans.isEmpty()) item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("No loans tracked yet", style = MaterialTheme.typography.titleMedium)
-                    Text("Tap + to add a loan.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            ExpressiveEmptyStateCard(
+                title = "No loans tracked yet",
+                message = "Tap + to add a loan.",
+                icon = Icons.Rounded.AccountBalance
+            )
+        }
+        items(loans, key = { "loan_${it.id}" }) { loan ->
+            LoanCard(
+                loan = loan,
+                onShowHistory = { historyLoan = loan },
+                onManage = { haptics.click(); managingLoan = loan }
+            )
+        }
+        item {
+            ExpressiveSectionTitle(
+                title = "Personal Ledger",
+                badgeText = if (visiblePersonSummaries.isNotEmpty()) "${visiblePersonSummaries.size}" else null
+            )
+        }
+        if (visiblePersonSummaries.isEmpty()) item {
+            ExpressiveEmptyStateCard(
+                title = "No Personal Ledger Entries",
+                message = "Tap + to log money owed to you or by you.",
+                icon = Icons.Outlined.People
+            )
+        }
+        items(visiblePersonSummaries, key = { "person_${it.normalizedName}" }) { summary ->
+            val statusLabel = when {
+                summary.canSquareOff -> "Matched · ${money(summary.pendingOwedToMePaise)} each"
+                summary.netDirection == OwedDirection.OWED_TO_ME -> "Owes you"
+                summary.netDirection == OwedDirection.I_OWE -> "You owe"
+                else -> "Settled"
             }
+            val countLabel = if (!summary.canSquareOff && summary.entries.size > 1) {
+                "$statusLabel · ${summary.entries.size} entries"
+            } else {
+                statusLabel
+            }
+            PersonLedgerSummaryCard(
+                summary = summary,
+                statusText = countLabel,
+                onClick = { haptics.click(); onOpenPersonLedger(summary.normalizedName) },
+                onSquareOffClick = if (summary.canSquareOff) {
+                    { haptics.click(); squaringOffSummary = summary }
+                } else {
+                    null
+                }
+            )
         }
-        items(loans, key = { "loan_${it.id}" }) { loan -> LoanCard(loan) { haptics.click(); managingLoan = loan } }
-        item { Text("Personal Ledger", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
-        if (owed.isEmpty()) item { SummaryCard("No Personal Ledger Entries", "", "") }
-        items(owed, key = { "owed_${it.id}" }) { entry ->
-            ManageableCard(
-                entry.personName,
-                money(entry.amountPaise),
-                if (entry.amountPaise <= 0L) "Settled" else if (entry.direction == OwedDirection.OWED_TO_ME) "Owes you" else "You owe",
-            ) { haptics.click(); managingOwed = entry }
+    }
+    historyLoan?.let { selectedLoan ->
+        val repayments = remember(transactions, selectedLoan.id, selectedLoan.name) {
+            com.spendtrack.app.ui.ledger.LoanRepaymentHistoryCalculator.repaymentsForLoan(selectedLoan, transactions)
         }
+        LoanHistoryDialog(
+            loan = selectedLoan,
+            repayments = repayments,
+            accounts = accounts,
+            onDismiss = { historyLoan = null },
+            onManageLoan = {
+                historyLoan = null
+                managingLoan = selectedLoan
+            }
+        )
     }
     managingLoan?.let { loan ->
         LoanManageDialog(
@@ -1844,6 +2350,335 @@ fun TransactionCard(
             }
         )
     }
+    squaringOffSummary?.let { target ->
+        SquareOffConfirmDialog(
+            displayName = target.displayName,
+            amountPaise = target.pendingOwedToMePaise,
+            onDismiss = { squaringOffSummary = null },
+            onConfirm = {
+                haptics.confirm()
+                onSquareOffPerson(target.normalizedName)
+                squaringOffSummary = null
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PersonLedgerSummaryCard(
+    summary: PersonLedgerSummary,
+    statusText: String,
+    onClick: () -> Unit,
+    onSquareOffClick: (() -> Unit)? = null
+) {
+    val cardInteraction = remember { MutableInteractionSource() }
+    val statusColor = when {
+        summary.canSquareOff -> MaterialTheme.colorScheme.tertiary
+        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.primary
+        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val pillContainer = when {
+        summary.canSquareOff -> MaterialTheme.colorScheme.tertiaryContainer
+        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.primaryContainer
+        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val pillContent = when {
+        summary.canSquareOff -> MaterialTheme.colorScheme.onTertiaryContainer
+        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.onPrimaryContainer
+        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(cardInteraction, targetScale = 0.985f)
+            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    summary.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    money(summary.netAmountPaise),
+                    style = MaterialTheme.typography.titleLarge.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = statusColor
+                )
+                Surface(shape = RoundedCornerShape(100), color = pillContainer) {
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pillContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            if (onSquareOffClick != null) {
+                FilledTonalButton(
+                    onClick = onSquareOffClick,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Square Off", maxLines = 1, softWrap = false)
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "View details",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PersonLedgerDetailScreen(
+    summary: PersonLedgerSummary,
+    transactions: List<TransactionEntity>,
+    accounts: List<AccountEntity>,
+    bottomContentPadding: Dp,
+    onBack: () -> Unit,
+    onUpdateOwed: (OwedEntity) -> Unit,
+    onDeleteOwed: (OwedEntity) -> Unit,
+    onSettleOwed: (Long, Long, Long) -> Unit,
+    onSettlePersonNet: (String, Long, Long) -> Unit,
+    onSquareOffPerson: (String) -> Unit,
+    onNavigateToOriginalTransaction: (Long) -> Unit
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val txMap = remember(transactions) { transactions.associateBy { it.id } }
+    var managingOwed by remember { mutableStateOf<OwedEntity?>(null) }
+    var settlingOwed by remember { mutableStateOf<OwedEntity?>(null) }
+    var settlingNet by remember { mutableStateOf(false) }
+    var confirmingSquareOff by remember { mutableStateOf(false) }
+
+    val netTitle = when {
+        summary.canSquareOff -> "Ready to Square Off"
+        summary.netDirection == OwedDirection.OWED_TO_ME -> "Net Owes You"
+        summary.netDirection == OwedDirection.I_OWE -> "Net You Owe"
+        else -> "All Settled"
+    }
+    val heroContainer = when {
+        summary.canSquareOff -> MaterialTheme.colorScheme.tertiaryContainer
+        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.primaryContainer
+        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val heroContent = when {
+        summary.canSquareOff -> MaterialTheme.colorScheme.onTertiaryContainer
+        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.onPrimaryContainer
+        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ExpressiveScreenHeader(
+                title = summary.displayName,
+                subtitle = "Personal Ledger",
+                onBack = onBack
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraExtraLarge,
+                colors = CardDefaults.cardColors(containerColor = heroContainer)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(netTitle, style = MaterialTheme.typography.titleMedium, color = heroContent)
+                    Text(
+                        money(summary.netAmountPaise),
+                        style = MaterialTheme.typography.headlineMedium.tabular(),
+                        fontWeight = FontWeight.Bold,
+                        color = heroContent
+                    )
+                    Text(
+                        if (summary.canSquareOff) {
+                            "Equal pending balances (${money(summary.pendingOwedToMePaise)} each way) · ${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
+                        } else {
+                            "${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
+                        },
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = heroContent.copy(alpha = 0.85f)
+                    )
+                    if (summary.canSquareOff) {
+                        Button(
+                            onClick = { haptics.click(); confirmingSquareOff = true },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Square Off Balances")
+                        }
+                    } else if (summary.netAmountPaise > 0L) {
+                        Button(
+                            onClick = { haptics.click(); settlingNet = true },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Settle Net (${money(summary.netAmountPaise)})")
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            ExpressiveSectionTitle(
+                title = "Settlement Records",
+                badgeText = "${summary.entries.size}"
+            )
+        }
+        items(summary.entries, key = { "detail_owed_${it.id}" }) { entry ->
+            val originTx = entry.sourceTransactionId?.let { txMap[it] }
+            val isIncoming = entry.direction == OwedDirection.OWED_TO_ME
+            val isSettled = entry.amountPaise <= 0L
+            val badgeBg = when {
+                isSettled -> MaterialTheme.colorScheme.surfaceContainerHighest
+                isIncoming -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.errorContainer
+            }
+            val badgeFg = when {
+                isSettled -> MaterialTheme.colorScheme.onSurfaceVariant
+                isIncoming -> MaterialTheme.colorScheme.onPrimaryContainer
+                else -> MaterialTheme.colorScheme.onErrorContainer
+            }
+            val badgeText = when {
+                isSettled -> "Settled"
+                isIncoming -> "Owes you"
+                else -> "You owe"
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(shape = RoundedCornerShape(100), color = badgeBg) {
+                                Text(
+                                    badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeFg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Text(
+                                entry.note.ifBlank { originTx?.description?.ifBlank { "Shared entry" } ?: "Ledger entry" },
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            money(entry.amountPaise),
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSettled) MaterialTheme.colorScheme.onSurfaceVariant else badgeFg
+                        )
+                    }
+                    if (entry.originalAmountPaise > 0L || entry.repaidAmountPaise > 0L) {
+                        val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
+                        Text(
+                            "Original: ${money(orig)} · Settled: ${money(entry.repaidAmountPaise)}",
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (originTx != null) {
+                        Text(
+                            "Source tx: ${originTx.description.ifBlank { "Transaction" }} · ${formatDate(originTx.dateEpochDay)} · ${money(originTx.amountPaise)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (entry.sourceTransactionId != null) {
+                        Text(
+                            "Original transaction was deleted",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (originTx != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    haptics.click()
+                                    onNavigateToOriginalTransaction(originTx.id)
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("View Original", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (!isSettled) {
+                            OutlinedButton(
+                                onClick = { haptics.click(); settlingOwed = entry },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = if (originTx == null) Modifier.weight(1f) else Modifier
+                            ) {
+                                Text("Settle")
+                            }
+                        }
+                        ActionIcon(Icons.Default.Edit, "Manage entry") {
+                            haptics.click()
+                            managingOwed = entry
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     managingOwed?.let { entry ->
         OwedManageDialog(
             owed = entry,
@@ -1869,8 +2704,71 @@ fun TransactionCard(
             }
         )
     }
+    if (settlingNet && summary.netDirection != null && summary.netAmountPaise > 0L) {
+        SettleBalanceDialog(
+            title = "Settle net balance",
+            subtitle = if (summary.netDirection == OwedDirection.OWED_TO_ME) {
+                "Receive net settlement from ${summary.displayName}"
+            } else {
+                "Pay net settlement to ${summary.displayName}"
+            },
+            maxAmountPaise = summary.netAmountPaise,
+            isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
+            accounts = accounts,
+            itemKey = "net_${summary.normalizedName}",
+            onDismiss = { settlingNet = false },
+            onSettle = { amount, accountId ->
+                haptics.confirm()
+                onSettlePersonNet(summary.normalizedName, amount, accountId)
+                settlingNet = false
+            }
+        )
+    }
+    if (confirmingSquareOff && summary.canSquareOff) {
+        SquareOffConfirmDialog(
+            displayName = summary.displayName,
+            amountPaise = summary.pendingOwedToMePaise,
+            onDismiss = { confirmingSquareOff = false },
+            onConfirm = {
+                haptics.confirm()
+                onSquareOffPerson(summary.normalizedName)
+                confirmingSquareOff = false
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SquareOffConfirmDialog(
+    displayName: String,
+    amountPaise: Long,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Square off with $displayName?") },
+        text = {
+            Text(
+                "You owe ${money(amountPaise)} and $displayName owes you ${money(amountPaise)}. " +
+                    "Squaring off will mark all pending entries for $displayName as settled with no bank transaction or balance change."
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, shapes = ButtonDefaults.shapes()) {
+                Text("Square Off")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun SharedExpensesPeopleScreen(
     people: List<PersonEntity>,
     transactions: List<TransactionEntity>,
@@ -1895,26 +2793,45 @@ fun TransactionCard(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Shared Expenses", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-            }
+            ExpressiveScreenHeader(
+                title = "Shared Expenses",
+                subtitle = "Manage participants & settlements",
+                onBack = onBack
+            )
         }
         item {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("New person") },
+                placeholder = { Text("Add person", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                shape = RoundedCornerShape(28.dp),
                 singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent
+                ),
                 trailingIcon = {
-                    IconButton(onClick = { if (name.isNotBlank()) { haptics.confirm(); onCreate(name.trim()); name = "" } }, enabled = name.isNotBlank()) {
+                    FilledTonalIconButton(
+                        onClick = { if (name.isNotBlank()) { haptics.confirm(); onCreate(name.trim()); name = "" } },
+                        enabled = name.isNotBlank(),
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = "Add person")
                     }
                 }
             )
         }
-        if (people.isEmpty()) item { Text("People you add here will be available in shared expense participants.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (people.isEmpty()) item {
+            ExpressiveEmptyStateCard(
+                title = "No participants yet",
+                message = "People you add here will be available in shared expense participants.",
+                icon = Icons.Outlined.People
+            )
+        }
         items(people, key = { it.id }) { person ->
             val personOwed = owed.filter { it.personName.equals(person.name, ignoreCase = true) }
             val relatedTransactions = transactions.filter { tx ->
@@ -1924,21 +2841,43 @@ fun TransactionCard(
             }
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                shape = RoundedCornerShape(20.dp)
+                shape = MaterialTheme.shapes.extraLarge
             ) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ExpressiveTonalIconBadge(
+                            icon = Icons.Outlined.People,
+                            contentDescription = null,
+                            containerColor = if (person.isActive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = if (person.isActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            polygon = MaterialShapes.Clover4Leaf,
+                            size = 42.dp,
+                            iconSize = 20.dp
+                        )
                         Column(Modifier.weight(1f)) {
                             Text(person.name, style = MaterialTheme.typography.titleMedium)
                             Text("${relatedTransactions.size} shared expenses${if (!person.isActive) " · Inactive" else ""}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
-                        TextButton(onClick = { managing = person }) { Text("Edit") }
+                        FilledTonalButton(
+                            onClick = { haptics.click(); managing = person },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) { Text("Edit") }
                     }
                     val balance = personOwed.sumOf { if (it.direction == OwedDirection.OWED_TO_ME) it.amountPaise else -it.amountPaise }
-                    if (balance != 0L) Text(
-                        "${if (balance > 0) "Owed to you" else "You owe"}: ${money(kotlin.math.abs(balance))}",
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    if (balance != 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(100),
+                            color = if (balance > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Text(
+                                "${if (balance > 0) "Owed to you" else "You owe"}: ${money(kotlin.math.abs(balance))}",
+                                style = MaterialTheme.typography.labelLarge.tabular(),
+                                color = if (balance > 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1954,43 +2893,86 @@ fun TransactionCard(
         }
         AlertDialog(
             onDismissRequest = { managing = null },
-            title = { Text(person.name) },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text(person.name, style = MaterialTheme.typography.titleLarge) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { name = person.name; editing = person; managing = null }) { Text("Rename") }
-                    TextButton(onClick = { haptics.selection(); onSetActive(person.id, !person.isActive); managing = null }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { name = person.name; editing = person; managing = null },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Rename") }
+                    FilledTonalButton(
+                        onClick = { haptics.selection(); onSetActive(person.id, !person.isActive); managing = null },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(if (person.isActive) "Disable" else "Enable")
                     }
                     if (hasHistory) Text("Delete unavailable because this person has financial history.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    else TextButton(onClick = { deleting = person; managing = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    else OutlinedButton(
+                        onClick = { deleting = person; managing = null },
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Delete") }
                 }
             },
-            confirmButton = { TextButton(onClick = { managing = null }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { managing = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }
         )
     }
     if (dialogPerson != null) {
         val isRename = editing != null
         AlertDialog(
             onDismissRequest = { editing = null; deleting = null; name = "" },
-            title = { Text(if (isRename) "Rename person" else "Delete person?") },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text(if (isRename) "Rename person" else "Delete person?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 if (isRename) {
                     val duplicate = people.any { it.id != dialogPerson.id && it.name.trim().equals(name.trim(), ignoreCase = true) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
+                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
                         if (duplicate) Text("A person with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 else Text("This person has no historical shared expenses or Ledger records and will be removed.")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (isRename && name.isNotBlank()) onRename(dialogPerson.id, name.trim())
-                    else if (!isRename) onDelete(dialogPerson.id)
-                    editing = null; deleting = null; name = ""
-                }, enabled = !isRename || (name.isNotBlank() && people.none { it.id != dialogPerson.id && it.name.trim().equals(name.trim(), ignoreCase = true) })) { Text(if (isRename) "Save" else "Delete") }
+                Button(
+                    onClick = {
+                        if (isRename && name.isNotBlank()) onRename(dialogPerson.id, name.trim())
+                        else if (!isRename) onDelete(dialogPerson.id)
+                        editing = null; deleting = null; name = ""
+                    },
+                    enabled = !isRename || (name.isNotBlank() && people.none { it.id != dialogPerson.id && it.name.trim().equals(name.trim(), ignoreCase = true) }),
+                    shapes = ButtonDefaults.shapes()
+                ) { Text(if (isRename) "Save" else "Delete") }
             },
-            dismissButton = { TextButton(onClick = { editing = null; deleting = null; name = "" }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { editing = null; deleting = null; name = "" }, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }
+        )
+    }
+}
+
+private fun settingsSegmentShape(index: Int, count: Int): RoundedCornerShape = when {
+    count <= 1 -> RoundedCornerShape(24.dp)
+    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    else -> RoundedCornerShape(6.dp)
+}
+
+@Composable
+private fun SettingsCountPill(text: String) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }
@@ -1999,10 +2981,10 @@ fun TransactionCard(
 private fun SettingsSectionHeader(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp)
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp)
     )
 }
 
@@ -2013,14 +2995,15 @@ private fun SettingsGroupCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = Color.Transparent
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             content()
         }
@@ -2034,60 +3017,64 @@ private fun SettingsRow(
     icon: ImageVector? = null,
     iconContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     iconTintColor: Color = MaterialTheme.colorScheme.primary,
+    shape: RoundedCornerShape = RoundedCornerShape(20.dp),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     trailing: @Composable (() -> Unit)? = null,
     onClick: () -> Unit = {}
 ) {
-    Row(
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
+            .clip(shape)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        shape = shape,
+        color = containerColor
     ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(iconContainerColor, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTintColor,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (sub.isNotBlank()) {
-                Text(
-                    text = sub,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .background(iconContainerColor, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTintColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (sub.isNotBlank()) {
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            trailing?.invoke()
         }
-        trailing?.invoke()
     }
-}
-
-@Composable
-private fun SettingsDivider() {
-    HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-    )
 }
 
 @Composable
@@ -2095,6 +3082,272 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     SettingsRow(title = title, sub = sub, onClick = onClick)
 }
 
+private enum class SettingsFilterChip(val label: String) {
+    ALL("All"),
+    MONEY("Money"),
+    PREFERENCES("Preferences"),
+    DATA("Data"),
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsSculptedHeroTile(
+    title: String,
+    subtitle: String,
+    count: Int,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    subtitleColor: Color,
+    iconContainerColor: Color,
+    iconTintColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 18.dp else 24.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "HeroTileRadius"
+    )
+    Surface(
+        modifier = modifier
+            .pressScale(interactionSource, targetScale = 0.98f)
+            .clip(RoundedCornerShape(cornerRadius))
+            .clickable(interactionSource = interactionSource, indication = null) {
+                haptics.click()
+                onClick()
+            },
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(iconContainerColor, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTintColor,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp).tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsFixedDepositBanner(
+    activeFdCount: Int,
+    onClick: () -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 18.dp else 24.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "FdBannerRadius"
+    )
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(interactionSource, targetScale = 0.985f)
+            .clip(RoundedCornerShape(cornerRadius))
+            .clickable(interactionSource = interactionSource, indication = null) {
+                haptics.click()
+                onClick()
+            },
+        shape = RoundedCornerShape(cornerRadius),
+        color = colors.tertiaryContainer
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(colors.onTertiaryContainer.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Savings,
+                    contentDescription = null,
+                    tint = colors.onTertiaryContainer,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Fixed deposits",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onTertiaryContainer
+                )
+                Text(
+                    text = "Track maturity & interest yield",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onTertiaryContainer.copy(alpha = 0.8f)
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = colors.onTertiaryContainer.copy(alpha = 0.14f)
+            ) {
+                Text(
+                    text = "$activeFdCount active",
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsUtilityTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    iconContainerColor: Color,
+    iconTintColor: Color,
+    badgeText: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 16.dp else 22.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "UtilityTileRadius"
+    )
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier
+            .pressScale(interactionSource, targetScale = 0.98f)
+            .clip(RoundedCornerShape(cornerRadius))
+            .clickable(interactionSource = interactionSource, indication = null) {
+                haptics.click()
+                onClick()
+            },
+        shape = RoundedCornerShape(cornerRadius),
+        color = colors.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(iconContainerColor, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTintColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (badgeText != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun Settings(
     accounts: Int,
     categories: Int,
@@ -2108,182 +3361,589 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     onRecurring: () -> Unit,
     onBudgets: () -> Unit,
     onData: () -> Unit,
+    onImportStatement: () -> Unit = onData,
     onReminders: () -> Unit,
     onAppearance: () -> Unit,
     onAbout: () -> Unit,
     onSharedExpenses: () -> Unit,
     biometricEnabled: Boolean,
-    onBiometricPreferenceChange: (Boolean) -> Unit
+    onBiometricPreferenceChange: (Boolean) -> Unit,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    trueBlack: Boolean = false
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val context = LocalContext.current
+    val appVersion = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+            .getOrDefault("")
+    }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedChip by rememberSaveable { mutableStateOf(SettingsFilterChip.ALL) }
 
-    data class SettingItem(
+    data class MoneyUtilitySpec(
         val title: String,
         val sub: String,
+        val icon: ImageVector,
+        val iconContainerColor: Color,
+        val iconTintColor: Color,
+        val badgeText: String? = null,
+        val onClick: () -> Unit,
+    )
+
+    data class PreferenceSpec(
+        val title: String,
+        val sub: String,
+        val icon: ImageVector,
+        val iconContainerColor: Color,
+        val iconTintColor: Color,
         val trailing: (@Composable () -> Unit)? = null,
-        val onClick: () -> Unit
+        val onClick: () -> Unit,
     )
 
-    data class SettingSection(
-        val header: String,
-        val items: List<SettingItem>
-    )
+    val colors = MaterialTheme.colorScheme
+    val query = searchQuery.trim().lowercase()
+    val effectiveChip = if (query.isNotEmpty()) SettingsFilterChip.ALL else selectedChip
 
-    val allSections = listOf(
-        SettingSection(
-            header = "Basics",
-            items = listOf(
-                SettingItem("Accounts", "$accounts accounts and cards") { haptics.click(); onAccounts() },
-                SettingItem("Categories", "$categories categories") { haptics.click(); onCategories() },
-                SettingItem("Shared expenses", "Manage people for group expenses") { haptics.click(); onSharedExpenses() },
-                SettingItem("Fixed deposits", "$activeFdCount active deposits") { haptics.click(); onFixedDeposits() },
-                SettingItem("Budget", "Category budgets") { haptics.click(); onBudgets() },
-                SettingItem("Recurring transactions", "$activeRecurringCount active schedules") { haptics.click(); onRecurring() }
-            )
-        ),
-        SettingSection(
-            header = "Preferences",
-            items = listOf(
-                SettingItem("Appearance", "Theme and display options") { haptics.click(); onAppearance() },
-                SettingItem("Alerts & reminders", "Card and loan notifications") { haptics.click(); onReminders() },
-                SettingItem(
-                    title = "Biometric authentication",
-                    sub = "Require biometrics to open SpendTrack",
-                    trailing = {
-                        Switch(
-                            checked = biometricEnabled,
-                            onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) }
-                        )
-                    },
-                    onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) }
-                )
-            )
-        ),
-        SettingSection(
-            header = "Advanced",
-            items = listOf(
-                SettingItem("Data", "Backup and restore") { haptics.click(); onData() },
-                SettingItem("About", "App information and links") { haptics.click(); onAbout() }
-            )
-        )
-    )
-
-    val filteredSections = remember(searchQuery, allSections) {
-        val query = searchQuery.trim().lowercase()
-        if (query.isEmpty()) {
-            allSections
-        } else {
-            allSections.mapNotNull { sec ->
-                val matching = sec.items.filter {
-                    it.title.lowercase().contains(query) || it.sub.lowercase().contains(query)
-                }
-                if (matching.isNotEmpty()) sec.copy(items = matching) else null
-            }
-        }
+    fun matches(title: String, sub: String): Boolean {
+        if (query.isEmpty()) return true
+        return title.lowercase().contains(query) || sub.lowercase().contains(query)
     }
 
+    val showAccountsHero = matches("Accounts", "Bank accounts, wallets & cards")
+    val showCategoriesHero = matches("Categories", "Expense & income labels")
+    val showFdBanner = matches("Fixed deposits", "Track maturity & interest yield")
+
+    val utilityItems = listOf(
+        MoneyUtilitySpec(
+            title = "Shared expenses",
+            sub = "Participants for splits",
+            icon = Icons.Outlined.People,
+            iconContainerColor = colors.tertiaryContainer,
+            iconTintColor = colors.onTertiaryContainer,
+            onClick = { haptics.click(); onSharedExpenses() }
+        ),
+        MoneyUtilitySpec(
+            title = "Budget",
+            sub = "Monthly spending limits",
+            icon = Icons.Outlined.PieChart,
+            iconContainerColor = colors.secondaryContainer,
+            iconTintColor = colors.onSecondaryContainer,
+            onClick = { haptics.click(); onBudgets() }
+        ),
+        MoneyUtilitySpec(
+            title = "Recurring transactions",
+            sub = "Schedules & EMIs",
+            icon = Icons.Outlined.Repeat,
+            iconContainerColor = colors.primaryContainer,
+            iconTintColor = colors.onPrimaryContainer,
+            badgeText = "$activeRecurringCount active",
+            onClick = { haptics.click(); onRecurring() }
+        ),
+        MoneyUtilitySpec(
+            title = "Alerts & reminders",
+            sub = "Card bills & loan alerts",
+            icon = Icons.Outlined.Notifications,
+            iconContainerColor = colors.tertiaryContainer,
+            iconTintColor = colors.onTertiaryContainer,
+            onClick = { haptics.click(); onReminders() }
+        ),
+    ).filter { matches(it.title, it.sub) }
+
+    val activeThemeLabel = when {
+        themeMode == AppThemeMode.DARK && trueBlack -> "True Black"
+        themeMode == AppThemeMode.DARK -> "Dark"
+        themeMode == AppThemeMode.LIGHT -> "Light"
+        else -> "System"
+    }
+
+    val preferenceItems = listOf(
+        PreferenceSpec(
+            title = "Appearance",
+            sub = "Theme, dark mode & true black",
+            icon = Icons.Outlined.Palette,
+            iconContainerColor = colors.primaryContainer,
+            iconTintColor = colors.onPrimaryContainer,
+            trailing = {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                        )
+                        Text(
+                            text = activeThemeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            onClick = { haptics.click(); onAppearance() }
+        ),
+        PreferenceSpec(
+            title = "Biometric authentication",
+            sub = "Require biometrics to open SpendTrack",
+            icon = Icons.Outlined.Fingerprint,
+            iconContainerColor = colors.secondaryContainer,
+            iconTintColor = colors.onSecondaryContainer,
+            trailing = {
+                val thumbScale by animateFloatAsState(
+                    targetValue = if (biometricEnabled) 1f else 0.92f,
+                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                    label = "BiometricThumbScale"
+                )
+                Switch(
+                    checked = biometricEnabled,
+                    onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) },
+                    thumbContent = {
+                        Icon(
+                            imageVector = if (biometricEnabled) Icons.Default.Check else Icons.Default.Close,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(SwitchDefaults.IconSize)
+                                .graphicsLayer {
+                                    scaleX = thumbScale
+                                    scaleY = thumbScale
+                                }
+                        )
+                    }
+                )
+            },
+            onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) }
+        ),
+    ).filter { matches(it.title, it.sub) }
+
+    val showDataCard = matches("Data", "Statement import, backup & restore Import statement Backup & restore")
+    val showAboutCard = matches("About", "App version, links & release info")
+
+    val hasMoneyContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.MONEY) &&
+        (showAccountsHero || showCategoriesHero || showFdBanner || utilityItems.isNotEmpty())
+    val hasPreferencesContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.PREFERENCES) &&
+        preferenceItems.isNotEmpty()
+    val hasAdvancedContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.DATA) &&
+        (showDataCard || showAboutCard)
+
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp)
+            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { haptics.click(); onBack() })
-                    Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                }
-                ActionIcon(
-                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
-                    description = "Help",
-                    onClick = { haptics.click(); onAbout() }
-                )
-            }
-        }
-
-        // Chrome-style Pill Search Bar
-        item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                placeholder = {
-                    Text(
-                        "Search settings",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+            ExpressiveScreenHeader(
+                title = "Settings",
+                subtitle = "Workspace & preferences",
+                titleStyle = MaterialTheme.typography.headlineMedium,
+                subtitleMaxLines = 2,
+                onBack = onBack,
+                trailingContent = {
+                    val helpInteraction = remember { MutableInteractionSource() }
+                    FilledTonalIconButton(
+                        onClick = { haptics.click(); onAbout() },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = colors.surfaceContainerHigh,
+                            contentColor = colors.onSurface
+                        ),
+                        interactionSource = helpInteraction,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pressScale(helpInteraction, targetScale = SpendTrackMotion.ScaleIcon)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                            contentDescription = "Help",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                )
+                modifier = Modifier.padding(bottom = 6.dp)
             )
         }
 
-        if (filteredSections.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No settings found for \"$searchQuery\"",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        // Pill Search Bar + Filter Chip Rail
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            "Search settings",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = colors.onSurfaceVariant
+                        )
+                    },
+                    trailingIcon = {
+                        AnimatedVisibility(
+                            visible = searchQuery.isNotEmpty(),
+                            enter = fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) + scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)),
+                            exit = fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) + scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                        ) {
+                            IconButton(onClick = { haptics.click(); searchQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear",
+                                    tint = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.surfaceContainer,
+                        unfocusedContainerColor = colors.surfaceContainer,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
                     )
+                )
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    items(SettingsFilterChip.entries, key = { it.name }) { chip ->
+                        val isSelected = selectedChip == chip && query.isEmpty()
+                        val chipCorner by animateDpAsState(
+                            targetValue = if (isSelected) 24.dp else 12.dp,
+                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                            label = "FilterChipCorner_${chip.name}"
+                        )
+                        val chipInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            modifier = Modifier
+                                .pressScale(chipInteraction, targetScale = 0.96f)
+                                .clip(RoundedCornerShape(chipCorner))
+                                .clickable(interactionSource = chipInteraction, indication = null) {
+                                    haptics.selection()
+                                    selectedChip = chip
+                                    if (query.isNotEmpty()) searchQuery = ""
+                                },
+                            shape = RoundedCornerShape(chipCorner),
+                            color = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = colors.onPrimaryContainer,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Text(
+                                    text = chip.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
+        }
+
+        if (!hasMoneyContent && !hasPreferencesContent && !hasAdvancedContent) {
+            item {
+                ExpressiveEmptyStateCard(
+                    title = "No settings found",
+                    message = "Nothing matched \"$searchQuery\". Try another keyword.",
+                    icon = Icons.Default.Search,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
         } else {
-            filteredSections.forEach { section ->
-                item { SettingsSectionHeader(section.header) }
+            if (hasMoneyContent) {
+                item { SettingsSectionHeader("Money") }
+                if (showAccountsHero || showCategoriesHero) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (showAccountsHero) {
+                                SettingsSculptedHeroTile(
+                                    title = "Accounts",
+                                    subtitle = "Bank accounts, wallets & cards",
+                                    count = accounts,
+                                    icon = Icons.Outlined.AccountBalanceWallet,
+                                    containerColor = colors.primaryContainer,
+                                    contentColor = colors.onPrimaryContainer,
+                                    subtitleColor = colors.onPrimaryContainer.copy(alpha = 0.8f),
+                                    iconContainerColor = colors.onPrimaryContainer.copy(alpha = 0.12f),
+                                    iconTintColor = colors.onPrimaryContainer,
+                                    onClick = onAccounts,
+                                    modifier = Modifier
+                                        .weight(1.1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                            if (showCategoriesHero) {
+                                SettingsSculptedHeroTile(
+                                    title = "Categories",
+                                    subtitle = "Expense & income labels",
+                                    count = categories,
+                                    icon = Icons.Outlined.Category,
+                                    containerColor = colors.surfaceContainerHigh,
+                                    contentColor = colors.onSurface,
+                                    subtitleColor = colors.onSurfaceVariant,
+                                    iconContainerColor = colors.secondaryContainer,
+                                    iconTintColor = colors.onSecondaryContainer,
+                                    onClick = onCategories,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showFdBanner) {
+                    item {
+                        SettingsFixedDepositBanner(
+                            activeFdCount = activeFdCount,
+                            onClick = onFixedDeposits
+                        )
+                    }
+                }
+                utilityItems.chunked(2).forEach { rowItems ->
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { util ->
+                                SettingsUtilityTile(
+                                    title = util.title,
+                                    subtitle = util.sub,
+                                    icon = util.icon,
+                                    iconContainerColor = util.iconContainerColor,
+                                    iconTintColor = util.iconTintColor,
+                                    badgeText = util.badgeText,
+                                    onClick = util.onClick,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (hasPreferencesContent) {
+                item { SettingsSectionHeader("Preferences") }
                 item {
                     SettingsGroupCard {
-                        section.items.forEachIndexed { index, item ->
-                            if (index > 0) {
-                                SettingsDivider()
-                            }
+                        preferenceItems.forEachIndexed { index, item ->
                             SettingsRow(
                                 title = item.title,
                                 sub = item.sub,
+                                icon = item.icon,
+                                iconContainerColor = item.iconContainerColor,
+                                iconTintColor = item.iconTintColor,
+                                shape = settingsSegmentShape(index, preferenceItems.size),
                                 trailing = item.trailing,
                                 onClick = item.onClick
                             )
                         }
+                    }
+                }
+            }
+
+            if (hasAdvancedContent) {
+                item { SettingsSectionHeader("Advanced") }
+                if (showDataCard) {
+                    item {
+                        val cardInteraction = remember { MutableInteractionSource() }
+                        val pressed by cardInteraction.collectIsPressedAsState()
+                        val dataCorner by animateDpAsState(
+                            targetValue = if (pressed) 18.dp else 24.dp,
+                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                            label = "DataCardCorner"
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressScale(cardInteraction, targetScale = 0.99f)
+                                .clip(RoundedCornerShape(dataCorner))
+                                .clickable(interactionSource = cardInteraction, indication = null) {
+                                    haptics.click()
+                                    onData()
+                                },
+                            shape = RoundedCornerShape(dataCorner),
+                            color = colors.surfaceContainerLow
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .background(colors.primaryContainer, RoundedCornerShape(14.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Storage,
+                                            contentDescription = null,
+                                            tint = colors.onPrimaryContainer,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Data",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurface
+                                        )
+                                        Text(
+                                            text = "Statement import, backup & restore",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                // Material 3 Expressive Split Button Action Bar
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val leadingShape = RoundedCornerShape(
+                                        topStart = 20.dp,
+                                        bottomStart = 20.dp,
+                                        topEnd = 4.dp,
+                                        bottomEnd = 4.dp
+                                    )
+                                    val trailingShape = RoundedCornerShape(
+                                        topStart = 4.dp,
+                                        bottomStart = 4.dp,
+                                        topEnd = 20.dp,
+                                        bottomEnd = 20.dp
+                                    )
+                                    Surface(
+                                        onClick = { haptics.click(); onImportStatement() },
+                                        shape = leadingShape,
+                                        color = colors.primaryContainer,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 44.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.FileOpen,
+                                                contentDescription = null,
+                                                tint = colors.onPrimaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "Import statement",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onPrimaryContainer,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = { haptics.click(); onData() },
+                                        shape = trailingShape,
+                                        color = colors.secondaryContainer,
+                                        modifier = Modifier.heightIn(min = 44.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Backup & restore",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSecondaryContainer,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronRight,
+                                                contentDescription = "Open Data & backup",
+                                                tint = colors.onSecondaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (showAboutCard) {
+                    item {
+                        SettingsRow(
+                            title = "About",
+                            sub = "App version, links & release info",
+                            icon = Icons.Outlined.Info,
+                            iconContainerColor = colors.surfaceContainerHighest,
+                            iconTintColor = colors.onSurfaceVariant,
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = colors.surfaceContainerLow,
+                            trailing = if (appVersion.isNotBlank()) {
+                                { SettingsCountPill("v$appVersion") }
+                            } else null,
+                            onClick = { haptics.click(); onAbout() }
+                        )
                     }
                 }
             }
@@ -2305,41 +3965,49 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ExpressiveScreenHeader(
+                title = "Appearance",
+                subtitle = "Theme & surface palette",
+                onBack = onBack,
                 modifier = Modifier.padding(bottom = 12.dp)
-            ) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Appearance", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            }
+            )
         }
         item { SettingsSectionHeader("Theme") }
         item {
             SettingsGroupCard {
                 AppThemeMode.entries.forEachIndexed { index, mode ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                    }
-                    Row(
+                    val isSelected = themeMode == mode
+                    val shape = settingsSegmentShape(index, AppThemeMode.entries.size)
+                    val rowInteraction = remember { MutableInteractionSource() }
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { haptics.selection(); onThemeModeChange(mode) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            .pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                            .clip(shape)
+                            .clickable(interactionSource = rowInteraction, indication = null) {
+                                haptics.selection()
+                                onThemeModeChange(mode)
+                            },
+                        shape = shape,
+                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { haptics.selection(); onThemeModeChange(mode) }
+                            )
                         }
-                        RadioButton(
-                            selected = themeMode == mode,
-                            onClick = { haptics.selection(); onThemeModeChange(mode) }
-                        )
                     }
                 }
             }
@@ -2347,25 +4015,25 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         item { SettingsSectionHeader("Additional options") }
         item {
             SettingsGroupCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("True black", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                        Text("Use pure black surfaces when dark theme is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
-                }
+                SettingsRow(
+                    title = "True black",
+                    sub = "Use pure black surfaces when dark theme is active.",
+                    icon = Icons.Outlined.Palette,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = settingsSegmentShape(0, 1),
+                    trailing = {
+                        Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
+                    },
+                    onClick = { haptics.selection(); onTrueBlackChange(!trueBlack) }
+                )
             }
         }
     }
 }
 
 @Composable private fun AboutScreen(onBack: () -> Unit) {
+    val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val clipboard = context.getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -2381,15 +4049,16 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("About", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            }
+            ExpressiveScreenHeader(
+                title = "About",
+                onBack = onBack,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
         }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 Row(
@@ -2397,22 +4066,19 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AccountBalanceWallet,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    ExpressiveTonalIconBadge(
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        contentDescription = null,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        polygon = MaterialShapes.Cookie9Sided,
+                        size = 54.dp,
+                        iconSize = 26.dp
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("SpendTrack", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Version $version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Version $version", style = MaterialTheme.typography.bodyMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -2420,19 +4086,48 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         item { SettingsSectionHeader("Links & resources") }
         item {
             SettingsGroupCard {
-                SettingsRow("Read the README", "Project guide and feature details", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") })
-                SettingsDivider()
-                SettingsRow("Latest release", "View the newest app release", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") })
-                SettingsDivider()
-                SettingsRow("Report an issue", "Open a GitHub issue", Icons.Outlined.Info, onClick = { open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") })
-                SettingsDivider()
+                SettingsRow(
+                    title = "Read the README",
+                    sub = "Project guide and feature details",
+                    icon = Icons.Outlined.Info,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = settingsSegmentShape(0, 4),
+                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") }
+                )
+                SettingsRow(
+                    title = "Latest release",
+                    sub = "View the newest app release",
+                    icon = Icons.Outlined.Info,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = settingsSegmentShape(1, 4),
+                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") }
+                )
+                SettingsRow(
+                    title = "Report an issue",
+                    sub = "Open a GitHub issue",
+                    icon = Icons.Outlined.Info,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = settingsSegmentShape(2, 4),
+                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") }
+                )
                 SettingsRow(
                     title = "Sponsor",
                     sub = "UPI · kartik.deshpande@slc",
                     icon = Icons.Outlined.Savings,
-                    onClick = { open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = settingsSegmentShape(3, 4),
+                    onClick = { haptics.click(); open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
                     trailing = {
-                        TextButton(onClick = { copy("UPI ID", "kartik.deshpande@slc") }) { Text("Copy") }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        FilledTonalButton(
+                            onClick = { haptics.click(); copy("UPI ID", "kartik.deshpande@slc") },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) { Text("Copy") }
                     }
                 )
             }
@@ -2440,17 +4135,16 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         item { SettingsSectionHeader("App info") }
         item {
             SettingsGroupCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { copy("Version", version) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Version", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(version, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                }
+                SettingsRow(
+                    title = "Version",
+                    sub = "Tap to copy build version",
+                    icon = Icons.Outlined.Info,
+                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    iconTintColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    shape = settingsSegmentShape(0, 1),
+                    trailing = { SettingsCountPill(version) },
+                    onClick = { haptics.click(); copy("Version", version) }
+                )
             }
         }
     }
@@ -2469,47 +4163,52 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Alerts & reminders", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            }
+            ExpressiveScreenHeader(
+                title = "Alerts & reminders",
+                subtitle = "Lead times for upcoming bills & EMIs",
+                onBack = onBack,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
         }
         item { SettingsSectionHeader("Notification preferences") }
         item {
             SettingsGroupCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Bill reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                        Text(if (isEnabled) "Notifications enabled" else "Notifications disabled", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = isEnabled, onCheckedChange = {
+                SettingsRow(
+                    title = "Bill reminders",
+                    sub = if (isEnabled) "Notifications enabled" else "Notifications disabled",
+                    icon = Icons.Outlined.Notifications,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = settingsSegmentShape(0, 3),
+                    trailing = {
+                        Switch(checked = isEnabled, onCheckedChange = {
+                            haptics.selection()
+                            isEnabled = it
+                            ReminderPreferences.setNotificationsEnabled(context, it)
+                        })
+                    },
+                    onClick = {
                         haptics.selection()
-                        isEnabled = it
-                        ReminderPreferences.setNotificationsEnabled(context, it)
-                    })
-                }
-                SettingsDivider()
+                        isEnabled = !isEnabled
+                        ReminderPreferences.setNotificationsEnabled(context, isEnabled)
+                    }
+                )
                 SettingsRow(
                     title = "Card reminders",
                     sub = cardTimes.summary(),
                     icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = settingsSegmentShape(1, 3),
                     onClick = { haptics.click(); editing = ReminderType.CARD }
                 )
-                SettingsDivider()
                 SettingsRow(
                     title = "Loan reminders",
                     sub = loanTimes.summary(),
                     icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                    iconTintColor = MaterialTheme.colorScheme.tertiary,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = settingsSegmentShape(2, 3),
                     onClick = { haptics.click(); editing = ReminderType.LOAN }
                 )
             }
@@ -2526,6 +4225,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     SettingsRow(title = title, sub = summary, icon = Icons.Outlined.Notifications, onClick = onClick)
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun ReminderConfigDialog(title: String, initial: ReminderLeadTimes, onDismiss: () -> Unit, onSave: (ReminderLeadTimes) -> Unit) {
     var first by remember(initial) { mutableStateOf(initial.firstDays.toString()) }
     var second by remember(initial) { mutableStateOf(initial.secondDays.toString()) }
@@ -2534,15 +4234,17 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
     val isValid = firstDays != null && secondDays != null && firstDays > 0 && secondDays > 0 && firstDays != secondDays
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Choose two different days before the due date.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(first, { first = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("First reminder (days before)") }, singleLine = true)
-            OutlinedTextField(second, { second = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Second reminder (days before)") }, singleLine = true)
+            OutlinedTextField(first, { first = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("First reminder (days before)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+            OutlinedTextField(second, { second = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Second reminder (days before)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
             if (!isValid) Text("Use two different positive day values.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         } },
-        confirmButton = { TextButton({ onSave(ReminderLeadTimes(firstDays!!, secondDays!!)) }, enabled = isValid) { Text("Save") } },
-        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+        confirmButton = { Button({ onSave(ReminderLeadTimes(firstDays!!, secondDays!!)) }, enabled = isValid, shapes = ButtonDefaults.shapes()) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss, shapes = ButtonDefaults.shapes()) { Text("Cancel") } },
     )
 }
 @Composable private fun DataScreen(
@@ -2567,22 +4269,24 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         result.fold({ pendingRestore = it }, { status = "Restore failed: ${it.localizedMessage ?: "Unable to read file"}" })
         onRestoreBackupUriConsumed()
     }
+    val actionCount = if (onImportStatement != null) 3 else 2
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Data & backup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            }
+            ExpressiveScreenHeader(
+                title = "Data & backup",
+                onBack = onBack,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
         }
 
         item {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 Row(
@@ -2590,19 +4294,16 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    ExpressiveTonalIconBadge(
+                        icon = Icons.Outlined.Storage,
+                        contentDescription = null,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        polygon = MaterialShapes.Cookie9Sided,
+                        size = 54.dp,
+                        iconSize = 26.dp
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Data Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Automated nightly backups saved to Documents/SpendTrack Backups", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2614,19 +4315,25 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
         item { SettingsSectionHeader("Backup & restore actions") }
         item {
             SettingsGroupCard {
+                var idx = 0
                 if (onImportStatement != null) {
                     SettingsRow(
                         title = "Import statement",
                         sub = "Parse bank or credit card statements (PDF)",
-                        icon = Icons.Outlined.Storage,
+                        icon = Icons.Default.FileOpen,
+                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = settingsSegmentShape(idx++, actionCount),
                         onClick = { haptics.click(); onImportStatement() }
                     )
-                    SettingsDivider()
                 }
                 SettingsRow(
                     title = "Create backup",
                     sub = "Export manual JSON backup file now",
-                    icon = Icons.Outlined.Storage,
+                    icon = Icons.Default.CloudUpload,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = settingsSegmentShape(idx++, actionCount),
                     onClick = {
                         haptics.click()
                         viewModel.exportBackup { result ->
@@ -2634,11 +4341,13 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
                         }
                     }
                 )
-                SettingsDivider()
                 SettingsRow(
                     title = "Restore backup",
                     sub = "Restore accounts and transactions from a JSON file",
                     icon = Icons.Outlined.Storage,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = settingsSegmentShape(idx, actionCount),
                     onClick = {
                         haptics.click()
                         runCatching { onPickRestoreBackup() }
@@ -2652,7 +4361,7 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Text(
@@ -2665,57 +4374,147 @@ private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
             }
         }
     }
-    pendingRestore?.let { text -> AlertDialog(onDismissRequest = { if (!isRestoring) pendingRestore = null }, title = { Text("Restore backup?") }, text = { Text("This replaces the current local data.") }, confirmButton = { TextButton({ isRestoring = true; viewModel.restoreBackup(text) { result -> isRestoring = false; status = result.fold({ "Backup restored" }, { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" }); pendingRestore = null } }, enabled = !isRestoring) { Text(if (isRestoring) "Restoring…" else "Restore") } }, dismissButton = { TextButton(onClick = { if (!isRestoring) pendingRestore = null }, enabled = !isRestoring) { Text("Cancel") } }) }
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    pendingRestore?.let { text -> AlertDialog(onDismissRequest = { if (!isRestoring) pendingRestore = null }, shape = MaterialTheme.shapes.extraLarge, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, title = { Text("Restore backup?", style = MaterialTheme.typography.titleLarge) }, text = { Text("This replaces the current local data.") }, confirmButton = { Button({ isRestoring = true; viewModel.restoreBackup(text) { result -> isRestoring = false; status = result.fold({ "Backup restored" }, { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" }); pendingRestore = null } }, enabled = !isRestoring, shapes = ButtonDefaults.shapes()) { Text(if (isRestoring) "Restoring…" else "Restore") } }, dismissButton = { TextButton(onClick = { if (!isRestoring) pendingRestore = null }, enabled = !isRestoring, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }) }
 }
-@Composable private fun SummaryCard(title: String, value: String, sub: String) {
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun SummaryCard(
+    title: String,
+    value: String,
+    sub: String,
+    trend: MetricTrend? = null,
+    onClick: (() -> Unit)? = null,
+) {
     val isNetWorth = title == "Net Worth"
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val valueStyle = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge
+    val pillArrowStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val pillExtraPx = with(density) { 14.dp.roundToPx() }
+    val fullValuePx = remember(value, valueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val pillPx = remember(trend, pillArrowStyle, pillPctStyle, pillExtraPx, textMeasurer, density) {
+        if (trend == null) 0 else {
+            val arrow = if (trend.isUp) "▲" else "▼"
+            textMeasurer.measure(arrow, style = pillArrowStyle, maxLines = 1, softWrap = false).size.width +
+                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
+                pillExtraPx
+        }
+    }
+    val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = if (isNetWorth) RoundedCornerShape(32.dp) else RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .pressScale(cardInteraction, targetScale = 0.985f)
+                        .clickable(interactionSource = cardInteraction, indication = null) {
+                            haptics.click()
+                            onClick()
+                        }
+                } else {
+                    Modifier
+                }
+            ),
+        shape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (isNetWorth) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
+            containerColor = if (isNetWorth) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
         )
     ) {
-        Column(
-            Modifier.padding(
-                horizontal = if (isNetWorth) 24.dp else 16.dp,
-                vertical = if (isNetWorth) 20.dp else 16.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (isNetWorth) 22.dp else 18.dp,
+                    vertical = if (isNetWorth) 20.dp else 16.dp
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Normal,
-                color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-            AnimatedContent(
-                targetState = value,
-                transitionSpec = { SpendTrackMotion.numberTransition() },
-                label = "SummaryCardValue",
-            ) { targetVal ->
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .onSizeChanged { innerWidthPx = it.width },
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    targetVal,
-                    style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = value,
+                        transitionSpec = { SpendTrackMotion.numberTransition() },
+                        label = "SummaryCardValue",
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) { targetVal ->
+                        Text(
+                            targetVal,
+                            style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (trend != null && !stackTrendBelow) {
+                        MetricTrendPill(trend, onTintedContainer = isNetWorth)
+                    }
+                }
+                if (trend != null && stackTrendBelow) {
+                    MetricTrendPill(trend, onTintedContainer = isNetWorth)
+                }
+                if (sub.isNotBlank()) {
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            if (sub.isNotBlank()) {
-                Text(
-                    sub,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (onClick != null) {
+                Spacer(Modifier.width(12.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = if (isNetWorth) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "View $title breakdown",
+                            tint = if (isNetWorth) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -2728,65 +4527,148 @@ data class MetricTrend(
     val text: String = ""
 )
 
+@Composable internal fun MetricTrendPill(
+    trend: MetricTrend,
+    onTintedContainer: Boolean = false,
+) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val trendColor = if (trend.isPositive) {
+        if (onTintedContainer && isLightSurface) Color(0xFF1B7A37) else Color(0xFF4CAF50)
+    } else {
+        if (onTintedContainer && isLightSurface) Color(0xFFC62828) else Color(0xFFE57373)
+    }
+    val pillBackground = if (onTintedContainer) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+    } else {
+        trendColor.copy(alpha = 0.14f)
+    }
+    val arrow = if (trend.isUp) "▲" else "▼"
+    Surface(
+        shape = RoundedCornerShape(100),
+        color = pillBackground
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = arrow,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = trendColor,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "${trend.percentage}%",
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                fontWeight = FontWeight.SemiBold,
+                color = trendColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @Composable private fun SmallMetric(
     title: String,
     value: String,
     modifier: Modifier,
     trend: MetricTrend? = null
 ) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val baseValueStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabular()
+    val compactValueStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold).tabular()
+    val pillArrowStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+
+    val gapFullPx = with(density) { 6.dp.roundToPx() }
+    val gapCompactPx = with(density) { 4.dp.roundToPx() }
+    val pillExtraPx = with(density) { 14.dp.roundToPx() } // 5dp*2 pad + 2dp spacing + safety
+
+    val fullValuePx = remember(value, baseValueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = baseValueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val compactValuePx = remember(value, compactValueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = compactValueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val pillTextPx = remember(trend, pillArrowStyle, pillPctStyle, pillExtraPx, textMeasurer, density) {
+        if (trend == null) 0 else {
+            val arrow = if (trend.isUp) "▲" else "▼"
+            textMeasurer.measure(arrow, style = pillArrowStyle, maxLines = 1, softWrap = false).size.width +
+                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
+                pillExtraPx
+        }
+    }
+
+    val fitsFullInline = trend == null || innerWidthPx == 0 || (fullValuePx + gapFullPx + pillTextPx) <= innerWidthPx
+    val fitsCompactInline = !fitsFullInline && (compactValuePx + gapCompactPx + pillTextPx) <= innerWidthPx
+    val stackTrendBelow = !fitsFullInline && !fitsCompactInline
+
     Card(
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Normal,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { innerWidthPx = it.width },
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AnimatedContent(
-                    targetState = value,
-                    transitionSpec = { SpendTrackMotion.numberTransition() },
-                    label = "SmallMetricValue",
-                ) { targetVal ->
-                    Text(
-                        targetVal,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (fitsCompactInline) 4.dp else 6.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = value,
+                        transitionSpec = { SpendTrackMotion.numberTransition() },
+                        label = "SmallMetricValue",
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) { targetVal ->
+                        Text(
+                            targetVal,
+                            style = if (fitsCompactInline) {
+                                MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp).tabular()
+                            } else {
+                                MaterialTheme.typography.titleMedium.tabular()
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (trend != null) {
+                        if (!stackTrendBelow) {
+                            MetricTrendPill(trend)
+                        }
+                    }
                 }
                 if (trend != null) {
-                    val trendColor = if (trend.isPositive) Color(0xFF4CAF50) else Color(0xFFE57373)
-                    val arrow = if (trend.isUp) "▲" else "▼"
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = arrow,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = trendColor
-                        )
-                        Text(
-                            text = "${trend.percentage}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = trendColor
-                        )
+                    if (stackTrendBelow) {
+                        MetricTrendPill(trend)
                     }
                 }
             }
@@ -2794,9 +4676,12 @@ data class MetricTrend(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun AccountsScreen(
     accounts: List<AccountEntity>,
     bottomContentPadding: Dp = 0.dp,
+    defaultAccountId: Long? = null,
+    onSetDefaultAccount: (Long?) -> Unit = {},
     onBack: () -> Unit,
     onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long) -> Unit,
     onUpdate: (AccountEntity) -> Unit,
@@ -2818,80 +4703,126 @@ data class MetricTrend(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onSettings == null) {
-                        ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                        Spacer(Modifier.width(8.dp))
+            ExpressiveScreenHeader(
+                title = "Accounts",
+                subtitle = "${accounts.size} total accounts",
+                onBack = if (onSettings == null) onBack else null,
+                trailingContent = if (onSettings != null) {
+                    {
+                        FilledTonalIconButton(
+                            onClick = { haptics.selection(); onSettings() },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
                     }
-                    Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-                }
-                if (onSettings != null) {
-                    IconButton(onClick = { haptics.selection(); onSettings() }) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
+                } else null
+            )
         }
         if (adding) item {
             Card(
                 modifier = Modifier.fillMaxWidth().animateContentSize(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Add account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Card name" else "Account name") }, singleLine = true)
-                OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, singleLine = true)
-                if (!card) {
-                    OutlinedTextField(
-                        minBalance,
-                        { minBalance = it },
-                        Modifier.fillMaxWidth(),
-                        label = { Text("Minimum balance (AMB) (₹)") },
-                        placeholder = { Text("0") },
-                        supportingText = { Text("0 if account has no minimum balance requirement") },
-                        singleLine = true
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Add account", style = MaterialTheme.typography.titleLarge)
+                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                    }
+                    ExpressiveConnectedButtonGroup(
+                        options = listOf(false, true),
+                        selected = card,
+                        onSelect = { card = it },
+                        label = { if (it) "Credit Card" else "Bank / Wallet" },
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Card name" else "Account name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                    OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    if (!card) {
+                        OutlinedTextField(
+                            minBalance,
+                            { minBalance = it },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Minimum balance (AMB) (₹)") },
+                            placeholder = { Text("0") },
+                            supportingText = { Text("0 if account has no minimum balance requirement") },
+                            shape = MaterialTheme.shapes.medium,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true
+                        )
+                    }
+                    if (card) {
+                        OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                        OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true); OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true) }
+                    }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
+                            onAdd(name.trim(), card, parsePaise(opening), lastFour, parsePaise(limit).takeIf { card && it > 0 }, cycle.toIntOrNull()?.takeIf { card && it in 1..31 }, due.toIntOrNull()?.takeIf { card && it in 1..31 }, parsedMin)
+                            name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
+                        },
+                        enabled = name.isNotBlank(),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Save") }
                 }
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(card, { haptics.selection(); card = it }); Text("Credit card") }
-                if (card) {
-                    OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, singleLine = true)
-                    OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, singleLine = true); OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, singleLine = true) }
-                }
-                Button(onClick = {
-                    haptics.confirm()
-                    val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
-                    onAdd(name.trim(), card, parsePaise(opening), lastFour, parsePaise(limit).takeIf { card && it > 0 }, cycle.toIntOrNull()?.takeIf { card && it in 1..31 }, due.toIntOrNull()?.takeIf { card && it in 1..31 }, parsedMin)
-                    name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
-                }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save") }
-            } }
-        } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add account or card") } }
+            }
+        } else item {
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = { haptics.click(); adding = true },
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add account or card")
+            }
+        }
         items(accounts, key = { it.id }) { account ->
-            val subtitle = if (account.isCreditCard) {
-                val lim = account.creditLimitPaise
-                if (lim != null && lim > 0) {
-                    val util = ((account.balancePaise.toDouble() / lim) * 100).toInt()
-                    "Limit: ${money(lim)} ($util% used)"
-                } else {
-                    "Credit card"
-                }
+            if (account.isCreditCard) {
+                CreditCardAccountCard(
+                    account = account,
+                    isDefault = defaultAccountId == account.id,
+                    onManage = { managing = account }
+                )
             } else {
                 val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
                 val ambText = if (account.minimumBalancePaise > 0L) "Min: ${money(account.minimumBalancePaise)}" else "Zero AMB"
-                listOfNotNull("Savings", rateText, ambText).joinToString(" · ")
+                val baseSubtitle = listOfNotNull("Savings", rateText, ambText).joinToString(" · ")
+                val subtitle = if (defaultAccountId == account.id) "Default · $baseSubtitle" else baseSubtitle
+                ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
             }
-            ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
         }
     }
-    managing?.let { AccountManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }, onPayCard = { card -> managing = null; onPayCard(card) }) }
+    managing?.let { managed ->
+        AccountManageDialog(
+            account = managed,
+            isDefaultAccount = defaultAccountId == managed.id,
+            onSetDefaultAccount = { shouldBeDefault ->
+                if (shouldBeDefault) {
+                    onSetDefaultAccount(managed.id)
+                } else if (defaultAccountId == managed.id) {
+                    onSetDefaultAccount(null)
+                }
+            },
+            onDismiss = { managing = null },
+            onSave = { onUpdate(it); managing = null },
+            onDelete = { onDelete(managed); managing = null },
+            onPayCard = { card -> managing = null; onPayCard(card) }
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun CategoriesScreen(categories: List<CategoryEntity>, onBack: () -> Unit, onAdd: (String, Boolean, Boolean) -> Unit, onUpdate: (CategoryEntity) -> Unit, onDelete: (CategoryEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var adding by remember { mutableStateOf(false) }
@@ -2907,21 +4838,31 @@ data class MetricTrend(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Categories", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-            }
+            ExpressiveScreenHeader(
+                title = "Categories",
+                subtitle = "${categories.size} configured",
+                onBack = onBack
+            )
         }
         if (adding) item {
             Card(
                 modifier = Modifier.fillMaxWidth().animateContentSize(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Add category", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, singleLine = true)
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Add category", style = MaterialTheme.typography.titleLarge)
+                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                    }
+                    ExpressiveConnectedButtonGroup(
+                        options = listOf(false, true),
+                        selected = income,
+                        onSelect = { income = it },
+                        label = { if (it) "Income" else "Expense" },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
                     AnimatedVisibility(visible = income) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2942,11 +4883,28 @@ data class MetricTrend(
                             }
                         }
                     }
-                    Button(onClick = { haptics.confirm(); onAdd(name.trim(), income, recordAsIncome); name = ""; income = false; recordAsIncome = true; adding = false }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save category") }
+                    Button(
+                        onClick = { haptics.confirm(); onAdd(name.trim(), income, recordAsIncome); name = ""; income = false; recordAsIncome = true; adding = false },
+                        enabled = name.isNotBlank(),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Save category") }
                 }
             }
-        } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add category") } }
-        item { Text("Income categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
+        } else item {
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = { haptics.click(); adding = true },
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add category")
+            }
+        }
+        item { ExpressiveSectionTitle("Income categories", badgeText = "${incomeCategories.size}") }
         if (incomeCategories.isEmpty()) item { Text("No income categories", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(incomeCategories, key = { it.id }) { category ->
             val subtitle = when {
@@ -2956,7 +4914,7 @@ data class MetricTrend(
             }
             ManageableCard(category.name, subtitle, "") { haptics.click(); managing = category }
         }
-        item { Text("Expense categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary) }
+        item { ExpressiveSectionTitle("Expense categories", badgeText = "${expenseCategories.size}") }
         if (expenseCategories.isEmpty()) item { Text("No expense categories", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(expenseCategories, key = { it.id }) { category ->
             val subtitle = if (category.isDisabled) "Expense · Disabled" else "Expense"
@@ -2967,18 +4925,26 @@ data class MetricTrend(
 }
 
 @Composable private fun ManageableCard(title: String, value: String, subtitle: String, onManage: () -> Unit) {
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(cardInteraction, targetScale = 0.985f)
+            .clickable(interactionSource = cardInteraction, indication = null) {
+                haptics.click()
+                onManage()
+            },
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(value, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
@@ -2986,43 +4952,244 @@ data class MetricTrend(
     }
 }
 
-@Composable private fun ActionIcon(icon: ImageVector, description: String, tint: Color? = null, onClick: () -> Unit) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1.0f,
-        animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.DecelEasing),
-        label = "ActionIconScale"
-    )
-    IconButton(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        modifier = Modifier.size(40.dp).scale(scale)
+@Composable private fun CreditCardAccountCard(
+    account: AccountEntity,
+    isDefault: Boolean,
+    onManage: () -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
+    val summary = remember(account.balancePaise, account.creditLimitPaise) {
+        com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator.calculateForCard(account)
+    }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val statusColor = when {
+        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.primary
+        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.error
+        summary.isOverRecommended -> if (isDark) Color(0xFFFFB74D) else Color(0xFFB45309)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val badgeBg = when {
+        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.surfaceContainerHighest
+        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.errorContainer
+        summary.isOverRecommended -> if (isDark) Color(0xFF4A2E00) else Color(0xFFFEF3C7)
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val badgeFg = when {
+        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.onSurfaceVariant
+        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.onErrorContainer
+        summary.isOverRecommended -> if (isDark) Color(0xFFFFD180) else Color(0xFF92400E)
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val safeZoneTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val stopColor = MaterialTheme.colorScheme.onSurface
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(cardInteraction, targetScale = 0.985f)
+            .clickable(interactionSource = cardInteraction, indication = null) {
+                haptics.click()
+                onManage()
+            },
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = cardBg)
     ) {
-        Icon(icon, contentDescription = description, tint = tint ?: LocalContentColor.current, modifier = Modifier.size(20.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            account.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isDefault) {
+                            Surface(
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    "Default",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            money(summary.usedPaise),
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (summary.hasConfiguredLimit) {
+                            Text(
+                                "used of ${money(summary.limitPaise)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        } else {
+                            Text(
+                                if (account.maskedNumber.isNotBlank()) "••${account.maskedNumber} · No limit set" else "Credit card · No limit set",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        }
+                    }
+                }
+                ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
+            }
+
+            if (summary.hasConfiguredLimit) {
+                androidx.compose.foundation.Canvas(
+                    modifier = Modifier.fillMaxWidth().height(20.dp)
+                ) {
+                    val barHeight = 10.dp.toPx()
+                    val barTop = (size.height - barHeight) / 2f
+                    val radius = androidx.compose.ui.geometry.CornerRadius(barHeight / 2f, barHeight / 2f)
+
+                    // Base track (0%..100%)
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(0f, barTop),
+                        size = androidx.compose.ui.geometry.Size(size.width, barHeight),
+                        cornerRadius = radius
+                    )
+                    // Subtle 0%..30% safe zone tint
+                    val stopX = size.width * com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
+                    drawRoundRect(
+                        color = safeZoneTint,
+                        topLeft = androidx.compose.ui.geometry.Offset(0f, barTop),
+                        size = androidx.compose.ui.geometry.Size(stopX, barHeight),
+                        cornerRadius = radius
+                    )
+                    // Actual usage bar
+                    if (summary.usedPaise > 0L && summary.progress > 0f) {
+                        val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
+                        drawRoundRect(
+                            color = statusColor,
+                            topLeft = androidx.compose.ui.geometry.Offset(0f, barTop),
+                            size = androidx.compose.ui.geometry.Size(fillWidth.coerceAtMost(size.width), barHeight),
+                            cornerRadius = radius
+                        )
+                    }
+                    // 30% recommended stop marker with contrast halo
+                    drawLine(
+                        color = cardBg,
+                        start = androidx.compose.ui.geometry.Offset(stopX, barTop - 4.dp.toPx()),
+                        end = androidx.compose.ui.geometry.Offset(stopX, barTop + barHeight + 4.dp.toPx()),
+                        strokeWidth = 4.5.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                    drawLine(
+                        color = stopColor,
+                        start = androidx.compose.ui.geometry.Offset(stopX, barTop - 3.dp.toPx()),
+                        end = androidx.compose.ui.geometry.Offset(stopX, barTop + barHeight + 3.dp.toPx()),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            "${summary.utilizationPercentRounded}% used",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        "30% rec. stop · ${money(summary.recommendedLimitPaise)}",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun ActionIcon(icon: ImageVector, description: String, tint: Color? = null, onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    FilledTonalIconButton(
+        onClick = onClick,
+        shapes = IconButtonDefaults.shapes(),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = tint ?: MaterialTheme.colorScheme.onSurface
+        ),
+        interactionSource = interactionSource,
+        modifier = Modifier
+            .size(44.dp)
+            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleIcon)
+    ) {
+        Icon(icon, contentDescription = description, modifier = Modifier.size(18.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable fun SpendTrackBackButton(onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1.0f,
-        animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.DecelEasing),
-        label = "BackButtonScale"
-    )
-    IconButton(
+    FilledTonalIconButton(
         onClick = onClick,
+        shapes = IconButtonDefaults.shapes(),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
         interactionSource = interactionSource,
-        modifier = Modifier.size(40.dp).scale(scale)
+        modifier = Modifier
+            .size(44.dp)
+            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleIcon)
     ) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
     }
 }
 
-@Composable private fun AccountManageDialog(account: AccountEntity, onDismiss: () -> Unit, onSave: (AccountEntity) -> Unit, onDelete: () -> Unit, onPayCard: (AccountEntity) -> Unit) {
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun AccountManageDialog(
+    account: AccountEntity,
+    isDefaultAccount: Boolean = false,
+    onSetDefaultAccount: (Boolean) -> Unit = {},
+    onDismiss: () -> Unit,
+    onSave: (AccountEntity) -> Unit,
+    onDelete: () -> Unit,
+    onPayCard: (AccountEntity) -> Unit,
+) {
     val haptics = rememberSpendTrackHaptics()
     var name by remember(account.id) { mutableStateOf(account.name) }
+    var makeDefault by remember(account.id, isDefaultAccount) { mutableStateOf(isDefaultAccount) }
     var balance by remember(account.id) { mutableStateOf("%.2f".format(Locale.US, account.balancePaise / 100.0)) }
     var minBalance by remember(account.id) {
         mutableStateOf(
@@ -3041,10 +5208,12 @@ data class MetricTrend(
     var lastFour by remember(account.id) { mutableStateOf(account.maskedNumber) }; var limit by remember(account.id) { mutableStateOf(account.creditLimitPaise?.let { "%.2f".format(Locale.US, it / 100.0) }.orEmpty()) }; var cycle by remember(account.id) { mutableStateOf(account.statementCycleDay?.toString().orEmpty()) }; var due by remember(account.id) { mutableStateOf(account.dueDay?.toString().orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Manage account") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Manage account", style = MaterialTheme.typography.titleLarge) },
         text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-            OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, singleLine = true)
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+            OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
             if (!account.isCreditCard) {
                 OutlinedTextField(
                     minBalance,
@@ -3053,25 +5222,52 @@ data class MetricTrend(
                     label = { Text("Minimum balance (AMB) (₹)") },
                     placeholder = { Text("0") },
                     supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true
                 )
-                OutlinedTextField(interestRate, { interestRate = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (% p.a.)") }, placeholder = { Text("e.g. 3.5") }, singleLine = true)
-                Text("Interest posting frequency", style = MaterialTheme.typography.labelMedium)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    InterestCreditFrequency.entries.forEachIndexed { index, frequency ->
-                        SegmentedButton(
-                            selected = interestFreq == frequency,
-                            onClick = { haptics.selection(); interestFreq = frequency },
-                            shape = SegmentedButtonDefaults.itemShape(index, InterestCreditFrequency.entries.size),
-                            icon = {},
-                            label = { Text(frequency.displayName, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
+                OutlinedTextField(interestRate, { interestRate = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (% p.a.)") }, placeholder = { Text("e.g. 3.5") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                Text("Interest posting frequency", style = MaterialTheme.typography.labelLarge)
+                ExpressiveConnectedButtonGroup(
+                    options = InterestCreditFrequency.entries.toList(),
+                    selected = interestFreq,
+                    onSelect = { interestFreq = it },
+                    label = { it.displayName },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Text("Calculated from daily closing balances and credited ${interestFreq.displayName.lowercase()}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (SavingsInterestCalculator.isSliceSfbAccount(account)) {
+                    Text(
+                        "Slice SFB tracks 100% RBI Repo Rate: 5.25% p.a. (< 7 Oct 2026) and 5.50% p.a. (from 7 Oct 2026).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
-            if (account.isCreditCard) { OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, singleLine = true); OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, singleLine = true); Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, singleLine = true); OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, singleLine = true) } }
-            Text("Accounts with transactions cannot be deleted.", style = MaterialTheme.typography.bodySmall)
+            if (account.isCreditCard) { OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true); OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true); Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true); OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true) } }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { haptics.selection(); makeDefault = !makeDefault }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Default account", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Pre-selected for new Expense, Income & From in Transfer",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = makeDefault,
+                    onCheckedChange = { haptics.selection(); makeDefault = it }
+                )
+            }
+            Text("Accounts with transactions cannot be deleted.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } },
         confirmButton = {
             Column(
@@ -3081,6 +5277,7 @@ data class MetricTrend(
                 if (account.isCreditCard) {
                     Button(
                         onClick = { haptics.click(); onPayCard(account) },
+                        shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -3097,22 +5294,24 @@ data class MetricTrend(
                 ) {
                     TextButton(
                         onClick = { haptics.reject(); onDelete() },
+                        shapes = ButtonDefaults.shapes(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                     ) {
                         Text("Delete")
                     }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = { haptics.click(); onDismiss() }) {
+                        TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                             Text("Cancel")
                         }
-                        TextButton(
+                        Button(
                             onClick = {
                                 haptics.confirm()
+                                onSetDefaultAccount(makeDefault)
                                 val parsedMin = if (!account.isCreditCard) parsePaise(minBalance).coerceAtLeast(0L) else 0L
-                                val parsedRateBps = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt().coerceAtLeast(0)
+                                val parsedRateBps = parsePaise(interestRate).toInt().coerceAtLeast(0)
                                 onSave(
                                     account.copy(
                                         name = name.trim(),
@@ -3128,7 +5327,8 @@ data class MetricTrend(
                                     )
                                 )
                             },
-                            enabled = name.isNotBlank()
+                            enabled = name.isNotBlank(),
+                            shapes = ButtonDefaults.shapes()
                         ) {
                             Text("Save")
                         }
@@ -3140,6 +5340,7 @@ data class MetricTrend(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit, onSave: (CategoryEntity) -> Unit, onDelete: () -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var name by remember(category.id) { mutableStateOf(category.name) }
@@ -3148,10 +5349,12 @@ data class MetricTrend(
     var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Manage category") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Manage category", style = MaterialTheme.typography.titleLarge) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, singleLine = true)
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
             AnimatedVisibility(visible = income) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -3172,21 +5375,22 @@ data class MetricTrend(
                     }
                 }
             }
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(disabled, { haptics.selection(); disabled = it }); Text("Disable category (hide from new transactions)") }
-            Text("Default categories and categories used by transactions or budgets cannot be deleted.", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(disabled, { haptics.selection(); disabled = it }); Text("Disable category (hide from new transactions)") }
+            Text("Default categories and categories used by transactions or budgets cannot be deleted.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } },
-        confirmButton = { TextButton({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank()) { Text("Save") } },
+        confirmButton = { Button({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("Save") } },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!category.isSystemFallback) {
                     TextButton(
                         onClick = { haptics.reject(); onDelete() },
+                        shapes = ButtonDefaults.shapes(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                     ) {
                         Text("Delete")
                     }
                 }
-                TextButton(onClick = { haptics.click(); onDismiss() }) {
+                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -3194,6 +5398,7 @@ data class MetricTrend(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun BudgetsScreen(budgets: List<BudgetEntity>, categories: List<CategoryEntity>, transactions: List<TransactionEntity>, onBack: () -> Unit, onSave: (Long, String, Long) -> Unit, onDelete: (BudgetEntity) -> Unit, ensureMonth: (String) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     val month = YearMonth.now().toString()
@@ -3223,54 +5428,117 @@ data class MetricTrend(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                    Text("Budget", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+            ExpressiveScreenHeader(
+                title = "Budget",
+                onBack = onBack,
+                trailingContent = {
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            displayMonth(month),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
-                Text(displayMonth(month), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            )
         }
         if (adding) item {
             Card(
                 modifier = Modifier.fillMaxWidth().animateContentSize(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.fillMaxWidth()) {
-                    OutlinedButton({ categoryMenu = true }, Modifier.fillMaxWidth(), enabled = expenseCategories.isNotEmpty()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Category"); Text(expenseCategories.getOrNull(categoryIndex)?.name ?: "Choose") } }
-                    DropdownMenu(categoryMenu, { categoryMenu = false }) { expenseCategories.forEachIndexed { index, category -> DropdownMenuItem({ Text(category.name) }, { haptics.selection(); categoryIndex = index; categoryMenu = false }) } }
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("New category budget", style = MaterialTheme.typography.titleLarge)
+                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                    }
+                    Box(Modifier.fillMaxWidth()) {
+                        ExpressiveSelectionField(
+                            label = "Category",
+                            value = expenseCategories.getOrNull(categoryIndex)?.name ?: "Choose",
+                            expanded = categoryMenu,
+                            onClick = { if (expenseCategories.isNotEmpty()) categoryMenu = true }
+                        )
+                        DropdownMenu(categoryMenu, { categoryMenu = false }) { expenseCategories.forEachIndexed { index, category -> DropdownMenuItem({ Text(category.name) }, { haptics.selection(); categoryIndex = index; categoryMenu = false }) } }
+                    }
+                    OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Monthly limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    Button(
+                        onClick = { haptics.confirm(); expenseCategories.getOrNull(categoryIndex)?.let { onSave(it.id, month, parsePaise(limit)); limit = ""; adding = false } },
+                        enabled = parsePaise(limit) > 0 && expenseCategories.isNotEmpty(),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Save budget") }
                 }
-                OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Monthly limit (₹)") }, singleLine = true)
-                Button(onClick = { haptics.confirm(); expenseCategories.getOrNull(categoryIndex)?.let { onSave(it.id, month, parsePaise(limit)); limit = ""; adding = false } }, enabled = parsePaise(limit) > 0 && expenseCategories.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Save budget") }
-            } }
-        } else item { Button({ haptics.click(); adding = true }, Modifier.fillMaxWidth()) { Text("Add budget") } }
-        if (current.isEmpty()) item { SummaryCard("No Budgets", "", "") }
+            }
+        } else item {
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = { haptics.click(); adding = true },
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add budget")
+            }
+        }
+        if (current.isEmpty()) item {
+            ExpressiveEmptyStateCard(
+                title = "No Budgets",
+                message = "Set monthly spending caps per category to keep tabs on spending.",
+                icon = Icons.Outlined.PieChart
+            )
+        }
         items(current, key = { it.id }) { budget ->
             val category = categoryMap[budget.categoryId]?.name ?: "Category"
             val used = monthlyCategorySpending[budget.categoryId] ?: 0L
             val progress = if (budget.limitPaise > 0) (used.toFloat() / budget.limitPaise.toFloat()).coerceIn(0f, 1f) else 0f
+            val pct = if (budget.limitPaise > 0) ((used * 100.0) / budget.limitPaise).roundToInt() else 0
+            val overBudget = used > budget.limitPaise
             Card(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(category, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    category,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(100),
+                                    color = if (overBudget) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        "$pct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                                        color = if (overBudget) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
                         }
                         ActionIcon(Icons.Default.Delete, "Delete budget", MaterialTheme.colorScheme.error) { haptics.reject(); onDelete(budget) }
                     }
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                    ExpressiveWavyProgressBar(
+                        progress = progress,
+                        color = if (overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
                 }
             }
@@ -3278,31 +5546,195 @@ data class MetricTrend(
     }
 }
 
-@Composable private fun LoanCard(loan: LoanEntity, onManage: () -> Unit) {
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun LoanCard(
+    loan: LoanEntity,
+    onShowHistory: () -> Unit,
+    onManage: () -> Unit
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
     val repaid = if (loan.originalPrincipalPaise > 0) ((loan.originalPrincipalPaise - loan.currentOutstandingPaise).toFloat() / loan.originalPrincipalPaise).coerceIn(0f, 1f) else 0f
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(cardInteraction, targetScale = 0.985f)
+            .clickable(interactionSource = cardInteraction, indication = null) {
+                haptics.click()
+                onShowHistory()
+            },
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(loan.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                Text("${(repaid * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text(loan.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(100),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        "${(repaid * 100).toInt()}% Paid",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
-            LinearProgressIndicator(
-                progress = { repaid },
-                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+            ExpressiveWavyProgressBar(
+                progress = repaid,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
             )
-            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleLarge.tabular(), fontWeight = FontWeight.Bold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("EMI ${money(loan.emiPaise)} · Due ${LocalDate.ofEpochDay(loan.nextDueEpochDay)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("EMI ${money(loan.emiPaise)} · Due ${LocalDate.ofEpochDay(loan.nextDueEpochDay)}", style = MaterialTheme.typography.bodySmall.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ActionIcon(Icons.Default.Edit, "Manage Loan", onClick = onManage)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun LoanHistoryDialog(
+    loan: LoanEntity,
+    repayments: List<com.spendtrack.app.ui.ledger.LoanRepaymentRecord>,
+    accounts: List<AccountEntity>,
+    onDismiss: () -> Unit,
+    onManageLoan: () -> Unit
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val accountNameMap = remember(accounts) { accounts.associate { it.id to it.name } }
+    val repaidRatio = if (loan.originalPrincipalPaise > 0) {
+        ((loan.originalPrincipalPaise - loan.currentOutstandingPaise).toFloat() / loan.originalPrincipalPaise).coerceIn(0f, 1f)
+    } else 0f
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(loan.name, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Repayment history",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Paid: ${money(loan.principalPaidPaise)}",
+                                style = MaterialTheme.typography.labelLarge.tabular(),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                "${(repaidRatio * 100).toInt()}% Paid",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "Remaining: ${money(loan.currentOutstandingPaise)}",
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (repayments.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Text(
+                            "No past repayments recorded for this loan yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp)
+                        )
+                    }
+                } else {
+                    repayments.forEach { record ->
+                        val tx = record.transaction
+                        val accountName = accountNameMap[tx.accountId] ?: "Account"
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        formatEpochDate(tx.dateEpochDay),
+                                        style = MaterialTheme.typography.labelLarge.tabular(),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        if (record.note.isNotBlank()) "Paid from $accountName · ${record.note}" else "Paid from $accountName",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    money(tx.amountPaise),
+                                    style = MaterialTheme.typography.titleSmall.tabular(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
+                Text("Close")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { haptics.click(); onManageLoan() }, shapes = ButtonDefaults.shapes()) {
+                Text("Manage")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun LoanManageDialog(
     loan: LoanEntity,
     accounts: List<AccountEntity> = emptyList(),
@@ -3322,33 +5754,30 @@ data class MetricTrend(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Manage Loan") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Manage Loan", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
                 OutlinedTextField(
                     repayment,
                     { repayment = it },
                     Modifier.fillMaxWidth(),
                     label = { Text("Principal repayment / EMI (₹)") },
                     placeholder = { if (loan.emiPaise > 0) Text("EMI: ${money(loan.emiPaise)}") },
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true
                 )
                 if (paymentAccounts.isNotEmpty()) {
                     Box(Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { accountMenuExpanded = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Pay from:")
-                                Text(selectedAccount?.name ?: "Select account")
-                            }
-                        }
+                        ExpressiveSelectionField(
+                            label = "Pay from",
+                            value = selectedAccount?.name ?: "Select account",
+                            expanded = accountMenuExpanded,
+                            onClick = { accountMenuExpanded = true }
+                        )
                         DropdownMenu(
                             expanded = accountMenuExpanded,
                             onDismissRequest = { accountMenuExpanded = false }
@@ -3366,7 +5795,7 @@ data class MetricTrend(
                         }
                     }
                 }
-                Text("Outstanding: ${money(loan.currentOutstandingPaise)} · Paid: ${money(loan.principalPaidPaise)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text("Outstanding: ${money(loan.currentOutstandingPaise)} · Paid: ${money(loan.principalPaidPaise)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall.tabular())
             }
         },
         confirmButton = {
@@ -3376,7 +5805,8 @@ data class MetricTrend(
                         onClick = {
                             haptics.confirm()
                             onRepay(selectedAccount.id, repaymentPaise)
-                        }
+                        },
+                        shapes = ButtonDefaults.shapes()
                     ) {
                         Text("Pay ${money(repaymentPaise)}")
                     }
@@ -3386,7 +5816,8 @@ data class MetricTrend(
                         haptics.confirm()
                         onSave(loan.copy(name = name.trim()))
                     },
-                    enabled = name.isNotBlank()
+                    enabled = name.isNotBlank(),
+                    shapes = ButtonDefaults.shapes()
                 ) {
                     Text("Save")
                 }
@@ -3396,11 +5827,12 @@ data class MetricTrend(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
                     onClick = { haptics.reject(); onDelete() },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    shapes = ButtonDefaults.shapes()
                 ) {
                     Text("Delete")
                 }
-                TextButton(onClick = { haptics.click(); onDismiss() }) {
+                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -3408,6 +5840,7 @@ data class MetricTrend(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun OwedManageDialog(
     owed: OwedEntity,
     onDismiss: () -> Unit,
@@ -3422,16 +5855,18 @@ data class MetricTrend(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Manage Owed Entry") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Manage Owed Entry", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    shape = MaterialTheme.shapes.medium
+                    shape = MaterialTheme.shapes.large
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -3441,13 +5876,13 @@ data class MetricTrend(
                         )
                         Text(
                             text = money(owed.amountPaise),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.titleLarge.tabular(),
+                            fontWeight = FontWeight.Bold
                         )
                         if (owed.repaidAmountPaise > 0) {
                             Text(
                                 text = "Already repaid: ${money(owed.repaidAmountPaise)}",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -3459,6 +5894,7 @@ data class MetricTrend(
                     onValueChange = { person = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Person") },
+                    shape = MaterialTheme.shapes.medium,
                     singleLine = true
                 )
                 OutlinedTextField(
@@ -3466,6 +5902,7 @@ data class MetricTrend(
                     onValueChange = { note = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Note") },
+                    shape = MaterialTheme.shapes.medium,
                     singleLine = true
                 )
 
@@ -3475,6 +5912,7 @@ data class MetricTrend(
                             haptics.click()
                             onOpenSettle()
                         },
+                        shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -3486,7 +5924,7 @@ data class MetricTrend(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { haptics.click(); onDismiss() }) {
+                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                     Text("Cancel")
                 }
                 Button(
@@ -3494,7 +5932,8 @@ data class MetricTrend(
                         haptics.confirm()
                         onSave(owed.copy(personName = person.trim(), note = note.trim()))
                     },
-                    enabled = person.isNotBlank()
+                    enabled = person.isNotBlank(),
+                    shapes = ButtonDefaults.shapes()
                 ) {
                     Text("Save")
                 }
@@ -3503,7 +5942,8 @@ data class MetricTrend(
         dismissButton = {
             TextButton(
                 onClick = { haptics.reject(); onDelete() },
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                shapes = ButtonDefaults.shapes()
             ) {
                 Text("Delete")
             }
@@ -3517,8 +5957,35 @@ data class MetricTrend(
     onDismiss: () -> Unit,
     onSettle: (Long, Long) -> Unit
 ) {
-    val haptics = rememberSpendTrackHaptics()
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
+    SettleBalanceDialog(
+        title = "Record settlement",
+        subtitle = if (isIncoming) {
+            "Receive settlement from ${owed.personName}"
+        } else {
+            "Pay settlement to ${owed.personName}"
+        },
+        maxAmountPaise = owed.amountPaise,
+        isIncoming = isIncoming,
+        accounts = accounts,
+        itemKey = "owed_${owed.id}",
+        onDismiss = onDismiss,
+        onSettle = onSettle
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun SettleBalanceDialog(
+    title: String,
+    subtitle: String,
+    maxAmountPaise: Long,
+    isIncoming: Boolean,
+    accounts: List<AccountEntity>,
+    itemKey: Any,
+    onDismiss: () -> Unit,
+    onSettle: (Long, Long) -> Unit
+) {
+    val haptics = rememberSpendTrackHaptics()
     val eligibleAccounts = remember(accounts, isIncoming) {
         if (isIncoming) accounts else accounts.filterNot { it.isCreditCard }
     }
@@ -3526,54 +5993,38 @@ data class MetricTrend(
     var accountMenuExpanded by remember { mutableStateOf(false) }
     val selectedAccount = eligibleAccounts.getOrNull(selectedAccountIndex)
 
-    var isFullSettlement by remember(owed.id) { mutableStateOf(true) }
-    var customAmountText by remember(owed.id) { mutableStateOf("") }
+    var isFullSettlement by remember(itemKey) { mutableStateOf(true) }
+    var customAmountText by remember(itemKey) { mutableStateOf("") }
 
     val effectivePaise = if (isFullSettlement) {
-        owed.amountPaise
+        maxAmountPaise
     } else {
-        parsePaise(customAmountText).coerceAtMost(owed.amountPaise)
+        parsePaise(customAmountText).coerceAtMost(maxAmountPaise)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Record settlement") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(
-                    text = if (isIncoming) {
-                        "Receive settlement from ${owed.personName}"
-                    } else {
-                        "Pay settlement to ${owed.personName}"
-                    },
+                    text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = isFullSettlement,
-                        onClick = {
-                            haptics.selection()
-                            isFullSettlement = true
-                            customAmountText = ""
-                        },
-                        label = { Text("Full (${money(owed.amountPaise)})") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = !isFullSettlement,
-                        onClick = {
-                            haptics.selection()
-                            isFullSettlement = false
-                        },
-                        label = { Text("Custom amount") },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                ExpressiveConnectedButtonGroup(
+                    options = listOf(true, false),
+                    selected = isFullSettlement,
+                    onSelect = { full ->
+                        isFullSettlement = full
+                        if (full) customAmountText = ""
+                    },
+                    label = { full -> if (full) "Full (${money(maxAmountPaise)})" else "Custom" },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 if (!isFullSettlement) {
                     OutlinedTextField(
@@ -3582,7 +6033,8 @@ data class MetricTrend(
                         modifier = Modifier.fillMaxWidth(),
                         textStyle = LocalTextStyle.current.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Start),
                         label = { Text("Custom amount (₹)") },
-                        placeholder = { Text("Max: ${money(owed.amountPaise)}") },
+                        placeholder = { Text("Max: ${money(maxAmountPaise)}") },
+                        shape = MaterialTheme.shapes.medium,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true
                     )
@@ -3590,19 +6042,12 @@ data class MetricTrend(
 
                 if (eligibleAccounts.isNotEmpty()) {
                     Box(Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { accountMenuExpanded = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(if (isIncoming) "Deposit to:" else "Pay from:")
-                                Text(selectedAccount?.name ?: "Select account")
-                            }
-                        }
+                        ExpressiveSelectionField(
+                            label = if (isIncoming) "Deposit to" else "Pay from",
+                            value = selectedAccount?.name ?: "Select account",
+                            expanded = accountMenuExpanded,
+                            onClick = { accountMenuExpanded = true }
+                        )
                         DropdownMenu(
                             expanded = accountMenuExpanded,
                             onDismissRequest = { accountMenuExpanded = false }
@@ -3630,53 +6075,83 @@ data class MetricTrend(
                         onSettle(effectivePaise, selectedAccount.id)
                     }
                 },
-                enabled = effectivePaise > 0 && selectedAccount != null
+                enabled = effectivePaise > 0 && selectedAccount != null,
+                shapes = ButtonDefaults.shapes()
             ) {
-                Text("Confirm Settlement (${money(effectivePaise)})")
+                Text("Confirm (${money(effectivePaise)})")
             }
         },
         dismissButton = {
-            TextButton(onClick = { haptics.click(); onDismiss() }) {
+            TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                 Text("Cancel")
             }
         }
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun LoanOwedActionDialog(onLoan: () -> Unit, onOwed: () -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = MaterialTheme.shapes.extraExtraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 8.dp,
             shadowElevation = 16.dp,
         ) {
-            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("Add", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Add Entry", style = MaterialTheme.typography.headlineSmall)
                     ActionIcon(Icons.Default.Close, "Close", onClick = onDismiss)
                 }
-                ExpressiveActionCard("Loan", "Track a loan balance", onLoan)
-                ExpressiveActionCard("Owed", "Track money between people", onOwed)
+                ExpressiveActionCard("Loan", "Track a loan balance & EMIs", onLoan)
+                ExpressiveActionCard("Personal Owed", "Track money shared between people", onOwed)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun ExpressiveActionCard(title: String, detail: String, onClick: () -> Unit) {
+    val haptics = rememberSpendTrackHaptics()
+    val interaction = remember { MutableInteractionSource() }
+    val isLoan = title == "Loan"
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(interaction)
+            .clip(MaterialTheme.shapes.extraLarge)
+            .clickable(interactionSource = interaction, indication = null) {
+                haptics.click()
+                onClick()
+            },
+        shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.secondaryContainer,
         tonalElevation = 2.dp,
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        Row(
+            Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            ExpressiveTonalIconBadge(
+                icon = if (isLoan) Icons.Rounded.AccountBalance else Icons.Outlined.People,
+                contentDescription = null,
+                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                contentColor = MaterialTheme.colorScheme.primary,
+                polygon = if (isLoan) MaterialShapes.Cookie9Sided else MaterialShapes.Clover4Leaf,
+                size = 46.dp,
+                iconSize = 22.dp
+            )
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f))
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun AddLoanScreen(onBack: () -> Unit, onSave: (LoanEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var name by remember { mutableStateOf("") }; var principal by remember { mutableStateOf("") }; var outstanding by remember { mutableStateOf("") }
@@ -3686,16 +6161,46 @@ data class MetricTrend(
     val toPaise = { value: String -> parsePaise(value) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Add loan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, singleLine = true)
-        OutlinedTextField(principal, { principal = it }, Modifier.fillMaxWidth(), label = { Text("Original principal (₹)") }, singleLine = true)
-        OutlinedTextField(outstanding, { outstanding = it }, Modifier.fillMaxWidth(), label = { Text("Current outstanding (₹)") }, singleLine = true)
-        OutlinedTextField(interest, { interest = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (%)") }, singleLine = true)
-        OutlinedTextField(emi, { emi = it }, Modifier.fillMaxWidth(), label = { Text("EMI (₹)") }, singleLine = true)
-        OutlinedTextField(tenure, { tenure = it }, Modifier.fillMaxWidth(), label = { Text("Remaining tenure (months)") }, singleLine = true)
-        OutlinedButton({ showDatePicker = true }, Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Next due date"); Text(LocalDate.ofEpochDay(dueEpochDay).toString()) } }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(includeNetWorth, { haptics.selection(); includeNetWorth = it }); Text("Include in net worth") }
-        Button(onClick = { haptics.confirm(); onSave(LoanEntity(name = name.trim(), originalPrincipalPaise = toPaise(principal), currentOutstandingPaise = toPaise(outstanding), interestRateBps = ((interest.toDoubleOrNull() ?: 0.0) * 100).toInt(), emiPaise = toPaise(emi), nextDueEpochDay = dueEpochDay, remainingTenureMonths = tenure.toIntOrNull() ?: 0, principalPaidPaise = (toPaise(principal) - toPaise(outstanding)).coerceAtLeast(0), interestPaidPaise = 0, includeInNetWorth = includeNetWorth)) }, enabled = name.isNotBlank() && toPaise(principal) > 0 && toPaise(outstanding) >= 0, modifier = Modifier.fillMaxWidth()) { Text("Save Loan") }
+        ExpressiveScreenHeader(
+            title = "Add loan",
+            subtitle = "Track principal, EMI & payoff progress",
+            onBack = onBack
+        )
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+        OutlinedTextField(principal, { principal = it }, Modifier.fillMaxWidth(), label = { Text("Original principal (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+        OutlinedTextField(outstanding, { outstanding = it }, Modifier.fillMaxWidth(), label = { Text("Current outstanding (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(interest, { interest = it }, Modifier.weight(1f), label = { Text("Interest rate (%)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+            OutlinedTextField(tenure, { tenure = it }, Modifier.weight(1f), label = { Text("Tenure (mo)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+        }
+        OutlinedTextField(emi, { emi = it }, Modifier.fillMaxWidth(), label = { Text("EMI (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+        ExpressiveDateButton(
+            label = "Next due date",
+            dateText = formatDate(dueEpochDay),
+            onClick = { showDatePicker = true }
+        )
+        Card(
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().clickable { haptics.selection(); includeNetWorth = !includeNetWorth }.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(includeNetWorth, { haptics.selection(); includeNetWorth = it })
+                Spacer(Modifier.width(4.dp))
+                Text("Include in net worth", style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        val saveInteraction = remember { MutableInteractionSource() }
+        Button(
+            onClick = { haptics.confirm(); onSave(LoanEntity(name = name.trim(), originalPrincipalPaise = toPaise(principal), currentOutstandingPaise = toPaise(outstanding), interestRateBps = ((interest.toDoubleOrNull() ?: 0.0) * 100).toInt(), emiPaise = toPaise(emi), nextDueEpochDay = dueEpochDay, remainingTenureMonths = tenure.toIntOrNull() ?: 0, principalPaidPaise = (toPaise(principal) - toPaise(outstanding)).coerceAtLeast(0), interestPaidPaise = 0, includeInNetWorth = includeNetWorth)) },
+            enabled = name.isNotBlank() && toPaise(principal) > 0 && toPaise(outstanding) >= 0,
+            shapes = ButtonDefaults.shapes(),
+            interactionSource = saveInteraction,
+            modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(saveInteraction)
+        ) { Text("Save Loan") }
     }
     if (showDatePicker) {
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = LocalDate.ofEpochDay(dueEpochDay).atStartOfDay().toInstant(java.time.ZoneOffset.UTC).toEpochMilli())
@@ -3703,6 +6208,7 @@ data class MetricTrend(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun AddOwedScreen(people: List<PersonEntity>, onBack: () -> Unit, onSave: (OwedEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     var person by remember { mutableStateOf("") }; var amount by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }; var owesMe by remember { mutableStateOf(true) }
@@ -3710,33 +6216,49 @@ data class MetricTrend(
     val paise = parsePaise(amount)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack); Text("Add owed entry", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
-        ExposedDropdownMenuBox(expanded = personMenu, onExpandedChange = { personMenu = it }) {
-            OutlinedTextField(
-                value = person,
-                onValueChange = {},
-                modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                label = { Text("Person") },
-                readOnly = true,
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = personMenu) },
-                singleLine = true
+        ExpressiveScreenHeader(
+            title = "Add owed entry",
+            subtitle = "Track shared IOUs and settlements",
+            onBack = onBack
+        )
+        Box(Modifier.fillMaxWidth()) {
+            ExpressiveSelectionField(
+                label = "Person",
+                value = person.ifBlank { "Choose person" },
+                expanded = personMenu,
+                onClick = { personMenu = true }
             )
-            ExposedDropdownMenu(expanded = personMenu, onDismissRequest = { personMenu = false }) {
+            DropdownMenu(expanded = personMenu, onDismissRequest = { personMenu = false }) {
                 people.forEach { entry ->
-                    DropdownMenuItem(text = { Text(entry.name) }, onClick = { person = entry.name; personMenu = false })
+                    DropdownMenuItem(text = { Text(entry.name) }, onClick = { haptics.selection(); person = entry.name; personMenu = false })
                 }
             }
         }
-        OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Amount (₹)") }, singleLine = true)
-        OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, singleLine = true)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilterChip(owesMe, { haptics.selection(); owesMe = true }, { Text("Owes you") }); FilterChip(!owesMe, { haptics.selection(); owesMe = false }, { Text("You owe") }) }
-        if (people.isEmpty()) Text("Add a person in Settings → Shared Expenses first.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.weight(1f)); Button(onClick = { haptics.confirm(); onSave(OwedEntity(personName = person, amountPaise = paise, direction = if (owesMe) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE, note = note.trim())) }, enabled = people.any { it.name == person } && paise > 0, modifier = Modifier.fillMaxWidth()) { Text("Save Entry") }
+        OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Amount (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+        OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+        ExpressiveConnectedButtonGroup(
+            options = listOf(true, false),
+            selected = owesMe,
+            onSelect = { owesMe = it },
+            label = { if (it) "Owes you" else "You owe" },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (people.isEmpty()) Text("Add a person in Settings → Shared Expenses first.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.weight(1f))
+        val saveInteraction = remember { MutableInteractionSource() }
+        Button(
+            onClick = { haptics.confirm(); onSave(OwedEntity(personName = person, amountPaise = paise, direction = if (owesMe) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE, note = note.trim())) },
+            enabled = people.any { it.name == person } && paise > 0,
+            shapes = ButtonDefaults.shapes(),
+            interactionSource = saveInteraction,
+            modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(saveInteraction)
+        ) { Text("Save Entry") }
     }
 }
 
 private enum class CardPaymentMode { STATEMENT, FULL, CUSTOM }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CardPaymentScreen(
     accounts: List<AccountEntity>,
@@ -3783,6 +6305,12 @@ private fun CardPaymentScreen(
         CardPaymentMode.CUSTOM -> parsePaise(customAmount)
     }
 
+    val availableModes = if (fullOutstandingPaise > statementAmountPaise && statementAmountPaise > 0L) {
+        listOf(CardPaymentMode.STATEMENT, CardPaymentMode.FULL, CardPaymentMode.CUSTOM)
+    } else {
+        listOf(CardPaymentMode.STATEMENT, CardPaymentMode.CUSTOM)
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -3799,36 +6327,23 @@ private fun CardPaymentScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Spacer(Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                ActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
-                Text("Pay Card Bill", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            }
+            ExpressiveScreenHeader(
+                title = "Pay Card Bill",
+                subtitle = card?.name,
+                onBack = onBack
+            )
 
             // Card selector
             Box(Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { haptics.click(); cardMenu = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    enabled = cards.isNotEmpty()
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Credit card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(card?.name ?: "No card due", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        }
-                        if (card != null) {
-                            Text(money(statementAmountPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
+                ExpressiveSelectionField(
+                    label = "Credit card",
+                    value = card?.name ?: "No card due",
+                    supportingText = card?.let { "Statement: ${money(statementAmountPaise)}" },
+                    leadingIcon = Icons.Default.Payments,
+                    leadingTint = MaterialTheme.colorScheme.error,
+                    expanded = cardMenu,
+                    onClick = { if (cards.isNotEmpty()) cardMenu = true }
+                )
                 DropdownMenu(cardMenu, { cardMenu = false }) {
                     cards.forEachIndexed { index, item ->
                         val itemBill = CreditCardBillCalculator.calculatePendingBill(item, transactions)
@@ -3852,26 +6367,15 @@ private fun CardPaymentScreen(
 
             // Pay From Source Account
             Box(Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { haptics.click(); sourceMenu = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    enabled = sources.isNotEmpty()
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Pay from", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(source?.name ?: "No account", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        }
-                        if (source != null) {
-                            Text(money(source.balancePaise), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+                ExpressiveSelectionField(
+                    label = "Pay from",
+                    value = source?.name ?: "No account",
+                    supportingText = source?.let { "Available: ${money(it.balancePaise)}" },
+                    leadingIcon = Icons.Rounded.AccountBalance,
+                    leadingTint = MaterialTheme.colorScheme.primary,
+                    expanded = sourceMenu,
+                    onClick = { if (sources.isNotEmpty()) sourceMenu = true }
+                )
                 DropdownMenu(sourceMenu, { sourceMenu = false }) {
                     sources.forEachIndexed { index, item ->
                         DropdownMenuItem(
@@ -3892,31 +6396,19 @@ private fun CardPaymentScreen(
             }
 
             // Amount options
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = paymentMode == CardPaymentMode.STATEMENT,
-                    onClick = { haptics.selection(); paymentMode = CardPaymentMode.STATEMENT },
-                    label = { Text("Statement bill") },
-                    shape = RoundedCornerShape(12.dp)
-                )
-                if (fullOutstandingPaise > statementAmountPaise && statementAmountPaise > 0L) {
-                    FilterChip(
-                        selected = paymentMode == CardPaymentMode.FULL,
-                        onClick = { haptics.selection(); paymentMode = CardPaymentMode.FULL },
-                        label = { Text("Full balance") },
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                }
-                FilterChip(
-                    selected = paymentMode == CardPaymentMode.CUSTOM,
-                    onClick = { haptics.selection(); paymentMode = CardPaymentMode.CUSTOM },
-                    label = { Text("Custom") },
-                    shape = RoundedCornerShape(12.dp)
-                )
-            }
+            ExpressiveConnectedButtonGroup(
+                options = availableModes,
+                selected = paymentMode,
+                onSelect = { paymentMode = it },
+                label = {
+                    when (it) {
+                        CardPaymentMode.STATEMENT -> "Statement"
+                        CardPaymentMode.FULL -> "Full balance"
+                        CardPaymentMode.CUSTOM -> "Custom"
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
 
             // Amount details card
             Column(Modifier.fillMaxWidth().animateContentSize()) {
@@ -3924,18 +6416,18 @@ private fun CardPaymentScreen(
                     CardPaymentMode.STATEMENT -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            shape = MaterialTheme.shapes.extraLarge,
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
                         ) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     "Statement Bill Amount",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
                                     money(statementAmountPaise),
-                                    style = MaterialTheme.typography.headlineMedium,
+                                    style = MaterialTheme.typography.headlineMedium.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.error
                                 )
@@ -3953,18 +6445,18 @@ private fun CardPaymentScreen(
                     CardPaymentMode.FULL -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = MaterialTheme.shapes.extraLarge,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     "Full Outstanding Balance",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
                                     money(fullOutstandingPaise),
-                                    style = MaterialTheme.typography.headlineMedium,
+                                    style = MaterialTheme.typography.headlineMedium.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -3983,8 +6475,9 @@ private fun CardPaymentScreen(
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("Payment amount (₹)") },
                             placeholder = { Text(formatPaiseInput(statementAmountPaise)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = MaterialTheme.shapes.medium
                         )
                     }
                 }
@@ -3992,16 +6485,19 @@ private fun CardPaymentScreen(
         }
 
         // Docked Action Button at the bottom
+        val payInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = {
                 haptics.confirm()
                 onPay(card!!.id, source!!.id, amountPaise)
             },
             enabled = card != null && source != null && amountPaise in 1..fullOutstandingPaise,
+            shapes = ButtonDefaults.shapes(),
+            interactionSource = payInteraction,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .heightIn(min = 54.dp)
+                .pressScale(payInteraction),
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -4009,7 +6505,7 @@ private fun CardPaymentScreen(
         ) {
             Text(
                 if (amountPaise > 0) "Pay ${money(amountPaise)}" else "Pay Bill",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.tabular(),
                 fontWeight = FontWeight.SemiBold
             )
         }

@@ -72,3 +72,13 @@ fun formatEpochDate(epochDay: Long): String = try {
     "—"
 }
 
+/**
+ * Formats an epoch-day integer with the full month name (e.g. "26 November 2026").
+ */
+fun formatFullEpochDate(epochDay: Long): String = try {
+    val d = LocalDate.ofEpochDay(epochDay)
+    "${d.dayOfMonth} ${d.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${d.year}"
+} catch (_: Exception) {
+    "—"
+}
+

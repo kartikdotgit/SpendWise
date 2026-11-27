@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.fd
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -9,25 +10,32 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
-import com.spendtrack.app.ui.SpendTrackBackButton
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CompoundingFrequency
 import com.spendtrack.app.data.local.FixedDepositCalculator
 import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.FixedDepositStatus
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveDateButton
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveSelectionField
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.formatEpochDate
 import com.spendtrack.app.ui.parsePaise
@@ -37,6 +45,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FixedDepositsScreen(
     fixedDeposits: List<FixedDepositEntity>,
@@ -129,72 +138,81 @@ fun FixedDepositsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SpendTrackBackButton(onClick = onBack)
-                    Text("Fixed deposits", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-                }
+                ExpressiveScreenHeader(
+                    title = "Fixed deposits",
+                    subtitle = "${activeDeposits.size} active deposits",
+                    onBack = onBack
+                )
             }
 
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth().animateContentSize(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Active principal", style = MaterialTheme.typography.titleMedium)
-                        Text(money(activePrincipalPaise), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "${activeDeposits.size} Active · ${maturedDeposits.size} Matured · Maturity Value: ${formatMaturityAmount(activeMaturityPaise)}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        ExpressiveTonalIconBadge(
+                            icon = Icons.Outlined.Savings,
+                            contentDescription = null,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            polygon = MaterialShapes.Cookie12Sided,
+                            size = 54.dp,
+                            iconSize = 26.dp
                         )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Active principal", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(money(activePrincipalPaise), style = MaterialTheme.typography.headlineSmall.tabular(), fontWeight = FontWeight.Bold)
+                            Text(
+                                "${activeDeposits.size} Active · ${maturedDeposits.size} Matured · Maturity: ${formatMaturityAmount(activeMaturityPaise)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
 
             item {
+                val addInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = {
                         haptics.click()
                         editingFd = null
                         isFormVisible = true
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    shapes = ButtonDefaults.shapes(),
+                    interactionSource = addInteraction,
+                    modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
                 ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text("Add fixed deposit")
                 }
             }
 
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = selectedTab == 0,
-                        onClick = { haptics.selection(); selectedTab = 0 },
-                        label = { Text("Active (${activeDeposits.size})") }
-                    )
-                    FilterChip(
-                        selected = selectedTab == 1,
-                        onClick = { haptics.selection(); selectedTab = 1 },
-                        label = { Text("Matured (${maturedDeposits.size})") }
-                    )
-                }
+                ExpressiveConnectedButtonGroup(
+                    options = listOf(0, 1),
+                    selected = selectedTab,
+                    onSelect = { selectedTab = it },
+                    label = { if (it == 0) "Active (${activeDeposits.size})" else "Matured (${maturedDeposits.size})" },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             if (displayedDeposits.isEmpty()) {
                 item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    ) {
-                        Column(Modifier.padding(16.dp)) {
-                            Text(
-                                if (selectedTab == 0) "No active fixed deposits" else "No matured fixed deposits",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text("Tap 'Add fixed deposit' above to track a deposit", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                    ExpressiveEmptyStateCard(
+                        title = if (selectedTab == 0) "No active fixed deposits" else "No matured fixed deposits",
+                        message = "Tap 'Add fixed deposit' above to track a deposit.",
+                        icon = Icons.Outlined.Savings
+                    )
                 }
             }
 
@@ -204,10 +222,10 @@ fun FixedDepositsScreen(
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = MaterialTheme.shapes.extraLarge,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -219,22 +237,33 @@ fun FixedDepositsScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (fd.isExisting) {
-                                    SuggestionChip(
-                                        onClick = {},
-                                        label = { Text("Existing") }
+                                    Surface(
+                                        shape = RoundedCornerShape(100),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ) {
+                                        Text(
+                                            "Existing",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(100),
+                                    color = if (fd.status == FixedDepositStatus.ACTIVE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        fd.status.name.lowercase().replaceFirstChar { it.uppercase() },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (fd.status == FixedDepositStatus.ACTIVE) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
                                 }
-                                SuggestionChip(
-                                    onClick = {},
-                                    label = { Text(fd.status.name) },
-                                    colors = SuggestionChipDefaults.suggestionChipColors(
-                                        containerColor = if (fd.status == FixedDepositStatus.ACTIVE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
-                                    )
-                                )
                             }
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -243,23 +272,23 @@ fun FixedDepositsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Principal", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(money(fd.principalPaise), style = MaterialTheme.typography.titleMedium)
+                                Text(money(fd.principalPaise), style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
                             }
                             Column(modifier = Modifier.weight(1.2f)) {
                                 Text("Interest rate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(String.format(Locale.US, "%.2f%%", fd.interestRateBps / 100.0), style = MaterialTheme.typography.titleMedium)
+                                Text(String.format(Locale.US, "%.2f%%", fd.interestRateBps / 100.0), style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
                                 Text(fd.compoundingFrequency.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
                                 Text("Maturity amount", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
-                                Text(formatMaturityAmount(fd.maturityAmountPaise), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End)
+                                Text(formatMaturityAmount(fd.maturityAmountPaise), style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End)
                             }
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
                                 "${formatDate(fd.startDateEpochDay)} → ${formatDate(fd.maturityDateEpochDay)}",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -270,7 +299,7 @@ fun FixedDepositsScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isDue) {
@@ -279,23 +308,36 @@ fun FixedDepositsScreen(
                                         haptics.confirm()
                                         onMature(fd.id)
                                     },
-                                    modifier = Modifier.padding(end = 8.dp)
+                                    shapes = ButtonDefaults.shapes()
                                 ) {
-                            Text("Mature now")
+                                    Text("Mature now")
                                 }
                             }
-                            IconButton(onClick = {
-                                haptics.click()
-                                editingFd = fd
-                                isFormVisible = true
-                            }) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics.click()
+                                    editingFd = fd
+                                    isFormVisible = true
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                            ) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit FD")
                             }
-                            IconButton(onClick = {
-                                haptics.reject()
-                                onDelete(fd)
-                            }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete FD", tint = MaterialTheme.colorScheme.error)
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics.reject()
+                                    onDelete(fd)
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                    contentColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete FD")
                             }
                         }
                     }
@@ -393,54 +435,37 @@ fun FixedDepositFormScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 20.dp)
+            .padding(bottom = 16.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SpendTrackBackButton(onClick = onBack)
-            Text(
-                if (initial == null) "Add Fixed Deposit" else if (isMatured) "Edit Matured Deposit" else "Edit Fixed Deposit",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Medium
-            )
-        }
+        ExpressiveScreenHeader(
+            title = if (initial == null) "Add Fixed Deposit" else if (isMatured) "Edit Matured Deposit" else "Edit Fixed Deposit",
+            onBack = onBack
+        )
 
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
             label = { Text("FD name") },
+            shape = MaterialTheme.shapes.medium,
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
         // Linked account selector
         Box(Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = { if (!isMatured) { haptics.click(); accountMenuExpanded = true } },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = accounts.isNotEmpty() && !isMatured
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        selectedAccount?.let { "Linked Account : ${it.name}" } ?: "Linked Account : Select account",
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    selectedAccount?.let {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "(Avail: ${money(availableBalance)})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            ExpressiveSelectionField(
+                label = "Linked account",
+                value = selectedAccount?.name ?: "Select account",
+                supportingText = selectedAccount?.let { "Available: ${money(availableBalance)}" },
+                expanded = accountMenuExpanded,
+                onClick = { if (!isMatured && accounts.isNotEmpty()) accountMenuExpanded = true }
+            )
             DropdownMenu(expanded = accountMenuExpanded, onDismissRequest = { accountMenuExpanded = false }) {
                 accounts.forEachIndexed { index, account ->
                     val accountAvail = if (isEditing && initial.status == FixedDepositStatus.ACTIVE && account.id == initial.linkedAccountId && !initial.isExisting) {
@@ -460,24 +485,31 @@ fun FixedDepositFormScreen(
             }
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = !isMatured) { haptics.selection(); isExisting = !isExisting }
+        Card(
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Checkbox(
-                checked = isExisting,
-                onCheckedChange = { haptics.selection(); isExisting = it },
-                enabled = !isMatured
-            )
-            Column(Modifier.padding(start = 8.dp)) {
-                Text("Record as existing deposit", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "Balance will not be deducted from the linked account",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !isMatured) { haptics.selection(); isExisting = !isExisting }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Checkbox(
+                    checked = isExisting,
+                    onCheckedChange = { haptics.selection(); isExisting = it },
+                    enabled = !isMatured
                 )
+                Column(Modifier.padding(start = 8.dp)) {
+                    Text("Record as existing deposit", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Balance will not be deducted from the linked account",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -485,6 +517,7 @@ fun FixedDepositFormScreen(
             value = principal,
             onValueChange = { principal = it },
             label = { Text("Principal amount (₹)") },
+            shape = MaterialTheme.shapes.medium,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             enabled = !isMatured,
@@ -503,6 +536,7 @@ fun FixedDepositFormScreen(
             value = interestRate,
             onValueChange = { interestRate = it },
             label = { Text("Interest rate (% p.a.)") },
+            shape = MaterialTheme.shapes.medium,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             enabled = !isMatured,
@@ -511,20 +545,12 @@ fun FixedDepositFormScreen(
 
         // Compounding frequency selector
         Box(Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = { if (!isMatured) { haptics.click(); compoundingMenuExpanded = true } },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !isMatured
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Compounding frequency")
-                    Text(frequency.displayName)
-                }
-            }
+            ExpressiveSelectionField(
+                label = "Compounding frequency",
+                value = frequency.displayName,
+                expanded = compoundingMenuExpanded,
+                onClick = { if (!isMatured) compoundingMenuExpanded = true }
+            )
             DropdownMenu(expanded = compoundingMenuExpanded, onDismissRequest = { compoundingMenuExpanded = false }) {
                 CompoundingFrequency.entries.forEach { item ->
                     DropdownMenuItem(
@@ -539,26 +565,19 @@ fun FixedDepositFormScreen(
             }
         }
 
-        OutlinedButton(
-            onClick = { if (!isMatured) { haptics.click(); showStartDatePicker = true } },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !isMatured
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Start date")
-                Text(LocalDate.ofEpochDay(startDateEpochDay).toString())
-            }
-        }
-
-        OutlinedButton(
-            onClick = { if (!isMatured) { haptics.click(); showMaturityDatePicker = true } },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !isMatured
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Maturity date")
-                Text(LocalDate.ofEpochDay(maturityDateEpochDay).toString())
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ExpressiveDateButton(
+                label = "Start date",
+                dateText = formatDate(startDateEpochDay),
+                onClick = { if (!isMatured) showStartDatePicker = true },
+                modifier = Modifier.weight(1f)
+            )
+            ExpressiveDateButton(
+                label = "Maturity date",
+                dateText = formatDate(maturityDateEpochDay),
+                onClick = { if (!isMatured) showMaturityDatePicker = true },
+                modifier = Modifier.weight(1f)
+            )
         }
 
         if (!isDateValid) {
@@ -573,6 +592,7 @@ fun FixedDepositFormScreen(
             value = formatMaturityAmount(calculatedMaturityAmountPaise),
             onValueChange = {},
             label = { Text("Maturity amount") },
+            shape = MaterialTheme.shapes.medium,
             readOnly = true,
             singleLine = true,
             enabled = !isMatured,
@@ -599,6 +619,7 @@ fun FixedDepositFormScreen(
             value = description,
             onValueChange = { description = it },
             label = { Text("Description (optional)") },
+            shape = MaterialTheme.shapes.medium,
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -611,8 +632,9 @@ fun FixedDepositFormScreen(
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
 
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         Button(
             onClick = {
                 haptics.confirm()
@@ -634,13 +656,15 @@ fun FixedDepositFormScreen(
                 )
             },
             enabled = canSave,
-            modifier = Modifier.fillMaxWidth()
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
             Text(if (initial == null) "Save Fixed Deposit" else "Save Changes")
         }
 
         if (initial != null) {
             val isDue = !isMatured && maturityDateEpochDay <= LocalDate.now().toEpochDay()
+            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -652,9 +676,10 @@ fun FixedDepositFormScreen(
                             haptics.confirm()
                             onMature(initial.id)
                         },
+                        shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.weight(1f)
                     ) {
-                            Text("Mature now")
+                        Text("Mature now")
                     }
                 }
                 if (onDelete != null) {
@@ -663,6 +688,7 @@ fun FixedDepositFormScreen(
                             haptics.reject()
                             onDelete(initial)
                         },
+                        shapes = ButtonDefaults.shapes(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -674,6 +700,7 @@ fun FixedDepositFormScreen(
                         haptics.click()
                         onBack()
                     },
+                    shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Cancel")

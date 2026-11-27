@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="com.spendtrack.app.widget.CardWidgetConfigActivity"
+    android:description="@string/widget_specific_card_gauge_description"
+    android:minWidth="170dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="3"
+    android:targetCellHeight="2"
+    android:maxResizeWidth="550dp"
+    android:maxResizeHeight="360dp"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="reconfigurable"
+    android:initialLayout="@layout/widget_loading"
+    android:previewImage="@drawable/ic_spendtrack" />

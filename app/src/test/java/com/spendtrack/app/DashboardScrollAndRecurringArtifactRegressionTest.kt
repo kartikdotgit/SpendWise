@@ -594,17 +594,21 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertNotNull("SpendTrackApp.kt must exist", file)
         val content = file!!.readText()
 
-        // 1. Top bar has HelpOutline icon and Settings title
+        // 1. Top bar has HelpOutline icon and Settings title with clean subtitle
         assertTrue("Settings header must have HelpOutline icon", content.contains("HelpOutline"))
+        assertTrue("Settings subtitle must use clean 'Workspace & preferences'", content.contains("\"Workspace & preferences\""))
 
-        // 2. Search settings pill search bar
+        // 2. Search settings pill search bar + filter chip rail
         assertTrue("Must contain 'Search settings' placeholder", content.contains("\"Search settings\""))
         assertTrue("Search bar must use rounded 28.dp pill shape", content.contains("RoundedCornerShape(28.dp)"))
+        assertTrue("Must define SettingsFilterChip rail", content.contains("enum class SettingsFilterChip"))
 
-        // 3. Clean Chrome sections: Basics, Preferences, Advanced
-        assertTrue("Must contain 'Basics' section header", content.contains("\"Basics\""))
+        // 3. Sculpted Expressive sections: Money, Preferences, Advanced + M3 Split Button
+        assertTrue("Must contain 'Money' section header", content.contains("\"Money\""))
         assertTrue("Must contain 'Preferences' section header", content.contains("\"Preferences\""))
         assertTrue("Must contain 'Advanced' section header", content.contains("\"Advanced\""))
+        assertTrue("Must contain Sculpted Hero Tiles", content.contains("SettingsSculptedHeroTile("))
+        assertTrue("Must contain Data Split Button primary action", content.contains("\"Import statement\""))
 
         // 4. Hero card must be removed from settings
         assertFalse("Oversized hero card must be removed from Settings", content.contains("// SpendTrack App Overview Hero Card"))
@@ -627,8 +631,13 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("Week tab must divide month into week ranges", content.contains("Pair(1, 7)") && content.contains("Pair(8, 14)") && content.contains("Pair(15, 21)") && content.contains("Pair(22, 28)"))
         assertTrue("Week tab must label weeks W1..W5", content.contains("\"W\$wNum\""))
 
-        // 2. Month tab shows 12 months in the year
-        assertTrue("Month tab must iterate 1..12 months", content.contains("(1..12).map { YearMonth.of(targetYear.value, it) }"))
+        // 2. Month tab shows 12 months in the Indian Financial Year (April to March)
+        assertTrue(
+            "Month tab must iterate 12 months starting April (FY)",
+            content.contains("val fyStartYm = YearMonth.of(targetFyStart, 4)") &&
+                content.contains("(0..11).map { fyStartYm.plusMonths(it.toLong()) }") &&
+                content.contains("\"FY \$targetFyStart-\$end2\"")
+        )
 
         // 3. Year tab shows last 5 Financial Years (FY April 1 to March 31)
         assertTrue("Year tab must determine Indian financial year", content.contains("if (today.monthValue >= 4) today.year else today.year - 1"))
@@ -733,10 +742,12 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("MetricTrend must include isUp boolean", content.contains("val isUp: Boolean"))
         assertTrue("MetricTrend must include percentage", content.contains("val percentage: Int"))
 
-        // 2. SmallMetric renders triangle arrow and percentage change in same color
+        // 2. SmallMetric renders triangle arrow and percentage change in same color without wrapping
         assertTrue("SmallMetric must render triangle arrows", content.contains("\"▲\" else \"▼\""))
         assertTrue("SmallMetric must render percentage text", content.contains("\"\${trend.percentage}%\""))
         assertTrue("Arrow and percentage text must share trendColor", content.contains("color = trendColor"))
+        assertTrue("SmallMetric must adapt when 3-digit percentages sit beside amounts", content.contains("rememberTextMeasurer()"))
+        assertTrue("SmallMetric percent pill must disable wrapping", content.contains("softWrap = false"))
     }
 
     @Test

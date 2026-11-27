@@ -1,7 +1,7 @@
 package com.spendtrack.app.ui.recurring
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -9,23 +9,30 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
-import com.spendtrack.app.ui.SpendTrackBackButton
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveDateButton
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.formatEpochDate
 import com.spendtrack.app.ui.parsePaise
@@ -35,6 +42,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun RecurringTransactionsScreen(
     recurringTransactions: List<RecurringTransactionEntity>,
@@ -72,41 +80,61 @@ fun RecurringTransactionsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SpendTrackBackButton(onClick = onBack)
-                Text("Recurring transactions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-            }
+            ExpressiveScreenHeader(
+                title = "Recurring transactions",
+                subtitle = "${activeSchedules.size} active schedules",
+                titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
+                onBack = onBack
+            )
         }
 
         item {
             Card(
                 modifier = Modifier.fillMaxWidth().animateContentSize(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Scheduled commitments", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${activeSchedules.size} Active · ${pausedSchedules.size} Paused",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ExpressiveTonalIconBadge(
+                        icon = Icons.Outlined.Repeat,
+                        contentDescription = null,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        polygon = MaterialShapes.Cookie12Sided,
+                        size = 46.dp,
+                        iconSize = 22.dp
                     )
-                    Text(
-                        "Transactions generate automatically on their scheduled dates.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Scheduled commitments", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "${activeSchedules.size} Active · ${pausedSchedules.size} Paused",
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Transactions generate automatically on their scheduled dates.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }
 
         item {
+            val addInteraction = remember { MutableInteractionSource() }
             Button(
                 onClick = {
                     haptics.click()
                     onAddNew()
                 },
-                modifier = Modifier.fillMaxWidth()
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -115,38 +143,22 @@ fun RecurringTransactionsScreen(
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selectedTab == 0,
-                    onClick = { haptics.selection(); selectedTab = 0 },
-                    label = { Text("Active (${activeSchedules.size})") }
-                )
-                FilterChip(
-                    selected = selectedTab == 1,
-                    onClick = { haptics.selection(); selectedTab = 1 },
-                    label = { Text("Paused (${pausedSchedules.size})") }
-                )
-            }
+            ExpressiveConnectedButtonGroup(
+                options = listOf(0, 1),
+                selected = selectedTab,
+                onSelect = { selectedTab = it },
+                label = { if (it == 0) "Active (${activeSchedules.size})" else "Paused (${pausedSchedules.size})" },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         if (displayedList.isEmpty()) {
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            if (selectedTab == 0) "No active recurring schedules" else "No paused recurring schedules",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            "Tap 'Add Recurring Schedule' above to automate regular expenses, income, or transfers.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                ExpressiveEmptyStateCard(
+                    title = if (selectedTab == 0) "No active recurring schedules" else "No paused recurring schedules",
+                    message = "Tap 'Add Recurring Schedule' above to automate regular expenses, income, or transfers.",
+                    icon = Icons.Outlined.Repeat
+                )
             }
         }
 
@@ -157,46 +169,47 @@ fun RecurringTransactionsScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
                             Text(
                                 schedule.description.ifBlank { "Recurring Transaction" },
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 10.dp)
                             )
-                            val subtitle = when (schedule.type) {
-                                TransactionType.TRANSFER -> "Transfer: ${account?.name ?: "Account"} → ${destAccount?.name ?: "Account"}"
-                                TransactionType.INCOME -> "Income · ${account?.name ?: "Account"} · ${category?.name ?: "Category"}"
-                                TransactionType.EXPENSE -> "Expense · ${account?.name ?: "Account"} · ${category?.name ?: "Category"}"
-                            }
                             Text(
-                                subtitle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
+                                money(schedule.amountPaise),
+                                style = MaterialTheme.typography.titleMedium.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = when (schedule.type) {
+                                    TransactionType.INCOME -> MaterialTheme.colorScheme.primary
+                                    TransactionType.EXPENSE -> MaterialTheme.colorScheme.onSurface
+                                    TransactionType.TRANSFER -> MaterialTheme.colorScheme.secondary
+                                },
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                         }
+                        val subtitle = when (schedule.type) {
+                            TransactionType.TRANSFER -> "Transfer: ${account?.name ?: "Account"} → ${destAccount?.name ?: "Account"}"
+                            TransactionType.INCOME -> "Income · ${account?.name ?: "Account"} · ${category?.name ?: "Category"}"
+                            TransactionType.EXPENSE -> "Expense · ${account?.name ?: "Account"} · ${category?.name ?: "Category"}"
+                        }
                         Text(
-                            money(schedule.amountPaise),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = when (schedule.type) {
-                                TransactionType.INCOME -> MaterialTheme.colorScheme.primary
-                                TransactionType.EXPENSE -> MaterialTheme.colorScheme.onSurface
-                                TransactionType.TRANSFER -> MaterialTheme.colorScheme.secondary
-                            },
-                            maxLines = 1,
-                            softWrap = false
+                            subtitle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -207,14 +220,14 @@ fun RecurringTransactionsScreen(
                     )
 
                     Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -223,15 +236,21 @@ fun RecurringTransactionsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                text = "Next: ${formatDate(schedule.nextOccurrenceEpochDay)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "Next: ${formatDate(schedule.nextOccurrenceEpochDay)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular(),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -248,23 +267,36 @@ fun RecurringTransactionsScreen(
                             )
                             Text(
                                 if (schedule.isEnabled) "Active" else "Paused",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = if (schedule.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            IconButton(onClick = {
-                                haptics.click()
-                                editingSchedule = schedule
-                            }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics.click()
+                                    editingSchedule = schedule
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                            ) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit schedule", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = {
-                                haptics.reject()
-                                scheduleToDelete = schedule
-                            }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete schedule", tint = MaterialTheme.colorScheme.error)
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics.reject()
+                                    scheduleToDelete = schedule
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                    contentColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete schedule")
                             }
                         }
                     }
@@ -277,23 +309,30 @@ fun RecurringTransactionsScreen(
     scheduleToDelete?.let { schedule ->
         AlertDialog(
             onDismissRequest = { scheduleToDelete = null },
-            title = { Text("Delete recurring schedule?") },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete recurring schedule?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Text("This will stop future recurring occurrences. Transactions already created by this schedule will NOT be deleted.")
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         haptics.confirm()
                         onDelete(schedule)
                         scheduleToDelete = null
-                    }
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { scheduleToDelete = null }) {
+                TextButton(onClick = { scheduleToDelete = null }, shapes = ButtonDefaults.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -314,6 +353,7 @@ fun RecurringTransactionsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EditRecurringScheduleDialog(
     schedule: RecurringTransactionEntity,
@@ -349,7 +389,7 @@ private fun EditRecurringScheduleDialog(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.extraExtraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 modifier = Modifier
@@ -365,8 +405,7 @@ private fun EditRecurringScheduleDialog(
                 ) {
                     Text(
                         text = "Edit Recurring Schedule",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Medium
+                        style = MaterialTheme.typography.titleLarge
                     )
                     Text(
                         text = "Changes apply to future occurrences only. Historical transactions already generated will not be modified.",
@@ -377,6 +416,7 @@ private fun EditRecurringScheduleDialog(
                         value = description,
                         onValueChange = { description = it },
                         label = { Text("Description") },
+                        shape = MaterialTheme.shapes.medium,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -384,11 +424,12 @@ private fun EditRecurringScheduleDialog(
                         value = amountText,
                         onValueChange = { amountText = it },
                         label = { Text("Amount (₹)") },
+                        shape = MaterialTheme.shapes.medium,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text("Frequency", style = MaterialTheme.typography.bodyMedium)
+                    Text("Frequency", style = MaterialTheme.typography.labelLarge)
                     RecurrenceFrequencySelector(
                         selectedFrequency = frequency,
                         onFrequencySelected = { frequency = it }
@@ -402,15 +443,11 @@ private fun EditRecurringScheduleDialog(
                         Switch(checked = hasEndDate, onCheckedChange = { haptics.selection(); hasEndDate = it })
                     }
                     if (hasEndDate) {
-                        OutlinedButton(
-                            onClick = { haptics.click(); showEndDatePicker = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("End date")
-                                Text(LocalDate.ofEpochDay(endDateEpochDay).toString())
-                            }
-                        }
+                        ExpressiveDateButton(
+                            label = "End date",
+                            dateText = formatDate(endDateEpochDay),
+                            onClick = { showEndDatePicker = true }
+                        )
                     }
                     val summary = RecurringTransactionScheduler.formatRecurrenceSummary(
                         frequency = frequency,
@@ -427,11 +464,11 @@ private fun EditRecurringScheduleDialog(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = onDismiss) {
+                        TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
                             Text("Cancel")
                         }
                         Spacer(Modifier.width(8.dp))
-                        TextButton(
+                        Button(
                             onClick = {
                                 val updated = schedule.copy(
                                     description = description.trim(),
@@ -441,7 +478,8 @@ private fun EditRecurringScheduleDialog(
                                 )
                                 onSave(updated)
                             },
-                            enabled = canSave
+                            enabled = canSave,
+                            shapes = ButtonDefaults.shapes()
                         ) {
                             Text("Save")
                         }

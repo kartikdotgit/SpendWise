@@ -19,7 +19,7 @@ import androidx.room.TypeConverters
         ImportHistoryEntity::class,
         PersonEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false,
 )
 @TypeConverters(SpendTrackConverters::class)

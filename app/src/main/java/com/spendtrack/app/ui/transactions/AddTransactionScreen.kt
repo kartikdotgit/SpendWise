@@ -3,24 +3,29 @@ package com.spendtrack.app.ui.transactions
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
-import com.spendtrack.app.ui.SpendTrackBackButton
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.ui.DefaultAccountPreferences
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveDateButton
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveSelectionField
+import com.spendtrack.app.ui.components.tabular
+import com.spendtrack.app.ui.formatEpochDate
+import com.spendtrack.app.ui.formatFullEpochDate
 import com.spendtrack.app.ui.parsePaise
 import com.spendtrack.app.ui.money
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
@@ -38,6 +43,7 @@ fun AddTransactionScreen(
     onCancel: () -> Unit,
     initial: TransactionEntity? = null,
     initialType: TransactionType = initial?.type ?: TransactionType.EXPENSE,
+    defaultAccountId: Long? = null,
     onSaveRecurring: ((RecurringTransactionEntity) -> Unit)? = null,
     owedParticipants: List<String> = emptyList(),
     onCreatePerson: (String) -> Unit = {}
@@ -113,21 +119,25 @@ fun AddTransactionScreen(
     var endDateEpochDay by remember { mutableLongStateOf(LocalDate.now().plusMonths(6).toEpochDay()) }
     var showEndDatePicker by remember { mutableStateOf(false) }
 
-    // Account selection for Income/Expense
-    var accountIndex by remember(initial?.id, accounts) { mutableIntStateOf(accounts.indexOfFirst { it.id == initial?.accountId }.coerceAtLeast(0)) }
+    // Account selection for Income/Expense (pre-select default account when adding new transaction)
+    var accountIndex by remember(initial?.id, accounts, defaultAccountId) {
+        mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
+    }
     // Category selection (only for Income/Expense)
     var categoryIndex by remember(initial?.id, categories, transactionType) { mutableIntStateOf(
         if (transactionType == TransactionType.TRANSFER) 0
         else categories.filter { it.isIncomeCategory == (transactionType == TransactionType.INCOME) }.indexOfFirst { it.id == initial?.categoryId }.coerceAtLeast(0)
     ) }
     var accountMenuExpanded by remember { mutableStateOf(false) }; var categoryMenuExpanded by remember { mutableStateOf(false) }
-    // Transfer-specific: source and destination accounts
-    var fromAccountIndex by remember(initial?.id, accounts) { mutableIntStateOf(accounts.indexOfFirst { it.id == initial?.accountId }.coerceAtLeast(0)) }
-    var toAccountIndex by remember(initial?.id, accounts) { mutableIntStateOf(
+    // Transfer-specific: source and destination accounts (From defaults to default account for new transfers)
+    var fromAccountIndex by remember(initial?.id, accounts, defaultAccountId) {
+        mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
+    }
+    var toAccountIndex by remember(initial?.id, accounts, defaultAccountId) { mutableIntStateOf(
         if (initial?.destinationAccountId != null) {
             accounts.indexOfFirst { it.id == initial.destinationAccountId }.coerceAtLeast(0)
         } else if (accounts.size > 1) {
-            val srcIdx = accounts.indexOfFirst { it.id == initial?.accountId }.coerceAtLeast(0)
+            val srcIdx = DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId)
             if (srcIdx == 0) 1 else 0
         } else 0
     ) }
@@ -172,18 +182,48 @@ fun AddTransactionScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SpendTrackBackButton(onClick = onCancel)
-            Text(if (initial == null) "Add Transaction" else "Edit Transaction", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(transactionType == TransactionType.EXPENSE, { haptics.selection(); transactionType = TransactionType.EXPENSE; categoryIndex = 0 }, { Text("Expense") })
-            FilterChip(transactionType == TransactionType.INCOME, { haptics.selection(); transactionType = TransactionType.INCOME; categoryIndex = 0 }, { Text("Income") })
-            FilterChip(transactionType == TransactionType.TRANSFER, { haptics.selection(); transactionType = TransactionType.TRANSFER }, { Text("Transfer") })
-        }
-        OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Amount (₹)") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-        OutlinedButton({ haptics.click(); showDatePicker = true }, Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(if (isRecurring) "Start Date" else "Date"); Text(LocalDate.ofEpochDay(dateEpochDay).toString()) } }
-        OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("Description") }, singleLine = true)
+        ExpressiveScreenHeader(
+            title = if (initial == null) "Add Transaction" else "Edit Transaction",
+            onBack = onCancel
+        )
+        ExpressiveConnectedButtonGroup(
+            options = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER),
+            selected = transactionType,
+            onSelect = { selectedType ->
+                transactionType = selectedType
+                if (selectedType != TransactionType.TRANSFER) categoryIndex = 0
+            },
+            label = {
+                when (it) {
+                    TransactionType.EXPENSE -> "Expense"
+                    TransactionType.INCOME -> "Income"
+                    TransactionType.TRANSFER -> "Transfer"
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = amount,
+            onValueChange = { amount = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Amount (₹)") },
+            shape = MaterialTheme.shapes.medium,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true
+        )
+        ExpressiveDateButton(
+            label = if (isRecurring) "Start Date" else "Date",
+            dateText = formatFullEpochDate(dateEpochDay),
+            onClick = { showDatePicker = true }
+        )
+        OutlinedTextField(
+            value = description,
+            onValueChange = { description = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Description") },
+            shape = MaterialTheme.shapes.medium,
+            singleLine = true
+        )
 
         if (isTransfer) {
             // From/To account pickers for transfers
@@ -256,23 +296,18 @@ fun AddTransactionScreen(
                             }
 
                             // Split Method selector
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = splitMethod == SplitMethod.EQUAL,
-                                    onClick = { haptics.selection(); splitMethod = SplitMethod.EQUAL },
-                                    label = { Text("Equal Split") }
-                                )
-                                FilterChip(
-                                    selected = splitMethod == SplitMethod.CUSTOM,
-                                    onClick = { haptics.selection(); splitMethod = SplitMethod.CUSTOM },
-                                    label = { Text("Custom Split") }
-                                )
-                            }
+                            ExpressiveConnectedButtonGroup(
+                                options = listOf(SplitMethod.EQUAL, SplitMethod.CUSTOM),
+                                selected = splitMethod,
+                                onSelect = { splitMethod = it },
+                                label = { if (it == SplitMethod.EQUAL) "Equal Split" else "Custom Split" },
+                                modifier = Modifier.fillMaxWidth()
+                            )
 
                             if (splitMethod == SplitMethod.EQUAL) {
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = MaterialTheme.shapes.extraLarge,
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                                 ) {
                                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -280,7 +315,7 @@ fun AddTransactionScreen(
                                         selectedParticipants.forEach { person ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text(person, style = MaterialTheme.typography.bodyMedium)
-                                                Text(money(equalShares[person] ?: 0L), style = MaterialTheme.typography.bodyMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                                                Text(money(equalShares[person] ?: 0L), style = MaterialTheme.typography.bodyMedium.tabular(), fontWeight = FontWeight.SemiBold)
                                             }
                                         }
                                     }
@@ -295,13 +330,14 @@ fun AddTransactionScreen(
                                             onValueChange = { customShares[person] = it },
                                             modifier = Modifier.fillMaxWidth(),
                                             label = { Text("$person's share (₹)") },
+                                            shape = MaterialTheme.shapes.medium,
                                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             singleLine = true
                                         )
                                     }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("Total allocated:", style = MaterialTheme.typography.bodySmall)
-                                        Text("${money(customSum)} of ${money(paise)}", style = MaterialTheme.typography.bodySmall, color = if (customSum == paise) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                                        Text("${money(customSum)} of ${money(paise)}", style = MaterialTheme.typography.bodySmall.tabular(), color = if (customSum == paise) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                                     }
                                     if (customSum != paise) {
                                         Text("Shares must equal the transaction amount.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -353,15 +389,11 @@ fun AddTransactionScreen(
                             }
                             AnimatedVisibility(visible = hasEndDate) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { haptics.click(); showEndDatePicker = true },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("End Date")
-                                            Text(LocalDate.ofEpochDay(endDateEpochDay).toString())
-                                        }
-                                    }
+                                    ExpressiveDateButton(
+                                        label = "End Date",
+                                        dateText = formatFullEpochDate(endDateEpochDay),
+                                        onClick = { showEndDatePicker = true }
+                                    )
                                     if (endDateEpochDay < dateEpochDay) {
                                         Text("End date cannot be before start date.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                                     }
@@ -383,6 +415,9 @@ fun AddTransactionScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+        val saveInteraction = remember { MutableInteractionSource() }
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         Button({
             haptics.confirm()
 
@@ -515,7 +550,12 @@ fun AddTransactionScreen(
                     )
                 )
             }
-        }, Modifier.fillMaxWidth(), enabled = canSave) {
+        },
+        modifier = Modifier.fillMaxWidth().height(54.dp).pressScale(saveInteraction),
+        enabled = canSave,
+        shapes = ButtonDefaults.shapes(),
+        interactionSource = saveInteraction
+        ) {
             Text(
                 if (isRecurring) "Save Recurring Schedule"
                 else if (initial == null) "Save Transaction"
@@ -533,14 +573,18 @@ fun AddTransactionScreen(
         DatePickerDialog(onDismissRequest = { showEndDatePicker = false }, confirmButton = { TextButton({ haptics.confirm(); pickerState.selectedDateMillis?.let { endDateEpochDay = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() }; showEndDatePicker = false }) { Text("OK") } }, dismissButton = { TextButton({ showEndDatePicker = false }) { Text("Cancel") } }) { DatePicker(state = pickerState) }
     }
     if (showCreateParticipantDialog) {
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         AlertDialog(
             onDismissRequest = { showCreateParticipantDialog = false; newParticipantName = "" },
-            title = { Text("New Participant") },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("New Participant", style = MaterialTheme.typography.titleLarge) },
             text = {
                 OutlinedTextField(
                     value = newParticipantName,
                     onValueChange = { newParticipantName = it },
                     label = { Text("Name") },
+                    shape = MaterialTheme.shapes.medium,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -559,13 +603,14 @@ fun AddTransactionScreen(
                             newParticipantName = ""
                         }
                     },
-                    enabled = newParticipantName.trim().isNotBlank()
+                    enabled = newParticipantName.trim().isNotBlank(),
+                    shapes = ButtonDefaults.shapes()
                 ) {
                     Text("Add")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateParticipantDialog = false; newParticipantName = "" }) {
+                TextButton(onClick = { showCreateParticipantDialog = false; newParticipantName = "" }, shapes = ButtonDefaults.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -583,7 +628,7 @@ private fun TransactionToggleCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -609,27 +654,16 @@ private fun TransactionToggleCard(
 @Composable private fun SelectionMenu(label: String, value: String, options: List<String>, enabled: Boolean, expanded: Boolean, setExpanded: (Boolean) -> Unit, select: (Int) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
     Box(Modifier.fillMaxWidth()) {
-        OutlinedButton({ haptics.click(); setExpanded(true) }, Modifier.fillMaxWidth(), enabled = enabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = label,
-                    modifier = Modifier.weight(0.42f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = value,
-                    modifier = Modifier.weight(0.58f),
-                    textAlign = if (value.length > 20) TextAlign.Center else TextAlign.End,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+        ExpressiveSelectionField(
+            label = label,
+            value = value,
+            expanded = expanded,
+            onClick = { if (enabled) setExpanded(true) }
+        )
+        DropdownMenu(expanded, { setExpanded(false) }) {
+            options.forEachIndexed { index, option ->
+                DropdownMenuItem(text = { Text(option) }, onClick = { haptics.selection(); select(index); setExpanded(false) })
             }
         }
-        DropdownMenu(expanded, { setExpanded(false) }) { options.forEachIndexed { index, option -> DropdownMenuItem(text = { Text(option) }, onClick = { haptics.selection(); select(index); setExpanded(false) }) } }
     }
 }

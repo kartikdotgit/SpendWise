@@ -5,6 +5,8 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
+import com.spendtrack.app.ui.dashboard.CreditCardUsageSummary
 import com.spendtrack.app.ui.dashboard.SavingsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
 import com.spendtrack.app.ui.security.BiometricPreferences
@@ -29,7 +31,8 @@ data class WidgetBudgetItem(
     val spentPaise: Long,
     val budgetPaise: Long,
     val progress: Float,
-    val percentFormatted: String
+    val percentFormatted: String,
+    val isOverBudget: Boolean = spentPaise > budgetPaise
 )
 
 data class WidgetSnapshot(
@@ -107,16 +110,18 @@ object WidgetDataProvider {
                 budgets = budgets,
                 categories = categories,
                 transactions = monthTransactions,
-                monthKey = currentYm.toString()
+                monthKey = currentYm.toString(),
+                limit = 4
             )
             val topBudget = topBudgets.firstOrNull()
-            val widgetTopBudgets = topBudgets.take(3).map {
+            val widgetTopBudgets = topBudgets.map {
                 WidgetBudgetItem(
                     categoryName = it.categoryName,
                     spentPaise = it.spentPaise,
                     budgetPaise = it.budgetPaise,
                     progress = it.visualProgress,
-                    percentFormatted = it.utilizationPercentageFormatted
+                    percentFormatted = it.utilizationPercentageFormatted,
+                    isOverBudget = it.spentPaise > it.budgetPaise
                 )
             }
 
@@ -176,4 +181,71 @@ object WidgetDataProvider {
             else -> "₹" + String.format(Locale.US, "%.0f", rupees)
         }
     }
+
+    suspend fun loadAllCardsGaugeSnapshot(context: Context): CreditCardGaugeWidgetSnapshot {
+        return runCatching {
+            val locked = BiometricPreferences.isEnabled(context)
+            val accounts = DatabaseProvider.get(context).accounts().observeAll().first()
+            val creditCards = accounts.filter { it.isCreditCard }
+            val summary = CreditCardUsageCalculator.calculateCombined(accounts)
+            CreditCardGaugeWidgetSnapshot(
+                cardCount = creditCards.size,
+                cardFound = creditCards.isNotEmpty(),
+                summary = summary,
+                isLocked = locked,
+            )
+        }.getOrElse {
+            CreditCardGaugeWidgetSnapshot(
+                cardCount = 0,
+                cardFound = false,
+                summary = CreditCardUsageCalculator.calculate(0L, 0L, 0),
+                isLocked = BiometricPreferences.isEnabled(context),
+            )
+        }
+    }
+
+    suspend fun loadSpecificCardGaugeSnapshot(context: Context, selectedCardId: Long?): CreditCardGaugeWidgetSnapshot {
+        return runCatching {
+            val locked = BiometricPreferences.isEnabled(context)
+            val accounts = DatabaseProvider.get(context).accounts().observeAll().first()
+            val card = selectedCardId?.let { targetId ->
+                accounts.firstOrNull { it.isCreditCard && it.id == targetId }
+            }
+            if (card == null) {
+                CreditCardGaugeWidgetSnapshot(
+                    cardCount = accounts.count { it.isCreditCard },
+                    cardFound = false,
+                    summary = CreditCardUsageCalculator.calculate(0L, 0L, 0),
+                    isLocked = locked,
+                )
+            } else {
+                CreditCardGaugeWidgetSnapshot(
+                    cardId = card.id,
+                    cardName = card.name,
+                    maskedNumber = card.maskedNumber,
+                    cardCount = 1,
+                    cardFound = true,
+                    summary = CreditCardUsageCalculator.calculateForCard(card),
+                    isLocked = locked,
+                )
+            }
+        }.getOrElse {
+            CreditCardGaugeWidgetSnapshot(
+                cardCount = 0,
+                cardFound = false,
+                summary = CreditCardUsageCalculator.calculate(0L, 0L, 0),
+                isLocked = BiometricPreferences.isEnabled(context),
+            )
+        }
+    }
 }
+
+data class CreditCardGaugeWidgetSnapshot(
+    val cardId: Long? = null,
+    val cardName: String = "",
+    val maskedNumber: String = "",
+    val cardCount: Int = 0,
+    val cardFound: Boolean = false,
+    val summary: CreditCardUsageSummary,
+    val isLocked: Boolean = false,
+)

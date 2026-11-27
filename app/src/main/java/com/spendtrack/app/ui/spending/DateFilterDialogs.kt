@@ -1,6 +1,8 @@
 package com.spendtrack.app.ui.spending
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -8,8 +10,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.components.ExpressiveDateButton
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.Instant
 import java.time.LocalDate
@@ -18,7 +24,7 @@ import java.time.ZoneOffset
 import java.time.format.TextStyle
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CustomDateRangeDialog(
     initialStartEpochDay: Long? = null,
@@ -37,28 +43,22 @@ fun CustomDateRangeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Custom Date Range") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Custom Date Range", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Select inclusive start and end dates:", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(
-                    onClick = { haptics.click(); pickingForStart = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Start Date")
-                        Text(LocalDate.ofEpochDay(startDay).toString())
-                    }
-                }
-                OutlinedButton(
-                    onClick = { haptics.click(); pickingForEnd = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("End Date")
-                        Text(LocalDate.ofEpochDay(endDay).toString())
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Select inclusive start and end dates:", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                ExpressiveDateButton(
+                    label = "Start Date",
+                    dateText = LocalDate.ofEpochDay(startDay).toString(),
+                    onClick = { pickingForStart = true }
+                )
+                ExpressiveDateButton(
+                    label = "End Date",
+                    dateText = LocalDate.ofEpochDay(endDay).toString(),
+                    onClick = { pickingForEnd = true }
+                )
                 if (!isValid) {
                     Text(
                         "End date cannot be before start date.",
@@ -76,13 +76,14 @@ fun CustomDateRangeDialog(
                         onApply(startDay, endDay)
                     }
                 },
-                enabled = isValid
+                enabled = isValid,
+                shapes = ButtonDefaults.shapes()
             ) {
                 Text("Apply")
             }
         },
         dismissButton = {
-            TextButton(onClick = { haptics.click(); onDismiss() }) {
+            TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                 Text("Cancel")
             }
         }
@@ -133,6 +134,7 @@ fun CustomDateRangeDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MonthSelectorDialog(
     selectedMonth: YearMonth,
@@ -145,40 +147,55 @@ fun MonthSelectorDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = MaterialTheme.shapes.extraLarge,
+            shape = MaterialTheme.shapes.extraExtraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header with Year Navigation
-                Row(
+                // Header Title + Centered Year Switcher Row
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        "Select Month",
-                        style = MaterialTheme.typography.titleLarge
+                        text = "Select Month",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalIconButton(
                             onClick = { haptics.selection(); displayYear-- },
-                            modifier = Modifier.size(36.dp)
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier.requiredSize(40.dp)
                         ) {
                             Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Year")
                         }
-                        Text(
-                            "$displayYear",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        )
-                        IconButton(
+                        Surface(
+                            shape = RoundedCornerShape(100),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "$displayYear",
+                                style = MaterialTheme.typography.titleMedium.tabular(),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+                        FilledTonalIconButton(
                             onClick = { haptics.selection(); displayYear++ },
-                            modifier = Modifier.size(36.dp)
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier.requiredSize(40.dp)
                         ) {
                             Icon(Icons.Default.ChevronRight, contentDescription = "Next Year")
                         }
@@ -196,23 +213,28 @@ fun MonthSelectorDialog(
                             rowMonths.forEach { ym ->
                                 val isSelected = ym == selectedMonth
                                 val isCurrent = ym == currentMonth
-                                val shortName = ym.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                                val locale = LocalLocale.current.platformLocale
+                                val shortName = ym.month.getDisplayName(TextStyle.SHORT, locale)
+                                val monthInteraction = remember { MutableInteractionSource() }
 
                                 Surface(
                                     onClick = {
                                         haptics.confirm()
                                         onSelectMonth(ym)
                                     },
-                                    shape = MaterialTheme.shapes.medium,
+                                    interactionSource = monthInteraction,
+                                    shape = if (isSelected) RoundedCornerShape(100) else MaterialTheme.shapes.large,
                                     color = when {
-                                        isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                        isSelected -> MaterialTheme.colorScheme.primary
                                         isCurrent -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                        else -> MaterialTheme.colorScheme.surface
+                                        else -> MaterialTheme.colorScheme.surfaceContainerLow
                                     },
                                     border = if (isCurrent && !isSelected) {
                                         androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
                                     } else null,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .pressScale(monthInteraction)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -222,7 +244,7 @@ fun MonthSelectorDialog(
                                             text = shortName,
                                             style = MaterialTheme.typography.labelLarge,
                                             color = when {
-                                                isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                isSelected -> MaterialTheme.colorScheme.onPrimary
                                                 isCurrent -> MaterialTheme.colorScheme.primary
                                                 else -> MaterialTheme.colorScheme.onSurface
                                             }
@@ -240,15 +262,16 @@ fun MonthSelectorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(
+                    FilledTonalButton(
                         onClick = {
                             haptics.confirm()
                             onSelectMonth(currentMonth)
-                        }
+                        },
+                        shapes = ButtonDefaults.shapes()
                     ) {
                         Text("This Month")
                     }
-                    TextButton(onClick = { haptics.click(); onDismiss() }) {
+                    TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
                         Text("Cancel")
                     }
                 }

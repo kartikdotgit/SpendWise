@@ -6,6 +6,7 @@ import com.spendtrack.app.data.local.ImportHistoryEntity
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImportBatch
 import com.spendtrack.app.importer.model.ImporterTransactionType
@@ -30,7 +31,15 @@ class ImportRepository(private val db: SpendTrackDatabase) {
     ): Result<Int> = withContext(Dispatchers.IO) {
         try {
             db.withTransaction {
+                val minEpochByAccount = mutableMapOf<Long, Long>()
+                fun trackAffected(accId: Long?, epochDay: Long) {
+                    if (accId == null || accId <= 0L) return
+                    val current = minEpochByAccount[accId]
+                    if (current == null || epochDay < current) minEpochByAccount[accId] = epochDay
+                }
                 for (tx in acceptedTransactions) {
+                    trackAffected(tx.sourceAccountId, tx.dateEpochDay)
+                    trackAffected(tx.destinationAccountId, tx.dateEpochDay)
                     val account = db.accounts().getById(tx.sourceAccountId)
                     val isCardPayment = tx.transactionType == ImporterTransactionType.CARD_PAYMENT ||
                             (!tx.isEdited && account?.isCreditCard == true && tx.direction == Direction.CREDIT &&
@@ -180,6 +189,12 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                         duplicatesSkipped = duplicatesSkipped
                     )
                     db.importHistory().insert(history)
+                }
+
+                if (minEpochByAccount.isNotEmpty()) {
+                    for ((accId, minEpoch) in minEpochByAccount) {
+                        FinanceRepository.recalculateSliceAccountInterest(db, accId, minEpoch)
+                    }
                 }
             }
             Result.success(acceptedTransactions.size)

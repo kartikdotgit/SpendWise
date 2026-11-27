@@ -21,7 +21,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 
 object SpendTrackMotion {
     const val DurationInstant = 0
@@ -29,6 +29,11 @@ object SpendTrackMotion {
     const val DurationFast = 140
     const val DurationNormal = 220
     const val DurationChart = 240
+
+    // Consistent tactile scale steps across element sizes (Emil Kowalski press feedback)
+    const val ScaleRow = 0.98f
+    const val ScaleButton = 0.97f
+    const val ScaleIcon = 0.95f
 
     // Emil Kowalski custom curves: strong, intentional easing without weak platform defaults
     val EaseOut = CubicBezierEasing(0.23f, 1.0f, 0.32f, 1.0f)
@@ -52,16 +57,15 @@ object SpendTrackMotion {
         val toIndex = routeOrder[to] ?: 0
         val forward = toIndex >= fromIndex
 
-        val enter = fadeIn(animationSpec = tween(DurationNormal, easing = EaseOut)) +
-            scaleIn(initialScale = 0.98f, animationSpec = tween(DurationNormal, easing = EaseOut)) +
-            slideInHorizontally(animationSpec = tween(DurationNormal, easing = EaseOut)) {
-                if (forward) it / 6 else -it / 6
+        // Composite-only opacity + gentle GPU translation (avoid expensive dual scale transforms on scroll trees)
+        val enter = fadeIn(animationSpec = tween(170, easing = EaseOut)) +
+            slideInHorizontally(animationSpec = tween(170, easing = EaseOut)) {
+                if (forward) it / 18 else -it / 18
             }
 
-        val exit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)) +
-            scaleOut(targetScale = 0.98f, animationSpec = tween(DurationFast, easing = EaseOut)) +
-            slideOutHorizontally(animationSpec = tween(DurationFast, easing = EaseOut)) {
-                if (forward) -it / 6 else it / 6
+        val exit = fadeOut(animationSpec = tween(110, easing = EaseOut)) +
+            slideOutHorizontally(animationSpec = tween(110, easing = EaseOut)) {
+                if (forward) -it / 20 else it / 20
             }
 
         return enter togetherWith exit
@@ -102,7 +106,7 @@ object SpendTrackMotion {
 @Composable
 fun Modifier.pressScale(
     interactionSource: MutableInteractionSource,
-    targetScale: Float = 0.97f
+    targetScale: Float = SpendTrackMotion.ScaleButton
 ): Modifier {
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -110,9 +114,12 @@ fun Modifier.pressScale(
         animationSpec = if (isPressed) {
             tween(durationMillis = SpendTrackMotion.DurationPress, easing = SpendTrackMotion.EaseOut)
         } else {
-            spring(dampingRatio = 0.7f, stiffness = 600f)
+            spring(dampingRatio = 0.72f, stiffness = 620f)
         },
         label = "PressScale"
     )
-    return this.scale(scale)
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
 }

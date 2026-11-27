@@ -1,0 +1,97 @@
+package com.spendtrack.app.widget
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.glance.GlanceId
+import androidx.glance.GlanceTheme
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.provideContent
+import androidx.glance.currentState
+import androidx.glance.state.PreferencesGlanceStateDefinition
+import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
+import com.spendtrack.app.ui.security.BiometricPreferences
+import kotlinx.coroutines.flow.first
+
+class SpendTrackCardGaugeWidget : GlanceAppWidget() {
+
+    companion object {
+        val SELECTED_CARD_ID_KEY = longPreferencesKey("selected_card_id")
+    }
+
+    override val stateDefinition = PreferencesGlanceStateDefinition
+
+    override val sizeMode: SizeMode = SizeMode.Responsive(
+        setOf(
+            SpendTrackAllCardsGaugeWidget.COMPACT,
+            SpendTrackAllCardsGaugeWidget.STANDARD,
+            SpendTrackAllCardsGaugeWidget.EXPANDED,
+        )
+    )
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }.getOrDefault(-1)
+        val db = DatabaseProvider.get(context)
+        val initialAccounts = runCatching { db.accounts().observeAll().first() }.getOrDefault(emptyList())
+        val isLocked = BiometricPreferences.isEnabled(context)
+        val fallbackPrefCardId = CardWidgetPreferences.getSelectedCardId(context, appWidgetId)
+
+        provideContent {
+            val prefs = currentState<Preferences>()
+            val accounts by remember { db.accounts().observeAll() }.collectAsState(initial = initialAccounts)
+
+            val selectedCardId = prefs[SELECTED_CARD_ID_KEY]?.takeIf { it > 0L }
+                ?: CardWidgetPreferences.getSelectedCardId(context, appWidgetId)
+                ?: fallbackPrefCardId
+
+            val creditCards = accounts.filter { it.isCreditCard }
+            val selectedCard = selectedCardId?.let { targetId ->
+                creditCards.firstOrNull { it.id == targetId }
+            }
+            val summary = if (selectedCard != null) {
+                CreditCardUsageCalculator.calculateForCard(selectedCard)
+            } else {
+                CreditCardUsageCalculator.calculate(0L, 0L, creditCards.size)
+            }
+
+            val cardSelected = selectedCard != null
+            val clickIntent = if (cardSelected || appWidgetId <= 0) {
+                buildWidgetLaunchIntent(context, action = "accounts")
+            } else {
+                Intent(context, CardWidgetConfigActivity::class.java).apply {
+                    action = "com.spendtrack.app.widget.CONFIGURE_CARD_$appWidgetId"
+                    data = Uri.parse("spendtrack://card_widget/configure/$appWidgetId")
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+            }
+
+            val badge = when {
+                selectedCard == null -> "Select card"
+                selectedCard.maskedNumber.isNotBlank() -> "••${selectedCard.maskedNumber}"
+                else -> "Card"
+            }
+
+            GlanceTheme {
+                CreditCardMeterGaugeWidgetContent(
+                    title = selectedCard?.name ?: "Credit Card Limit",
+                    badgeText = badge,
+                    summary = summary,
+                    cardSelected = cardSelected,
+                    isLocked = isLocked,
+                    emptyMessage = if (cardSelected) "Set credit limit in Accounts" else "Tap to choose a credit card",
+                    clickIntent = clickIntent,
+                )
+            }
+        }
+    }
+}

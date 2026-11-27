@@ -23,6 +23,7 @@ data class AccountEntity(
     val interestCalculationMethod: String = "DAILY",
     val interestCreditFrequency: String = "QUARTERLY",
     val lastInterestPostingEpochDay: Long? = null,
+    val interestRateSchedule: String = "",
 )
 
 @Entity(tableName = "categories")

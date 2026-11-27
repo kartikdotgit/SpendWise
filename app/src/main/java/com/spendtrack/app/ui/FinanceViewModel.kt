@@ -161,6 +161,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.settleOwed(owedId, amountPaise, accountId, dateEpochDay, settlementNote)
         notifyWidgets()
     }
+    fun settlePersonNet(normalizedPersonName: String, amountPaise: Long, accountId: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), settlementNote: String = "") = launchAction {
+        repository.settlePersonNet(normalizedPersonName, amountPaise, accountId, dateEpochDay, settlementNote)
+        notifyWidgets()
+    }
+    fun squareOffPerson(normalizedPersonName: String) = launchAction {
+        repository.squareOffPersonBalances(normalizedPersonName)
+        notifyWidgets()
+    }
     fun repayLoan(loanId: Long, accountId: Long, amountPaise: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), note: String = "") = launchAction {
         repository.repayLoan(loanId, accountId, amountPaise, dateEpochDay, note)
         notifyWidgets()

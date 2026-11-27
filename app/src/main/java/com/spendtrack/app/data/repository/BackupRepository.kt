@@ -11,7 +11,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
     suspend fun export(): String = database.withTransaction {
         JSONObject().apply {
             put("format", "spendtrack-backup"); put("version", 1)
-            put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay) }) } })
+            put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay); put("interestRateSchedule",e.interestRateSchedule) }) } })
             put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled); put("recordAsIncome",e.recordAsIncome) }) } })
             put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome) }) } })
             put("budgets", JSONArray().also { array -> database.budgets().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("category",e.categoryId); put("month",e.monthKey); put("limit",e.limitPaise) }) } })
@@ -49,7 +49,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     interestRateBps = o.optInt("interestRateBps", 0),
                     interestCalculationMethod = o.optString("interestCalculationMethod", "DAILY"),
                     interestCreditFrequency = o.optString("interestCreditFrequency", "QUARTERLY"),
-                    lastInterestPostingEpochDay = o.longOrNull("lastInterestPostingEpochDay")
+                    lastInterestPostingEpochDay = o.longOrNull("lastInterestPostingEpochDay"),
+                    interestRateSchedule = o.optString("interestRateSchedule", "")
                 )
             })
             database.categories().insertAll(array("categories").objects { o ->

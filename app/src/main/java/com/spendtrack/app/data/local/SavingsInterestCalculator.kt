@@ -3,9 +3,8 @@ package com.spendtrack.app.data.local
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
-import java.time.YearMonth
-import java.time.temporal.TemporalAdjusters
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 enum class InterestCalculationMethod(val displayName: String) {
@@ -21,6 +20,11 @@ enum class InterestCreditFrequency(val displayName: String) {
 }
 
 data class SavingsInterestPeriod(val start: LocalDate, val end: LocalDate)
+
+data class EffectiveInterestRate(
+    val effectiveFromEpochDay: Long,
+    val annualRateBps: Int,
+)
 
 object SavingsInterestPeriods {
     private val formatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
@@ -52,6 +56,88 @@ object SavingsInterestCalculator {
 
     private val interestDateRegex = Regex("""(\d{2}-[A-Za-z]{3}-\d{4})""")
     private val interestDateFormatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
+
+    /** RBI Repo-linked Slice SFB schedule: 5.25% p.a. before 7 Oct 2026, 5.50% p.a. from 7 Oct 2026. */
+    val SLICE_OCT_2026_EFFECTIVE_DATE: LocalDate = LocalDate.of(2026, 10, 7)
+    const val SLICE_PRE_OCT_2026_RATE_BPS: Int = 525
+    const val SLICE_OCT_2026_RATE_BPS: Int = 550
+
+    fun isSliceSfbAccount(account: AccountEntity): Boolean =
+        !account.isCreditCard && (
+            account.name.contains("slice", ignoreCase = true) ||
+                account.bank.contains("slice", ignoreCase = true)
+            )
+
+    fun defaultSliceRateSchedule(): List<EffectiveInterestRate> = listOf(
+        EffectiveInterestRate(LocalDate.of(1970, 1, 1).toEpochDay(), SLICE_PRE_OCT_2026_RATE_BPS),
+        EffectiveInterestRate(SLICE_OCT_2026_EFFECTIVE_DATE.toEpochDay(), SLICE_OCT_2026_RATE_BPS),
+    )
+
+    fun defaultSliceRateScheduleSerialized(): String = serializeRateSchedule(defaultSliceRateSchedule())
+
+    fun parseRateSchedule(serialized: String): List<EffectiveInterestRate> {
+        if (serialized.isBlank()) return emptyList()
+        return serialized.split(";")
+            .mapNotNull { token ->
+                val parts = token.trim().split(":")
+                if (parts.size != 2) return@mapNotNull null
+                val datePart = parts[0].trim()
+                val bps = parts[1].trim().toIntOrNull() ?: return@mapNotNull null
+                val epochDay = datePart.toLongOrNull()
+                    ?: runCatching { LocalDate.parse(datePart).toEpochDay() }.getOrNull()
+                    ?: return@mapNotNull null
+                EffectiveInterestRate(epochDay, bps.coerceAtLeast(0))
+            }
+            .sortedBy { it.effectiveFromEpochDay }
+            .distinctBy { it.effectiveFromEpochDay }
+    }
+
+    fun serializeRateSchedule(entries: List<EffectiveInterestRate>): String =
+        entries
+            .sortedBy { it.effectiveFromEpochDay }
+            .distinctBy { it.effectiveFromEpochDay }
+            .joinToString(";") { entry ->
+                "${LocalDate.ofEpochDay(entry.effectiveFromEpochDay)}:${entry.annualRateBps}"
+            }
+
+    fun upsertRateScheduleEntry(
+        existingSerialized: String,
+        effectiveDate: LocalDate,
+        annualRateBps: Int,
+        fallbackBaseSchedule: List<EffectiveInterestRate> = defaultSliceRateSchedule()
+    ): String {
+        val current = parseRateSchedule(existingSerialized).ifEmpty { fallbackBaseSchedule }
+            .associateBy { it.effectiveFromEpochDay }
+            .toMutableMap()
+        current[effectiveDate.toEpochDay()] = EffectiveInterestRate(effectiveDate.toEpochDay(), annualRateBps.coerceAtLeast(0))
+        return serializeRateSchedule(current.values.toList())
+    }
+
+    /**
+     * Resolves the annual interest rate in basis points effective on [date] for [account].
+     * Slice SFB accounts automatically apply the date-effective RBI Repo schedule unless
+     * explicitly overridden with a custom [AccountEntity.interestRateSchedule].
+     */
+    fun effectiveRateBpsForDate(account: AccountEntity, date: LocalDate): Int {
+        if (account.isCreditCard) return 0
+        val parsed = parseRateSchedule(account.interestRateSchedule)
+        if (parsed.isNotEmpty()) {
+            val epochDay = date.toEpochDay()
+            return parsed.lastOrNull { it.effectiveFromEpochDay <= epochDay }?.annualRateBps
+                ?: account.interestRateBps.coerceAtLeast(0)
+        }
+        if (isSliceSfbAccount(account)) {
+            if (account.interestRateBps <= 0) return 0
+            return if (date.isBefore(SLICE_OCT_2026_EFFECTIVE_DATE)) {
+                SLICE_PRE_OCT_2026_RATE_BPS
+            } else if (account.interestRateBps == SLICE_PRE_OCT_2026_RATE_BPS || account.interestRateBps == SLICE_OCT_2026_RATE_BPS) {
+                SLICE_OCT_2026_RATE_BPS
+            } else {
+                account.interestRateBps
+            }
+        }
+        return account.interestRateBps.coerceAtLeast(0)
+    }
 
     /**
      * Extracts and parses the date for which interest was earned from transaction descriptions
@@ -87,6 +173,34 @@ object SavingsInterestCalculator {
     }
 
     /**
+     * Exact fixed-point nominal daily interest for Slice SFB:
+     * Daily Interest(D) = (EOD_Balance(D) * Annual_Rate(D) / 100) / Days_In_Year(D)
+     * Rounded to 2 decimal places (1 paisa) using ROUND_HALF_UP.
+     * Skips posting (< ₹0.01) by returning 0L when rounded amount < 1 paisa.
+     */
+    fun calculateNominalDailyInterestPaise(
+        eodBalancePaise: Long,
+        annualRateBps: Int,
+        date: LocalDate,
+    ): Long {
+        if (eodBalancePaise <= 0L || annualRateBps <= 0) return 0L
+
+        val daysInYear = date.lengthOfYear() // 365, or 366 in leap years
+        val balanceRupees = BigDecimal.valueOf(eodBalancePaise, 2)
+        val annualRatePercent = BigDecimal.valueOf(annualRateBps.toLong(), 2)
+        val dailyInterestRupees = balanceRupees
+            .multiply(annualRatePercent)
+            .divide(BigDecimal(100L * daysInYear), 16, RoundingMode.HALF_UP)
+
+        val payoutPaise = dailyInterestRupees
+            .setScale(2, RoundingMode.HALF_UP)
+            .movePointRight(2)
+            .longValueExact()
+
+        return if (payoutPaise < 1L) 0L else payoutPaise
+    }
+
+    /**
      * Calculates daily interest for a given balance and annual interest rate in bps:
      * accrual = (balancePaise * interestRateBps) / (10000 * daysInYear) + subPaisaRemainder
      *
@@ -118,15 +232,6 @@ object SavingsInterestCalculator {
     /**
      * Calculates daily interest using month-to-date cumulative sub-paisa carryover:
      * Payout_t = round(sum_{k=1}^t Accrued_k) - sum_{k=1}^{t-1} Payout_k
-     *
-     * Mirrors the Core Banking System (CBS) ledger used by Slice Small Finance Bank.
-     * Prevents sub-paisa truncation loss (e.g. 0.60 vs 0.61 on Atom, 147p vs 148p on SFB).
-     *
-     * @param dailyBalances map of epochDay to balancePaise on that day
-     * @param fallbackBalancePaise fallback balance if a day is absent from dailyBalances
-     * @param interestRateBps annual interest rate in basis points (e.g. 550 = 5.50%)
-     * @param targetEpochDay epoch day for which daily interest payout is being calculated
-     * @param alreadyPaidInMonthPaise total interest already paid for prior days in this calendar month
      */
     fun calculateCumulativeDailyInterestPaise(
         dailyBalances: Map<Long, Long>,
@@ -150,7 +255,7 @@ object SavingsInterestCalculator {
             val balance = dailyBalances[epochDay] ?: fallbackBalancePaise
             if (balance > 0L) {
                 val date = LocalDate.ofEpochDay(epochDay)
-                val daysInYear = if (date.isLeapYear) 366 else 365
+                val daysInYear = date.lengthOfYear()
                 val dayAccrual = BigDecimal(balance)
                     .multiply(rate)
                     .divide(BigDecimal(daysInYear), 12, RoundingMode.HALF_UP)
@@ -164,11 +269,6 @@ object SavingsInterestCalculator {
 
     /**
      * Calculates interest for an account over a specific date range.
-     * @param dailyBalances map of dateEpochDay to balancePaise on that day
-     * @param interestRateBps annual interest rate in basis points (100 bps = 1.00%)
-     * @param method interest calculation method (DAILY, MONTHLY_AVERAGE, QUARTERLY_AVERAGE)
-     * @param startEpochDay start of calculation period (inclusive)
-     * @param endEpochDay end of calculation period (inclusive)
      */
     fun calculateInterestPaise(
         dailyBalances: Map<Long, Long>,
@@ -192,13 +292,13 @@ object SavingsInterestCalculator {
                 for (epochDay in startEpochDay..endEpochDay) {
                     val balance = dailyBalances[epochDay] ?: fallbackBalancePaise
                     if (balance > 0L) {
-                    val year = LocalDate.ofEpochDay(epochDay)
-                    val daysInYear = if (year.isLeapYear) 366 else 365
-                    val dailyInterest = BigDecimal(balance)
+                        val date = LocalDate.ofEpochDay(epochDay)
+                        val yearDays = date.lengthOfYear()
+                        val dailyInterest = BigDecimal(balance)
                             .multiply(rate)
-                        .divide(BigDecimal(daysInYear), 8, RoundingMode.HALF_UP)
-                        .setScale(0, RoundingMode.HALF_UP)
-                    totalInterestPaise = totalInterestPaise.add(dailyInterest)
+                            .divide(BigDecimal(yearDays), 8, RoundingMode.HALF_UP)
+                            .setScale(0, RoundingMode.HALF_UP)
+                        totalInterestPaise = totalInterestPaise.add(dailyInterest)
                     }
                 }
                 totalInterestPaise.setScale(0, RoundingMode.HALF_UP).toLong()
@@ -223,8 +323,9 @@ object SavingsInterestCalculator {
     }
 
     /**
-     * Reconstructs daily end-of-day balances between [startEpochDay] and [endEpochDay].
-     * Given the [currentBalancePaise] as of [todayEpochDay] and all transactions on the account.
+     * Reconstructs daily end-of-day (23:59:59 IST) closing balances between [startEpochDay] and [endEpochDay].
+     * Walks backwards from [currentBalancePaise] as of [todayEpochDay], peeling back any Day D+1
+     * (and future-dated) transactions so Day D reflects strictly transactions with dateEpochDay <= D.
      */
     fun reconstructDailyBalances(
         currentBalancePaise: Long,
@@ -236,9 +337,10 @@ object SavingsInterestCalculator {
         val result = mutableMapOf<Long, Long>()
         if (endEpochDay < startEpochDay) return result
 
-        // Net change on each epoch day
         val netChangeByDay = mutableMapOf<Long, Long>()
+        var maxTxEpochDay = todayEpochDay
         for (tx in accountTransactions) {
+            if (tx.dateEpochDay > maxTxEpochDay) maxTxEpochDay = tx.dateEpochDay
             val delta = when (tx.type) {
                 TransactionType.INCOME -> tx.amountPaise
                 TransactionType.EXPENSE -> -tx.amountPaise
@@ -250,9 +352,8 @@ object SavingsInterestCalculator {
             netChangeByDay[tx.dateEpochDay] = (netChangeByDay[tx.dateEpochDay] ?: 0L) + delta
         }
 
-        // Reconstruct backwards from today's balance
         var runningBalance = currentBalancePaise
-        for (day in todayEpochDay downTo startEpochDay) {
+        for (day in maxTxEpochDay downTo startEpochDay) {
             if (day in startEpochDay..endEpochDay) {
                 result[day] = runningBalance.coerceAtLeast(0L)
             }

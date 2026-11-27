@@ -47,6 +47,51 @@
                 android:resource="@xml/spendtrack_quick_action_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".widget.SpendTrackGeminiActionWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_gemini_actions_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spendtrack_gemini_action_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SpendTrackAllCardsGaugeWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_all_cards_gauge_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spendtrack_all_cards_gauge_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SpendTrackCardGaugeWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_specific_card_gauge_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spendtrack_card_gauge_widget_info" />
+        </receiver>
+
+        <activity
+            android:name=".widget.CardWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_specific_card_gauge_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
     </application>
 
 </manifest>

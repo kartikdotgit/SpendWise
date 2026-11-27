@@ -46,19 +46,20 @@ object TopBudgetsCalculator {
     }
 
     /**
-     * Computes the Top 3 Budget Categories for the current month.
+     * Computes the Top Budget Categories for the current month.
      * Active budgets are defined as budgets matching monthKey with limitPaise > 0.
      * Ranking:
      * 1. Highest utilization descending
      * 2. Higher spent amount descending (first tie-breaker)
      * 3. Category name alphabetically ascending (second tie-breaker)
-     * Returns maximum 3 items.
+     * Returns up to [limit] items (defaults to 3 for dashboard cards).
      */
     fun calculateTopBudgetCategories(
         budgets: List<BudgetEntity>,
         categories: List<CategoryEntity>,
         transactions: List<TransactionEntity>,
-        monthKey: String = YearMonth.now().toString()
+        monthKey: String = YearMonth.now().toString(),
+        limit: Int = 3
     ): List<TopBudgetItem> {
         val currentBudgets = budgets.filter { it.monthKey == monthKey && it.limitPaise > 0L }
             .distinctBy { it.categoryId }
@@ -100,7 +101,7 @@ object TopBudgetsCalculator {
             compareByDescending<TopBudgetItem> { it.utilization }
                 .thenByDescending { it.spentPaise }
                 .thenBy { it.categoryName.lowercase(Locale.ROOT) }
-        ).take(3)
+        ).let { sorted -> if (limit > 0) sorted.take(limit) else sorted }
     }
 
     /**

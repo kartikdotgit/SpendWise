@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +63,7 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.charts.drawLineAreaSeries
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -286,6 +290,7 @@ fun DailyTransactionBarChart(
 
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
+    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
     val surfaceContainerHighest = MaterialTheme.colorScheme.surfaceContainerHighest
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
@@ -313,21 +318,27 @@ fun DailyTransactionBarChart(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (dates.isNotEmpty()) {
-                    Text(
-                        text = "${dates.first().format(labelFormatter)} – ${dates.last().format(labelFormatter)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = surfaceContainerHighest.copy(alpha = 0.85f)
+                    ) {
+                        Text(
+                            text = "${dates.first().format(labelFormatter)} – ${dates.last().format(labelFormatter)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
             // Big Metric Display (Google Health style)
             if (!isFutureMonth && values.any { it > 0L }) {
                 Row(
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val displayAmount = if (selectedIndex != null && selectedIndex!! in values.indices) {
@@ -341,24 +352,48 @@ fun DailyTransactionBarChart(
                         null
                     }
 
-                    Text(
-                        text = chartMoney(displayAmount),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = onSurface,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (displaySubtitle != null) {
+                    AnimatedContent(
+                        targetState = chartMoney(displayAmount),
+                        transitionSpec = { SpendTrackMotion.numberTransition() },
+                        label = "DailyChartAmount"
+                    ) { targetMoney ->
                         Text(
-                            text = displaySubtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 3.dp),
+                            text = targetMoney,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = onSurface,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
+                    }
+                    if (displaySubtitle != null) {
+                        Surface(
+                            onClick = { haptics.selection(); selectedIndex = null },
+                            shape = RoundedCornerShape(100),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = displaySubtitle,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear selection",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -394,22 +429,21 @@ fun DailyTransactionBarChart(
                         .pointerInput(values) {
                             detectTapGestures { offset ->
                                 val yAxisWidth = 36.dp.toPx()
-                                val chartWidth = size.width - yAxisWidth
-                                val gap = 10.dp.toPx()
-                                val barWidth = (chartWidth - gap * (values.size - 1)) / values.size
-                                val clickedIndex = (offset.x / (barWidth + gap)).toInt().coerceIn(0, values.lastIndex)
-                                haptics.selection()
-                                selectedIndex = if (selectedIndex == clickedIndex) null else clickedIndex
+                                val chartWidth = (size.width - yAxisWidth).coerceAtLeast(1f)
+                                val slotWidth = chartWidth / values.size.coerceAtLeast(1)
+                                if (offset.x <= chartWidth && values.isNotEmpty()) {
+                                    val clickedIndex = (offset.x / slotWidth).toInt().coerceIn(0, values.lastIndex)
+                                    haptics.selection()
+                                    selectedIndex = if (selectedIndex == clickedIndex) null else clickedIndex
+                                }
                             }
                         }
                 ) {
                     if (size.width <= 0f || size.height <= 0f || values.isEmpty()) return@Canvas
 
                     val yAxisWidth = 36.dp.toPx()
-                    val chartWidth = size.width - yAxisWidth
-                    val gap = 10.dp.toPx()
-                    val barWidth = (chartWidth - gap * (values.size - 1)) / values.size
-                    if (barWidth <= 0f) return@Canvas
+                    val chartWidth = (size.width - yAxisWidth).coerceAtLeast(1f)
+                    val slotWidth = chartWidth / values.size
 
                     val baseline = size.height - 24.dp.toPx()
                     val chartTop = 18.dp.toPx()
@@ -421,8 +455,8 @@ fun DailyTransactionBarChart(
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
                     val avgAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = secondary.toArgb()
-                        textSize = 10.sp.toPx()
+                        color = onSurfaceVariant.copy(alpha = 0.55f).toArgb()
+                        textSize = 9.5.sp.toPx()
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
                     val dayPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -468,14 +502,14 @@ fun DailyTransactionBarChart(
                         }
                     }
 
-                    // 2. Average Benchmark Line (Google Health reference style)
+                    // 2. Average Benchmark Line (subtle reference)
                     if (dailyAvg > 0L) {
                         val avgY = baseline - (chartHeight * (dailyAvg.toFloat() / maxValue.toFloat())) * barProgress
                         drawLine(
-                            color = secondary.copy(alpha = 0.75f),
+                            color = onSurfaceVariant.copy(alpha = 0.24f),
                             start = androidx.compose.ui.geometry.Offset(0f, avgY),
                             end = androidx.compose.ui.geometry.Offset(chartWidth, avgY),
-                            strokeWidth = 1.5.dp.toPx(),
+                            strokeWidth = 0.9.dp.toPx(),
                             pathEffect = dashEffect
                         )
                         drawContext.canvas.nativeCanvas.drawText(
@@ -486,47 +520,31 @@ fun DailyTransactionBarChart(
                         )
                     }
 
-                    // 3. Capsule / Pill Bars
-                    val pillRadius = barWidth / 2f
-                    values.forEachIndexed { index, value ->
-                        val left = index * (barWidth + gap)
+                    // 3. Smooth Line Area Series (matching Expenses chart)
+                    drawLineAreaSeries(
+                        values = values,
+                        maxValue = maxValue,
+                        slotWidth = slotWidth,
+                        chartTop = chartTop,
+                        baseline = baseline,
+                        progress = barProgress,
+                        lineColor = primary,
+                        surfaceColor = surfaceContainer,
+                        selectedIndex = selectedIndex,
+                        anchorIndex = if (isCurrentMonth) values.lastIndex else null,
+                    )
+
+                    values.indices.forEach { index ->
+                        val centerX = index * slotWidth + slotWidth / 2f
                         val isSelected = selectedIndex == index
                         val isToday = index == values.lastIndex
-
-                        val barColor = when {
-                            selectedIndex != null -> if (isSelected) primary else primary.copy(alpha = 0.28f)
-                            isToday -> primary
-                            else -> primary.copy(alpha = 0.38f)
-                        }
-
-                        if (value > 0L) {
-                            val targetBarHeight = (chartHeight * value.toFloat() / maxValue.toFloat()).coerceAtLeast(barWidth)
-                            val barHeight = targetBarHeight * barProgress
-                            val barTop = baseline - barHeight
-
-                            // Draw full capsule bar (top & bottom rounded)
-                            drawRoundRect(
-                                color = barColor,
-                                topLeft = androidx.compose.ui.geometry.Offset(left, barTop),
-                                size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillRadius, pillRadius)
-                            )
-                        } else {
-                            // Empty day placeholder pill cap
-                            drawRoundRect(
-                                color = surfaceContainerHighest.copy(alpha = 0.6f),
-                                topLeft = androidx.compose.ui.geometry.Offset(left, baseline - 4.dp.toPx()),
-                                size = androidx.compose.ui.geometry.Size(barWidth, 4.dp.toPx()),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(pillRadius, pillRadius)
-                            )
-                        }
 
                         // X-axis day of week label
                         val dayLabel = dates[index].dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault())
                         val isHighlighted = isSelected || (selectedIndex == null && isToday)
                         drawContext.canvas.nativeCanvas.drawText(
                             dayLabel,
-                            left + pillRadius,
+                            centerX,
                             size.height - 2.dp.toPx(),
                             if (isHighlighted) dayActivePaint else dayPaint
                         )
@@ -863,17 +881,19 @@ fun SpendingTrendChart(
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
             SpendingTrendPeriod.MONTH -> {
-                val currentYear = java.time.Year.now()
-                val targetYear = currentYear.plusYears(offset.toLong())
-                val months = (1..12).map { YearMonth.of(targetYear.value, it) }
+                val currentFyStart = if (today.monthValue >= 4) today.year else today.year - 1
+                val targetFyStart = currentFyStart + offset
+                val targetFyEnd = targetFyStart + 1
+                val fyStartYm = YearMonth.of(targetFyStart, 4)
+                val months = (0..11).map { fyStartYm.plusMonths(it.toLong()) }
+                val fyStartEpoch = fyStartYm.atDay(1).toEpochDay()
+                val fyEndEpoch = fyStartYm.plusMonths(11).atEndOfMonth().toEpochDay()
                 val monthMap = HashMap<YearMonth, Long>()
                 for (t in transactions) {
-                    if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations) {
+                    if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in fyStartEpoch..fyEndEpoch) {
                         val ym = YearMonth.from(LocalDate.ofEpochDay(t.dateEpochDay))
-                        if (ym.year == targetYear.value) {
-                            val amt = t.mySharePaise ?: t.amountPaise
-                            monthMap[ym] = (monthMap[ym] ?: 0L) + amt
-                        }
+                        val amt = t.mySharePaise ?: t.amountPaise
+                        monthMap[ym] = (monthMap[ym] ?: 0L) + amt
                     }
                 }
                 val currentYm = YearMonth.now()
@@ -887,7 +907,8 @@ fun SpendingTrendChart(
                 val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
                 val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
                 val active = buckets.count { it.amountPaise > 0L }
-                val header = targetYear.value.toString()
+                val end2 = (targetFyEnd % 100).toString().padStart(2, '0')
+                val header = "FY $targetFyStart-$end2"
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
             SpendingTrendPeriod.YEAR -> {
@@ -914,11 +935,11 @@ fun SpendingTrendChart(
                 val avg = if (buckets.isNotEmpty()) total / buckets.size else 0L
                 val peak = buckets.maxOfOrNull { it.amountPaise } ?: 0L
                 val active = buckets.count { it.amountPaise > 0L }
-                val firstFyStart = (fyStartYears.first() % 100).toString().padStart(2, '0')
-                val firstFyEnd = ((fyStartYears.first() + 1) % 100).toString().padStart(2, '0')
-                val lastFyStart = (fyStartYears.last() % 100).toString().padStart(2, '0')
-                val lastFyEnd = ((fyStartYears.last() + 1) % 100).toString().padStart(2, '0')
-                val header = "FY $firstFyStart-$firstFyEnd – FY $lastFyStart-$lastFyEnd"
+                val firstFyStart = fyStartYears.first()
+                val firstFyEnd = ((firstFyStart + 1) % 100).toString().padStart(2, '0')
+                val lastFyStart = fyStartYears.last()
+                val lastFyEnd = ((lastFyStart + 1) % 100).toString().padStart(2, '0')
+                val header = "FY $firstFyStart-$firstFyEnd to FY $lastFyStart-$lastFyEnd"
                 TrendChartData(buckets, header, total, avg, peak, active, max(peak, 1L))
             }
         }
@@ -1076,8 +1097,8 @@ fun SpendingTrendChart(
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
                     val avgAxisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = secondary.toArgb()
-                        textSize = 10.sp.toPx()
+                        color = onSurfaceVariant.copy(alpha = 0.55f).toArgb()
+                        textSize = 9.5.sp.toPx()
                         textAlign = android.graphics.Paint.Align.RIGHT
                     }
                     val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {

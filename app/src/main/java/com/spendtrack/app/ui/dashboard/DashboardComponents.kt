@@ -1,30 +1,29 @@
 package com.spendtrack.app.ui.dashboard
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
+import com.spendtrack.app.ui.components.tabular
 
 @Composable
 fun TopBudgetCategoryCard(
@@ -32,28 +31,32 @@ fun TopBudgetCategoryCard(
     modifier: Modifier = Modifier,
 ) {
     val isOverBudget = item.spentPaise > item.budgetPaise
-    val percentageColor = if (isOverBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-    val progressColor = if (isOverBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-
-    val animatedProgress by animateFloatAsState(
-        targetValue = item.visualProgress,
-        animationSpec = tween(
-            durationMillis = SpendTrackMotion.DurationNormal,
-            easing = SpendTrackMotion.DecelEasing
-        ),
-        label = "TopBudgetProgress_${item.categoryId}"
-    )
+    val pillContainer = if (isOverBudget) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val pillContent = if (isOverBudget) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val progressColor = if (isOverBudget) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -63,31 +66,33 @@ fun TopBudgetCategoryCard(
                 Text(
                     text = item.categoryName,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = item.utilizationPercentageFormatted,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = percentageColor
-                )
+                Surface(
+                    shape = RoundedCornerShape(100),
+                    color = pillContainer
+                ) {
+                    Text(
+                        text = item.utilizationPercentageFormatted,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
+                        color = pillContent,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(MaterialTheme.shapes.small),
+            ExpressiveWavyProgressBar(
+                progress = item.visualProgress,
                 color = progressColor,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
             )
             Text(
                 text = "${TopBudgetsCalculator.formatCompactMoney(item.spentPaise)} / ${TopBudgetsCalculator.formatCompactMoney(item.budgetPaise)}",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.tabular(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -98,18 +103,10 @@ fun TopBudgetCategoryCard(
 fun TopBudgetCategoriesEmptyCard(
     modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("No budgets set yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Set category budgets in Settings to track utilization here.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
-    }
+    ExpressiveEmptyStateCard(
+        title = "No budgets set yet",
+        message = "Set category budgets in Settings to track utilization here.",
+        icon = Icons.Rounded.PieChart,
+        modifier = modifier
+    )
 }

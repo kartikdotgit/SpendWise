@@ -4,4 +4,10 @@
     <string name="widget_spendtrack_description">Glanceable spending, net worth, and quick transaction capture in Material 3 Expressive style.</string>
     <string name="widget_quick_actions_name">SpendTrack Quick Actions</string>
     <string name="widget_quick_actions_description">One-tap quick access to record expenses, income, and transfers.</string>
+    <string name="widget_gemini_actions_name">SpendTrack Quick Capture</string>
+    <string name="widget_gemini_actions_description">Gemini-style pill widget with Add Expense hero pill and Income &amp; Transfer buttons.</string>
+    <string name="widget_all_cards_gauge_name">All Cards Limit Gauge</string>
+    <string name="widget_all_cards_gauge_description">Meter gauge showing combined credit card limit usage against the 30% recommended stop.</string>
+    <string name="widget_specific_card_gauge_name">Credit Card Limit Gauge</string>
+    <string name="widget_specific_card_gauge_description">Select a credit card to track its limit usage against the 30% recommended stop on a meter gauge.</string>
 </resources>

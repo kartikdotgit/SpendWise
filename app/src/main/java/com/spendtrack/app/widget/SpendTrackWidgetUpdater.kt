@@ -8,6 +8,9 @@ object SpendTrackWidgetUpdater {
         runCatching {
             SpendTrackWidget().updateAll(context)
             SpendTrackQuickActionWidget().updateAll(context)
+            SpendTrackGeminiActionWidget().updateAll(context)
+            SpendTrackAllCardsGaugeWidget().updateAll(context)
+            SpendTrackCardGaugeWidget().updateAll(context)
         }
     }
 }
