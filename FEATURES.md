@@ -1,6 +1,6 @@
-# SpendTrack — Features & Capabilities
+# SpendWise — Features & Capabilities
 
-A complete list of all features implemented in the SpendTrack app. Each feature is presented with its name, description, and a concrete example.
+A complete list of all features implemented in the SpendWise app. Each feature is presented with its name, description, and a concrete example.
 
 ---
 
@@ -222,7 +222,7 @@ A complete list of all features implemented in the SpendTrack app. Each feature 
 
 ### 37. Biometric App Lock & Privacy
 - **Description**: Lock the app with Android BiometricPrompt (fingerprint or face unlock) whenever the app is closed or backgrounded to keep personal financial records confidential.
-- **Example**: Fingerprint prompt appears whenever launching SpendTrack or switching back from another app.
+- **Example**: Fingerprint prompt appears whenever launching SpendWise or switching back from another app.
 
 ---
 

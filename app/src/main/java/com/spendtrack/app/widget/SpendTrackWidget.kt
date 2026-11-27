@@ -147,7 +147,7 @@ private fun SmallCardWidget(snapshot: WidgetSnapshot, context: Context) {
             ) {
                 Image(
                     provider = ImageProvider(R.drawable.ic_spendtrack),
-                    contentDescription = "SpendTrack",
+                    contentDescription = "SpendWise",
                     modifier = GlanceModifier.size(15.dp)
                 )
             }
@@ -379,14 +379,14 @@ private fun LargeDashboardWidget(
             ) {
                 Image(
                     provider = ImageProvider(R.drawable.ic_spendtrack),
-                    contentDescription = "SpendTrack",
+                    contentDescription = "SpendWise",
                     modifier = GlanceModifier.size(16.dp)
                 )
             }
             Spacer(GlanceModifier.width(7.dp))
             Column {
                 Text(
-                    text = "SpendTrack",
+                    text = "SpendWise",
                     style = TextStyle(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -464,7 +464,7 @@ private fun LargeDashboardWidget(
             when {
                 snapshot.isLocked -> {
                     Text(
-                        text = "Locked · Unlock SpendTrack to view budgets",
+                        text = "Locked · Unlock SpendWise to view budgets",
                         style = TextStyle(fontSize = 10.sp, color = GlanceTheme.colors.onSurfaceVariant),
                         maxLines = 1
                     )

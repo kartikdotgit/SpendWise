@@ -371,7 +371,7 @@ private fun AccountMappingStage(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Choose which SpendTrack account to import transactions into for each statement file.",
+                text = "Choose which SpendWise account to import transactions into for each statement file.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

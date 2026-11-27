@@ -165,7 +165,7 @@ private fun CardWidgetPickerScreen(
             item {
                 ExpressiveEmptyStateCard(
                     title = "No credit cards found",
-                    message = "Add a credit card with its limit in SpendTrack first.",
+                    message = "Add a credit card with its limit in SpendWise first.",
                     icon = Icons.Outlined.CreditCard,
                 )
             }
@@ -179,7 +179,7 @@ private fun CardWidgetPickerScreen(
                         Text("Cancel")
                     }
                     Button(onClick = onOpenSpendTrack, modifier = Modifier.weight(1f)) {
-                        Text("Open SpendTrack")
+                        Text("Open SpendWise")
                     }
                 }
             }

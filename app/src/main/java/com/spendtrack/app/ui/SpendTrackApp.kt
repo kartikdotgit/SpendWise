@@ -785,7 +785,7 @@ fun SpendTrackApp(
                     iconSize = 34.dp
                 )
                 Text(
-                    "SpendTrack is locked",
+                    "SpendWise is locked",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
@@ -3492,7 +3492,7 @@ private fun SettingsUtilityTile(
         ),
         PreferenceSpec(
             title = "Biometric Authentication",
-            sub = "Require biometrics to open SpendTrack",
+            sub = "Require biometrics to open SpendWise",
             icon = Icons.Outlined.Fingerprint,
             iconContainerColor = colors.secondaryContainer,
             iconTintColor = colors.onSecondaryContainer,
@@ -4077,7 +4077,7 @@ private fun SettingsUtilityTile(
                         iconSize = 26.dp
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("SpendTrack", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("SpendWise", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Version $version", style = MaterialTheme.typography.bodyMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -4093,7 +4093,7 @@ private fun SettingsUtilityTile(
                     iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     shape = settingsSegmentShape(0, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendTrackNative#readme") }
+                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise#readme") }
                 )
                 SettingsRow(
                     title = "Latest release",
@@ -4102,7 +4102,7 @@ private fun SettingsUtilityTile(
                     iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     shape = settingsSegmentShape(1, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest") }
+                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise/releases/latest") }
                 )
                 SettingsRow(
                     title = "Report an issue",
@@ -4111,7 +4111,7 @@ private fun SettingsUtilityTile(
                     iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
                     shape = settingsSegmentShape(2, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendTrackNative/issues/new") }
+                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise/issues/new") }
                 )
                 SettingsRow(
                     title = "Sponsor",

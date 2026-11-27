@@ -7,7 +7,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_spendtrack"
-        android:label="SpendTrack"
+        android:label="SpendWise"
         android:roundIcon="@mipmap/ic_spendtrack_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.SpendTrack">

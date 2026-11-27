@@ -70,7 +70,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
         val manager = applicationContext.getSystemService<NotificationManager>() ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "SpendTrack reminders", NotificationManager.IMPORTANCE_DEFAULT))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "SpendWise reminders", NotificationManager.IMPORTANCE_DEFAULT))
         }
         val builder = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)

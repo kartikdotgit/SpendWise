@@ -1,15 +1,15 @@
-# SpendTrack
+# SpendWise
 
-**SpendTrack** is a native, offline-first personal finance app for Android built with Kotlin, Jetpack Compose, and Material 3 Expressive. It brings together your everyday spending, bank balances, credit card bills, fixed deposits, budgets, loans, and shared expenses in one private place on your phone — with no cloud sign-ins, no tracking, and zero ads.
+**SpendWise** is a native, offline-first personal finance app for Android built with Kotlin, Jetpack Compose, and Material 3 Expressive. It brings together your everyday spending, bank balances, credit card bills, fixed deposits, budgets, loans, and shared expenses in one private place on your phone — with no cloud sign-ins, no tracking, and zero ads.
 
 <p align="center">
-  <a href="https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest">
+  <a href="https://github.com/kartikdeshpande18/SpendWise/releases/latest">
     <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.1.1)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/100%25%20Offline-Local%20Room%20DB-black?style=for-the-badge" alt="100% Offline" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-GPLv3-green?style=for-the-badge" alt="License: GPLv3" />
+    <img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-orange?style=for-the-badge" alt="License: PolyForm Noncommercial 1.0.0" />
   </a>
 </p>
 
@@ -17,7 +17,7 @@
 
 ## A Quick Look Inside
 
-SpendTrack adapts naturally to **Light**, **Dark**, and **OLED True Black** modes, using Android's dynamic Material You colors and expressive motion.
+SpendWise adapts naturally to **Light**, **Dark**, and **OLED True Black** modes, using Android's dynamic Material You colors and expressive motion.
 
 | Dashboard (Light) | Dashboard (Dark) | Analytics — Categories (Light) | Analytics — Trends (Dark) |
 | :---: | :---: | :---: | :---: |
@@ -25,9 +25,9 @@ SpendTrack adapts naturally to **Light**, **Dark**, and **OLED True Black** mode
 
 ---
 
-## Why SpendTrack?
+## Why SpendWise?
 
-Most finance apps either ask you to hand over bank credentials to a remote server or bury simple daily tracking behind cluttered menus. SpendTrack takes a quieter approach:
+Most finance apps either ask you to hand over bank credentials to a remote server or bury simple daily tracking behind cluttered menus. SpendWise takes a quieter approach:
 
 - **Your numbers stay yours:** All accounts, transactions, statements, and backups live locally in an on-device SQLite database. Nothing leaves your phone unless you export a backup file yourself.
 - **Exact to the paisa:** Every rupee amount is stored internally in integer paise (`Long`) so transfers, splits, and running balances never drift from floating-point rounding.
@@ -39,7 +39,7 @@ Most finance apps either ask you to hand over bank credentials to a remote serve
 
 ### Your Financial Home at a Glance
 
-Open SpendTrack and you immediately see how everything fits together. The **Dashboard** puts your live **Net Worth** front and center alongside month-over-month trend indicators for spending, income, savings, and credit card dues.
+Open SpendWise and you immediately see how everything fits together. The **Dashboard** puts your live **Net Worth** front and center alongside month-over-month trend indicators for spending, income, savings, and credit card dues.
 
 If a credit card statement cycle has closed and still has an unpaid balance, a **Pending Bill** card appears right on the dashboard showing the exact statement window and billed amount — excluding newer unbilled swipes made after the statement date. Tapping **Pay Now** clears the card bill from your chosen bank account without counting the repayment as a new expense.
 
@@ -73,9 +73,9 @@ The **Spending** tab combines visual analytics with fast transaction search so y
 
 Adding an entry takes just a few taps from the floating `+` button. You can log **Expenses**, **Income**, or **Account Transfers** (which move money between your own accounts without skewing monthly spend or earnings).
 
-- **Shared Expenses & Splits:** Paying for dinner or a trip? Turn on **Shared expense**, pick people from your directory (or add someone on the spot), and split equally or enter custom amounts per person. SpendTrack records only your share as your expense and automatically updates what others owe you in the Personal Ledger.
+- **Shared Expenses & Splits:** Paying for dinner or a trip? Turn on **Shared expense**, pick people from your directory (or add someone on the spot), and split equally or enter custom amounts per person. SpendWise records only your share as your expense and automatically updates what others owe you in the Personal Ledger.
 - **Exclude Pass-Through Payments:** Booked a flight or made a purchase for work that will be reimbursed? Mark it **Exclude from calculations** so it stays in your ledger without distorting your personal charts or budgets.
-- **Recurring Schedules:** Flip **Make Recurring** on any expense, income, or transfer to repeat it daily, weekly, monthly, or yearly. SpendTrack automatically posts due entries and lets you pause, edit, or review upcoming dates anytime.
+- **Recurring Schedules:** Flip **Make Recurring** on any expense, income, or transfer to repeat it daily, weekly, monthly, or yearly. SpendWise automatically posts due entries and lets you pause, edit, or review upcoming dates anytime.
 
 <p align="center">
   <img src="docs/screenshots/add_transaction_light.png" width="230" alt="Add Transaction screen" />
@@ -92,7 +92,7 @@ Manage all your bank accounts, cash wallets, credit cards, and term deposits und
 - **Bank Accounts & Minimum Balance (AMB):** Track live balances, masked account numbers, default transaction accounts, and monthly minimum balance requirements (or mark zero-AMB accounts explicitly).
 - **Credit Card Tracking & 30% Utilization Guide:** Keep track of statement cycle days, payment due days, total limits, and a visual **30% recommended stop** marker on each card's utilization bar.
 - **Savings Interest Engine:** Configure annual interest rates and calculation methods (**Daily balance**, **Average monthly balance**, or **Quarterly balance**) with automatic or one-tap ledger posting. Slice Small Finance Bank accounts also support date-effective repo-linked rate schedules using exact `BigDecimal` daily compounding.
-- **Fixed Deposits:** Log active or already-running FDs with Monthly, Quarterly, Half-yearly, or Yearly compounding. SpendTrack computes estimated maturity value, counts active principal toward your Net Worth, and matures deposits when their term ends.
+- **Fixed Deposits:** Log active or already-running FDs with Monthly, Quarterly, Half-yearly, or Yearly compounding. SpendWise computes estimated maturity value, counts active principal toward your Net Worth, and matures deposits when their term ends.
 
 <p align="center">
   <img src="docs/screenshots/accounts_light.png" width="230" alt="Accounts and credit cards screen" />
@@ -134,7 +134,7 @@ Set monthly caps for any expense category and keep tabs on your pace throughout 
 
 ### Local PDF Statement Importer
 
-Skip manual typing at the end of the month. Under **Settings → Data → Import statement**, pick one or more native PDF statements and SpendTrack parses everything locally on your device using PDFBox:
+Skip manual typing at the end of the month. Under **Settings → Data → Import statement**, pick one or more native PDF statements and SpendWise parses everything locally on your device using PDFBox:
 
 - **Supported Formats:** Auto-detects **HDFC Savings**, **ICICI Savings**, **ICICI Credit Card / Amazon Pay**, **SBI Savings**, **Kotak Savings**, **Slice Savings**, **Slice Credit Card**, and **Slice Atom**.
 - **Clean & Smart Parsing:** Normalizes messy UPI/POS narrations into readable merchant names, suggests categories automatically, flags duplicate transactions against your existing history, merges matching cross-account debits and credits into single transfers, and reconciles opening/closing balances.
@@ -144,11 +144,11 @@ Skip manual typing at the end of the month. Under **Settings → Data → Import
 
 ### Home Screen Widgets
 
-SpendTrack includes five Material 3 Expressive Jetpack Glance widgets for your Android home screen:
+SpendWise includes five Material 3 Expressive Jetpack Glance widgets for your Android home screen:
 
-1. **SpendTrack Overview** — Resizable dashboard card showing today's spend, monthly spend vs. income, net worth, top budgets, and recent activity with quick-add shortcuts.
-2. **SpendTrack Quick Actions** — Compact pill bar to jump straight into logging an Expense, Income, or Transfer.
-3. **SpendTrack Quick Capture** — Hero-pill quick-capture layout with a prominent **Add Expense** button paired with **Income** and **Transfer** actions.
+1. **SpendWise Overview** — Resizable dashboard card showing today's spend, monthly spend vs. income, net worth, top budgets, and recent activity with quick-add shortcuts.
+2. **SpendWise Quick Actions** — Compact pill bar to jump straight into logging an Expense, Income, or Transfer.
+3. **SpendWise Quick Capture** — Hero-pill quick-capture layout with a prominent **Add Expense** button paired with **Income** and **Transfer** actions.
 4. **All Cards Limit Gauge** — Semi-circular utilization meter across all your credit cards showing the 30% recommended usage stop.
 5. **Credit Card Limit Gauge** — Configurable per-card meter gauge for tracking a single card's utilization at a glance.
 
@@ -162,7 +162,7 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 - **Biometric Lock:** Protect the app with fingerprint or face unlock (`BiometricPrompt`) and block system screenshots/recents previews (`FLAG_SECURE`) while locked.
 - **Light, Dark & True Black Themes:** Follow your system theme or pick **Light**, **Dark**, or **True Black** (`#000000` surfaces for AMOLED screens).
-- **Nightly & Manual JSON Backups:** SpendTrack writes an automatic local JSON backup daily to `Documents/SpendTrack Backups` (keeping the last 30 days), and lets you export or atomically restore a portable backup anytime through Android's native file picker.
+- **Nightly & Manual JSON Backups:** SpendWise writes an automatic local JSON backup daily to `Documents/SpendTrack Backups` (keeping the last 30 days), and lets you export or atomically restore a portable backup anytime through Android's native file picker.
 
 <p align="center">
   <img src="docs/screenshots/settings_dark.png" width="230" alt="Settings screen" />
@@ -174,11 +174,11 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 ## Download & Install
 
-Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest) page:
+Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendWise/releases/latest) page:
 
-1. Download **`SpendTrack.v2.1.1.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v2.1.1.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
-3. Launch **SpendTrack** — no sign-up or internet connection needed.
+3. Launch **SpendWise** — no sign-up or internet connection needed.
 
 ---
 
@@ -250,11 +250,16 @@ app/src/main/java/com/spendtrack/app/
 
 ## Support & Feedback
 
-- Found a bug or have a feature idea? [Open an issue](https://github.com/kartikdeshpande18/SpendTrackNative/issues/new).
+- Found a bug or have a feature idea? [Open an issue](https://github.com/kartikdeshpande18/SpendWise/issues/new).
 - Want to support development? You can find the UPI details inside **Settings → Help / About → Sponsor**.
 
 ---
 
 ## License
 
-SpendTrack is free software licensed under the **GNU General Public License v3.0 (GPLv3)**. See the [LICENSE](LICENSE) file for the full license text.
+`Required Notice: Copyright (c) 2026 Kartik Deshpande (https://github.com/kartikdeshpande18/SpendWise)`
+
+SpendWise is **source-available for personal and non-commercial use only** under the **PolyForm Noncommercial License 1.0.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+- You may download, use, inspect, and modify SpendWise for personal, non-commercial purposes.
+- Commercial use, paid redistribution, or monetizing SpendWise or any derivative work by anyone other than the author (`Kartik Deshpande`) is **not permitted**.

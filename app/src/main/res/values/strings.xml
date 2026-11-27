@@ -1,10 +1,10 @@
 <resources>
-    <string name="app_name">SpendTrack</string>
-    <string name="widget_spendtrack_name">SpendTrack Overview</string>
+    <string name="app_name">SpendWise</string>
+    <string name="widget_spendtrack_name">SpendWise Overview</string>
     <string name="widget_spendtrack_description">Glanceable spending, net worth, and quick transaction capture in Material 3 Expressive style.</string>
-    <string name="widget_quick_actions_name">SpendTrack Quick Actions</string>
+    <string name="widget_quick_actions_name">SpendWise Quick Actions</string>
     <string name="widget_quick_actions_description">One-tap quick access to record expenses, income, and transfers.</string>
-    <string name="widget_gemini_actions_name">SpendTrack Quick Capture</string>
+    <string name="widget_gemini_actions_name">SpendWise Quick Capture</string>
     <string name="widget_gemini_actions_description">Gemini-style pill widget with Add Expense hero pill and Income &amp; Transfer buttons.</string>
     <string name="widget_all_cards_gauge_name">All Cards Limit Gauge</string>
     <string name="widget_all_cards_gauge_description">Meter gauge showing combined credit card limit usage against the 30% recommended stop.</string>

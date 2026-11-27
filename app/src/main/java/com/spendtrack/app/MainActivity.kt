@@ -199,7 +199,7 @@ class MainActivity : FragmentActivity() {
         )
         val useDeviceCredential = allowDeviceCredential && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(if (allowDeviceCredential) "Unlock SpendTrack" else "Enable biometric authentication")
+            .setTitle(if (allowDeviceCredential) "Unlock SpendWise" else "Enable biometric authentication")
             .setSubtitle(if (allowDeviceCredential) "Authenticate to continue" else "Confirm your identity to enable app lock")
             .setAllowedAuthenticators(
                 if (useDeviceCredential) {

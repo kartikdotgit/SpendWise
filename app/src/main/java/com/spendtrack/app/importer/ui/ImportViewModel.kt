@@ -230,7 +230,7 @@ class ImportViewModel(
 
         for (f in validFiles) {
             if ((mappings[f.filename] ?: 0L) <= 0L) {
-                updateState(ImportState.Error("Please select a SpendTrack account for ${f.filename}"))
+                updateState(ImportState.Error("Please select a SpendWise account for ${f.filename}"))
                 return
             }
         }

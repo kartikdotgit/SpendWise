@@ -73,7 +73,7 @@ class SpendTrackAllCardsGaugeWidget : GlanceAppWidget() {
                     summary = summary,
                     cardSelected = creditCards.isNotEmpty(),
                     isLocked = isLocked,
-                    emptyMessage = if (creditCards.isEmpty()) "Add a credit card in SpendTrack" else "Set credit limits in Accounts",
+                    emptyMessage = if (creditCards.isEmpty()) "Add a credit card in SpendWise" else "Set credit limits in Accounts",
                     clickIntent = buildWidgetLaunchIntent(context, action = "accounts"),
                 )
             }
