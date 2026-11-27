@@ -28,5 +28,5 @@ Thumbs.db
 # Test artifacts and local data
 *.pdf
 spendtrack-backup.json
-screenshots/
+/screenshots/
 

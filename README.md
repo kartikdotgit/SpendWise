@@ -1,356 +1,251 @@
 # SpendTrack
 
-Native Android personal finance and expense tracking application built with Kotlin, Jetpack Compose, and Material 3 Expressive.
+**SpendTrack** is a native, offline-first personal finance app for Android built with Kotlin, Jetpack Compose, and Material 3 Expressive. It brings together your everyday spending, bank balances, credit card bills, fixed deposits, budgets, loans, and shared expenses in one private place on your phone — with no cloud sign-ins, no tracking, and zero ads.
 
-SpendTrack is an offline-first personal finance app focused on giving users a clear view of everyday spending, income, accounts, credit cards, budgets, loans, debts, reminders, and financial trends while keeping financial data on-device.
+<p align="center">
+  <a href="https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest">
+    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.1.1)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/100%25%20Offline-Local%20Room%20DB-black?style=for-the-badge" alt="100% Offline" />
+</p>
 
-## Overview
+---
 
-SpendTrack is designed for personal finance tracking without requiring a cloud account or network connection. The application stores financial data locally and provides a unified view of:
+## A Quick Look Inside
 
-- Income and expenses
-- Savings accounts and credit cards
-- Monthly budgets
-- Loans and personal debts
-- Spending trends and category breakdowns
-- Credit card and loan reminders
-- Local JSON backup and restore
+SpendTrack adapts naturally to **Light**, **Dark**, and **OLED True Black** modes, using Android's dynamic Material You colors and expressive motion.
 
-### Main User Workflow
+| Dashboard (Light) | Dashboard (Dark) | Analytics — Categories (Light) | Analytics — Trends (Dark) |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/dashboard_light.png" width="210" alt="Dashboard in Light mode" /> | <img src="docs/screenshots/dashboard_dark.png" width="210" alt="Dashboard in Dark mode" /> | <img src="docs/screenshots/spending_categories_light.png" width="210" alt="Category breakdown donut chart in Light mode" /> | <img src="docs/screenshots/spending_expenses_dark.png" width="210" alt="Spending trend chart in Dark mode" /> |
 
-1. **Daily Tracking** — Record expenses or income with descriptions, amounts, categories, dates, and accounts.
-2. **Financial Overview** — Use the dashboard to review net worth, monthly spending, income, savings, card dues, recent transactions, and recent expense trends.
-3. **Spending Analysis** — Review spending by month and category using the **Expenses in the Last 7 Days** bar chart and **Monthly Spending by Category** donut chart.
-4. **Budgeting** — Define monthly category spending limits and monitor usage through visual budget progress indicators.
-5. **Debt and Bill Management** — Track loans, personal debts, credit card dues, repayments, and configurable reminder lead times.
-6. **Data Ownership** — Export and restore application data as versioned JSON backups through Android's native file picker.
+---
+
+## Why SpendTrack?
+
+Most finance apps either ask you to hand over bank credentials to a remote server or bury simple daily tracking behind cluttered menus. SpendTrack takes a quieter approach:
+
+- **Your numbers stay yours:** All accounts, transactions, statements, and backups live locally in an on-device SQLite database. Nothing leaves your phone unless you export a backup file yourself.
+- **Exact to the paisa:** Every rupee amount is stored internally in integer paise (`Long`) so transfers, splits, and running balances never drift from floating-point rounding.
+- **Built for real Indian banking workflows:** Track zero-balance and minimum-balance savings accounts, fixed deposits, credit card billing cycles, Slice Small Finance Bank daily interest schedules, and native PDF statements from Indian banks.
+
+---
 
 ## Features
 
-### Expense and Income Tracking
+### Your Financial Home at a Glance
 
-- Record expense transactions with date, description, amount, category, and payment account.
-- Record income transactions using dedicated income transaction types.
-- Support shared expenses and personal-share tracking.
-- Automatically maintain related owed records for shared expenses.
-- Search and filter transactions.
-- Edit and delete transactions.
-- Apply atomic balance corrections when transactions are changed or removed.
-- Store monetary values in integer paise to avoid floating-point rounding issues.
+Open SpendTrack and you immediately see how everything fits together. The **Dashboard** puts your live **Net Worth** front and center alongside month-over-month trend indicators for spending, income, savings, and credit card dues.
 
-### Accounts and Credit Cards
+If a credit card statement cycle has closed and still has an unpaid balance, a **Pending Bill** card appears right on the dashboard showing the exact statement window and billed amount — excluding newer unbilled swipes made after the statement date. Tapping **Pay Now** clears the card bill from your chosen bank account without counting the repayment as a new expense.
 
-- Manage savings accounts and other supported accounts.
-- Edit account names and current balances.
-- Manage credit cards with current outstanding amount, credit limit, statement cycle day, and payment due day.
-- Edit credit card names and current outstanding amounts.
-- Record credit card bill payments from savings accounts without treating the transfer as new spending or income.
-- Protect accounts with associated transactions from unsafe deletion.
+Scrolling down reveals your **Trailing 7 Days Spending** curve, your **Top Budgets** with wavy progress bars, and your latest **Recent Activity**. Tapping the Net Worth card opens a full **Net Worth Breakdown** comparing today's assets and liabilities against the same date last month.
 
-### Categories
+<p align="center">
+  <img src="docs/screenshots/dashboard_scroll_light.png" width="230" alt="Trailing 7 Days chart and Top Budgets" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/net_worth_dark.png" width="230" alt="Net Worth calculation breakdown" />
+</p>
 
-Categories are managed separately by transaction type.
+---
 
-#### Income Categories
+### Understand Where Your Money Goes
 
-- Salary
-- Freelance Income
-- Interest
-- Refunds
-- Other income
-- Custom income categories
+The **Spending** tab combines visual analytics with fast transaction search so you never have to dig for a receipt.
 
-#### Expense Categories
+- **Interactive Analytics:** Switch between the **Expenses** trend chart and the **Categories** donut breakdown across **Week**, **Month**, or **Year** windows, or step backward and forward through previous periods.
+- **Instant Search & Multi-Filters:** Filter your feed by keyword, category, payment account, date preset (Today, Yesterday, This Week, This Month, Last Month, or a custom range), amount range, or transaction type (**All**, **Income**, **Expense**).
+- **Smooth Browsing:** Transactions load week by week with quick **Load More** / **Load All** controls so long histories stay fast.
 
-- Food
-- Transport
-- Shopping
-- Bills
-- Other
-- Custom expense categories
+<p align="center">
+  <img src="docs/screenshots/spending_expenses_light.png" width="230" alt="Spending analytics in Light mode" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/spending_categories_dark.png" width="230" alt="Monthly category donut chart in Dark mode" />
+</p>
 
-System fallback categories and categories associated with existing transactions or budgets are protected from deletion where required by the application.
+---
 
-### Budgets
+### Fast Everyday Logging, Splits & Recurring Schedules
 
-- Create monthly spending limits for expense categories.
-- Monitor actual spending against the configured budget.
-- Display a visual progress indicator for each budget.
-- Progress is calculated from actual expense data.
-- Visual progress is clamped at 100% when spending exceeds the limit while the actual spent amount remains visible.
-- Existing budget limits can carry forward into new months while usage starts from zero.
-- User-facing month values are displayed as full month names and years, for example **September 2026**, while internal month keys remain in `YYYY-MM` form.
+Adding an entry takes just a few taps from the floating `+` button. You can log **Expenses**, **Income**, or **Account Transfers** (which move money between your own accounts without skewing monthly spend or earnings).
 
-### Loans and Money Owed
+- **Shared Expenses & Splits:** Paying for dinner or a trip? Turn on **Shared expense**, pick people from your directory (or add someone on the spot), and split equally or enter custom amounts per person. SpendTrack records only your share as your expense and automatically updates what others owe you in the Personal Ledger.
+- **Exclude Pass-Through Payments:** Booked a flight or made a purchase for work that will be reimbursed? Mark it **Exclude from calculations** so it stays in your ledger without distorting your personal charts or budgets.
+- **Recurring Schedules:** Flip **Make Recurring** on any expense, income, or transfer to repeat it daily, weekly, monthly, or yearly. SpendTrack automatically posts due entries and lets you pause, edit, or review upcoming dates anytime.
 
-- Track structured loans.
-- Store principal, outstanding amount, interest rate, EMI, due date, remaining tenure, and principal/interest paid amounts.
-- Optionally include or exclude loans from net worth calculations.
-- Record loan repayments.
-- Track money owed to or by other people.
-- Record partial or complete debt settlements.
-- Maintain links between shared transactions and related owed records where applicable.
+<p align="center">
+  <img src="docs/screenshots/add_transaction_light.png" width="230" alt="Add Transaction screen" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/recurring_dark.png" width="230" alt="Recurring transactions screen" />
+</p>
 
-### Dashboard and Financial Metrics
+---
 
-- Net worth overview.
-- Monthly spending and income.
-- Total savings.
-- Credit card dues.
-- Recent transactions.
-- Loan and personal-debt summaries.
-- Financial dashboard cards and quick actions.
+### Accounts, Credit Cards, Savings Interest & Fixed Deposits
 
-Net worth is calculated from the application's financial entities, including savings, amounts owed to the user, card dues, included loans, and amounts the user owes.
+Manage all your bank accounts, cash wallets, credit cards, and term deposits under **Accounts** and **Fixed Deposits**:
 
-### Spending Charts
+- **Bank Accounts & Minimum Balance (AMB):** Track live balances, masked account numbers, default transaction accounts, and monthly minimum balance requirements (or mark zero-AMB accounts explicitly).
+- **Credit Card Tracking & 30% Utilization Guide:** Keep track of statement cycle days, payment due days, total limits, and a visual **30% recommended stop** marker on each card's utilization bar.
+- **Savings Interest Engine:** Configure annual interest rates and calculation methods (**Daily balance**, **Average monthly balance**, or **Quarterly balance**) with automatic or one-tap ledger posting. Slice Small Finance Bank accounts also support date-effective repo-linked rate schedules using exact `BigDecimal` daily compounding.
+- **Fixed Deposits:** Log active or already-running FDs with Monthly, Quarterly, Half-yearly, or Yearly compounding. SpendTrack computes estimated maturity value, counts active principal toward your Net Worth, and matures deposits when their term ends.
 
-SpendTrack uses custom Jetpack Compose Canvas rendering rather than an external charting library.
+<p align="center">
+  <img src="docs/screenshots/accounts_light.png" width="230" alt="Accounts and credit cards screen" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/fixed_deposits_dark.png" width="230" alt="Fixed Deposits screen" />
+</p>
 
-#### Expenses in the Last 7 Days
+---
 
-- Displays daily expense totals across the trailing seven days.
-- Includes expense transactions only.
-- Excludes income transactions.
-- Displays the amount associated with each bar.
-- Displays weekday identifiers.
-- Displays the selected seven-day date range centered beneath the chart.
+### Loans & Personal Ledger
 
-#### Monthly Spending by Category
+The **Ledger** tab keeps both formal loans and informal IOUs organized in one place.
 
-- Displays monthly expense distribution as a donut chart.
-- Uses expense transactions only.
-- Shows a central spending total.
-- Shows category names and amounts in the legend.
-- Keeps the category legend free of percentage text and leader lines.
-- Maintains a circular, centered donut layout with clear spacing from the title and legend.
+- **Structured Loans:** Track car, home, personal, or education loans with remaining principal, interest rate, monthly EMI, next due date, paid progress, repayment history, and a toggle to include or exclude each loan from Net Worth.
+- **Personal Ledger & One-Tap Square Off:** All money owed to you and owed by you is consolidated cleanly per person. Record partial or full repayments directly into an account, and when you owe someone the exact same amount they owe you, tap **Square Off** to settle both sides at once.
 
-### Alerts and Reminders
+<p align="center">
+  <img src="docs/screenshots/ledger_light.png" width="230" alt="Personal Ledger in Light mode" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/ledger_dark.png" width="230" alt="Personal Ledger in Dark mode" />
+</p>
 
-- Local reminders for credit card bills and loan payments.
-- Background scheduling through Android WorkManager.
-- Configurable reminder lead times for cards and loans.
-- Supports multiple reminder points, such as the default 10-day and 5-day lead times.
-- Uses Android notification channels and runtime notification permission handling.
+---
 
-### Data Management
+### Monthly Budgets, Reminders & Category Control
 
-- Export application data to versioned JSON.
-- Restore exported data through Android's Storage Access Framework.
-- Preserve relationships between accounts, categories, transactions, budgets, loans, owed records, and card payments.
-- Restore data within an atomic database transaction.
+Set monthly caps for any expense category and keep tabs on your pace throughout the month. Budget limits automatically carry over when a new month starts while your spending progress resets to zero, and any category that crosses 100% highlights clearly without hiding the actual amount spent.
 
-## Technology Stack
+- **Custom Categories (Expense & Income):** Create, edit, or safely disable categories without breaking past transactions. For income categories like *Refunds* or *Returns*, you can turn off **Record as income** so money coming back reduces net outflow instead of inflating monthly earnings.
+- **Local Due Reminders:** WorkManager checks upcoming credit card due dates and loan EMIs offline and sends reminders at your chosen lead times (such as 10 days and 5 days before the due date), staying quiet automatically once a bill is paid.
 
-| Component | Technology | Version / Details |
-|---|---|---|
-| Language | Kotlin | 2.4.10 |
-| Build System | Android Gradle Plugin / Gradle Wrapper | AGP 9.4.0 / Gradle 9.6.0 |
-| Annotation Processing | KSP | 2.3.11 |
-| Java | JDK | 17 |
-| Android SDK | Min / Target / Compile | 26 / 37 / 37 |
-| UI | Jetpack Compose | Compose BOM 2026.08.00 |
-| Design System | Material 3 / Material 3 Expressive APIs | Material 3 1.5.0-alpha27 |
-| Navigation | Navigation Compose | 2.10.0 |
-| Persistence | Room | 2.8.4 |
-| Background Work | WorkManager | 2.11.0 |
-| Concurrency | Kotlin Coroutines / Flow | StateFlow, SharedFlow, viewModelScope |
-| Testing | JUnit / Compose UI testing | JUnit 4.13.2 and Compose testing dependencies |
-| Charts | Jetpack Compose Canvas | Custom in-house chart rendering |
+<p align="center">
+  <img src="docs/screenshots/budgets_dark.png" width="230" alt="Monthly budgets screen" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/dashboard_scroll_dark.png" width="230" alt="Dashboard budgets and recent activity in Dark mode" />
+</p>
 
-## Architecture
+---
 
-SpendTrack is a native Android application using Jetpack Compose for the UI, Room for local persistence, ViewModel/state flows for UI state, repository abstractions for data operations, and WorkManager for scheduled reminders.
+### Local PDF Statement Importer
 
-### Architecture Overview
+Skip manual typing at the end of the month. Under **Settings → Data → Import statement**, pick one or more native PDF statements and SpendTrack parses everything locally on your device using PDFBox:
 
-```text
-┌─────────────────────────────────────────────────────────────┐
-│                       UI Layer (Compose)                    │
-│  SpendTrackApp • Dashboard • Spending • Loans/Owed • etc.   │
-└──────────────────────────────▲──────────────────────────────┘
-                               │ StateFlow / events
-┌──────────────────────────────┴──────────────────────────────┐
-│                  ViewModel Layer (Coroutines)               │
-│                       FinanceViewModel                      │
-└──────────────────────────────▲──────────────────────────────┘
-                               │ Flow / suspend functions
-┌──────────────────────────────┴──────────────────────────────┐
-│                       Repository Layer                      │
-│               FinanceRepository • BackupRepository          │
-└──────────────────────────────▲──────────────────────────────┘
-                               │ Room operations
-┌──────────────────────────────┴──────────────────────────────┐
-│                    Persistence Layer (SQLite)               │
-│            SpendTrackDatabase • Entities • DAOs             │
-└─────────────────────────────────────────────────────────────┘
-```
+- **Supported Formats:** Auto-detects **HDFC Savings**, **ICICI Savings**, **ICICI Credit Card / Amazon Pay**, **SBI Savings**, **Kotak Savings**, **Slice Savings**, **Slice Credit Card**, and **Slice Atom**.
+- **Clean & Smart Parsing:** Normalizes messy UPI/POS narrations into readable merchant names, suggests categories automatically, flags duplicate transactions against your existing history, merges matching cross-account debits and credits into single transfers, and reconciles opening/closing balances.
+- **Review Before Saving:** Inspect every parsed line item, edit merchants, amounts, categories, or types (`Expense`, `Income`, `Transfer`), and commit only what you approve.
 
-### Key Architectural Characteristics
+---
 
-- **Local single source of truth:** financial data is stored locally through Room.
-- **Reactive UI:** Room flows and ViewModel state are consumed by Compose screens.
-- **Atomic accounting updates:** account and card balance changes are performed through Room database transactions where required.
-- **Minor-unit currency handling:** monetary values are stored as `Long` paise.
-- **Custom chart rendering:** charts are drawn with Compose Canvas and standard Android text rendering.
-- **Local reminders:** WorkManager schedules reminder processing without requiring a remote service.
-- **Native file-based backup:** Android's Storage Access Framework is used for user-controlled backup and restore.
+### Home Screen Widgets
 
-## Project Structure
+SpendTrack includes five Material 3 Expressive Jetpack Glance widgets for your Android home screen:
 
-```text
-SpendTrackNative/
-├── app/
-│   ├── build.gradle.kts
-│   ├── proguard-rules.pro
-│   └── src/
-│       └── main/
-│           ├── AndroidManifest.xml
-│           ├── java/com/spendtrack/app/
-│           │   ├── MainActivity.kt
-│           │   ├── data/
-│           │   │   ├── local/
-│           │   │   │   ├── Daos.kt
-│           │   │   │   ├── DatabaseProvider.kt
-│           │   │   │   ├── Entities.kt
-│           │   │   │   ├── SpendTrackConverters.kt
-│           │   │   │   └── SpendTrackDatabase.kt
-│           │   │   └── repository/
-│           │   │       ├── BackupRepository.kt
-│           │   │       └── FinanceRepository.kt
-│           │   ├── reminders/
-│           │   │   ├── ReminderPreferences.kt
-│           │   │   └── ReminderWorker.kt
-│           │   └── ui/
-│           │       ├── FinanceCharts.kt
-│           │       ├── FinanceViewModel.kt
-│           │       ├── SpendTrackApp.kt
-│           │       ├── theme/
-│           │       │   └── Theme.kt
-│           │       └── transactions/
-│           │           └── AddTransactionScreen.kt
-│           └── res/
-│               ├── drawable/
-│               ├── mipmap-anydpi-v26/
-│               ├── mipmap-*/
-│               └── values/
-├── build.gradle.kts
-├── gradle/
-├── gradlew
-├── gradlew.bat
-├── README.md
-└── settings.gradle.kts
-```
+1. **SpendTrack Overview** — Resizable dashboard card showing today's spend, monthly spend vs. income, net worth, top budgets, and recent activity with quick-add shortcuts.
+2. **SpendTrack Quick Actions** — Compact pill bar to jump straight into logging an Expense, Income, or Transfer.
+3. **SpendTrack Quick Capture** — Hero-pill quick-capture layout with a prominent **Add Expense** button paired with **Income** and **Transfer** actions.
+4. **All Cards Limit Gauge** — Semi-circular utilization meter across all your credit cards showing the 30% recommended usage stop.
+5. **Credit Card Limit Gauge** — Configurable per-card meter gauge for tracking a single card's utilization at a glance.
 
-## Data Model
+When **Biometric Authentication** is enabled, all financial figures across widgets automatically mask themselves (`₹••••`) for privacy.
 
-| Entity | Main purpose |
+---
+
+### Privacy, Appearance & Effortless Backups
+
+Everything in **Settings** is searchable and organized with quick filter chips (**All**, **Money**, **Preferences**, **Data**):
+
+- **Biometric Lock:** Protect the app with fingerprint or face unlock (`BiometricPrompt`) and block system screenshots/recents previews (`FLAG_SECURE`) while locked.
+- **Light, Dark & True Black Themes:** Follow your system theme or pick **Light**, **Dark**, or **True Black** (`#000000` surfaces for AMOLED screens).
+- **Nightly & Manual JSON Backups:** SpendTrack writes an automatic local JSON backup daily to `Documents/SpendTrack Backups` (keeping the last 30 days), and lets you export or atomically restore a portable backup anytime through Android's native file picker.
+
+<p align="center">
+  <img src="docs/screenshots/settings_dark.png" width="230" alt="Settings screen" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/accounts_dark.png" width="230" alt="Accounts screen in Dark mode" />
+</p>
+
+---
+
+## Download & Install
+
+Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendTrackNative/releases/latest) page:
+
+1. Download **`SpendTrack.v2.1.1.apk`** on your Android device (Android 8.0 / API 26 or newer).
+2. Open the downloaded file and allow installation from your browser or file manager if prompted.
+3. Launch **SpendTrack** — no sign-up or internet connection needed.
+
+---
+
+## Tech Stack & Project Overview
+
+| Area | Details |
 |---|---|
-| `AccountEntity` | Represents savings accounts and credit cards, including running balances and credit-card-specific fields. |
-| `CategoryEntity` | Represents income and expense categories and their classification. |
-| `TransactionEntity` | Represents expense and income transactions, including category, account, date, amount, and shared-expense data. |
-| `BudgetEntity` | Represents monthly spending limits associated with expense categories. |
-| `LoanEntity` | Represents structured loans, balances, repayment information, and due dates. |
-| `OwedEntity` | Represents personal receivables and payables. |
-| `CardPaymentEntity` | Represents credit-card bill payments and their funding accounts. |
+| **Language & UI** | Kotlin `2.4.10`, Jetpack Compose (`BOM 2026.08.00`), Material 3 Expressive (`1.5.0-alpha27`) |
+| **Widgets** | Jetpack Glance (`glance-appwidget` & `glance-material3` `1.1.1`) |
+| **Persistence** | Room `2.8.4` (SQLite, schema v15) with transactional accounting updates |
+| **Background Work** | WorkManager `2.11.0` for reminders, recurring schedules, interest posting & daily backups |
+| **PDF Parsing** | `pdfbox-android` `2.0.27.0` (100% local extraction) |
+| **Security** | AndroidX Biometric `1.1.0` + `FLAG_SECURE` |
+| **Android SDK** | Min SDK `26` · Target / Compile SDK `37` |
+| **Build Tooling** | Android Gradle Plugin `9.4.0` · Gradle `9.6.0` · KSP `2.3.11` · JDK `17` |
 
-## UI / UX
+### Key Packages
 
-- Material 3 / Material 3 Expressive visual language.
-- System light/dark theme support.
-- Edge-to-edge application layout.
-- Bottom floating navigation and prominent FAB for primary actions.
-- Rounded containers and expressive typography.
-- Responsive Compose layouts with navigation-bar insets.
-- Adaptive launcher icon with a centered black ₹ symbol on a white background.
+```text
+app/src/main/java/com/spendtrack/app/
+├── MainActivity.kt                  # Edge-to-edge host, biometric gate, SAF file pickers
+├── data/
+│   ├── backup/                      # DailyBackupManager (Documents/SpendTrack Backups, 30-day retention)
+│   ├── local/                       # Room database, DAOs, entities, FD & savings interest engines, splits
+│   └── repository/                  # FinanceRepository & versioned JSON BackupRepository
+├── importer/                        # PDF statement detection, bank/CC parsers, normalizer, reconciler & UI
+├── reminders/                       # Local WorkManager reminder scheduling & preferences
+├── ui/
+│   ├── SpendTrackApp.kt             # Main navigation, Dashboard, Spending, Ledger, Settings & dialogs
+│   ├── animation/                   # Expressive motion specs & tactile press physics
+│   ├── charts/                      # Custom Canvas line/area, bar & donut charts
+│   ├── components/                  # Expressive headers, wavy progress bars, selection fields
+│   ├── dashboard/                   # Net worth calculator, pending card bills, card usage & top budgets
+│   ├── fd/                          # Fixed Deposits management UI
+│   ├── ledger/                      # Personal ledger consolidation & loan repayment history
+│   ├── recurring/                   # Recurring transaction schedules UI
+│   ├── spending/                    # Date range, month & amount filtering
+│   ├── theme/                       # Material 3 Expressive light, dark & true black themes
+│   └── transactions/                # Add/Edit transaction & bill-splitting screen
+└── widget/                          # 5 Jetpack Glance home screen widgets & gauge renderer
+```
 
-## Build and Run
+---
+
+## Building from Source & Testing
 
 ### Prerequisites
 
-- Android Studio (Ladybug or newer recommended)
-- JDK 17 configured as the Gradle JVM
-- Android SDK platform 37
-- Android device or emulator running API 26 or higher
+- Android Studio (or Android SDK platform 37 + build-tools)
+- JDK 17
 
-### Build Debug APK
+### Build & Test Commands
 
 ```bash
+# Run unit tests
+./gradlew testDebugUnitTest
+
+# Build debug APK
 ./gradlew assembleDebug
-```
 
-The debug APK is generated at:
+# Build minified release APK
+./gradlew assembleRelease
 
-```text
-app/build/outputs/apk/debug/app-debug.apk
-```
-
-### Install on a Connected Device
-
-```bash
-adb devices
+# Install debug APK on a connected device
 ./gradlew installDebug
 ```
 
-## Testing
+---
 
-The project includes dependencies for:
+## Support & Feedback
 
-- JUnit 4.13.2
-- Jetpack Compose UI testing
-
-Run the configured unit tests with:
-
-```bash
-./gradlew testDebugUnitTest
-```
-
-Build verification can be performed with:
-
-```bash
-./gradlew assembleDebug
-```
-
-No committed automated unit-test or instrumentation-test suite is currently documented beyond the configured testing dependencies.
-
-## Design Decisions and Implementation Notes
-
-1. **Paise-only monetary representation** — Financial amounts are stored as integer paise (`Long`) and converted to display values only at the UI boundary.
-2. **Credit-card payments are separate from spending** — Paying a credit-card bill transfers funds between accounts and reduces the card outstanding amount without recording the payment itself as a new expense.
-3. **Shared expenses create linked debt information** — Shared expense data can generate an associated amount owed to the user.
-4. **Budget rollover resets usage** — Budget limits may carry forward into a new month, while spending usage begins from zero for that month.
-5. **Native custom charts** — The application's financial charts use Compose Canvas rather than an external charting library.
-6. **User-controlled backups** — Backup and restore use Android's Storage Access Framework instead of requiring a cloud account.
-
-## Planned Improvements
-
-The following items are future work and are not part of the current implemented feature set:
-
-- [ ] Expand automated unit-test coverage for accounting and balance-update rules.
-- [ ] Add Compose UI instrumentation tests.
-- [ ] Biometric app lock.
-- [ ] Recurring transaction automation.
-- [ ] Multi-currency support and locale-aware currency formatting.
-
-## Repository Status
-
-**Status:** Active development.
-
-The current repository contains the core offline personal-finance workflow, including transaction tracking, account and credit-card management, budgets, loans and personal debts, reminders, custom financial charts, and JSON backup/restore.
-
-## License
-
-No formal open-source license is currently declared in the repository.
-
-## Contribution and Development Guidelines
-
-- Follow Kotlin and Jetpack Compose best practices.
-- Keep monetary values in integer paise rather than floating-point database fields.
-- Version and validate Room schema changes.
-- Preserve atomic balance-update behavior when changing accounting logic.
-- Avoid introducing network dependencies for functionality that is intended to remain local/offline.
-- Verify that the project builds before submitting changes:
-
-```bash
-./gradlew assembleDebug
-```
+- Found a bug or have a feature idea? [Open an issue](https://github.com/kartikdeshpande18/SpendTrackNative/issues/new).
+- Want to support development? You can find the UPI details inside **Settings → Help / About → Sponsor**.
