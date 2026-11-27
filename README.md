@@ -8,6 +8,9 @@
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/100%25%20Offline-Local%20Room%20DB-black?style=for-the-badge" alt="100% Offline" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-GPLv3-green?style=for-the-badge" alt="License: GPLv3" />
+  </a>
 </p>
 
 ---
@@ -249,3 +252,9 @@ app/src/main/java/com/spendtrack/app/
 
 - Found a bug or have a feature idea? [Open an issue](https://github.com/kartikdeshpande18/SpendTrackNative/issues/new).
 - Want to support development? You can find the UPI details inside **Settings → Help / About → Sponsor**.
+
+---
+
+## License
+
+SpendTrack is free software licensed under the **GNU General Public License v3.0 (GPLv3)**. See the [LICENSE](LICENSE) file for the full license text.
