@@ -1,0 +1,1066 @@
+package com.spendtrack.app.notifications
+
+import androidx.room.DatabaseConfiguration
+import androidx.room.InvalidationTracker
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.spendtrack.app.InMemoryPersonDao
+import com.spendtrack.app.data.local.*
+import com.spendtrack.app.data.repository.FinanceRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.lang.reflect.Proxy
+import java.math.BigDecimal
+import java.util.concurrent.Executor
+import kotlin.math.abs
+
+class NotificationAutoDraftSystemTest {
+
+    private lateinit var db: InMemoryDraftDatabase
+    private lateinit var repository: NotificationDraftRepository
+    private lateinit var financeRepository: FinanceRepository
+
+    private lateinit var sliceAccount: AccountEntity
+    private lateinit var hdfcSavings: AccountEntity
+    private lateinit var hdfcCard: AccountEntity
+    private lateinit var iciciSavings: AccountEntity
+    private lateinit var kotakSavings: AccountEntity
+
+    private lateinit var catFood: CategoryEntity
+    private lateinit var catTransport: CategoryEntity
+    private lateinit var catBills: CategoryEntity
+    private lateinit var catShopping: CategoryEntity
+    private lateinit var catOther: CategoryEntity
+    private lateinit var catSalary: CategoryEntity
+    private lateinit var catRefunds: CategoryEntity
+    private lateinit var catInterest: CategoryEntity
+    private lateinit var catOtherIncome: CategoryEntity
+
+    @Before
+    fun setUp() {
+        db = InMemoryDraftDatabase()
+        financeRepository = FinanceRepository(db)
+        repository = NotificationDraftRepository(
+            database = db,
+            dictionary = KeywordDictionary.load(null),
+            financeRepository = financeRepository
+        )
+
+        sliceAccount = AccountEntity(
+            id = 1L,
+            name = "Slice SFB",
+            bank = "Slice",
+            maskedNumber = "7164",
+            balancePaise = 50_000_00L
+        )
+        hdfcSavings = AccountEntity(
+            id = 2L,
+            name = "HDFC Savings",
+            bank = "HDFC",
+            maskedNumber = "1234",
+            balancePaise = 100_000_00L
+        )
+        hdfcCard = AccountEntity(
+            id = 3L,
+            name = "HDFC Millennia",
+            bank = "HDFC",
+            maskedNumber = "9642",
+            balancePaise = 10_000_00L,
+            isCreditCard = true,
+            creditLimitPaise = 200_000_00L
+        )
+        iciciSavings = AccountEntity(
+            id = 4L,
+            name = "ICICI Savings",
+            bank = "ICICI",
+            maskedNumber = "4321",
+            balancePaise = 75_000_00L
+        )
+        kotakSavings = AccountEntity(
+            id = 5L,
+            name = "Kotak 811",
+            bank = "Kotak",
+            maskedNumber = "5588",
+            balancePaise = 40_000_00L
+        )
+        db.accountsList.addAll(listOf(sliceAccount, hdfcSavings, hdfcCard, iciciSavings, kotakSavings))
+
+        catFood = CategoryEntity(id = 1L, name = "Food")
+        catTransport = CategoryEntity(id = 2L, name = "Transport")
+        catBills = CategoryEntity(id = 3L, name = "Bills")
+        catShopping = CategoryEntity(id = 4L, name = "Shopping")
+        catOther = CategoryEntity(id = 5L, name = "Other", isSystemFallback = true)
+        catSalary = CategoryEntity(id = 6L, name = "Salary", isIncomeCategory = true)
+        catRefunds = CategoryEntity(id = 7L, name = "Refunds", isIncomeCategory = true)
+        catInterest = CategoryEntity(id = 8L, name = "Interest", isIncomeCategory = true)
+        catOtherIncome = CategoryEntity(id = 9L, name = "Other income", isIncomeCategory = true)
+        db.categoriesList.addAll(
+            listOf(catFood, catTransport, catBills, catShopping, catOther, catSalary, catRefunds, catInterest, catOtherIncome)
+        )
+    }
+
+    // =========================================================================
+    // PHASE 1: Allowlist, Noise Filter, BigDecimal Amount, Classification, Merchant, Account Matching
+    // =========================================================================
+
+    @Test
+    fun phase1_nonAllowlistedPackagesRejectedImmediately() {
+        val socialPackages = listOf(
+            "com.whatsapp",
+            "org.telegram.messenger",
+            "com.instagram.android",
+            "com.Slack",
+            "com.google.android.gm"
+        )
+        for (pkg in socialPackages) {
+            val outcome = OfflineTransactionParser.parse(
+                CapturedNotificationInput(
+                    sourcePackage = pkg,
+                    postedAt = 1_700_000_000_000L,
+                    title = "Friend",
+                    text = "Paid ₹500 to Swiggy"
+                ),
+                accounts = db.accountsList
+            )
+            assertTrue("Package $pkg must be rejected", outcome is ParseOutcome.Ignored)
+            assertEquals(RejectionReason.NON_ALLOWLISTED_PACKAGE, (outcome as ParseOutcome.Ignored).reason)
+        }
+    }
+
+    @Test
+    fun phase1_bigTextPreferredOverTruncatedText() {
+        val outcome = OfflineTransactionParser.parse(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 450.00 debited from Slice SFB A/c XX7164...",
+                bigText = "Rs. 450.00 debited from Slice SFB A/c XX7164 on 20-11-26 to SWIGGY INDIA. UPI Ref 612345678901. Avl Bal Rs. 49,550.00"
+            ),
+            accounts = db.accountsList
+        )
+        assertTrue(outcome is ParseOutcome.Parsed)
+        val tx = (outcome as ParseOutcome.Parsed).transaction
+        assertEquals("Swiggy India", tx.merchantName)
+        assertEquals("612345678901", tx.utrOrRef)
+        assertEquals(450_00L, tx.amountPaise)
+        assertEquals(sliceAccount.id, tx.matchedAccountId)
+    }
+
+    @Test
+    fun phase1_bigDecimalIndianCommasAndAvlBalExclusion() {
+        val outcome = OfflineTransactionParser.parse(
+            CapturedNotificationInput(
+                sourcePackage = "com.android.mms",
+                postedAt = 1_700_000_000_000L,
+                title = "AD-HDFCBK",
+                text = "INR 1,23,456.50 spent on HDFC Bank Credit Card XX9642 at AMAZON PAY INDIA on 20-11-26. Avl Lmt INR 76,543.50"
+            ),
+            accounts = db.accountsList
+        )
+        assertTrue(outcome is ParseOutcome.Parsed)
+        val tx = (outcome as ParseOutcome.Parsed).transaction
+        assertEquals(BigDecimal("123456.50"), tx.amountBigDecimal)
+        assertEquals(123_456_50L, tx.amountPaise)
+        assertEquals(TransactionType.EXPENSE, tx.type)
+        assertEquals(hdfcCard.id, tx.matchedAccountId)
+        assertEquals("Amazon Pay India", tx.merchantName)
+    }
+
+    @Test
+    fun phase1_bankSmsAndUpiNotificationsAcrossProviders() {
+        // 1. Slice SFB debit SMS
+        val sliceDebit = parseSuccess(
+            pkg = "indwin.c3.shareapp",
+            title = "Slice SFB",
+            text = "Rs. 249.15 debited from Slice SFB A/c XX7164 on 20-11-26 to ZOMATO. UPI Ref 601122334455. Avl Bal Rs. 15,000.00"
+        )
+        assertEquals(BigDecimal("249.15"), sliceDebit.amountBigDecimal)
+        assertEquals(249_15L, sliceDebit.amountPaise)
+        assertEquals(TransactionType.EXPENSE, sliceDebit.type)
+        assertEquals("Zomato", sliceDebit.merchantName)
+        assertEquals(sliceAccount.id, sliceDebit.matchedAccountId)
+        assertEquals("601122334455", sliceDebit.utrOrRef)
+
+        // 2. HDFC Savings SMS with *1234 and "Not you"
+        val hdfcDebit = parseSuccess(
+            pkg = "com.google.android.apps.messaging",
+            title = "JD-HDFCBK",
+            text = "Amt Sent Rs.450.00 From HDFC Bank A/C *1234 To TEA STALL on 20-11-26 Ref 612345678901. Not You? Call 18002586161"
+        )
+        assertEquals(450_00L, hdfcDebit.amountPaise)
+        assertEquals(TransactionType.EXPENSE, hdfcDebit.type)
+        assertEquals("Tea Stall", hdfcDebit.merchantName)
+        assertEquals(hdfcSavings.id, hdfcDebit.matchedAccountId)
+        assertEquals("612345678901", hdfcDebit.utrOrRef)
+
+        // 3. ICICI Bank SMS with Info: UPI/.../UBER and semicolon UPI- prefix fallback
+        val iciciWithInfo = parseSuccess(
+            pkg = "com.csam.icici.bank.imobile",
+            title = "ICICI Bank",
+            text = "ICICI Bank Acct ending 4321 debited for Rs 780.00 on 20-Nov-26; UPI-UBER INDIA SYSTEMS credited. Info: UPI/612345678999/UBER."
+        )
+        assertEquals(780_00L, iciciWithInfo.amountPaise)
+        assertEquals(TransactionType.EXPENSE, iciciWithInfo.type)
+        assertEquals("Uber", iciciWithInfo.merchantName)
+        assertEquals(iciciSavings.id, iciciWithInfo.matchedAccountId)
+        assertEquals("612345678999", iciciWithInfo.utrOrRef)
+
+        val iciciWithPrefix = parseSuccess(
+            pkg = "com.csam.icici.bank.imobile",
+            title = "ICICI Bank",
+            text = "ICICI Bank Acct XX4321 debited for Rs 420.00 on 20-Nov-26; UPI-UBER INDIA SYSTEMS credited. Info: UPI/612345678998."
+        )
+        assertEquals(420_00L, iciciWithPrefix.amountPaise)
+        assertEquals("Uber India Systems", iciciWithPrefix.merchantName)
+        assertEquals(iciciSavings.id, iciciWithPrefix.matchedAccountId)
+        assertEquals("612345678998", iciciWithPrefix.utrOrRef)
+
+        // 4. Kotak Bank SMS with @slc VPA handle
+        val kotakDebit = parseSuccess(
+            pkg = "com.msf.kbank.mobile",
+            title = "Kotak",
+            text = "Sent Rs.320.00 from Kotak Bank AC X5588 to swiggy@slc on 20-11-26.UPI Ref 655443322110.Not you?"
+        )
+        assertEquals(320_00L, kotakDebit.amountPaise)
+        assertEquals(TransactionType.EXPENSE, kotakDebit.type)
+        assertEquals("Swiggy", kotakDebit.merchantName)
+        assertEquals(kotakSavings.id, kotakDebit.matchedAccountId)
+        assertEquals("655443322110", kotakDebit.utrOrRef)
+
+        // 5. GPay
+        val gpay = parseSuccess(
+            pkg = "com.google.android.apps.nbu.paisa.user",
+            title = "Google Pay",
+            text = "Paid ₹180.00 to CHAI POINT@okaxis via UPI. Ref: 699887766554"
+        )
+        assertEquals(180_00L, gpay.amountPaise)
+        assertEquals(TransactionType.EXPENSE, gpay.type)
+        assertEquals("Chai Point", gpay.merchantName)
+        assertEquals("699887766554", gpay.utrOrRef)
+
+        // 6. PhonePe with Mr. prefix & ALL CAPS
+        val phonePe = parseSuccess(
+            pkg = "com.phonepe.app",
+            title = "PhonePe",
+            text = "Money sent! ₹500.00 paid to Mr. RAJESH KUMAR via UPI"
+        )
+        assertEquals(500_00L, phonePe.amountPaise)
+        assertEquals(TransactionType.EXPENSE, phonePe.type)
+        assertEquals("Rajesh Kumar", phonePe.merchantName)
+
+        // 7. SuperMoney
+        val superMoney = parseSuccess(
+            pkg = "money.super.payments",
+            title = "SuperMoney",
+            text = "Paid ₹399.00 to NETFLIX INDIA on SuperMoney"
+        )
+        assertEquals(399_00L, superMoney.amountPaise)
+        assertEquals(TransactionType.EXPENSE, superMoney.type)
+        assertEquals("Netflix India", superMoney.merchantName)
+
+        // 8. BHIM with @ybl VPA
+        val bhim = parseSuccess(
+            pkg = "in.org.npci.upiapp",
+            title = "BHIM",
+            text = "Paid Rs. 1,200.00 to rahul.k@ybl via UPI. UTR: 432198765432"
+        )
+        assertEquals(1_200_00L, bhim.amountPaise)
+        assertEquals("Rahul K", bhim.merchantName)
+        assertEquals("432198765432", bhim.utrOrRef)
+    }
+
+    @Test
+    fun phase1_incomeAndTransferClassification() {
+        // Income: Salary credited
+        val salary = parseSuccess(
+            pkg = "com.google.android.apps.messaging",
+            title = "AD-HDFCBK",
+            text = "Your HDFC Bank A/c XX1234 is credited for INR 85,000.00 by ACME TECH SALARY on 30-11-26. Avl Bal INR 1,85,000.00"
+        )
+        assertEquals(TransactionType.INCOME, salary.type)
+        assertEquals(85_000_00L, salary.amountPaise)
+        assertEquals(hdfcSavings.id, salary.matchedAccountId)
+
+        // Income: Cashback / Refund
+        val cashback = parseSuccess(
+            pkg = "com.dreamplug.androidapp",
+            title = "CRED",
+            text = "Received ₹75.00 cashback from CRED"
+        )
+        assertEquals(TransactionType.INCOME, cashback.type)
+        assertEquals(75_00L, cashback.amountPaise)
+
+        // Income: Interest Cr
+        val interest = parseSuccess(
+            pkg = "indwin.c3.shareapp",
+            title = "Slice SFB",
+            text = "Interest Cr. Rs. 14.50 credited to Slice SFB A/c XX7164"
+        )
+        assertEquals(TransactionType.INCOME, interest.type)
+        assertEquals(14_50L, interest.amountPaise)
+        assertEquals(sliceAccount.id, interest.matchedAccountId)
+
+        // Transfer: CC repayment
+        val ccRepay = parseSuccess(
+            pkg = "com.google.android.apps.messaging",
+            title = "AD-HDFCBK",
+            text = "Paid ₹10,000.00 from HDFC XX1234 towards Credit Card XX9642 payment. Ref 677889900112"
+        )
+        assertEquals(TransactionType.TRANSFER, ccRepay.type)
+        assertEquals(10_000_00L, ccRepay.amountPaise)
+        assertEquals(hdfcSavings.id, ccRepay.matchedAccountId)
+        assertEquals(hdfcCard.id, ccRepay.destinationAccountId)
+
+        // Transfer: Self transfer matching own account name
+        val selfTransfer = parseSuccess(
+            pkg = "com.phonepe.app",
+            title = "PhonePe",
+            text = "Self transfer of ₹5,000.00 from HDFC XX1234 to ICICI Savings"
+        )
+        assertEquals(TransactionType.TRANSFER, selfTransfer.type)
+        assertEquals(5_000_00L, selfTransfer.amountPaise)
+        assertEquals(hdfcSavings.id, selfTransfer.matchedAccountId)
+        assertEquals(iciciSavings.id, selfTransfer.destinationAccountId)
+    }
+
+    @Test
+    fun phase1_rejectsOtpPromoMandateAndFailedAlerts() {
+        val noiseSamples = listOf(
+            "482910 is your OTP for transaction of Rs. 2,500.00 at Amazon. Do not share." to RejectionReason.OTP_OR_AUTH,
+            "Use one time password 991204 to verify your login." to RejectionReason.OTP_OR_AUTH,
+            "Your verification code is 771122 for HDFC NetBanking." to RejectionReason.OTP_OR_AUTH,
+            "Your login code is 334455." to RejectionReason.OTP_OR_AUTH,
+            "Pre-approved personal loan of Rs. 5,00,000! Apply now." to RejectionReason.PROMOTIONAL_OFFER,
+            "Win up to ₹500 cashback offer on PhonePe! Pay now." to RejectionReason.PROMOTIONAL_OFFER,
+            "Congratulations! You are eligible for a credit card limit increase up to Rs. 3,00,000." to RejectionReason.PROMOTIONAL_OFFER,
+            "Rahul has requested ₹450 on Google Pay. Tap to pay." to RejectionReason.PAYMENT_REQUEST_OR_MANDATE,
+            "UPI collect request of Rs. 1,200 from Airtel." to RejectionReason.PAYMENT_REQUEST_OR_MANDATE,
+            "UPI mandate created for Rs. 499.00 towards Netflix." to RejectionReason.PAYMENT_REQUEST_OR_MANDATE,
+            "Payment of Rs. 450.00 to Swiggy failed due to insufficient balance." to RejectionReason.FAILED_OR_REVERSED,
+            "Transaction of INR 1,200.00 on Card XX9642 declined." to RejectionReason.FAILED_OR_REVERSED,
+            "UPI payment of Rs. 300 unsuccessful." to RejectionReason.FAILED_OR_REVERSED,
+            "Rs. 500.00 transaction reversed without credit." to RejectionReason.FAILED_OR_REVERSED,
+            "Avl Bal in A/c XX7164 is Rs. 15,000.00" to RejectionReason.NOT_A_TRANSACTION
+        )
+
+        for ((text, expectedReason) in noiseSamples) {
+            val outcome = OfflineTransactionParser.parse(
+                CapturedNotificationInput(
+                    sourcePackage = "com.google.android.apps.messaging",
+                    postedAt = 1_700_000_000_000L,
+                    title = "Alert",
+                    text = text
+                ),
+                accounts = db.accountsList
+            )
+            assertTrue("Expected Ignored for: $text", outcome is ParseOutcome.Ignored)
+            assertEquals("Wrong reason for: $text", expectedReason, (outcome as ParseOutcome.Ignored).reason)
+        }
+    }
+
+    @Test
+    fun phase1_neverAutoWritesSilentlyToMainLedger() = runBlocking {
+        val result = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.nbu.paisa.user",
+                postedAt = 1_700_000_000_000L,
+                title = "Google Pay",
+                text = "Paid ₹250.00 to Swiggy via UPI. Ref: 612345678901"
+            )
+        )
+        assertTrue(result is CaptureResult.Created)
+        assertEquals(1, db.pendingTransactionsList.size)
+        assertEquals(PendingTransactionStatus.PENDING, db.pendingTransactionsList[0].status)
+        assertEquals(0, db.transactionsList.size)
+        assertEquals(50_000_00L, db.accountsList.first { it.id == sliceAccount.id }.balancePaise)
+    }
+
+    // =========================================================================
+    // PHASE 2: Duplicate Merger, Two-Tier Auto-Categorization, Learning Loop, Muted Rules
+    // =========================================================================
+
+    @Test
+    fun phase2_upiAndBankSmsMergedWithinTimeWindowAndByUtr() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+
+        // 1. GPay arrives first: cleaner merchant name, no account last-4 digits
+        val first = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.nbu.paisa.user",
+                postedAt = baseTime,
+                title = "Google Pay",
+                text = "Paid ₹450.00 to Swiggy via UPI. Ref: 612345678901"
+            )
+        )
+        assertTrue(first is CaptureResult.Created)
+
+        // 2. Bank SMS arrives 90 seconds later: has XX7164 account suffix and raw narration
+        val second = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = baseTime + 90_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 450.00 debited from Slice SFB A/c XX7164 on 20-11-26 to SWIGGY INDIA PVT LTD. UPI Ref 612345678901. Avl Bal Rs. 49,550.00"
+            )
+        )
+        assertTrue(second is CaptureResult.Merged)
+        assertEquals(1, db.pendingTransactionsList.size)
+
+        val merged = (second as CaptureResult.Merged).draft
+        assertTrue(second.shouldUpdateNotification)
+        assertEquals("Swiggy", merged.merchantName) // UPI human-readable name preferred
+        assertEquals(sliceAccount.id, merged.matchedAccountId) // Bank SMS last-4 preserved
+        assertEquals("612345678901", merged.utrOrRef)
+        assertTrue(merged.rawText.contains("Paid ₹450.00 to Swiggy"))
+        assertTrue(merged.rawText.contains("Slice SFB A/c XX7164"))
+
+        // 3. Delayed alert with same UTR even 10 minutes later still merges without duplicating
+        val delayedSameUtr = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 10 * 60_000L,
+                title = "Slice",
+                text = "Debit of Rs. 450.00 from XX7164. UTR 612345678901."
+            )
+        )
+        assertTrue(delayedSameUtr is CaptureResult.Merged)
+        assertEquals(1, db.pendingTransactionsList.size)
+    }
+
+    @Test
+    fun phase2_bankSmsFirstThenUpiMergesCleanerMerchant() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+
+        // Bank SMS arrives first with generic/ugly narration + XX1234
+        val sms = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = baseTime,
+                title = "AD-HDFCBK",
+                text = "Amt Sent Rs.299.00 From HDFC Bank A/C *1234 To ZOMATO ONLINE@okaxis on 20-11-26"
+            )
+        )
+        assertTrue(sms is CaptureResult.Created)
+        assertEquals(hdfcSavings.id, (sms as CaptureResult.Created).draft.matchedAccountId)
+
+        // PhonePe notification arrives 60s later with cleaner merchant "Zomato"
+        val phonePe = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.phonepe.app",
+                postedAt = baseTime + 60_000L,
+                title = "PhonePe",
+                text = "Paid ₹299.00 to Zomato via UPI. Ref: 688899900011"
+            )
+        )
+        assertTrue(phonePe is CaptureResult.Merged)
+        assertEquals(1, db.pendingTransactionsList.size)
+        val merged = (phonePe as CaptureResult.Merged).draft
+        assertEquals("Zomato", merged.merchantName)
+        assertEquals(hdfcSavings.id, merged.matchedAccountId)
+        assertEquals("688899900011", merged.utrOrRef)
+    }
+
+    @Test
+    fun phase2_approvedDraftPreventsDuplicateWhenLateBankSmsArrives() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+        val created = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.nbu.paisa.user",
+                postedAt = baseTime,
+                title = "Google Pay",
+                text = "Paid ₹150.00 to Rapido via UPI. Ref: 611122233344"
+            )
+        ) as CaptureResult.Created
+
+        val approved = repository.approveDraft(created.draft.id, fallbackDefaultAccountId = hdfcSavings.id)
+        assertTrue(approved is ApproveResult.Approved)
+
+        val lateSms = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = baseTime + 120_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 150.00 debited from Slice SFB A/c XX7164 to RAPIDO. UPI Ref 611122233344"
+            )
+        )
+        assertTrue(lateSms is CaptureResult.Merged)
+        val merged = (lateSms as CaptureResult.Merged).draft
+        assertFalse(lateSms.shouldUpdateNotification)
+        assertEquals(PendingTransactionStatus.APPROVED, merged.status)
+        assertEquals(1, db.pendingTransactionsList.size)
+        assertEquals(1, db.transactionsList.size)
+    }
+
+    @Test
+    fun phase2_twoTierCategorizationAndLearningLoopOverride() = runBlocking {
+        // Tier 2 keyword fallback: Swiggy -> Food, Uber -> Transport, Netflix -> Bills, Myntra -> Shopping, Unknown -> null
+        val swiggy = repository.ingestNotification(
+            CapturedNotificationInput("com.google.android.apps.nbu.paisa.user", 1_700_000_000_000L, "Google Pay", "Paid ₹220.00 to Swiggy")
+        ) as CaptureResult.Created
+        assertEquals(catFood.id, swiggy.draft.suggestedCategoryId)
+
+        val uber = repository.ingestNotification(
+            CapturedNotificationInput("com.google.android.apps.nbu.paisa.user", 1_700_001_000_000L, "Google Pay", "Paid ₹180.00 to Uber")
+        ) as CaptureResult.Created
+        assertEquals(catTransport.id, uber.draft.suggestedCategoryId)
+
+        val netflix = repository.ingestNotification(
+            CapturedNotificationInput("money.super.payments", 1_700_002_000_000L, "SuperMoney", "Paid ₹499.00 to Netflix")
+        ) as CaptureResult.Created
+        assertEquals(catBills.id, netflix.draft.suggestedCategoryId)
+
+        val myntra = repository.ingestNotification(
+            CapturedNotificationInput("com.phonepe.app", 1_700_003_000_000L, "PhonePe", "Paid ₹1,299.00 to Myntra")
+        ) as CaptureResult.Created
+        assertEquals(catShopping.id, myntra.draft.suggestedCategoryId)
+
+        val unknown = repository.ingestNotification(
+            CapturedNotificationInput("com.phonepe.app", 1_700_004_000_000L, "PhonePe", "Paid ₹300.00 to Local Kirana Shop")
+        ) as CaptureResult.Created
+        assertNull(unknown.draft.suggestedCategoryId)
+
+        // User edits Uber draft and chooses Bills instead of Transport -> Tier 1 rule overrides Tier 2 next time
+        val editResult = repository.approveDraftWithEditedTransaction(
+            uber.draft.id,
+            TransactionEntity(
+                dateEpochDay = 19680L,
+                description = "Uber",
+                amountPaise = 180_00L,
+                categoryId = catBills.id,
+                accountId = hdfcSavings.id,
+                type = TransactionType.EXPENSE
+            )
+        )
+        assertTrue(editResult is ApproveResult.Approved)
+
+        val learnedRule = db.merchantRules().getByMerchant("uber")
+        assertNotNull(learnedRule)
+        assertEquals(catBills.id, learnedRule!!.categoryId)
+        assertEquals(1, learnedRule.matchCount)
+
+        // Next Uber alert must use Tier 1 Bills instead of Tier 2 Transport
+        val secondUber = repository.ingestNotification(
+            CapturedNotificationInput("com.google.android.apps.nbu.paisa.user", 1_700_010_000_000L, "Google Pay", "Paid ₹210.00 to Uber")
+        ) as CaptureResult.Created
+        assertEquals(catBills.id, secondUber.draft.suggestedCategoryId)
+
+        // Approving second Uber increments matchCount to 2
+        repository.approveDraft(secondUber.draft.id, hdfcSavings.id)
+        assertEquals(2, db.merchantRules().getByMerchant("uber")?.matchCount)
+    }
+
+    @Test
+    fun phase2_mutedSenderRuleSuppressesFutureAlertsUntilUnmuted() = runBlocking {
+        val noisy = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.phonepe.app",
+                postedAt = 1_700_000_000_000L,
+                title = "PhonePe",
+                text = "Paid ₹99.00 to Dream11 Gaming"
+            )
+        ) as CaptureResult.Created
+
+        val muted = repository.ignoreSimilarAlerts(
+            draftId = noisy.draft.id,
+            keyword = "Dream11",
+            sourcePackage = "com.phonepe.app"
+        )
+        assertTrue(muted)
+        assertEquals(PendingTransactionStatus.DISMISSED, db.pendingTransactions().getById(noisy.draft.id)?.status)
+        assertEquals(1, db.mutedRulesList.size)
+
+        // Subsequent matching alert is suppressed
+        val suppressed = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.phonepe.app",
+                postedAt = 1_700_010_000_000L,
+                title = "PhonePe",
+                text = "Paid ₹199.00 to Dream11 Gaming"
+            )
+        )
+        assertTrue(suppressed is CaptureResult.Ignored)
+        assertEquals(RejectionReason.MUTED_BY_USER_RULE, (suppressed as CaptureResult.Ignored).reason)
+        assertEquals(1, db.pendingTransactionsList.size)
+
+        // Unmuting restores capture
+        repository.deleteMutedRule(db.mutedRulesList.first())
+        val allowedAgain = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.phonepe.app",
+                postedAt = 1_700_020_000_000L,
+                title = "PhonePe",
+                text = "Paid ₹199.00 to Dream11 Gaming"
+            )
+        )
+        assertTrue(allowedAgain is CaptureResult.Created)
+    }
+
+    // =========================================================================
+    // PHASE 3: BroadcastReceiver Idempotency, Battery Optimization, Sandbox Isolation, Manifest/UI
+    // =========================================================================
+
+    @Test
+    fun phase3_draftActionExecutorSaveAndDismissIdempotency() = runBlocking {
+        val created = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 500.00 debited from Slice SFB A/c XX7164 to Swiggy"
+            )
+        ) as CaptureResult.Created
+        val draftId = created.draft.id
+        val startingBalance = db.accountsList.first { it.id == sliceAccount.id }.balancePaise
+
+        // First Save writes ledger entry & deducts balance once
+        val firstSave = DraftActionExecutor.execute(
+            action = DraftActionReceiver.ACTION_SAVE_DRAFT,
+            draftId = draftId,
+            repository = repository,
+            fallbackDefaultAccountId = sliceAccount.id
+        )
+        assertTrue(firstSave is DraftActionOutcome.Saved)
+        assertEquals(1, db.transactionsList.size)
+        assertEquals(startingBalance - 500_00L, db.accountsList.first { it.id == sliceAccount.id }.balancePaise)
+
+        // Duplicate Save is a no-op
+        val secondSave = DraftActionExecutor.execute(
+            action = DraftActionReceiver.ACTION_SAVE_DRAFT,
+            draftId = draftId,
+            repository = repository,
+            fallbackDefaultAccountId = sliceAccount.id
+        )
+        assertEquals(DraftActionOutcome.AlreadyHandledOrIgnored, secondSave)
+        assertEquals(1, db.transactionsList.size)
+        assertEquals(startingBalance - 500_00L, db.accountsList.first { it.id == sliceAccount.id }.balancePaise)
+
+        // Dismiss after Save is also a no-op
+        val dismissAfterSave = DraftActionExecutor.execute(
+            action = DraftActionReceiver.ACTION_DISMISS_DRAFT,
+            draftId = draftId,
+            repository = repository
+        )
+        assertEquals(DraftActionOutcome.AlreadyHandledOrIgnored, dismissAfterSave)
+        assertEquals(PendingTransactionStatus.APPROVED, db.pendingTransactions().getById(draftId)?.status)
+
+        // Second draft: Dismiss twice, then Save after Dismiss -> all idempotent
+        val created2 = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_020_000_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 200.00 debited from Slice SFB A/c XX7164 to Zomato"
+            )
+        ) as CaptureResult.Created
+        val firstDismiss = DraftActionExecutor.execute(DraftActionReceiver.ACTION_DISMISS_DRAFT, created2.draft.id, repository)
+        assertEquals(DraftActionOutcome.Dismissed, firstDismiss)
+        val secondDismiss = DraftActionExecutor.execute(DraftActionReceiver.ACTION_DISMISS_DRAFT, created2.draft.id, repository)
+        assertEquals(DraftActionOutcome.AlreadyHandledOrIgnored, secondDismiss)
+        val saveAfterDismiss = DraftActionExecutor.execute(DraftActionReceiver.ACTION_SAVE_DRAFT, created2.draft.id, repository)
+        assertEquals(DraftActionOutcome.AlreadyHandledOrIgnored, saveAfterDismiss)
+        assertEquals(1, db.transactionsList.size)
+    }
+
+    @Test
+    fun phase3_batteryOptimizationStateChecks() {
+        assertTrue(BatteryOptimizationChecker.isIgnoringBatteryOptimizations("com.spendtrack.app") { true })
+        assertFalse(BatteryOptimizationChecker.isIgnoringBatteryOptimizations("com.spendtrack.app") { false })
+        assertFalse(BatteryOptimizationChecker.isIgnoringBatteryOptimizations("com.spendtrack.app") { error("No service") })
+    }
+
+    @Test
+    fun phase3_testParserSandboxIsStrictlyIsolatedAndReportsMatchSource() = runBlocking {
+        // Teach Tier 1 rule for Rapido -> Bills
+        db.merchantRules().upsert(
+            MerchantRuleEntity(
+                normalizedMerchant = "rapido",
+                categoryId = catBills.id,
+                defaultType = TransactionType.EXPENSE,
+                matchCount = 3,
+                lastUpdatedAt = 1_700_000_000_000L
+            )
+        )
+
+        val initialAccounts = db.accountsList.toList()
+        val initialTxCount = db.transactionsList.size
+        val initialDraftCount = db.pendingTransactionsList.size
+        val initialRuleCount = db.merchantRulesList.size
+        val initialMutedCount = db.mutedRulesList.size
+
+        // 1. Learned Rule match
+        val learnedRes = repository.evaluateSandbox(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.nbu.paisa.user",
+                postedAt = 1_700_000_000_000L,
+                title = "Google Pay",
+                text = "Paid ₹85.00 to Rapido via UPI. Ref: 654321987654"
+            )
+        )
+        assertTrue(learnedRes.isParsed)
+        assertEquals(CategoryMatchSource.LEARNED_RULE, learnedRes.categoryMatchSource)
+        assertEquals(catBills.id, learnedRes.suggestedCategory?.id)
+        assertEquals("654321987654", learnedRes.utrOrRef)
+
+        // 2. Keyword Map match
+        val keywordRes = repository.evaluateSandbox(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 320.00 debited from Slice SFB A/c XX7164 to SWIGGY INDIA. UPI Ref 611223344556"
+            )
+        )
+        assertTrue(keywordRes.isParsed)
+        assertEquals(CategoryMatchSource.KEYWORD_DICTIONARY, keywordRes.categoryMatchSource)
+        assertEquals(catFood.id, keywordRes.suggestedCategory?.id)
+        assertEquals(sliceAccount.id, keywordRes.matchedAccount?.id)
+
+        // 3. Ignored OTP alert
+        val otpRes = repository.evaluateSandbox(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                title = "AD-HDFCBK",
+                text = "123456 is your OTP for Rs. 500 transaction"
+            )
+        )
+        assertFalse(otpRes.isParsed)
+        assertEquals(RejectionReason.OTP_OR_AUTH, otpRes.rejectionReason)
+
+        // Verify zero mutations across all DB tables
+        assertEquals(initialAccounts, db.accountsList)
+        assertEquals(initialTxCount, db.transactionsList.size)
+        assertEquals(initialDraftCount, db.pendingTransactionsList.size)
+        assertEquals(initialRuleCount, db.merchantRulesList.size)
+        assertEquals(initialMutedCount, db.mutedRulesList.size)
+    }
+
+    @Test
+    fun globalRules_manifestOfflineAndComponentsDeclared() {
+        val manifest = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml")
+        ).first { it.exists() }.readText()
+
+        assertFalse("App must NEVER declare INTERNET permission", manifest.contains("android.permission.INTERNET"))
+        assertTrue(manifest.contains("SpendWiseNotificationListenerService"))
+        assertTrue(manifest.contains("BIND_NOTIFICATION_LISTENER_SERVICE"))
+        assertTrue(manifest.contains("DraftActionReceiver"))
+
+        val screensSource = listOf(
+            File("src/main/java/com/spendtrack/app/ui/notifications/NotificationDraftScreens.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/notifications/NotificationDraftScreens.kt")
+        ).first { it.exists() }.readText()
+
+        assertTrue(screensSource.contains("Notification Auto-Draft"))
+        assertTrue(screensSource.contains("Capture Status"))
+        assertTrue(screensSource.contains("Quick Actions and Tools"))
+        assertTrue(screensSource.contains("Background Reliability"))
+        assertTrue(screensSource.contains("Allowed Apps"))
+        assertTrue(screensSource.contains("Muted Senders"))
+        assertTrue(screensSource.contains("Test Parser Sandbox"))
+    }
+
+    private fun parseSuccess(pkg: String, title: String, text: String): ParsedNotificationTransaction {
+        val outcome = OfflineTransactionParser.parse(
+            CapturedNotificationInput(
+                sourcePackage = pkg,
+                postedAt = 1_700_000_000_000L,
+                title = title,
+                text = text
+            ),
+            accounts = db.accountsList
+        )
+        assertTrue("Expected Parsed for [$pkg] $text but got $outcome", outcome is ParseOutcome.Parsed)
+        return (outcome as ParseOutcome.Parsed).transaction
+    }
+
+    // =========================================================================
+    // In-Memory SpendTrackDatabase for Notification Draft Integration Tests
+    // =========================================================================
+    private class InMemoryDraftDatabase : SpendTrackDatabase() {
+        private val _peopleDao = InMemoryPersonDao()
+        val accountsList = mutableListOf<AccountEntity>()
+        val categoriesList = mutableListOf<CategoryEntity>()
+        val transactionsList = mutableListOf<TransactionEntity>()
+        val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
+        val merchantRulesList = mutableListOf<MerchantRuleEntity>()
+        val mutedRulesList = mutableListOf<MutedSenderRuleEntity>()
+
+        private val pendingFlow = MutableStateFlow<List<PendingTransactionEntity>>(emptyList())
+        private val rulesFlow = MutableStateFlow<List<MerchantRuleEntity>>(emptyList())
+        private val mutedFlow = MutableStateFlow<List<MutedSenderRuleEntity>>(emptyList())
+
+        private fun syncPending() {
+            pendingFlow.value = pendingTransactionsList.sortedWith(
+                compareByDescending<PendingTransactionEntity> { it.postedAt }.thenByDescending { it.id }
+            )
+        }
+
+        private val dummyDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "inTransaction" -> true
+                "isOpen" -> true
+                "isWriteAheadLoggingEnabled" -> false
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    else -> null
+                }
+            }
+        } as SupportSQLiteDatabase
+
+        private val dummyHelper = Proxy.newProxyInstance(
+            SupportSQLiteOpenHelper::class.java.classLoader,
+            arrayOf(SupportSQLiteOpenHelper::class.java)
+        ) { _, method, _ ->
+            if (method.name == "getWritableDatabase" || method.name == "getReadableDatabase") dummyDb
+            else null
+        } as SupportSQLiteOpenHelper
+
+        override val openHelper: SupportSQLiteOpenHelper = dummyHelper
+
+        init {
+            val directExecutor = Executor { it.run() }
+            RoomDatabase::class.java.declaredFields.forEach { f ->
+                f.isAccessible = true
+                when (f.name) {
+                    "mAllowMainThreadQueries", "allowMainThreadQueries" -> runCatching { f.set(this, true) }
+                    "mOpenHelper", "openHelper" -> runCatching { f.set(this, dummyHelper) }
+                    "internalTransactionExecutor", "mTransactionExecutor", "transactionExecutor" -> runCatching { f.set(this, directExecutor) }
+                    "internalQueryExecutor", "mQueryExecutor", "queryExecutor" -> runCatching { f.set(this, directExecutor) }
+                }
+            }
+        }
+
+        private val _accountsDao = object : AccountDao {
+            override fun observeAll(): Flow<List<AccountEntity>> = flowOf(accountsList.toList())
+            override suspend fun insert(entity: AccountEntity): Long {
+                val id = if (entity.id == 0L) (accountsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                accountsList.add(entity.copy(id = id))
+                return id
+            }
+            override suspend fun insertAll(entities: List<AccountEntity>) { accountsList.addAll(entities) }
+            override suspend fun getById(id: Long): AccountEntity? = accountsList.firstOrNull { it.id == id }
+            override suspend fun update(entity: AccountEntity) {
+                val idx = accountsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) accountsList[idx] = entity
+            }
+            override suspend fun delete(entity: AccountEntity) { accountsList.removeAll { it.id == entity.id } }
+            override suspend fun clear() { accountsList.clear() }
+            override suspend fun transactionCount(accountId: Long): Int = 0
+            override suspend fun recurringCount(accountId: Long): Int = 0
+        }
+
+        private val _categoriesDao = object : CategoryDao {
+            override fun observeAll(): Flow<List<CategoryEntity>> = flowOf(categoriesList.toList())
+            override suspend fun count(): Int = categoriesList.size
+            override suspend fun insert(entity: CategoryEntity): Long {
+                val id = if (entity.id == 0L) (categoriesList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                categoriesList.add(entity.copy(id = id))
+                return id
+            }
+            override suspend fun insertAll(entities: List<CategoryEntity>) { categoriesList.addAll(entities) }
+            override suspend fun update(entity: CategoryEntity) {
+                val idx = categoriesList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) categoriesList[idx] = entity
+            }
+            override suspend fun delete(entity: CategoryEntity) { categoriesList.removeAll { it.id == entity.id } }
+            override suspend fun clear() { categoriesList.clear() }
+            override suspend fun transactionCount(categoryId: Long): Int = 0
+            override suspend fun budgetCount(categoryId: Long): Int = 0
+            override suspend fun recurringCount(categoryId: Long): Int = 0
+            override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id }
+            override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+
+        private val _transactionsDao = object : TransactionDao {
+            override fun observeAll(): Flow<List<TransactionEntity>> = flowOf(transactionsList.toList())
+            override suspend fun insert(entity: TransactionEntity): Long {
+                val id = if (entity.id == 0L) (transactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                transactionsList.add(entity.copy(id = id))
+                return id
+            }
+            override suspend fun insertAll(entities: List<TransactionEntity>) { transactionsList.addAll(entities) }
+            override suspend fun update(entity: TransactionEntity) {
+                val idx = transactionsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) transactionsList[idx] = entity
+            }
+            override suspend fun delete(entity: TransactionEntity) { transactionsList.removeAll { it.id == entity.id } }
+            override suspend fun clear() { transactionsList.clear() }
+            override suspend fun getById(id: Long): TransactionEntity? = transactionsList.firstOrNull { it.id == id }
+            override suspend fun getByOriginalExpenseId(originalExpenseId: Long): List<TransactionEntity> =
+                transactionsList.filter { it.originalExpenseId == originalExpenseId }
+            override fun observeDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<TransactionEntity>> =
+                flowOf(transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay })
+            override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> =
+                transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
+            override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.take(limit))
+            override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {}
+        }
+
+        private val _pendingDao = object : PendingTransactionDao {
+            override fun observeByStatus(status: PendingTransactionStatus): Flow<List<PendingTransactionEntity>> =
+                pendingFlow.map { list -> list.filter { it.status == status } }
+            override fun observeAll(): Flow<List<PendingTransactionEntity>> = pendingFlow
+            override fun observePendingCount(): Flow<Int> =
+                pendingFlow.map { list -> list.count { it.status == PendingTransactionStatus.PENDING } }
+            override suspend fun getById(id: Long): PendingTransactionEntity? =
+                pendingTransactionsList.firstOrNull { it.id == id }
+            override suspend fun getByStatus(status: PendingTransactionStatus): List<PendingTransactionEntity> =
+                pendingTransactionsList.filter { it.status == status }
+            override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? =
+                pendingTransactionsList
+                    .filter {
+                        (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) &&
+                            !it.utrOrRef.isNullOrBlank() &&
+                            it.utrOrRef.equals(utrOrRef, ignoreCase = true)
+                    }
+                    .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
+                    .firstOrNull()
+            override suspend fun findDuplicateInWindow(
+                amountPaise: Long,
+                type: TransactionType,
+                minPostedAt: Long,
+                maxPostedAt: Long
+            ): PendingTransactionEntity? =
+                pendingTransactionsList
+                    .filter {
+                        (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) &&
+                            it.amountPaise == amountPaise &&
+                            it.type == type &&
+                            it.postedAt in minPostedAt..maxPostedAt
+                    }
+                    .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
+                    .firstOrNull()
+            override suspend fun insert(entity: PendingTransactionEntity): Long {
+                val id = if (entity.id == 0L) (pendingTransactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                pendingTransactionsList.add(entity.copy(id = id))
+                syncPending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<PendingTransactionEntity>) {
+                pendingTransactionsList.addAll(entities)
+                syncPending()
+            }
+            override suspend fun update(entity: PendingTransactionEntity) {
+                val idx = pendingTransactionsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) pendingTransactionsList[idx] = entity
+                syncPending()
+            }
+            override suspend fun delete(entity: PendingTransactionEntity) {
+                pendingTransactionsList.removeAll { it.id == entity.id }
+                syncPending()
+            }
+            override suspend fun clear() {
+                pendingTransactionsList.clear()
+                syncPending()
+            }
+        }
+
+        private val _merchantRuleDao = object : MerchantRuleDao {
+            override fun observeAll(): Flow<List<MerchantRuleEntity>> = rulesFlow
+            override suspend fun getByMerchant(normalizedMerchant: String): MerchantRuleEntity? =
+                merchantRulesList.firstOrNull { it.normalizedMerchant == normalizedMerchant }
+            override suspend fun upsert(rule: MerchantRuleEntity) {
+                merchantRulesList.removeAll { it.normalizedMerchant == rule.normalizedMerchant }
+                merchantRulesList.add(rule)
+                rulesFlow.value = merchantRulesList.toList()
+            }
+            override suspend fun insertAll(rules: List<MerchantRuleEntity>) {
+                rules.forEach { r ->
+                    merchantRulesList.removeAll { it.normalizedMerchant == r.normalizedMerchant }
+                    merchantRulesList.add(r)
+                }
+                rulesFlow.value = merchantRulesList.toList()
+            }
+            override suspend fun delete(rule: MerchantRuleEntity) {
+                merchantRulesList.removeAll { it.normalizedMerchant == rule.normalizedMerchant }
+                rulesFlow.value = merchantRulesList.toList()
+            }
+            override suspend fun clear() {
+                merchantRulesList.clear()
+                rulesFlow.value = emptyList()
+            }
+        }
+
+        private val _mutedRuleDao = object : MutedSenderRuleDao {
+            override fun observeAll(): Flow<List<MutedSenderRuleEntity>> = mutedFlow
+            override suspend fun getAll(): List<MutedSenderRuleEntity> = mutedRulesList.toList()
+            override suspend fun insert(rule: MutedSenderRuleEntity): Long {
+                val id = if (rule.id == 0L) (mutedRulesList.maxOfOrNull { it.id } ?: 0L) + 1L else rule.id
+                mutedRulesList.add(rule.copy(id = id))
+                mutedFlow.value = mutedRulesList.toList()
+                return id
+            }
+            override suspend fun insertAll(rules: List<MutedSenderRuleEntity>) {
+                mutedRulesList.addAll(rules)
+                mutedFlow.value = mutedRulesList.toList()
+            }
+            override suspend fun delete(rule: MutedSenderRuleEntity) {
+                mutedRulesList.removeAll { it.id == rule.id }
+                mutedFlow.value = mutedRulesList.toList()
+            }
+            override suspend fun deleteById(id: Long) {
+                mutedRulesList.removeAll { it.id == id }
+                mutedFlow.value = mutedRulesList.toList()
+            }
+            override suspend fun clear() {
+                mutedRulesList.clear()
+                mutedFlow.value = emptyList()
+            }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private inline fun <reified DAO : Any> stubDao(): DAO = Proxy.newProxyInstance(
+            DAO::class.java.classLoader,
+            arrayOf(DAO::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "observeAll" -> flowOf(emptyList<Any>())
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    else -> null
+                }
+            }
+        } as DAO
+
+        override fun accounts(): AccountDao = _accountsDao
+        override fun categories(): CategoryDao = _categoriesDao
+        override fun transactions(): TransactionDao = _transactionsDao
+        override fun budgets(): BudgetDao = stubDao()
+        override fun loans(): LoanDao = stubDao()
+        override fun owed(): OwedDao = stubDao()
+        override fun cardPayments(): CardPaymentDao = stubDao()
+        override fun fixedDeposits(): FixedDepositDao = stubDao()
+        override fun recurringTransactions(): RecurringTransactionDao = stubDao()
+        override fun recurringOccurrences(): RecurringOccurrenceDao = stubDao()
+        override fun importHistory(): ImportHistoryDao = stubDao()
+        override fun people(): PersonDao = _peopleDao
+        override fun pendingTransactions(): PendingTransactionDao = _pendingDao
+        override fun merchantRules(): MerchantRuleDao = _merchantRuleDao
+        override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRuleDao
+
+        override fun inTransaction(): Boolean = true
+        override val isOpen: Boolean = true
+        override fun createOpenHelper(config: DatabaseConfiguration): SupportSQLiteOpenHelper = dummyHelper
+        override fun createInvalidationTracker(): InvalidationTracker =
+            InvalidationTracker(this, emptyMap(), emptyMap(), "accounts")
+        override fun clearAllTables() {}
+    }
+}

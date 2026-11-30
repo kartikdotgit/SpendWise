@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.lazy.LazyListState
@@ -138,8 +139,17 @@ import com.spendtrack.app.ui.dashboard.TopBudgetCategoryCard
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoriesEmptyCard
 import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
 import com.spendtrack.app.ui.ledger.PersonLedgerSummary
+import com.spendtrack.app.notifications.AllowlistedApps
+import com.spendtrack.app.notifications.DraftNotificationHelper
+import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
+import com.spendtrack.app.ui.notifications.NotificationAutoDraftSettingsScreen
+import com.spendtrack.app.ui.notifications.PendingDraftsBanner
+import com.spendtrack.app.ui.notifications.TestParserSandboxScreen
+import com.spendtrack.app.ui.notifications.TransactionDraftsScreen
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -148,7 +158,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 
-private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN }
+private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
 private enum class ReminderType { CARD, LOAN }
 
 @Composable
@@ -166,7 +176,8 @@ fun SpendTrackApp(
     onStatementUrisConsumed: () -> Unit = {},
     onPickStatementFiles: () -> Unit = {},
     widgetAction: String? = null,
-    onWidgetActionConsumed: () -> Unit = {}
+    onWidgetActionConsumed: () -> Unit = {},
+    draftDeepLinkDraftId: Long? = null
 ) {
     val context = LocalContext.current
     var themeMode by rememberSaveable { mutableStateOf(ThemePreferences.mode(context)) }
@@ -192,8 +203,11 @@ fun SpendTrackApp(
     var transactionInitialType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
     var selectedCardPaymentCardId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedCardPaymentAmount by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingDraftId by rememberSaveable { mutableLongStateOf(0L) }
+    var draftEditReturnOverlay by rememberSaveable { mutableStateOf(Overlay.TRANSACTION_DRAFTS) }
+    var autoDraftReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
 
-    LaunchedEffect(widgetAction) {
+    LaunchedEffect(widgetAction, draftDeepLinkDraftId) {
         when (widgetAction) {
             "add_expense" -> {
                 transactionInitialType = TransactionType.EXPENSE
@@ -226,6 +240,21 @@ fun SpendTrackApp(
             "accounts" -> {
                 overlay = Overlay.NONE
                 route = "accounts"
+                onWidgetActionConsumed()
+            }
+            DraftNotificationHelper.ACTION_OPEN_DRAFTS -> {
+                overlay = Overlay.TRANSACTION_DRAFTS
+                onWidgetActionConsumed()
+            }
+            DraftNotificationHelper.ACTION_EDIT_DRAFT -> {
+                val targetDraftId = draftDeepLinkDraftId
+                if (targetDraftId != null && targetDraftId > 0L) {
+                    editingDraftId = targetDraftId
+                    draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                    overlay = Overlay.EDIT_DRAFT
+                } else {
+                    overlay = Overlay.TRANSACTION_DRAFTS
+                }
                 onWidgetActionConsumed()
             }
         }
@@ -267,6 +296,10 @@ fun SpendTrackApp(
     val recurringTransactions by viewModel.recurringTransactions.collectAsState()
     val people by viewModel.people.collectAsState()
     val activePeople by viewModel.activePeople.collectAsState()
+    val pendingDrafts by viewModel.pendingDrafts.collectAsState()
+    val pendingDraftCount by viewModel.pendingDraftCount.collectAsState()
+    val mutedSenderRules by viewModel.mutedSenderRules.collectAsState()
+    val merchantRules by viewModel.merchantRules.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -278,6 +311,9 @@ fun SpendTrackApp(
     }
     BackHandler(enabled = overlay != Overlay.NONE || route != "home") {
         when {
+            overlay == Overlay.TEST_PARSER_SANDBOX -> overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+            overlay == Overlay.NOTIFICATION_AUTO_DRAFT -> overlay = autoDraftReturnOverlay
+            overlay == Overlay.EDIT_DRAFT -> overlay = draftEditReturnOverlay
             overlay != Overlay.NONE -> overlay = Overlay.NONE
             route == "settings" -> route = if (previousRoute == "settings" || previousRoute.isBlank()) "home" else previousRoute
             route != "home" -> route = "home"
@@ -514,6 +550,85 @@ fun SpendTrackApp(
                             onBack = { overlay = Overlay.NONE }
                         )
                     }
+                    Overlay.TRANSACTION_DRAFTS -> TransactionDraftsScreen(
+                        drafts = pendingDrafts,
+                        accounts = accounts,
+                        categories = categories,
+                        defaultAccountId = defaultAccountId,
+                        onBack = { overlay = Overlay.NONE },
+                        onOpenSettings = {
+                            autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                        },
+                        onApprove = { draftId -> viewModel.approveDraft(draftId, defaultAccountId) },
+                        onEdit = { draft ->
+                            editingDraftId = draft.id
+                            draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                            overlay = Overlay.EDIT_DRAFT
+                        },
+                        onDismiss = viewModel::dismissDraft,
+                        onIgnoreSimilar = viewModel::ignoreSimilarAlerts
+                    )
+                    Overlay.EDIT_DRAFT -> {
+                        val draft = pendingDrafts.find { it.id == editingDraftId }
+                        if (draft != null) {
+                            val prefillAccountId = draft.matchedAccountId ?: defaultAccountId ?: accounts.firstOrNull { !it.isCreditCard }?.id ?: accounts.firstOrNull()?.id ?: 0L
+                            val prefillEpochDay = remember(draft.id) {
+                                Instant.ofEpochMilli(draft.postedAt)
+                                    .atZone(ZoneId.systemDefault())
+                                    .toLocalDate()
+                                    .toEpochDay()
+                            }
+                            val prefillTransaction = remember(draft.id) {
+                                TransactionEntity(
+                                    id = 0L,
+                                    dateEpochDay = prefillEpochDay,
+                                    description = draft.merchantName,
+                                    amountPaise = draft.amountPaise,
+                                    categoryId = draft.suggestedCategoryId ?: 0L,
+                                    accountId = prefillAccountId,
+                                    type = draft.type,
+                                    destinationAccountId = draft.destinationAccountId
+                                )
+                            }
+                            AddTransactionScreen(
+                                accounts = accounts,
+                                categories = categories,
+                                initial = prefillTransaction,
+                                initialType = draft.type,
+                                defaultAccountId = defaultAccountId,
+                                onSaved = { editedTx ->
+                                    viewModel.approveDraftWithEditedTransaction(draft.id, editedTx)
+                                    overlay = draftEditReturnOverlay
+                                },
+                                onCancel = { overlay = draftEditReturnOverlay },
+                                owedParticipants = activeOwedParticipants,
+                                onCreatePerson = viewModel::createPerson,
+                                draftId = draft.id,
+                                originalNotificationTitle = draft.rawTitle,
+                                originalNotificationText = draft.rawText,
+                                originalNotificationApp = AllowlistedApps.displayName(draft.sourcePackage),
+                                originalNotificationRef = draft.utrOrRef
+                            )
+                        } else {
+                            LaunchedEffect(editingDraftId) { overlay = draftEditReturnOverlay }
+                        }
+                    }
+                    Overlay.NOTIFICATION_AUTO_DRAFT -> NotificationAutoDraftSettingsScreen(
+                        pendingDraftCount = pendingDraftCount,
+                        mutedRules = mutedSenderRules,
+                        merchantRules = merchantRules,
+                        categories = categories,
+                        onBack = { overlay = autoDraftReturnOverlay },
+                        onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                        onOpenTestParser = { overlay = Overlay.TEST_PARSER_SANDBOX },
+                        onDeleteMutedRule = viewModel::deleteMutedRule,
+                        onDeleteMerchantRule = viewModel::deleteMerchantRule
+                    )
+                    Overlay.TEST_PARSER_SANDBOX -> TestParserSandboxScreen(
+                        onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
+                        onEvaluate = viewModel::evaluateSandbox
+                    )
                     else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
                         val topLevelRoutes = remember { listOf("home", "spending", "loans_owed") }
                         var warmupInactiveTabs by remember { mutableStateOf(false) }
@@ -601,7 +716,9 @@ fun SpendTrackApp(
                                                                     previousRoute = route
                                                                     overlay = Overlay.NONE
                                                                     route = "settings"
-                                                                }
+                                                                },
+                                                                pendingDraftCount = pendingDraftCount,
+                                                                onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
                                                             )
                                                         }
                                                         "spending" -> {
@@ -643,7 +760,9 @@ fun SpendTrackApp(
                                                                     route = "settings"
                                                                 },
                                                                 focusedTransactionId = focusedTransactionId,
-                                                                onFocusedTransactionConsumed = { focusedTransactionId = null }
+                                                                onFocusedTransactionConsumed = { focusedTransactionId = null },
+                                                                pendingDraftCount = pendingDraftCount,
+                                                                onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
                                                             )
                                                         }
                                                         "loans_owed" -> LoansOwed(
@@ -718,7 +837,12 @@ fun SpendTrackApp(
                                         biometricEnabled = biometricEnabled,
                                         onBiometricPreferenceChange = onBiometricPreferenceChange,
                                         themeMode = themeMode,
-                                        trueBlack = trueBlack
+                                        trueBlack = trueBlack,
+                                        pendingDraftCount = pendingDraftCount,
+                                        onNotificationAutoDraft = {
+                                            autoDraftReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                                        }
                                     )
                                 }
                             }
@@ -1136,7 +1260,9 @@ private fun CreditCardBillAlertSection(
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    pendingDraftCount: Int = 0,
+    onOpenDrafts: () -> Unit = {}
 ) {
     val haptics = rememberSpendTrackHaptics()
     val listState = rememberLazyListState()
@@ -1351,6 +1477,14 @@ private fun CreditCardBillAlertSection(
                 onClick = onOpenNetWorthBreakdown
             )
         }
+        if (pendingDraftCount > 0) {
+            item {
+                PendingDraftsBanner(
+                    pendingCount = pendingDraftCount,
+                    onClick = onOpenDrafts
+                )
+            }
+        }
         item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f).fillMaxHeight(), spendingTrend); SmallMetric("Income", money(income), Modifier.weight(1f).fillMaxHeight(), incomeTrend) } }
         item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f).fillMaxHeight(), savingsTrend); SmallMetric("Card Dues", money(cards), Modifier.weight(1f).fillMaxHeight(), cardDuesTrend) } }
         if (pendingBills.isNotEmpty()) {
@@ -1425,7 +1559,9 @@ private fun CreditCardBillAlertSection(
     onEdit: (TransactionEntity) -> Unit,
     onSettings: () -> Unit,
     focusedTransactionId: Long? = null,
-    onFocusedTransactionConsumed: () -> Unit = {}
+    onFocusedTransactionConsumed: () -> Unit = {},
+    pendingDraftCount: Int = 0,
+    onOpenDrafts: () -> Unit = {}
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
@@ -1487,12 +1623,13 @@ private fun CreditCardBillAlertSection(
         !loadAll && isAllDatesFilter && visible.any { it.dateEpochDay < minEpochToShow }
     }
     val canQuickRevealPast = displayedItems.isEmpty() && visible.isNotEmpty() && hasActiveFilter && visible.size < 10
-    LaunchedEffect(focusedTransactionId, displayedItems) {
+    LaunchedEffect(focusedTransactionId, displayedItems, pendingDraftCount) {
         val targetId = focusedTransactionId ?: return@LaunchedEffect
         val idx = displayedItems.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
-            // 6 fixed header items precede items(displayedItems) in Spending LazyColumn when non-empty
-            listState.animateScrollToItem((6 + idx).coerceAtLeast(0))
+            // 6 fixed header items (+ optional drafts banner) precede items(displayedItems)
+            val headerCount = 6 + if (pendingDraftCount > 0) 1 else 0
+            listState.animateScrollToItem((headerCount + idx).coerceAtLeast(0))
             kotlinx.coroutines.delay(2600)
             onFocusedTransactionConsumed()
         }
@@ -1627,6 +1764,14 @@ private fun CreditCardBillAlertSection(
                 ) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                 }
+            }
+        }
+        if (pendingDraftCount > 0) {
+            item {
+                PendingDraftsBanner(
+                    pendingCount = pendingDraftCount,
+                    onClick = onOpenDrafts
+                )
             }
         }
         item {
@@ -3369,10 +3514,29 @@ private fun SettingsUtilityTile(
     biometricEnabled: Boolean,
     onBiometricPreferenceChange: (Boolean) -> Unit,
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    trueBlack: Boolean = false
+    trueBlack: Boolean = false,
+    pendingDraftCount: Int = 0,
+    onNotificationAutoDraft: () -> Unit = {}
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var hasNotificationAccess by remember {
+        mutableStateOf(NotificationAutoDraftPreferences.isNotificationAccessGranted(context))
+    }
+    var autoDraftEnabled by remember {
+        mutableStateOf(NotificationAutoDraftPreferences.isAutoDraftEnabled(context))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
+                autoDraftEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val appVersion = remember(context) {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
             .getOrDefault("")
@@ -3489,6 +3653,33 @@ private fun SettingsUtilityTile(
                 }
             },
             onClick = { haptics.click(); onAppearance() }
+        ),
+        PreferenceSpec(
+            title = "Notification Auto-Draft",
+            sub = when {
+                !hasNotificationAccess -> "Notification Access: Not Granted · Tap to enable"
+                !autoDraftEnabled -> "Notification Access: Granted · Capture paused"
+                pendingDraftCount > 0 -> "Notification Access: Granted · $pendingDraftCount pending drafts"
+                else -> "Notification Access: Granted · Offline UPI & bank alerts"
+            },
+            icon = Icons.Outlined.NotificationsActive,
+            iconContainerColor = if (hasNotificationAccess) colors.tertiaryContainer else colors.errorContainer,
+            iconTintColor = if (hasNotificationAccess) colors.onTertiaryContainer else colors.onErrorContainer,
+            trailing = {
+                Surface(
+                    shape = CircleShape,
+                    color = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer
+                ) {
+                    Text(
+                        text = if (hasNotificationAccess) "Granted" else "Not Granted",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            },
+            onClick = { haptics.click(); onNotificationAutoDraft() }
         ),
         PreferenceSpec(
             title = "Biometric Authentication",
@@ -4745,6 +4936,17 @@ data class MetricTrend(
                     OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     if (!card) {
                         OutlinedTextField(
+                            lastFour,
+                            { lastFour = it.filter(Char::isDigit).take(4) },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Account last 4 digits (optional)") },
+                            placeholder = { Text("e.g. 7164") },
+                            supportingText = { Text("Used to match bank SMS alerts like XX7164") },
+                            shape = MaterialTheme.shapes.medium,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
                             minBalance,
                             { minBalance = it },
                             Modifier.fillMaxWidth(),
@@ -5244,6 +5446,17 @@ data class MetricTrend(
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
             OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
             if (!account.isCreditCard) {
+                OutlinedTextField(
+                    lastFour,
+                    { lastFour = it.filter(Char::isDigit).take(4) },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Account last 4 digits (optional)") },
+                    placeholder = { Text("e.g. 7164") },
+                    supportingText = { Text("Used to match bank SMS alerts like XX7164") },
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
                 OutlinedTextField(
                     minBalance,
                     { minBalance = it },

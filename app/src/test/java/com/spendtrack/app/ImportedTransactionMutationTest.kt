@@ -607,11 +607,17 @@ class ImportedTransactionMutationTest {
         private val _fixedDepositsDao by lazy { createEmptyDao<FixedDepositDao>() }
         private val _recurringTransactionsDao by lazy { createEmptyDao<RecurringTransactionDao>() }
         private val _recurringOccurrencesDao by lazy { createEmptyDao<RecurringOccurrenceDao>() }
+        private val _pendingTransactionsDao by lazy { createEmptyDao<PendingTransactionDao>() }
+        private val _merchantRulesDao by lazy { createEmptyDao<MerchantRuleDao>() }
+        private val _mutedSenderRulesDao by lazy { createEmptyDao<MutedSenderRuleDao>() }
 
         override fun loans(): LoanDao = _loansDao
         override fun fixedDeposits(): FixedDepositDao = _fixedDepositsDao
         override fun recurringTransactions(): RecurringTransactionDao = _recurringTransactionsDao
         override fun recurringOccurrences(): RecurringOccurrenceDao = _recurringOccurrencesDao
+        override fun pendingTransactions(): PendingTransactionDao = _pendingTransactionsDao
+        override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
+        override fun mutedSenderRules(): MutedSenderRuleDao = _mutedSenderRulesDao
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

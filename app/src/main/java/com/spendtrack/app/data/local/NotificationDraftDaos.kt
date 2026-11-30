@@ -1,0 +1,117 @@
+package com.spendtrack.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PendingTransactionDao {
+    @Query("SELECT * FROM pending_transactions WHERE status = :status ORDER BY postedAt DESC, id DESC")
+    fun observeByStatus(status: PendingTransactionStatus = PendingTransactionStatus.PENDING): Flow<List<PendingTransactionEntity>>
+
+    @Query("SELECT * FROM pending_transactions ORDER BY postedAt DESC, id DESC")
+    fun observeAll(): Flow<List<PendingTransactionEntity>>
+
+    @Query("SELECT COUNT(*) FROM pending_transactions WHERE status = 'PENDING'")
+    fun observePendingCount(): Flow<Int>
+
+    @Query("SELECT * FROM pending_transactions WHERE id = :id")
+    suspend fun getById(id: Long): PendingTransactionEntity?
+
+    @Query("SELECT * FROM pending_transactions WHERE status = :status ORDER BY postedAt DESC, id DESC")
+    suspend fun getByStatus(status: PendingTransactionStatus): List<PendingTransactionEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_transactions
+        WHERE status IN ('PENDING', 'APPROVED')
+          AND utrOrRef IS NOT NULL
+          AND LOWER(utrOrRef) = LOWER(:utrOrRef)
+        ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, postedAt DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity?
+
+    @Query(
+        """
+        SELECT * FROM pending_transactions
+        WHERE status IN ('PENDING', 'APPROVED')
+          AND amount = :amountPaise
+          AND type = :type
+          AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
+        ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, postedAt DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findDuplicateInWindow(
+        amountPaise: Long,
+        type: TransactionType,
+        minPostedAt: Long,
+        maxPostedAt: Long
+    ): PendingTransactionEntity?
+
+    @Insert
+    suspend fun insert(entity: PendingTransactionEntity): Long
+
+    @Insert
+    suspend fun insertAll(entities: List<PendingTransactionEntity>)
+
+    @Update
+    suspend fun update(entity: PendingTransactionEntity)
+
+    @Delete
+    suspend fun delete(entity: PendingTransactionEntity)
+
+    @Query("DELETE FROM pending_transactions")
+    suspend fun clear()
+}
+
+@Dao
+interface MerchantRuleDao {
+    @Query("SELECT * FROM merchant_rules ORDER BY matchCount DESC, lastUpdatedAt DESC")
+    fun observeAll(): Flow<List<MerchantRuleEntity>>
+
+    @Query("SELECT * FROM merchant_rules WHERE normalizedMerchant = :normalizedMerchant LIMIT 1")
+    suspend fun getByMerchant(normalizedMerchant: String): MerchantRuleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: MerchantRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(rules: List<MerchantRuleEntity>)
+
+    @Delete
+    suspend fun delete(rule: MerchantRuleEntity)
+
+    @Query("DELETE FROM merchant_rules")
+    suspend fun clear()
+}
+
+@Dao
+interface MutedSenderRuleDao {
+    @Query("SELECT * FROM muted_sender_rules ORDER BY createdAt DESC, id DESC")
+    fun observeAll(): Flow<List<MutedSenderRuleEntity>>
+
+    @Query("SELECT * FROM muted_sender_rules ORDER BY createdAt DESC, id DESC")
+    suspend fun getAll(): List<MutedSenderRuleEntity>
+
+    @Insert
+    suspend fun insert(rule: MutedSenderRuleEntity): Long
+
+    @Insert
+    suspend fun insertAll(rules: List<MutedSenderRuleEntity>)
+
+    @Delete
+    suspend fun delete(rule: MutedSenderRuleEntity)
+
+    @Query("DELETE FROM muted_sender_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM muted_sender_rules")
+    suspend fun clear()
+}

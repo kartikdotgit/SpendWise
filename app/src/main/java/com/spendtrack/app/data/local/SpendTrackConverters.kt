@@ -18,4 +18,7 @@ class SpendTrackConverters {
     @TypeConverter fun recurrenceFrequencyToString(value: RecurrenceFrequency): String = value.name
     @TypeConverter fun stringToRecurrenceFrequency(value: String): RecurrenceFrequency =
         runCatching { RecurrenceFrequency.valueOf(value) }.getOrDefault(RecurrenceFrequency.MONTHLY)
+    @TypeConverter fun pendingTransactionStatusToString(value: PendingTransactionStatus): String = value.name
+    @TypeConverter fun stringToPendingTransactionStatus(value: String): PendingTransactionStatus =
+        runCatching { PendingTransactionStatus.valueOf(value) }.getOrDefault(PendingTransactionStatus.PENDING)
 }

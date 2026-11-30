@@ -908,6 +908,9 @@ class ImportWorkflowTest {
         override fun fixedDeposits(): FixedDepositDao = throw NotImplementedError()
         override fun recurringTransactions(): RecurringTransactionDao = throw NotImplementedError()
         override fun recurringOccurrences(): RecurringOccurrenceDao = throw NotImplementedError()
+        override fun pendingTransactions(): PendingTransactionDao = throw NotImplementedError()
+        override fun merchantRules(): MerchantRuleDao = throw NotImplementedError()
+        override fun mutedSenderRules(): MutedSenderRuleDao = throw NotImplementedError()
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

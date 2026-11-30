@@ -14,7 +14,7 @@ object DatabaseProvider {
                 context.applicationContext,
                 SpendTrackDatabase::class.java,
                 "spendtrack.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .build()
                 .also { instance = it }
         }
@@ -120,6 +120,22 @@ object DatabaseProvider {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("UPDATE `transactions` SET `description` = 'Interest for ' || SUBSTR(`description`, 18) WHERE `description` GLOB 'Interest Cr. for *'")
             db.execSQL("UPDATE `transactions` SET `description` = 'Net Settlement ' || SUBSTR(`description`, 16) WHERE `description` GLOB 'Net settlement from *' OR `description` GLOB 'Net settlement to *'")
+        }
+    }
+    internal val MIGRATION_16_17 = object : Migration(16, 17) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `pending_transactions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `rawTitle` TEXT NOT NULL, `rawText` TEXT NOT NULL, `sourcePackage` TEXT NOT NULL, `postedAt` INTEGER NOT NULL, `amount` INTEGER NOT NULL, `type` TEXT NOT NULL, `merchantName` TEXT NOT NULL, `matchedAccountId` INTEGER, `destinationAccountId` INTEGER, `suggestedCategoryId` INTEGER, `utrOrRef` TEXT, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_transactions_status` ON `pending_transactions` (`status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_transactions_postedAt` ON `pending_transactions` (`postedAt`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_transactions_utrOrRef` ON `pending_transactions` (`utrOrRef`)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `merchant_rules` (`normalizedMerchant` TEXT NOT NULL, `categoryId` INTEGER NOT NULL, `defaultType` TEXT NOT NULL, `matchCount` INTEGER NOT NULL, `lastUpdatedAt` INTEGER NOT NULL, PRIMARY KEY(`normalizedMerchant`))"
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `muted_sender_rules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sourcePackage` TEXT, `keyword` TEXT NOT NULL, `displayLabel` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+            )
         }
     }
 }

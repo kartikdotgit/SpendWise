@@ -32,11 +32,12 @@ class MainActivity : FragmentActivity() {
     private var selectedStatementUris by mutableStateOf<List<Uri>>(emptyList())
     private var pendingBackupText: String? = null
     private var widgetAction by mutableStateOf<String?>(null)
+    private var draftDeepLinkDraftId by mutableStateOf<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        widgetAction = intent?.getStringExtra("extra_action")
+        consumeLaunchIntent(intent)
         biometricEnabled = BiometricPreferences.isEnabled(this)
         isUnlocked = !biometricEnabled
         if (biometricEnabled) {
@@ -62,7 +63,11 @@ class MainActivity : FragmentActivity() {
                 onStatementUrisConsumed = { selectedStatementUris = emptyList() },
                 onPickStatementFiles = ::pickStatementFiles,
                 widgetAction = widgetAction,
-                onWidgetActionConsumed = { widgetAction = null }
+                onWidgetActionConsumed = {
+                    widgetAction = null
+                    draftDeepLinkDraftId = null
+                },
+                draftDeepLinkDraftId = draftDeepLinkDraftId
             )
         }
     }
@@ -70,7 +75,13 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        widgetAction = intent.getStringExtra("extra_action")
+        consumeLaunchIntent(intent)
+    }
+
+    private fun consumeLaunchIntent(intent: Intent?) {
+        widgetAction = intent?.getStringExtra("extra_action")
+        val rawDraftId = intent?.getLongExtra(com.spendtrack.app.notifications.DraftNotificationHelper.EXTRA_DRAFT_ID, -1L) ?: -1L
+        draftDeepLinkDraftId = if (rawDraftId > 0L) rawDraftId else null
     }
 
     @Deprecated("Deprecated in Java")

@@ -1,0 +1,187 @@
+package com.spendtrack.app.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.getSystemService
+import com.spendtrack.app.MainActivity
+import com.spendtrack.app.R
+import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.data.local.PendingTransactionEntity
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.formatIndianMoney
+import kotlinx.coroutines.flow.first
+
+/**
+ * Posts and updates quiet Transaction Drafts notifications with Save, Edit, and Dismiss actions.
+ */
+object DraftNotificationHelper {
+    const val CHANNEL_ID = "spendtrack_transaction_drafts"
+    const val CHANNEL_NAME = "Transaction Drafts"
+    private const val NOTIFICATION_ID_OFFSET = 600_000
+
+    const val ACTION_OPEN_DRAFTS = "open_drafts"
+    const val ACTION_EDIT_DRAFT = "edit_draft"
+    const val EXTRA_ACTION = "extra_action"
+    const val EXTRA_DRAFT_ID = "extra_draft_id"
+
+    fun notificationIdForDraft(draftId: Long): Int =
+        NOTIFICATION_ID_OFFSET + (draftId % 100_000L).toInt().coerceAtLeast(1)
+
+    fun ensureChannel(context: Context) {
+        val manager = context.getSystemService<NotificationManager>() ?: return
+        val existing = manager.getNotificationChannel(CHANNEL_ID)
+        if (existing == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Quiet notifications for captured transaction drafts awaiting review."
+                setShowBadge(true)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    suspend fun showOrUpdateDraftNotification(
+        context: Context,
+        draft: PendingTransactionEntity,
+        isMergedUpdate: Boolean = false
+    ) {
+        if (!NotificationAutoDraftPreferences.shouldPostQuickActionNotification(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val manager = context.getSystemService<NotificationManager>() ?: return
+        ensureChannel(context)
+
+        val db = DatabaseProvider.get(context)
+        val accounts = runCatching { db.accounts().observeAll().first() }.getOrDefault(emptyList())
+        val categories = runCatching { db.categories().observeAll().first() }.getOrDefault(emptyList())
+
+        val accountName = draft.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id }?.name }
+        val categoryName = if (draft.type == TransactionType.TRANSFER) null else {
+            draft.suggestedCategoryId?.let { id -> categories.firstOrNull { it.id == id }?.name }
+        }
+
+        val typeLabel = when (draft.type) {
+            TransactionType.EXPENSE -> "Expense"
+            TransactionType.INCOME -> "Income"
+            TransactionType.TRANSFER -> "Transfer"
+        }
+        val title = "$typeLabel Draft · ${formatIndianMoney(draft.amountPaise)}"
+        val detailParts = buildList {
+            add(draft.merchantName.ifBlank { "Transaction" })
+            if (!accountName.isNullOrBlank()) add(accountName)
+            if (!categoryName.isNullOrBlank()) add(categoryName)
+        }
+        val contentText = detailParts.joinToString(" · ")
+        val sourceLabel = AllowlistedApps.displayName(draft.sourcePackage)
+        val subText = if (isMergedUpdate) "Updated · $sourceLabel" else sourceLabel
+        val notificationId = notificationIdForDraft(draft.id)
+
+        val openDraftsIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            data = Uri.parse("spendtrack://draft/${draft.id}/inbox")
+            putExtra(EXTRA_ACTION, ACTION_OPEN_DRAFTS)
+            putExtra(EXTRA_DRAFT_ID, draft.id)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId * 10,
+            openDraftsIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val saveIntent = Intent(context, DraftActionReceiver::class.java).apply {
+            action = DraftActionReceiver.ACTION_SAVE_DRAFT
+            data = Uri.parse("spendtrack://draft/${draft.id}/save")
+            putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draft.id)
+            putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val savePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId * 10 + 1,
+            saveIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val editIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            data = Uri.parse("spendtrack://draft/${draft.id}/edit")
+            putExtra(EXTRA_ACTION, ACTION_EDIT_DRAFT)
+            putExtra(EXTRA_DRAFT_ID, draft.id)
+        }
+        val editPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId * 10 + 2,
+            editIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(context, DraftActionReceiver::class.java).apply {
+            action = DraftActionReceiver.ACTION_DISMISS_DRAFT
+            data = Uri.parse("spendtrack://draft/${draft.id}/dismiss")
+            putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draft.id)
+            putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val dismissPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId * 10 + 3,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_spendtrack_foreground)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setSubText(subText)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(
+                        buildString {
+                            append(contentText)
+                            if (!draft.utrOrRef.isNullOrBlank()) {
+                                append("\nRef: ").append(draft.utrOrRef)
+                            }
+                        }
+                    )
+            )
+            .setContentIntent(contentPendingIntent)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, "Save", savePendingIntent)
+            .addAction(0, "Edit", editPendingIntent)
+            .addAction(0, "Dismiss", dismissPendingIntent)
+
+        manager.notify(notificationId, builder.build())
+    }
+
+    fun cancelDraftNotification(context: Context, draftId: Long) {
+        val manager = context.getSystemService<NotificationManager>() ?: return
+        manager.cancel(notificationIdForDraft(draftId))
+    }
+
+    fun cancelNotificationById(context: Context, notificationId: Int) {
+        if (notificationId <= 0) return
+        val manager = context.getSystemService<NotificationManager>() ?: return
+        manager.cancel(notificationId)
+    }
+}

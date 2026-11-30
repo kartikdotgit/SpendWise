@@ -17,9 +17,12 @@ import androidx.room.TypeConverters
         RecurringTransactionEntity::class,
         RecurringOccurrenceEntity::class,
         ImportHistoryEntity::class,
-        PersonEntity::class
+        PersonEntity::class,
+        PendingTransactionEntity::class,
+        MerchantRuleEntity::class,
+        MutedSenderRuleEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false,
 )
 @TypeConverters(SpendTrackConverters::class)
@@ -36,4 +39,7 @@ abstract class SpendTrackDatabase : RoomDatabase() {
     abstract fun recurringOccurrences(): RecurringOccurrenceDao
     abstract fun importHistory(): ImportHistoryDao
     abstract fun people(): PersonDao
+    abstract fun pendingTransactions(): PendingTransactionDao
+    abstract fun merchantRules(): MerchantRuleDao
+    abstract fun mutedSenderRules(): MutedSenderRuleDao
 }

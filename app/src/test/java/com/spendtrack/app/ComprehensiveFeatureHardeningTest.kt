@@ -1815,6 +1815,9 @@ class ComprehensiveFeatureHardeningTest {
             override fun recurringOccurrences(): RecurringOccurrenceDao = recurringOccurrencesDao
             override fun importHistory(): com.spendtrack.app.data.local.ImportHistoryDao = importHistoryDao
             override fun people(): PersonDao = peopleDao
+            override fun pendingTransactions(): PendingTransactionDao = throw NotImplementedError()
+            override fun merchantRules(): MerchantRuleDao = throw NotImplementedError()
+            override fun mutedSenderRules(): MutedSenderRuleDao = throw NotImplementedError()
 
             override fun inTransaction(): Boolean = true
             override val isOpen: Boolean = true

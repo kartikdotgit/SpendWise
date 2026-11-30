@@ -9,6 +9,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -46,13 +48,30 @@ fun AddTransactionScreen(
     defaultAccountId: Long? = null,
     onSaveRecurring: ((RecurringTransactionEntity) -> Unit)? = null,
     owedParticipants: List<String> = emptyList(),
-    onCreatePerson: (String) -> Unit = {}
+    onCreatePerson: (String) -> Unit = {},
+    draftId: Long? = null,
+    originalNotificationTitle: String? = null,
+    originalNotificationText: String? = null,
+    originalNotificationApp: String? = null,
+    originalNotificationRef: String? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
-    var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }; var amount by remember(initial?.id) { mutableStateOf(initial?.let { "%.2f".format(java.util.Locale.US, it.amountPaise / 100.0) }.orEmpty()) }
-    var transactionType by remember(initial?.id, initialType) { mutableStateOf(initial?.type ?: initialType) }
-    var isExcludedFromCalculations by remember(initial?.id) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
-    var shared by remember(initial?.id) { mutableStateOf(initial?.isShared == true) }; var share by remember(initial?.id) { mutableStateOf(initial?.mySharePaise?.let { "%.2f".format(java.util.Locale.US, it / 100.0) }.orEmpty()) }; var sharedWith by remember(initial?.id) { mutableStateOf(initial?.sharedWith.orEmpty()) }
+    var description by remember(initial?.id, draftId) { mutableStateOf(initial?.description.orEmpty()) }
+    var amount by remember(initial?.id, draftId) {
+        mutableStateOf(
+            initial?.let { java.math.BigDecimal.valueOf(it.amountPaise, 2).toPlainString() }.orEmpty()
+        )
+    }
+    var transactionType by remember(initial?.id, draftId, initialType) { mutableStateOf(initial?.type ?: initialType) }
+    var isExcludedFromCalculations by remember(initial?.id, draftId) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
+    var shared by remember(initial?.id, draftId) { mutableStateOf(initial?.isShared == true) }
+    var share by remember(initial?.id, draftId) {
+        mutableStateOf(
+            initial?.mySharePaise?.let { java.math.BigDecimal.valueOf(it, 2).toPlainString() }.orEmpty()
+        )
+    }
+    var sharedWith by remember(initial?.id, draftId) { mutableStateOf(initial?.sharedWith.orEmpty()) }
+    var originalPreviewExpanded by remember(draftId) { mutableStateOf(false) }
 
     // Multi-participant split state comes from the central people directory.
     val initialSplit = remember(initial?.id) { initial?.splitDetails?.let { SharedExpenseHelper.deserialize(it) } }
@@ -109,7 +128,7 @@ fun AddTransactionScreen(
     }
     var showCreateParticipantDialog by remember { mutableStateOf(false) }
     var newParticipantName by remember { mutableStateOf("") }
-    var dateEpochDay by remember(initial?.id) { mutableLongStateOf(initial?.dateEpochDay ?: LocalDate.now().toEpochDay()) }
+    var dateEpochDay by remember(initial?.id, draftId) { mutableLongStateOf(initial?.dateEpochDay ?: LocalDate.now().toEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
 
     // Recurring options
@@ -120,20 +139,20 @@ fun AddTransactionScreen(
     var showEndDatePicker by remember { mutableStateOf(false) }
 
     // Account selection for Income/Expense (pre-select default account when adding new transaction)
-    var accountIndex by remember(initial?.id, accounts, defaultAccountId) {
+    var accountIndex by remember(initial?.id, draftId, accounts, defaultAccountId) {
         mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
     }
     // Category selection (only for Income/Expense)
-    var categoryIndex by remember(initial?.id, categories, transactionType) { mutableIntStateOf(
+    var categoryIndex by remember(initial?.id, draftId, categories, transactionType) { mutableIntStateOf(
         if (transactionType == TransactionType.TRANSFER) 0
         else categories.filter { it.isIncomeCategory == (transactionType == TransactionType.INCOME) }.indexOfFirst { it.id == initial?.categoryId }.coerceAtLeast(0)
     ) }
     var accountMenuExpanded by remember { mutableStateOf(false) }; var categoryMenuExpanded by remember { mutableStateOf(false) }
     // Transfer-specific: source and destination accounts (From defaults to default account for new transfers)
-    var fromAccountIndex by remember(initial?.id, accounts, defaultAccountId) {
+    var fromAccountIndex by remember(initial?.id, draftId, accounts, defaultAccountId) {
         mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
     }
-    var toAccountIndex by remember(initial?.id, accounts, defaultAccountId) { mutableIntStateOf(
+    var toAccountIndex by remember(initial?.id, draftId, accounts, defaultAccountId) { mutableIntStateOf(
         if (initial?.destinationAccountId != null) {
             accounts.indexOfFirst { it.id == initial.destinationAccountId }.coerceAtLeast(0)
         } else if (accounts.size > 1) {
@@ -183,9 +202,82 @@ fun AddTransactionScreen(
     ) {
         Spacer(Modifier.height(8.dp))
         ExpressiveScreenHeader(
-            title = if (initial == null) "Add Transaction" else "Edit Transaction",
+            title = when {
+                draftId != null -> "Review Draft"
+                initial == null -> "Add Transaction"
+                else -> "Edit Transaction"
+            },
             onBack = onCancel
         )
+        if (!originalNotificationText.isNullOrBlank() || !originalNotificationTitle.isNullOrBlank()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptics.selection()
+                                originalPreviewExpanded = !originalPreviewExpanded
+                            },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Original Notification",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (!originalNotificationApp.isNullOrBlank()) {
+                                Text(
+                                    text = originalNotificationApp,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (originalPreviewExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (originalPreviewExpanded) "Collapse" else "Expand",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    AnimatedVisibility(visible = originalPreviewExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!originalNotificationTitle.isNullOrBlank()) {
+                                Text(
+                                    text = originalNotificationTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (!originalNotificationText.isNullOrBlank()) {
+                                Text(
+                                    text = originalNotificationText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!originalNotificationRef.isNullOrBlank()) {
+                                Text(
+                                    text = "Ref / UTR: $originalNotificationRef",
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         ExpressiveConnectedButtonGroup(
             options = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER),
             selected = transactionType,
@@ -557,9 +649,12 @@ fun AddTransactionScreen(
         interactionSource = saveInteraction
         ) {
             Text(
-                if (isRecurring) "Save Recurring Schedule"
-                else if (initial == null) "Save Transaction"
-                else "Save Changes"
+                when {
+                    isRecurring -> "Save Recurring Schedule"
+                    draftId != null -> "Approve & Save"
+                    initial == null -> "Save Transaction"
+                    else -> "Save Changes"
+                }
             )
         }
         Spacer(Modifier.height(32.dp))

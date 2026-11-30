@@ -13,8 +13,15 @@ import com.spendtrack.app.data.local.CompoundingFrequency
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.MerchantRuleEntity
+import com.spendtrack.app.data.local.MutedSenderRuleEntity
 import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.data.repository.BackupRepository
+import com.spendtrack.app.notifications.ApproveResult
+import com.spendtrack.app.notifications.CapturedNotificationInput
+import com.spendtrack.app.notifications.DraftNotificationHelper
+import com.spendtrack.app.notifications.NotificationDraftRepository
+import com.spendtrack.app.notifications.SandboxTestResult
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -25,8 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class FinanceViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = FinanceRepository(DatabaseProvider.get(application))
-    private val backupRepository = BackupRepository(DatabaseProvider.get(application))
+    private val database = DatabaseProvider.get(application)
+    private val repository = FinanceRepository(database)
+    private val backupRepository = BackupRepository(database)
+    private val draftRepository = NotificationDraftRepository(application, database)
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage = _errorMessage.asStateFlow()
 
@@ -57,6 +66,10 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     val recurringTransactions = repository.recurringTransactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val people = repository.people.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val activePeople = repository.activePeople.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val pendingDrafts = draftRepository.pendingDrafts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val pendingDraftCount = draftRepository.pendingCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val mutedSenderRules = draftRepository.mutedRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val merchantRules = draftRepository.merchantRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         viewModelScope.launch {
@@ -185,4 +198,50 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun processDueRecurringTransactions() = launchAction { repository.processDueRecurringTransactions(); notifyWidgets() }
     fun exportBackup(onResult: (Result<String>) -> Unit) = viewModelScope.launch { runCatching { backupRepository.export() }.also(onResult) }
     fun restoreBackup(text: String, onResult: (Result<Unit>) -> Unit) = viewModelScope.launch { runCatching { withContext(Dispatchers.IO) { backupRepository.restore(text) } }.also { onResult(it); notifyWidgets() } }
+
+    fun approveDraft(draftId: Long, fallbackDefaultAccountId: Long?) = launchAction {
+        val result = draftRepository.approveDraft(draftId, fallbackDefaultAccountId)
+        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+        if (result is ApproveResult.Approved) {
+            notifyWidgets()
+        }
+    }
+
+    fun approveDraftWithEditedTransaction(draftId: Long, transaction: TransactionEntity) = launchAction {
+        val result = draftRepository.approveDraftWithEditedTransaction(draftId, transaction)
+        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+        if (result is ApproveResult.Approved) {
+            notifyWidgets()
+        }
+    }
+
+    fun dismissDraft(draftId: Long) = launchAction {
+        draftRepository.dismissDraft(draftId)
+        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+    }
+
+    fun ignoreSimilarAlerts(draftId: Long, keyword: String, sourcePackage: String? = null) = launchAction {
+        draftRepository.ignoreSimilarAlerts(draftId, keyword, sourcePackage)
+        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+    }
+
+    fun deleteMutedRule(rule: MutedSenderRuleEntity) = launchAction {
+        draftRepository.deleteMutedRule(rule)
+    }
+
+    fun deleteMerchantRule(rule: MerchantRuleEntity) = launchAction {
+        draftRepository.deleteMerchantRule(rule)
+    }
+
+    suspend fun evaluateSandbox(
+        input: CapturedNotificationInput,
+        checkPackageAllowlist: Boolean,
+        isPackageEnabledInSettings: Boolean
+    ): SandboxTestResult = withContext(Dispatchers.IO) {
+        draftRepository.evaluateSandbox(
+            input = input,
+            checkPackageAllowlist = checkPackageAllowlist,
+            isPackageEnabledInSettings = isPackageEnabledInSettings
+        )
+    }
 }

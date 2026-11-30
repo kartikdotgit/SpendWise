@@ -4,6 +4,35 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
+    <!-- Package visibility strictly for allowlisted SMS, UPI, and Indian banking apps (no INTERNET or QUERY_ALL_PACKAGES) -->
+    <queries>
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.android.mms" />
+        <package android:name="com.miui.mms" />
+        <package android:name="com.xiaomi.mms" />
+        <package android:name="com.samsung.android.messaging" />
+        <package android:name="com.oplus.mms" />
+        <package android:name="com.coloros.mms" />
+        <package android:name="com.oneplus.mms" />
+        <package android:name="com.google.android.apps.nbu.paisa.user" />
+        <package android:name="com.phonepe.app" />
+        <package android:name="net.one97.paytm" />
+        <package android:name="in.org.npci.upiapp" />
+        <package android:name="com.dreamplug.androidapp" />
+        <package android:name="money.super.payments" />
+        <package android:name="indwin.c3.shareapp" />
+        <package android:name="in.amazon.mShop.android.shopping" />
+        <package android:name="com.hdfcbank.android.now" />
+        <package android:name="com.snapwork.hdfc" />
+        <package android:name="com.csam.icici.bank.imobile" />
+        <package android:name="com.kotak.bank.mobile" />
+        <package android:name="com.msf.kbank.mobile" />
+        <package android:name="com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge" />
+        <package android:name="com.sbi.lotusintouch" />
+        <package android:name="com.sbi.SBIFreedomPlus" />
+        <package android:name="com.axis.mobile" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_spendtrack"
@@ -91,6 +120,25 @@
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".notifications.SpendWiseNotificationListenerService"
+            android:exported="true"
+            android:label="@string/notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".notifications.DraftActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.spendtrack.app.notifications.ACTION_SAVE_DRAFT" />
+                <action android:name="com.spendtrack.app.notifications.ACTION_DISMISS_DRAFT" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

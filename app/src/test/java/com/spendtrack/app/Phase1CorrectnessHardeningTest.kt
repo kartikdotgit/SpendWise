@@ -475,6 +475,9 @@ class Phase1CorrectnessHardeningTest {
         val recurringTransactionsList = mutableListOf<RecurringTransactionEntity>()
         val recurringOccurrencesList = mutableListOf<RecurringOccurrenceEntity>()
         val importHistoryList = mutableListOf<ImportHistoryEntity>()
+        val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
+        val merchantRulesList = mutableListOf<MerchantRuleEntity>()
+        val mutedSenderRulesList = mutableListOf<MutedSenderRuleEntity>()
 
         private val dummyDb = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
@@ -549,6 +552,9 @@ class Phase1CorrectnessHardeningTest {
         private val _recurringTransactionsDao by lazy { createDaoProxy<RecurringTransactionDao, RecurringTransactionEntity>(recurringTransactionsList) }
         private val _recurringOccurrencesDao by lazy { createDaoProxy<RecurringOccurrenceDao, RecurringOccurrenceEntity>(recurringOccurrencesList) }
         private val _importHistoryDao by lazy { createDaoProxy<ImportHistoryDao, ImportHistoryEntity>(importHistoryList) }
+        private val _pendingTransactionsDao by lazy { createDaoProxy<PendingTransactionDao, PendingTransactionEntity>(pendingTransactionsList) }
+        private val _merchantRulesDao by lazy { createDaoProxy<MerchantRuleDao, MerchantRuleEntity>(merchantRulesList) }
+        private val _mutedSenderRulesDao by lazy { createDaoProxy<MutedSenderRuleDao, MutedSenderRuleEntity>(mutedSenderRulesList) }
 
         override fun accounts(): AccountDao = _accountsDao
         override fun categories(): CategoryDao = _categoriesDao
@@ -562,6 +568,9 @@ class Phase1CorrectnessHardeningTest {
         override fun recurringOccurrences(): RecurringOccurrenceDao = _recurringOccurrencesDao
         override fun importHistory(): ImportHistoryDao = _importHistoryDao
         override fun people(): PersonDao = _peopleDao
+        override fun pendingTransactions(): PendingTransactionDao = _pendingTransactionsDao
+        override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
+        override fun mutedSenderRules(): MutedSenderRuleDao = _mutedSenderRulesDao
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true
