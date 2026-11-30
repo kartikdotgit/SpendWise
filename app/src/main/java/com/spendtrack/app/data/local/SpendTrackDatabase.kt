@@ -20,9 +20,10 @@ import androidx.room.TypeConverters
         PersonEntity::class,
         PendingTransactionEntity::class,
         MerchantRuleEntity::class,
-        MutedSenderRuleEntity::class
+        MutedSenderRuleEntity::class,
+        ListenerEventLogEntity::class
     ],
-    version = 17,
+    version = 18,
     exportSchema = false,
 )
 @TypeConverters(SpendTrackConverters::class)
@@ -42,4 +43,5 @@ abstract class SpendTrackDatabase : RoomDatabase() {
     abstract fun pendingTransactions(): PendingTransactionDao
     abstract fun merchantRules(): MerchantRuleDao
     abstract fun mutedSenderRules(): MutedSenderRuleDao
+    abstract fun listenerEventLogs(): ListenerEventLogDao
 }

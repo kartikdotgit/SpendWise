@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.ListenerEventLogEntity
 import com.spendtrack.app.data.local.MerchantRuleEntity
 import com.spendtrack.app.data.local.MutedSenderRuleEntity
 import com.spendtrack.app.data.local.PendingTransactionEntity
@@ -75,12 +76,41 @@ class NotificationDraftRepository(
 
     val merchantRules: Flow<List<MerchantRuleEntity>> = database.merchantRules().observeAll()
 
+    val recentListenerEvents: Flow<List<ListenerEventLogEntity>> =
+        database.listenerEventLogs().observeRecent(MAX_LISTENER_EVENTS)
+
+    suspend fun getRecentListenerEvents(): List<ListenerEventLogEntity> =
+        database.listenerEventLogs().getRecent(MAX_LISTENER_EVENTS)
+
+    suspend fun recordListenerEvent(
+        packageName: String,
+        outcomeReason: String,
+        timestamp: Long = System.currentTimeMillis()
+    ) {
+        database.withTransaction {
+            val dao = database.listenerEventLogs()
+            dao.insert(
+                ListenerEventLogEntity(
+                    timestamp = timestamp,
+                    packageName = packageName,
+                    outcomeReason = outcomeReason
+                )
+            )
+            dao.trimToLatest(MAX_LISTENER_EVENTS)
+        }
+    }
+
+    suspend fun clearListenerEvents() {
+        database.listenerEventLogs().clear()
+    }
+
     suspend fun ingestNotification(
         input: CapturedNotificationInput,
         checkPackageAllowlist: Boolean = true,
         isPackageEnabledInSettings: Boolean = true,
+        customAllowlistedPackages: Set<String> = emptySet(),
     ): CaptureResult {
-        if (checkPackageAllowlist && !AllowlistedApps.isAllowlisted(input.sourcePackage)) {
+        if (checkPackageAllowlist && !AllowlistedApps.isAllowlisted(input.sourcePackage, customAllowlistedPackages)) {
             return CaptureResult.Ignored(
                 RejectionReason.NON_ALLOWLISTED_PACKAGE,
                 "Package ${input.sourcePackage} is not allowlisted"
@@ -94,7 +124,14 @@ class NotificationDraftRepository(
         }
 
         val accounts = database.accounts().observeAll().first()
-        val parsed = when (val outcome = OfflineTransactionParser.parse(input, accounts, checkPackageAllowlist)) {
+        val parsed = when (
+            val outcome = OfflineTransactionParser.parse(
+                input = input,
+                accounts = accounts,
+                checkPackageAllowlist = checkPackageAllowlist,
+                customAllowlistedPackages = customAllowlistedPackages
+            )
+        ) {
             is ParseOutcome.Ignored -> return CaptureResult.Ignored(outcome.reason, outcome.detail)
             is ParseOutcome.Parsed -> outcome.transaction
         }
@@ -196,9 +233,13 @@ class NotificationDraftRepository(
     suspend fun evaluateSandbox(
         input: CapturedNotificationInput,
         checkPackageAllowlist: Boolean = true,
-        isPackageEnabledInSettings: Boolean = true
+        isPackageEnabledInSettings: Boolean = true,
+        customAllowlistedPackages: Set<String> = emptySet()
     ): SandboxTestResult {
-        if (checkPackageAllowlist && input.sourcePackage.isNotBlank() && !AllowlistedApps.isAllowlisted(input.sourcePackage)) {
+        if (checkPackageAllowlist &&
+            input.sourcePackage.isNotBlank() &&
+            !AllowlistedApps.isAllowlisted(input.sourcePackage, customAllowlistedPackages)
+        ) {
             return SandboxTestResult(
                 isParsed = false,
                 rejectionReason = RejectionReason.NON_ALLOWLISTED_PACKAGE,
@@ -214,7 +255,14 @@ class NotificationDraftRepository(
         }
 
         val accounts = database.accounts().observeAll().first()
-        val parsed = when (val outcome = OfflineTransactionParser.parse(input, accounts, checkPackageAllowlist)) {
+        val parsed = when (
+            val outcome = OfflineTransactionParser.parse(
+                input = input,
+                accounts = accounts,
+                checkPackageAllowlist = checkPackageAllowlist,
+                customAllowlistedPackages = customAllowlistedPackages
+            )
+        ) {
             is ParseOutcome.Ignored -> return SandboxTestResult(
                 isParsed = false,
                 rejectionReason = outcome.reason,
@@ -545,7 +593,9 @@ class NotificationDraftRepository(
         rules: List<MutedSenderRuleEntity>
     ): MutedSenderRuleEntity? {
         if (rules.isEmpty()) return null
-        val combined = "${input.title}\n${input.preferredBody}\n${input.subText}\n$cleanedMerchant"
+        val combined = OfflineTransactionParser.normalizeText(
+            "${input.title}\n${input.preferredBody}\n${input.subText}\n$cleanedMerchant"
+        )
         return rules.firstOrNull { rule ->
             val packageMatches = rule.sourcePackage == null || rule.sourcePackage == input.sourcePackage
             val keywordMatches = rule.keyword.isBlank() || combined.contains(rule.keyword, ignoreCase = true)
@@ -570,5 +620,6 @@ class NotificationDraftRepository(
     companion object {
         const val DUPLICATE_WINDOW_MS: Long = 5 * 60 * 1000L
         const val UTR_APPROVED_WINDOW_MS: Long = 24 * 60 * 60 * 1000L
+        const val MAX_LISTENER_EVENTS: Int = 20
     }
 }

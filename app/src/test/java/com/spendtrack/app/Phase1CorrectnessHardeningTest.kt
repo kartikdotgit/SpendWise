@@ -478,6 +478,7 @@ class Phase1CorrectnessHardeningTest {
         val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
         val merchantRulesList = mutableListOf<MerchantRuleEntity>()
         val mutedSenderRulesList = mutableListOf<MutedSenderRuleEntity>()
+        val listenerEventLogsList = mutableListOf<ListenerEventLogEntity>()
 
         private val dummyDb = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
@@ -555,6 +556,7 @@ class Phase1CorrectnessHardeningTest {
         private val _pendingTransactionsDao by lazy { createDaoProxy<PendingTransactionDao, PendingTransactionEntity>(pendingTransactionsList) }
         private val _merchantRulesDao by lazy { createDaoProxy<MerchantRuleDao, MerchantRuleEntity>(merchantRulesList) }
         private val _mutedSenderRulesDao by lazy { createDaoProxy<MutedSenderRuleDao, MutedSenderRuleEntity>(mutedSenderRulesList) }
+        private val _listenerEventLogsDao by lazy { createDaoProxy<ListenerEventLogDao, ListenerEventLogEntity>(listenerEventLogsList) }
 
         override fun accounts(): AccountDao = _accountsDao
         override fun categories(): CategoryDao = _categoriesDao
@@ -571,6 +573,7 @@ class Phase1CorrectnessHardeningTest {
         override fun pendingTransactions(): PendingTransactionDao = _pendingTransactionsDao
         override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedSenderRulesDao
+        override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventLogsDao
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

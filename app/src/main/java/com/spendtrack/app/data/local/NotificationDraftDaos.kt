@@ -115,3 +115,30 @@ interface MutedSenderRuleDao {
     @Query("DELETE FROM muted_sender_rules")
     suspend fun clear()
 }
+
+@Dao
+interface ListenerEventLogDao {
+    @Query("SELECT * FROM listener_event_logs ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 20): Flow<List<ListenerEventLogEntity>>
+
+    @Query("SELECT * FROM listener_event_logs ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 20): List<ListenerEventLogEntity>
+
+    @Insert
+    suspend fun insert(entry: ListenerEventLogEntity): Long
+
+    @Query(
+        """
+        DELETE FROM listener_event_logs
+        WHERE id NOT IN (
+            SELECT id FROM listener_event_logs
+            ORDER BY timestamp DESC, id DESC
+            LIMIT :maxEntries
+        )
+        """
+    )
+    suspend fun trimToLatest(maxEntries: Int = 20)
+
+    @Query("DELETE FROM listener_event_logs")
+    suspend fun clear()
+}

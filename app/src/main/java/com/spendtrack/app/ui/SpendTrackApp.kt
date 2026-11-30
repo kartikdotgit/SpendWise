@@ -300,6 +300,7 @@ fun SpendTrackApp(
     val pendingDraftCount by viewModel.pendingDraftCount.collectAsState()
     val mutedSenderRules by viewModel.mutedSenderRules.collectAsState()
     val merchantRules by viewModel.merchantRules.collectAsState()
+    val recentListenerEvents by viewModel.recentListenerEvents.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -626,6 +627,9 @@ fun SpendTrackApp(
                         onDeleteMerchantRule = viewModel::deleteMerchantRule
                     )
                     Overlay.TEST_PARSER_SANDBOX -> TestParserSandboxScreen(
+                        recentListenerEvents = recentListenerEvents,
+                        onRefreshListenerEvents = viewModel::refreshRecentListenerEvents,
+                        onClearListenerEvents = viewModel::clearRecentListenerEvents,
                         onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
                         onEvaluate = viewModel::evaluateSandbox
                     )

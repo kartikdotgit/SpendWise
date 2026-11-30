@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -660,7 +661,7 @@ fun NotificationAutoDraftSettingsScreen(
 
     val displayedApps = remember(appList, showAllSupportedApps) {
         if (showAllSupportedApps) appList
-        else appList.filter { it.isInstalled }
+        else appList.filter { it.isInstalled || it.isCustom }
     }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
 
@@ -992,7 +993,8 @@ fun NotificationAutoDraftSettingsScreen(
                             title = item.spec.displayName,
                             sub = buildString {
                                 append(item.spec.category.label)
-                                if (!item.isInstalled) append(" · Not installed")
+                                if (item.isCustom) append(" · Custom allowlisted")
+                                else if (!item.isInstalled) append(" · Not installed")
                             },
                             icon = when (item.spec.category) {
                                 AppCategory.SMS -> Icons.Outlined.Sms
@@ -1131,8 +1133,11 @@ fun NotificationAutoDraftSettingsScreen(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TestParserSandboxScreen(
+    recentListenerEvents: List<ListenerEventLogEntity> = emptyList(),
+    onRefreshListenerEvents: suspend () -> List<ListenerEventLogEntity> = { recentListenerEvents },
+    onClearListenerEvents: () -> Unit = {},
     onBack: () -> Unit,
-    onEvaluate: suspend (CapturedNotificationInput, Boolean, Boolean) -> SandboxTestResult,
+    onEvaluate: suspend (CapturedNotificationInput, Boolean, Boolean, Set<String>) -> SandboxTestResult,
 ) {
     val context = LocalContext.current
     val haptics = rememberSpendTrackHaptics()
@@ -1141,9 +1146,29 @@ fun TestParserSandboxScreen(
 
     data class SourceAppChoice(val label: String, val packageName: String, val checkAllowlist: Boolean)
 
-    val appChoices = remember {
+    var customAllowlistedPackages by remember {
+        mutableStateOf(NotificationAutoDraftPreferences.getCustomAllowlistedPackages(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                customAllowlistedPackages = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val appChoices = remember(customAllowlistedPackages) {
+        val builtInPackages = AllowlistedApps.allowlistedPackages
+        val customChoices = customAllowlistedPackages
+            .filter { it !in builtInPackages }
+            .sorted()
+            .map { pkg -> SourceAppChoice("$pkg (Custom Allowlisted)", pkg, true) }
         listOf(SourceAppChoice("Any Allowlisted App (Google Messages)", "com.google.android.apps.messaging", true)) +
             AllowlistedApps.allSpecs.map { SourceAppChoice("${it.displayName} (${it.category.label})", it.packageName, true) } +
+            customChoices +
             listOf(SourceAppChoice("WhatsApp (Non-Allowlisted Test)", "com.whatsapp", true))
     }
 
@@ -1152,9 +1177,17 @@ fun TestParserSandboxScreen(
     var sampleTitle by remember { mutableStateOf("") }
     var sampleText by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf<SandboxTestResult?>(null) }
+    var eventsExpanded by remember { mutableStateOf(false) }
+    var refreshedEvents by remember { mutableStateOf<List<ListenerEventLogEntity>?>(null) }
+
+    LaunchedEffect(recentListenerEvents) {
+        refreshedEvents = null
+    }
+    val displayedEvents = refreshedEvents ?: recentListenerEvents
 
     val samples = remember {
         listOf(
+            "Slice Income" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45"),
             "Slice SFB" to Triple("indwin.c3.shareapp", "Slice SFB", "Rs.250.00 debited from Slice SFB A/c XX7164 on 20-11-26 to SWIGGY INDIA. UPI Ref 612345678901. Avl Bal Rs.15,400.00"),
             "HDFC Card" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "Alert: INR 1,299.00 spent on HDFC Bank Credit Card XX9642 at AMAZON PAY INDIA on 20-11-26. Avl Lmt INR 88,701.00"),
             "GPay" to Triple("com.google.android.apps.nbu.paisa.user", "Swiggy", "Paid ₹340.00 to Zomato via UPI. Ref: 612345678902"),
@@ -1164,236 +1197,532 @@ fun TestParserSandboxScreen(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            ExpressiveScreenHeader(
-                title = "Test Parser Sandbox",
-                subtitle = "Test extraction offline without touching your ledger",
-                onBack = onBack
-            )
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = colors.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(
+                color = colors.background,
+                tonalElevation = 0.dp
+            ) {
+                ExpressiveScreenHeader(
+                    title = "Test Parser Sandbox",
+                    subtitle = "Test extraction offline without touching your ledger",
+                    subtitleMaxLines = 2,
+                    onBack = onBack,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars
+                                .union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                        )
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+            }
         }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Quick sample presets
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    samples.forEach { (chipLabel, payload) ->
+                        AssistChip(
+                            onClick = {
+                                haptics.selection()
+                                val idx = appChoices.indexOfFirst { it.packageName == payload.first }.coerceAtLeast(0)
+                                selectedChoiceIndex = idx
+                                sampleTitle = payload.second
+                                sampleText = payload.third
+                                testResult = null
+                            },
+                            label = { Text(chipLabel) }
+                        )
+                    }
+                }
+            }
 
-        // Quick sample presets
-        item {
+            item {
+                val safeIndex = selectedChoiceIndex.coerceIn(0, appChoices.lastIndex)
+                val selectedChoice = appChoices[safeIndex]
+                Box(Modifier.fillMaxWidth()) {
+                    ExpressiveSelectionField(
+                        label = "Source App (Optional)",
+                        value = selectedChoice.label,
+                        expanded = appMenuExpanded,
+                        onClick = { appMenuExpanded = true }
+                    )
+                    DropdownMenu(
+                        expanded = appMenuExpanded,
+                        onDismissRequest = { appMenuExpanded = false }
+                    ) {
+                        appChoices.forEachIndexed { index, choice ->
+                            DropdownMenuItem(
+                                text = { Text(choice.label) },
+                                onClick = {
+                                    haptics.selection()
+                                    selectedChoiceIndex = index
+                                    appMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                OutlinedTextField(
+                    value = sampleTitle,
+                    onValueChange = { sampleTitle = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Notification Title (Optional)") },
+                    placeholder = { Text("e.g. AD-HDFCBK or Google Pay") },
+                    shape = MaterialTheme.shapes.medium,
+                    singleLine = true
+                )
+            }
+
+            item {
+                OutlinedTextField(
+                    value = sampleText,
+                    onValueChange = { sampleText = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp),
+                    label = { Text("Bank SMS or UPI Notification Text") },
+                    placeholder = { Text("Paste sample alert text here...") },
+                    shape = MaterialTheme.shapes.medium,
+                    maxLines = 6
+                )
+            }
+
+            item {
+                val testInteraction = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        haptics.click()
+                        val safeIndex = selectedChoiceIndex.coerceIn(0, appChoices.lastIndex)
+                        val choice = appChoices[safeIndex]
+                        val customSet = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(context)
+                        val pkgEnabled = if (AllowlistedApps.isAllowlisted(choice.packageName, customSet)) {
+                            NotificationAutoDraftPreferences.isPackageEnabled(context, choice.packageName)
+                        } else true
+                        val input = CapturedNotificationInput(
+                            sourcePackage = choice.packageName,
+                            postedAt = System.currentTimeMillis(),
+                            title = sampleTitle,
+                            text = sampleText,
+                            bigText = sampleText
+                        )
+                        scope.launch {
+                            testResult = onEvaluate(input, choice.checkAllowlist, pkgEnabled, customSet)
+                        }
+                    },
+                    enabled = sampleText.isNotBlank() || sampleTitle.isNotBlank(),
+                    shapes = ButtonDefaults.shapes(),
+                    interactionSource = testInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .pressScale(testInteraction)
+                ) {
+                    Text("Test Extraction")
+                }
+            }
+
+            testResult?.let { res ->
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (res.isParsed) colors.primary.copy(alpha = 0.35f) else colors.error.copy(alpha = 0.35f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Parsed Output",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface
+                                )
+                                DraftPill(
+                                    text = if (res.isParsed) "Parsed" else "Ignored",
+                                    containerColor = if (res.isParsed) colors.primaryContainer else colors.errorContainer,
+                                    contentColor = if (res.isParsed) colors.onPrimaryContainer else colors.onErrorContainer
+                                )
+                            }
+
+                            if (!res.isParsed) {
+                                Text(
+                                    text = res.rejectionReason?.label ?: "Ignored",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.error,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (res.rejectionDetail.isNotBlank()) {
+                                    Text(
+                                        text = res.rejectionDetail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                SandboxOutputRow(
+                                    label = "Amount",
+                                    value = res.amountPaise?.let(::formatIndianMoney)
+                                        ?: res.amountBigDecimal?.toPlainString().orEmpty()
+                                )
+                                SandboxOutputRow(
+                                    label = "Type",
+                                    value = when (res.type) {
+                                        TransactionType.EXPENSE -> "Expense"
+                                        TransactionType.INCOME -> "Income"
+                                        TransactionType.TRANSFER -> "Transfer"
+                                        null -> "Unknown"
+                                    }
+                                )
+                                SandboxOutputRow(
+                                    label = "Cleaned Merchant",
+                                    value = res.cleanedMerchant.orEmpty().ifBlank { "—" }
+                                )
+                                SandboxOutputRow(
+                                    label = "Matched Account",
+                                    value = res.matchedAccount?.let { acc ->
+                                        if (acc.maskedNumber.isNotBlank()) "${acc.name} (•••• ${acc.maskedNumber.takeLast(4)})"
+                                        else acc.name
+                                    } ?: "No matching account"
+                                )
+                                if (res.type == TransactionType.TRANSFER && res.destinationAccount != null) {
+                                    SandboxOutputRow(
+                                        label = "Destination Account",
+                                        value = res.destinationAccount.name
+                                    )
+                                }
+                                SandboxOutputRow(
+                                    label = "Suggested Category",
+                                    value = when {
+                                        res.type == TransactionType.TRANSFER -> "Not applicable (Transfer)"
+                                        res.suggestedCategory != null -> "${res.suggestedCategory.name} (${res.categoryMatchSource.label})"
+                                        else -> "Uncategorized"
+                                    }
+                                )
+                                SandboxOutputRow(
+                                    label = "UTR / Ref",
+                                    value = res.utrOrRef ?: "None"
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+                            Text(
+                                text = "Sandbox preview only — no drafts or ledger entries were saved.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Recent Listener Events Debug Log
+            item {
+                RecentListenerEventsCard(
+                    events = displayedEvents,
+                    expanded = eventsExpanded,
+                    customAllowlistedPackages = customAllowlistedPackages,
+                    onToggleExpand = {
+                        haptics.selection()
+                        eventsExpanded = !eventsExpanded
+                    },
+                    onRefresh = {
+                        haptics.click()
+                        scope.launch {
+                            refreshedEvents = onRefreshListenerEvents()
+                        }
+                    },
+                    onClear = {
+                        haptics.selection()
+                        refreshedEvents = emptyList()
+                        onClearListenerEvents()
+                    },
+                    onAddPackageToAllowlist = { pkg ->
+                        haptics.confirm()
+                        NotificationAutoDraftPreferences.addCustomAllowlistedPackage(context, pkg)
+                        customAllowlistedPackages = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(context)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RecentListenerEventsCard(
+    events: List<ListenerEventLogEntity>,
+    expanded: Boolean,
+    customAllowlistedPackages: Set<String>,
+    onToggleExpand: () -> Unit,
+    onRefresh: () -> Unit,
+    onClear: () -> Unit,
+    onAddPackageToAllowlist: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onToggleExpand)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                samples.forEach { (chipLabel, payload) ->
-                    AssistChip(
-                        onClick = {
-                            haptics.selection()
-                            val idx = appChoices.indexOfFirst { it.packageName == payload.first }.coerceAtLeast(0)
-                            selectedChoiceIndex = idx
-                            sampleTitle = payload.second
-                            sampleText = payload.third
-                            testResult = null
-                        },
-                        label = { Text(chipLabel) }
-                    )
-                }
-            }
-        }
-
-        item {
-            val selectedChoice = appChoices[selectedChoiceIndex]
-            Box(Modifier.fillMaxWidth()) {
-                ExpressiveSelectionField(
-                    label = "Source App (Optional)",
-                    value = selectedChoice.label,
-                    expanded = appMenuExpanded,
-                    onClick = { appMenuExpanded = true }
-                )
-                DropdownMenu(
-                    expanded = appMenuExpanded,
-                    onDismissRequest = { appMenuExpanded = false }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    appChoices.forEachIndexed { index, choice ->
-                        DropdownMenuItem(
-                            text = { Text(choice.label) },
-                            onClick = {
-                                haptics.selection()
-                                selectedChoiceIndex = index
-                                appMenuExpanded = false
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            OutlinedTextField(
-                value = sampleTitle,
-                onValueChange = { sampleTitle = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Notification Title (Optional)") },
-                placeholder = { Text("e.g. AD-HDFCBK or Google Pay") },
-                shape = MaterialTheme.shapes.medium,
-                singleLine = true
-            )
-        }
-
-        item {
-            OutlinedTextField(
-                value = sampleText,
-                onValueChange = { sampleText = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp),
-                label = { Text("Bank SMS or UPI Notification Text") },
-                placeholder = { Text("Paste sample alert text here...") },
-                shape = MaterialTheme.shapes.medium,
-                maxLines = 6
-            )
-        }
-
-        item {
-            val testInteraction = remember { MutableInteractionSource() }
-            Button(
-                onClick = {
-                    haptics.click()
-                    val choice = appChoices[selectedChoiceIndex]
-                    val pkgEnabled = if (AllowlistedApps.isAllowlisted(choice.packageName)) {
-                        NotificationAutoDraftPreferences.isPackageEnabled(context, choice.packageName)
-                    } else true
-                    val input = CapturedNotificationInput(
-                        sourcePackage = choice.packageName,
-                        postedAt = System.currentTimeMillis(),
-                        title = sampleTitle,
-                        text = sampleText,
-                        bigText = sampleText
+                    ExpressiveTonalIconBadge(
+                        icon = Icons.Outlined.History,
+                        contentDescription = null,
+                        containerColor = colors.surfaceContainerHigh,
+                        contentColor = colors.primary,
+                        polygon = MaterialShapes.Cookie9Sided,
+                        size = 38.dp,
+                        iconSize = 19.dp
                     )
-                    scope.launch {
-                        testResult = onEvaluate(input, choice.checkAllowlist, pkgEnabled)
-                    }
-                },
-                enabled = sampleText.isNotBlank() || sampleTitle.isNotBlank(),
-                shapes = ButtonDefaults.shapes(),
-                interactionSource = testInteraction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .pressScale(testInteraction)
-            ) {
-                Text("Test Extraction")
-            }
-        }
-
-        testResult?.let { res ->
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(),
-                    shape = MaterialTheme.shapes.extraLarge,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (res.isParsed) colors.primary.copy(alpha = 0.35f) else colors.error.copy(alpha = 0.35f)
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Parsed Output",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface
-                            )
-                            DraftPill(
-                                text = if (res.isParsed) "Parsed" else "Ignored",
-                                containerColor = if (res.isParsed) colors.primaryContainer else colors.errorContainer,
-                                contentColor = if (res.isParsed) colors.onPrimaryContainer else colors.onErrorContainer
-                            )
-                        }
-
-                        if (!res.isParsed) {
-                            Text(
-                                text = res.rejectionReason?.label ?: "Ignored",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.error,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (res.rejectionDetail.isNotBlank()) {
-                                Text(
-                                    text = res.rejectionDetail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            SandboxOutputRow(
-                                label = "Amount",
-                                value = res.amountPaise?.let(::formatIndianMoney)
-                                    ?: res.amountBigDecimal?.toPlainString().orEmpty()
-                            )
-                            SandboxOutputRow(
-                                label = "Type",
-                                value = when (res.type) {
-                                    TransactionType.EXPENSE -> "Expense"
-                                    TransactionType.INCOME -> "Income"
-                                    TransactionType.TRANSFER -> "Transfer"
-                                    null -> "Unknown"
-                                }
-                            )
-                            SandboxOutputRow(
-                                label = "Cleaned Merchant",
-                                value = res.cleanedMerchant.orEmpty().ifBlank { "—" }
-                            )
-                            SandboxOutputRow(
-                                label = "Matched Account",
-                                value = res.matchedAccount?.let { acc ->
-                                    if (acc.maskedNumber.isNotBlank()) "${acc.name} (•••• ${acc.maskedNumber.takeLast(4)})"
-                                    else acc.name
-                                } ?: "No matching account"
-                            )
-                            if (res.type == TransactionType.TRANSFER && res.destinationAccount != null) {
-                                SandboxOutputRow(
-                                    label = "Destination Account",
-                                    value = res.destinationAccount.name
-                                )
-                            }
-                            SandboxOutputRow(
-                                label = "Suggested Category",
-                                value = when {
-                                    res.type == TransactionType.TRANSFER -> "Not applicable (Transfer)"
-                                    res.suggestedCategory != null -> "${res.suggestedCategory.name} (${res.categoryMatchSource.label})"
-                                    else -> "Uncategorized"
-                                }
-                            )
-                            SandboxOutputRow(
-                                label = "UTR / Ref",
-                                value = res.utrOrRef ?: "None"
-                            )
-                        }
-
-                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Sandbox preview only — no drafts or ledger entries were saved.",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Recent Listener Events",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface
+                        )
+                        Text(
+                            text = if (events.isEmpty()) {
+                                "No live notifications logged yet"
+                            } else {
+                                "${events.size} recent ${if (events.size == 1) "event" else "events"} (last 20)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse events" else "Expand events",
+                    tint = colors.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onRefresh,
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Refresh", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onClear,
+                            enabled = events.isNotEmpty(),
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Clear", maxLines = 1)
+                        }
+                    }
+
+                    if (events.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceContainer
+                        ) {
+                            Text(
+                                text = "When notifications arrive while Notification Access is granted, their timestamp, package name, and exact capture or skip outcome appear here locally (no message contents are logged).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            events.forEach { event ->
+                                ListenerEventRow(
+                                    event = event,
+                                    isNowAllowlisted = AllowlistedApps.isAllowlisted(event.packageName, customAllowlistedPackages),
+                                    onAddToAllowlist = { onAddPackageToAllowlist(event.packageName) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ListenerEventRow(
+    event: ListenerEventLogEntity,
+    isNowAllowlisted: Boolean,
+    onAddToAllowlist: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val isSavedOrMerged = event.outcomeReason == ListenerOutcomeReasons.SAVED_DRAFT ||
+        event.outcomeReason == ListenerOutcomeReasons.MERGED_DRAFT
+    val isNeutralSkip = event.outcomeReason == ListenerOutcomeReasons.SKIPPED_DUPLICATE ||
+        event.outcomeReason == ListenerOutcomeReasons.SKIPPED_ONGOING
+    val pillContainer = when {
+        isSavedOrMerged -> colors.primaryContainer
+        isNeutralSkip -> colors.surfaceContainerHigh
+        else -> colors.errorContainer
+    }
+    val pillContent = when {
+        isSavedOrMerged -> colors.onPrimaryContainer
+        isNeutralSkip -> colors.onSurfaceVariant
+        else -> colors.onErrorContainer
+    }
+    val friendlyName = AllowlistedApps.specFor(event.packageName)?.displayName
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceContainer
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    if (friendlyName != null) {
+                        Text(
+                            text = friendlyName,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = event.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (friendlyName == null) colors.onSurface else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = formatListenerEventTimestamp(event.timestamp),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    DraftPill(
+                        text = event.outcomeReason,
+                        containerColor = pillContainer,
+                        contentColor = pillContent
+                    )
+                }
+
+                if (event.outcomeReason == ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED) {
+                    Spacer(Modifier.width(8.dp))
+                    if (isNowAllowlisted) {
+                        DraftPill(
+                            text = "Allowlisted",
+                            containerColor = colors.primaryContainer,
+                            contentColor = colors.onPrimaryContainer
+                        )
+                    } else {
+                        FilledTonalButton(
+                            onClick = onAddToAllowlist,
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Allowlist",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -1559,6 +1888,11 @@ private fun autoDraftSegmentShape(index: Int, count: Int): RoundedCornerShape = 
 private fun formatDraftTimestamp(epochMs: Long): String = runCatching {
     val dt = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
     dt.format(DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH))
+}.getOrDefault("")
+
+private fun formatListenerEventTimestamp(epochMs: Long): String = runCatching {
+    val dt = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
+    dt.format(DateTimeFormatter.ofPattern("d MMM, h:mm:ss a", Locale.ENGLISH))
 }.getOrDefault("")
 
 private fun checkPostNotificationsPermission(context: Context): Boolean {

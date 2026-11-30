@@ -12,6 +12,7 @@ import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.CompoundingFrequency
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.LoanEntity
+import com.spendtrack.app.data.local.ListenerEventLogEntity
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.MerchantRuleEntity
 import com.spendtrack.app.data.local.MutedSenderRuleEntity
@@ -70,6 +71,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     val pendingDraftCount = draftRepository.pendingCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val mutedSenderRules = draftRepository.mutedRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val merchantRules = draftRepository.merchantRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentListenerEvents = draftRepository.recentListenerEvents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         viewModelScope.launch {
@@ -233,15 +235,25 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         draftRepository.deleteMerchantRule(rule)
     }
 
+    suspend fun refreshRecentListenerEvents(): List<ListenerEventLogEntity> = withContext(Dispatchers.IO) {
+        draftRepository.getRecentListenerEvents()
+    }
+
+    fun clearRecentListenerEvents() = launchAction {
+        draftRepository.clearListenerEvents()
+    }
+
     suspend fun evaluateSandbox(
         input: CapturedNotificationInput,
         checkPackageAllowlist: Boolean,
-        isPackageEnabledInSettings: Boolean
+        isPackageEnabledInSettings: Boolean,
+        customAllowlistedPackages: Set<String> = emptySet()
     ): SandboxTestResult = withContext(Dispatchers.IO) {
         draftRepository.evaluateSandbox(
             input = input,
             checkPackageAllowlist = checkPackageAllowlist,
-            isPackageEnabledInSettings = isPackageEnabledInSettings
+            isPackageEnabledInSettings = isPackageEnabledInSettings,
+            customAllowlistedPackages = customAllowlistedPackages
         )
     }
 }

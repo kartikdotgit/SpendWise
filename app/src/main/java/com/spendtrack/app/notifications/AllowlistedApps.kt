@@ -20,7 +20,8 @@ data class AllowlistedAppSpec(
 data class InstalledAllowlistedApp(
     val spec: AllowlistedAppSpec,
     val isInstalled: Boolean,
-    val isEnabled: Boolean
+    val isEnabled: Boolean,
+    val isCustom: Boolean = false
 )
 
 /**
@@ -75,6 +76,12 @@ object AllowlistedApps {
     fun isAllowlisted(packageName: String?): Boolean =
         !packageName.isNullOrBlank() && byPackage.containsKey(packageName)
 
+    fun isAllowlisted(packageName: String?, customPackages: Set<String>): Boolean =
+        !packageName.isNullOrBlank() && (byPackage.containsKey(packageName) || packageName in customPackages)
+
+    fun isAllowlisted(context: Context, packageName: String?): Boolean =
+        isAllowlisted(packageName, NotificationAutoDraftPreferences.getCustomAllowlistedPackages(context))
+
     fun specFor(packageName: String?): AllowlistedAppSpec? =
         if (packageName.isNullOrBlank()) null else byPackage[packageName]
 
@@ -100,14 +107,38 @@ object AllowlistedApps {
         }
     }
 
+    private fun resolveAppLabel(packageManager: PackageManager, packageName: String): String? =
+        runCatching {
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(packageName, 0)
+            }
+            packageManager.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() }
+        }.getOrNull()
+
     fun queryAppsWithInstallStatus(context: Context): List<InstalledAllowlistedApp> {
         val pm = context.packageManager
-        return allSpecs.map { spec ->
+        val builtIn = allSpecs.map { spec ->
             InstalledAllowlistedApp(
                 spec = spec,
                 isInstalled = isPackageInstalled(pm, spec.packageName),
                 isEnabled = NotificationAutoDraftPreferences.isPackageEnabled(context, spec.packageName)
             )
         }
+        val custom = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(context)
+            .filter { !byPackage.containsKey(it) }
+            .sorted()
+            .map { pkg ->
+                val label = resolveAppLabel(pm, pkg) ?: pkg
+                InstalledAllowlistedApp(
+                    spec = AllowlistedAppSpec(pkg, label, AppCategory.BANK),
+                    isInstalled = isPackageInstalled(pm, pkg),
+                    isEnabled = NotificationAutoDraftPreferences.isPackageEnabled(context, pkg),
+                    isCustom = true
+                )
+            }
+        return builtIn + custom
     }
 }

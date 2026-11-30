@@ -14,6 +14,7 @@ object NotificationAutoDraftPreferences {
     private const val KEY_AUTO_DRAFT_ENABLED = "auto_draft_enabled"
     private const val KEY_QUICK_ACTIONS_ENABLED = "quick_actions_enabled"
     private const val KEY_PKG_PREFIX = "pkg_enabled_"
+    private const val KEY_CUSTOM_ALLOWLIST = "custom_allowlisted_packages"
 
     fun isAutoDraftEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
@@ -40,14 +41,42 @@ object NotificationAutoDraftPreferences {
     fun shouldPostQuickActionNotification(context: Context): Boolean =
         isAutoDraftEnabled(context) && isQuickActionNotificationsEnabled(context)
 
+    fun getCustomAllowlistedPackages(context: Context): Set<String> =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_CUSTOM_ALLOWLIST, emptySet())
+            ?.toSet()
+            ?: emptySet()
+
+    fun addCustomAllowlistedPackage(context: Context, packageName: String) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        val prefs = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+        val updated = (prefs.getStringSet(KEY_CUSTOM_ALLOWLIST, emptySet()) ?: emptySet()) + cleanPkg
+        prefs.edit()
+            .putStringSet(KEY_CUSTOM_ALLOWLIST, updated)
+            .putBoolean("$KEY_PKG_PREFIX$cleanPkg", true)
+            .apply()
+    }
+
+    fun removeCustomAllowlistedPackage(context: Context, packageName: String) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        val prefs = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+        val updated = (prefs.getStringSet(KEY_CUSTOM_ALLOWLIST, emptySet()) ?: emptySet()) - cleanPkg
+        prefs.edit()
+            .putStringSet(KEY_CUSTOM_ALLOWLIST, updated)
+            .remove("$KEY_PKG_PREFIX$cleanPkg")
+            .apply()
+    }
+
     fun isPackageEnabled(context: Context, packageName: String): Boolean {
-        if (!AllowlistedApps.isAllowlisted(packageName)) return false
+        if (!AllowlistedApps.isAllowlisted(context, packageName)) return false
         return context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
             .getBoolean("$KEY_PKG_PREFIX$packageName", true)
     }
 
     fun setPackageEnabled(context: Context, packageName: String, enabled: Boolean) {
-        if (!AllowlistedApps.isAllowlisted(packageName)) return
+        if (!AllowlistedApps.isAllowlisted(context, packageName)) return
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean("$KEY_PKG_PREFIX$packageName", enabled)

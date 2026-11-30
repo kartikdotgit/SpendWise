@@ -66,3 +66,19 @@ data class MutedSenderRuleEntity(
     val displayLabel: String = "",
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+/**
+ * Lightweight capped ring buffer (max 20 rows) recording recent notifications
+ * seen by SpendWiseNotificationListenerService for local offline debugging.
+ * Never stores notification message bodies or extras.
+ */
+@Entity(
+    tableName = "listener_event_logs",
+    indices = [Index(value = ["timestamp"])]
+)
+data class ListenerEventLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestamp: Long,
+    val packageName: String,
+    val outcomeReason: String,
+)

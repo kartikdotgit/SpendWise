@@ -1818,6 +1818,7 @@ class ComprehensiveFeatureHardeningTest {
             override fun pendingTransactions(): PendingTransactionDao = throw NotImplementedError()
             override fun merchantRules(): MerchantRuleDao = throw NotImplementedError()
             override fun mutedSenderRules(): MutedSenderRuleDao = throw NotImplementedError()
+            override fun listenerEventLogs(): ListenerEventLogDao = throw NotImplementedError()
 
             override fun inTransaction(): Boolean = true
             override val isOpen: Boolean = true

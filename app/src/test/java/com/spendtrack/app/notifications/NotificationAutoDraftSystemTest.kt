@@ -8,8 +8,10 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.spendtrack.app.InMemoryPersonDao
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.ui.formatIndianMoney
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
@@ -768,6 +770,263 @@ class NotificationAutoDraftSystemTest {
         assertTrue(screensSource.contains("Allowed Apps"))
         assertTrue(screensSource.contains("Muted Senders"))
         assertTrue(screensSource.contains("Test Parser Sandbox"))
+        assertTrue(screensSource.contains("Recent Listener Events"))
+        assertTrue(screensSource.contains("WindowInsets.statusBars"))
+        assertTrue(screensSource.contains("Refresh"))
+        assertTrue(screensSource.contains("Clear"))
+    }
+
+    @Test
+    fun task1_task3_exactLiveSliceAlertWithCurlyQuoteAndAccountCleanup() = runBlocking {
+        val exactSliceInput = CapturedNotificationInput(
+            sourcePackage = "indwin.c3.shareapp",
+            postedAt = 1_700_000_000_000L,
+            title = "UPI payment received!",
+            text = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45",
+            bigText = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45"
+        )
+
+        // 1. Direct parser verification
+        val outcome = OfflineTransactionParser.parse(exactSliceInput, accounts = db.accountsList)
+        assertTrue("Expected Parsed outcome but got $outcome", outcome is ParseOutcome.Parsed)
+        val tx = (outcome as ParseOutcome.Parsed).transaction
+        assertEquals("₹1.00", formatIndianMoney(tx.amountPaise))
+        assertEquals(BigDecimal("1.00"), tx.amountBigDecimal)
+        assertEquals(100L, tx.amountPaise)
+        assertEquals(TransactionType.INCOME, tx.type)
+        assertEquals("Tushar Nitendra Bisen", tx.merchantName)
+        assertEquals(sliceAccount.id, tx.matchedAccountId)
+
+        // 2. Test Parser Sandbox verification
+        val sandbox = repository.evaluateSandbox(exactSliceInput)
+        assertTrue(sandbox.isParsed)
+        assertEquals("₹1.00", formatIndianMoney(sandbox.amountPaise!!))
+        assertEquals(TransactionType.INCOME, sandbox.type)
+        assertEquals("Tushar Nitendra Bisen", sandbox.cleanedMerchant)
+        assertEquals("Slice SFB", sandbox.matchedAccount?.name)
+        assertEquals("7164", sandbox.matchedAccount?.maskedNumber)
+
+        // 3. Even without "received" in title, body "You’ve got ₹1 ..." classifies as Income
+        val bodyOnlySlice = exactSliceInput.copy(title = "Slice")
+        val bodyOnlyOutcome = OfflineTransactionParser.parse(bodyOnlySlice, accounts = db.accountsList)
+        assertTrue(bodyOnlyOutcome is ParseOutcome.Parsed)
+        val bodyOnlyTx = (bodyOnlyOutcome as ParseOutcome.Parsed).transaction
+        assertEquals(TransactionType.INCOME, bodyOnlyTx.type)
+        assertEquals(100L, bodyOnlyTx.amountPaise)
+        assertEquals("Tushar Nitendra Bisen", bodyOnlyTx.merchantName)
+        assertEquals(sliceAccount.id, bodyOnlyTx.matchedAccountId)
+    }
+
+    @Test
+    fun task3_trailingStopMarkersAndIncomeCuesWithSmartQuotes() {
+        val cases = listOf(
+            "You\u2019ve got ₹250 from PRIYA VERMA into your slice bank a/c xx7164." to ("Priya Verma" to TransactionType.INCOME),
+            "Got ₹500 from RAHUL SHARMA to your HDFC bank a/c xx1234." to ("Rahul Sharma" to TransactionType.INCOME),
+            "Payment received ₹1,200 from ACME TECH SOLUTIONS via UPI." to ("Acme Tech Solutions" to TransactionType.INCOME),
+            "Paid ₹450 to SWIGGY INDIA from your HDFC Bank A/c xx1234" to ("Swiggy India" to TransactionType.EXPENSE),
+            "Paid ₹199 to ZOMATO via Razorpay" to ("Zomato" to TransactionType.EXPENSE)
+        )
+        for ((text, expected) in cases) {
+            val parsed = parseSuccess(
+                pkg = "indwin.c3.shareapp",
+                title = "Alert",
+                text = text
+            )
+            assertEquals("Merchant mismatch for: $text", expected.first, parsed.merchantName)
+            assertEquals("Type mismatch for: $text", expected.second, parsed.type)
+        }
+    }
+
+    @Test
+    fun task1_sliceAndMajorIndianAppsAllowlistedInCodeAndManifest() {
+        val requiredPackages = listOf(
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.google.android.apps.nbu.paisa.user",
+            "com.phonepe.app",
+            "net.one97.paytm",
+            "in.org.npci.upiapp",
+            "com.dreamplug.androidapp",
+            "money.super.payments",
+            "indwin.c3.shareapp",
+            "in.amazon.mShop.android.shopping"
+        )
+        val manifest = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml")
+        ).first { it.exists() }.readText()
+
+        for (pkg in requiredPackages) {
+            assertTrue("AllowlistedApps must include $pkg", AllowlistedApps.isAllowlisted(pkg))
+            assertTrue("AndroidManifest <queries> must include $pkg", manifest.contains(pkg))
+        }
+        val sliceSpec = AllowlistedApps.specFor("indwin.c3.shareapp")
+        assertNotNull(sliceSpec)
+        assertEquals("Slice", sliceSpec!!.displayName)
+        assertEquals(AppCategory.UPI, sliceSpec.category)
+        assertEquals("Slice", sliceSpec.bankHint)
+
+        // Custom user allowlisted package support
+        assertFalse(AllowlistedApps.isAllowlisted("com.example.custombank"))
+        assertTrue(AllowlistedApps.isAllowlisted("com.example.custombank", setOf("com.example.custombank")))
+    }
+
+    @Test
+    fun task2_recentListenerEventsLoggingGroupSafetyAndRingBufferCap() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+
+        // 1. Non-allowlisted package is skipped and logged without creating draft
+        val nonAllowlisted = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "com.whatsapp",
+            postedAt = baseTime + 1_000L,
+            isAllowlisted = false,
+            isMasterEnabled = true,
+            isPackageEnabled = false,
+            isOngoing = false,
+            isGroupSummary = false,
+            payload = null
+        )
+        assertTrue(nonAllowlisted is ListenerProcessOutcome.Skipped)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED, (nonAllowlisted as ListenerProcessOutcome.Skipped).outcomeReason)
+        assertEquals(0, db.pendingTransactionsList.size)
+
+        // 2. Master toggle off is skipped and logged
+        val masterOff = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "indwin.c3.shareapp",
+            postedAt = baseTime + 2_000L,
+            isAllowlisted = true,
+            isMasterEnabled = false,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = false,
+            payload = null
+        )
+        assertEquals(ListenerOutcomeReasons.SKIPPED_MASTER_TOGGLE_OFF, (masterOff as ListenerProcessOutcome.Skipped).outcomeReason)
+
+        // 3. True multi-item group summary is skipped and logged
+        val trueSummary = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "com.google.android.apps.messaging",
+            postedAt = baseTime + 3_000L,
+            isAllowlisted = true,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = true,
+            payload = ExtractedNotificationPayload(
+                title = "Messages",
+                text = "2 new messages",
+                bigText = "2 new messages",
+                textLines = listOf("Msg 1", "Msg 2")
+            )
+        )
+        assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, (trueSummary as ListenerProcessOutcome.Skipped).outcomeReason)
+        assertEquals(0, db.pendingTransactionsList.size)
+
+        // 4. Valid single-transaction Slice alert EVEN with FLAG_GROUP_SUMMARY is NOT dropped and logs Saved Draft
+        val sliceLive = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "indwin.c3.shareapp",
+            postedAt = baseTime + 4_000L,
+            isAllowlisted = true,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = true,
+            payload = ExtractedNotificationPayload(
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45",
+                bigText = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45"
+            )
+        )
+        assertTrue(sliceLive is ListenerProcessOutcome.Handled)
+        assertEquals(ListenerOutcomeReasons.SAVED_DRAFT, (sliceLive as ListenerProcessOutcome.Handled).outcomeReason)
+        assertEquals(1, db.pendingTransactionsList.size)
+        val savedDraft = db.pendingTransactionsList.first()
+        assertEquals("Tushar Nitendra Bisen", savedDraft.merchantName)
+        assertEquals(TransactionType.INCOME, savedDraft.type)
+        assertEquals(100L, savedDraft.amountPaise)
+        assertEquals(sliceAccount.id, savedDraft.matchedAccountId)
+
+        // 5. Noise filter (OTP) is skipped and logged
+        val otpNoise = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "com.google.android.apps.messaging",
+            postedAt = baseTime + 5_000L,
+            isAllowlisted = true,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = false,
+            payload = ExtractedNotificationPayload(
+                title = "AD-HDFCBK",
+                text = "482910 is your OTP for Rs. 500 transaction"
+            )
+        )
+        assertTrue((otpNoise as ListenerProcessOutcome.Handled).outcomeReason.startsWith("Skipped: Noise filter"))
+
+        // 6. Complementary bank SMS merges and logs Merged Draft
+        val mergedAlert = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "com.google.android.apps.messaging",
+            postedAt = baseTime + 6_000L,
+            isAllowlisted = true,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = false,
+            payload = ExtractedNotificationPayload(
+                title = "AD-SLICEB",
+                text = "Slice SFB A/c XX7164 credited for Rs. 1.00. UPI Ref 699001122334."
+            )
+        )
+        assertEquals(ListenerOutcomeReasons.MERGED_DRAFT, (mergedAlert as ListenerProcessOutcome.Handled).outcomeReason)
+
+        val recent = repository.recentListenerEvents.first()
+        assertEquals(6, recent.size)
+        assertEquals(ListenerOutcomeReasons.MERGED_DRAFT, recent[0].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SAVED_DRAFT, recent[2].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, recent[3].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_MASTER_TOGGLE_OFF, recent[4].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED, recent[5].outcomeReason)
+
+        // 7. Ring buffer caps at 20 events
+        for (i in 1..20) {
+            repository.recordListenerEvent(
+                packageName = "com.whatsapp",
+                outcomeReason = ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED,
+                timestamp = baseTime + 10_000L + i * 1_000L
+            )
+        }
+        val capped = repository.getRecentListenerEvents()
+        assertEquals(20, capped.size)
+        assertEquals(baseTime + 30_000L, capped.first().timestamp)
+        assertEquals(baseTime + 11_000L, capped.last().timestamp)
+
+        // 8. Clear empties the log
+        repository.clearListenerEvents()
+        assertTrue(repository.getRecentListenerEvents().isEmpty())
+    }
+
+    @Test
+    fun task2_databaseMigration17To18CreatesListenerEventLogsTable() {
+        assertEquals(17, DatabaseProvider.MIGRATION_17_18.startVersion)
+        assertEquals(18, DatabaseProvider.MIGRATION_17_18.endVersion)
+        val executedSql = mutableListOf<String>()
+        val fakeSqlite = java.lang.reflect.Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql.add(args[0] as String)
+            }
+            null
+        } as SupportSQLiteDatabase
+        DatabaseProvider.MIGRATION_17_18.migrate(fakeSqlite)
+        assertTrue(executedSql.any { it.contains("listener_event_logs") })
+        assertTrue(executedSql.any { it.contains("index_listener_event_logs_timestamp") })
     }
 
     private fun parseSuccess(pkg: String, title: String, text: String): ParsedNotificationTransaction {
@@ -795,10 +1054,12 @@ class NotificationAutoDraftSystemTest {
         val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
         val merchantRulesList = mutableListOf<MerchantRuleEntity>()
         val mutedRulesList = mutableListOf<MutedSenderRuleEntity>()
+        val listenerEventLogsList = mutableListOf<ListenerEventLogEntity>()
 
         private val pendingFlow = MutableStateFlow<List<PendingTransactionEntity>>(emptyList())
         private val rulesFlow = MutableStateFlow<List<MerchantRuleEntity>>(emptyList())
         private val mutedFlow = MutableStateFlow<List<MutedSenderRuleEntity>>(emptyList())
+        private val listenerEventsFlow = MutableStateFlow<List<ListenerEventLogEntity>>(emptyList())
 
         private fun syncPending() {
             pendingFlow.value = pendingTransactionsList.sortedWith(
@@ -1024,6 +1285,39 @@ class NotificationAutoDraftSystemTest {
             }
         }
 
+        private val _listenerEventLogsDao = object : ListenerEventLogDao {
+            private fun sorted(limit: Int): List<ListenerEventLogEntity> =
+                listenerEventLogsList
+                    .sortedWith(compareByDescending<ListenerEventLogEntity> { it.timestamp }.thenByDescending { it.id })
+                    .take(limit)
+
+            override fun observeRecent(limit: Int): Flow<List<ListenerEventLogEntity>> =
+                listenerEventsFlow.map {
+                    it.sortedWith(compareByDescending<ListenerEventLogEntity> { e -> e.timestamp }.thenByDescending { e -> e.id })
+                        .take(limit)
+                }
+
+            override suspend fun getRecent(limit: Int): List<ListenerEventLogEntity> = sorted(limit)
+
+            override suspend fun insert(entry: ListenerEventLogEntity): Long {
+                val id = if (entry.id == 0L) (listenerEventLogsList.maxOfOrNull { it.id } ?: 0L) + 1L else entry.id
+                listenerEventLogsList.add(entry.copy(id = id))
+                listenerEventsFlow.value = listenerEventLogsList.toList()
+                return id
+            }
+
+            override suspend fun trimToLatest(maxEntries: Int) {
+                val keepIds = sorted(maxEntries).map { it.id }.toSet()
+                listenerEventLogsList.removeAll { it.id !in keepIds }
+                listenerEventsFlow.value = listenerEventLogsList.toList()
+            }
+
+            override suspend fun clear() {
+                listenerEventLogsList.clear()
+                listenerEventsFlow.value = emptyList()
+            }
+        }
+
         @Suppress("UNCHECKED_CAST")
         private inline fun <reified DAO : Any> stubDao(): DAO = Proxy.newProxyInstance(
             DAO::class.java.classLoader,
@@ -1055,6 +1349,7 @@ class NotificationAutoDraftSystemTest {
         override fun pendingTransactions(): PendingTransactionDao = _pendingDao
         override fun merchantRules(): MerchantRuleDao = _merchantRuleDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRuleDao
+        override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventLogsDao
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

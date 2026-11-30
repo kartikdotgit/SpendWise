@@ -94,7 +94,7 @@ object OfflineTransactionParser {
 
     // Transaction Cue & Type Classification
     private val anyTxCueRegex = Regex(
-        """\b(?:debited|debit|spent|paid|sent|withdrawn|charged|purchase|auto[\s-]?debited|autopay\s+debited|credited|credit|received|refund(?:ed)?|cashback|deposited|interest\s+cr\.?|interest\s+credited|self[\s-]?transfer|cc\s+repayment|credit\s+card\s+(?:bill\s+)?payment|billpay|trf\s+to|transferred)\b""",
+        """\b(?:debited|debit|spent|paid|sent|withdrawn|charged|purchase|auto[\s-]?debited|autopay\s+debited|credited|credit|received|refund(?:ed)?|cashback|deposited|interest\s+cr\.?|interest\s+credited|self[\s-]?transfer|cc\s+repayment|credit\s+card\s+(?:bill\s+)?payment|billpay|trf\s+to|transferred|you've\s+got|payment\s+received)\b|\bgot\s*(?:₹|(?:rs\.?|inr)(?=\s|\d))""",
         RegexOption.IGNORE_CASE
     )
     private val explicitTransferRegex = Regex(
@@ -106,7 +106,7 @@ object OfflineTransactionParser {
         RegexOption.IGNORE_CASE
     )
     private val incomeCueRegex = Regex(
-        """\b(?:credited|received\s+from|received|refund(?:ed)?|cashback|deposited|interest\s+cr\.?|interest\s+credited|money\s+received)\b""",
+        """\b(?:credited|received\s+from|received|refund(?:ed)?|cashback|deposited|interest\s+cr\.?|interest\s+credited|money\s+received|you've\s+got|payment\s+received)\b|\bgot\s*(?:₹|(?:rs\.?|inr)(?=\s|\d))""",
         RegexOption.IGNORE_CASE
     )
 
@@ -131,10 +131,10 @@ object OfflineTransactionParser {
     private val dltSenderIdRegex = Regex("""^[A-Z]{2}-[A-Z0-9]{4,9}(?:-[A-Z])?$""")
     private val genericTitles = setOf(
         "google pay", "gpay", "phonepe", "paytm", "bhim", "cred", "supermoney", "super.money",
-        "slice", "amazon pay", "hdfc bank", "hdfc", "icici bank", "icici", "kotak bank", "kotak",
+        "slice", "slice sfb", "amazon pay", "hdfc bank", "hdfc", "icici bank", "icici", "kotak bank", "kotak",
         "sbi", "yono sbi", "axis bank", "axis", "messages", "google messages",
         "transaction alert", "debit alert", "credit alert", "payment alert", "bank alert",
-        "upi payment", "payment successful", "money sent", "money received"
+        "upi payment", "upi payment received", "payment received", "payment successful", "money sent", "money received"
     )
     private val sourceAccountFollowingFromRegex = Regex(
         """^(?:your\s+)?(?:(?:[A-Za-z0-9]+\s+){0,2}(?:a/?c|acct?|account|card|sfb|wallet)|(?:hdfc|icici|kotak|sbi|axis|slice)(?:\s+bank)?)\b""",
@@ -149,7 +149,7 @@ object OfflineTransactionParser {
         RegexOption.IGNORE_CASE
     )
     private val merchantStopRegex = Regex(
-        """(?:\bon\s+(?:date\s+)?\d{1,2}[-/\s]?(?:\d{1,2}|[A-Za-z]{3})\b|\b(?:on|via|using)\s+(?:google\s+pay|gpay|phonepe|paytm|bhim|cred|supermoney|super\.money|slice(?:\s+sfb|\s+upi)?|amazon\s+pay)\b|\b(?:ref(?:\s*no\.?)?|utr|rrn|upi\s*ref|upi\s*id|txn\s*(?:id|no\.?)|upi\b|avl\.?\s*bal|available\s+bal|avl\.?\s*lmt|available\s+limit|not\s+you|if\s+not\s+u|call\s+\d|helpline|to\s+block|using\s+(?:hdfc|icici|kotak|sbi|axis|slice|your|a/?c|card|credit\s+card|debit\s+card|bank)|via\s+upi|debited\s+from|credited\s+to\s+your)\b|(?<!\b(?:Mr|Mrs|Ms|Dr|St|Sr|Jr|Pvt|Ltd|Co))\.(?=\s|$)|[;|\n])""",
+        """(?:\bon\s+(?:date\s+)?\d{1,2}[-/\s]?(?:\d{1,2}|[A-Za-z]{3})\b|\b(?:in|to|into|from)\s+your\b|\bvia(?:\s+|$)|\bin\s+(?:slice|hdfc|icici|kotak|sbi|axis)(?:\s+(?:bank|sfb|upi|a/?c|acct?|account))?\b|\b(?:on|in|via|using)\s+(?:google\s+pay|gpay|phonepe|paytm|bhim|cred|supermoney|super\.money|slice(?:\s+sfb|\s+upi|\s+bank)?|amazon\s+pay)\b|\b(?:ref(?:\s*no\.?)?|utr|rrn|upi\s*ref|upi\s*id|txn\s*(?:id|no\.?)|upi\b|avl\.?\s*bal|available\s+bal|avl\.?\s*lmt|available\s+limit|not\s+you|if\s+not\s+u|call\s+\d|helpline|to\s+block|using\s+(?:hdfc|icici|kotak|sbi|axis|slice|your|a/?c|card|credit\s+card|debit\s+card|bank)|debited\s+from|credited\s+to\s+your)\b|(?<!\b(?:Mr|Mrs|Ms|Dr|St|Sr|Jr|Pvt|Ltd|Co))\.(?=\s|$)|[;|\n])""",
         RegexOption.IGNORE_CASE
     )
     private val merchantMarkers = listOf(
@@ -175,21 +175,48 @@ object OfflineTransactionParser {
     )
     private val bankHints = listOf("HDFC", "ICICI", "KOTAK", "SBI", "AXIS", "SLICE")
 
+    internal fun normalizeText(text: String): String {
+        if (text.isEmpty()) return text
+        return text
+            .replace('\u2019', '\'')
+            .replace('\u2018', '\'')
+            .replace('\u02BC', '\'')
+            .replace('\u2032', '\'')
+            .replace('\u201C', '"')
+            .replace('\u201D', '"')
+            .replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
+    }
+
+    internal fun hasSingleTransactionSignal(input: CapturedNotificationInput): Boolean {
+        val rawTitle = normalizeText(input.title).trim()
+        val rawBody = normalizeText(input.preferredBody).trim()
+        val subText = normalizeText(input.subText).trim()
+        val combinedText = listOf(rawTitle, rawBody, subText)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
+        if (combinedText.isBlank()) return false
+        return anyTxCueRegex.containsMatchIn(combinedText) &&
+            (extractAmount(rawBody.ifBlank { rawTitle }) ?: extractAmount(combinedText)) != null
+    }
+
     fun parse(
         input: CapturedNotificationInput,
         accounts: List<AccountEntity>,
-        checkPackageAllowlist: Boolean = true
+        checkPackageAllowlist: Boolean = true,
+        customAllowlistedPackages: Set<String> = emptySet()
     ): ParseOutcome {
-        if (checkPackageAllowlist && !AllowlistedApps.isAllowlisted(input.sourcePackage)) {
+        if (checkPackageAllowlist && !AllowlistedApps.isAllowlisted(input.sourcePackage, customAllowlistedPackages)) {
             return ParseOutcome.Ignored(
                 RejectionReason.NON_ALLOWLISTED_PACKAGE,
                 "Package ${input.sourcePackage} is not on the allowlist"
             )
         }
 
-        val rawTitle = input.title.trim()
-        val rawBody = input.preferredBody
-        val subText = input.subText.trim()
+        val rawTitle = normalizeText(input.title).trim()
+        val rawBody = normalizeText(input.preferredBody).trim()
+        val subText = normalizeText(input.subText).trim()
         val combinedText = listOf(rawTitle, rawBody, subText)
             .filter { it.isNotBlank() }
             .distinct()
@@ -576,7 +603,8 @@ object OfflineTransactionParser {
         val trimmed = rawTitle.trim()
         if (trimmed.isBlank()) return ""
         if (dltSenderIdRegex.matches(trimmed)) return ""
-        if (genericTitles.contains(trimmed.lowercase(Locale.ROOT))) return ""
+        val normalizedTitleKey = trimmed.trimEnd('!', '.', ':').trim().lowercase(Locale.ROOT)
+        if (genericTitles.contains(trimmed.lowercase(Locale.ROOT)) || genericTitles.contains(normalizedTitleKey)) return ""
         // Ignore titles that are just amounts or full sentences containing currency/otp/etc.
         if (currencyAmountRegex.containsMatchIn(trimmed) && anyTxCueRegex.containsMatchIn(trimmed)) return ""
         return cleanMerchantName(trimmed)

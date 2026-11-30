@@ -610,6 +610,7 @@ class ImportedTransactionMutationTest {
         private val _pendingTransactionsDao by lazy { createEmptyDao<PendingTransactionDao>() }
         private val _merchantRulesDao by lazy { createEmptyDao<MerchantRuleDao>() }
         private val _mutedSenderRulesDao by lazy { createEmptyDao<MutedSenderRuleDao>() }
+        private val _listenerEventLogDao by lazy { createEmptyDao<ListenerEventLogDao>() }
 
         override fun loans(): LoanDao = _loansDao
         override fun fixedDeposits(): FixedDepositDao = _fixedDepositsDao
@@ -618,6 +619,7 @@ class ImportedTransactionMutationTest {
         override fun pendingTransactions(): PendingTransactionDao = _pendingTransactionsDao
         override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedSenderRulesDao
+        override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventLogDao
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true
