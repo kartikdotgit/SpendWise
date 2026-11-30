@@ -220,14 +220,27 @@ class SliceSfbInterestEngineTest {
     @Test
     fun testNarrationAndStrictEodWithSignedBalances() {
         assertEquals(
-            "Interest Cr. for 26-Nov-2026",
-            SavingsInterestPeriods.sliceDailyDescription(LocalDate.of(2026, 11, 26))
+            "Interest for 29-Nov-2026",
+            SavingsInterestPeriods.sliceDailyDescription(LocalDate.of(2026, 11, 29))
+        )
+        assertEquals(
+            LocalDate.of(2026, 11, 29),
+            SavingsInterestCalculator.parseInterestDate("Interest for 29-Nov-2026")
         )
         assertEquals(
             LocalDate.of(2026, 11, 26),
             SavingsInterestCalculator.parseInterestDate("Interest Cr. for 26-Nov-2026")
         )
+        assertTrue(SavingsInterestCalculator.isAutomatedInterestDescription("Interest for 29-Nov-2026"))
         assertTrue(SavingsInterestCalculator.isAutomatedInterestDescription("Interest Cr. for 26-Nov-2026"))
+        assertEquals(
+            "Interest for 29-Nov-2026",
+            com.spendtrack.app.importer.normalization.MerchantNormalizer.normalize("Interest Cr. for 29-Nov-2026")
+        )
+        assertEquals(
+            "Interest for 31-Aug-2026",
+            com.spendtrack.app.importer.normalization.MerchantNormalizer.normalize("Daily interest cr. for 31-Aug-2026")
+        )
 
         val t = LocalDate.of(2026, 11, 25).toEpochDay()
         val tPlus1 = LocalDate.of(2026, 11, 26).toEpochDay()

@@ -70,7 +70,7 @@ object SavingsInterestPeriods {
         else "Interest for ${period.start.format(formatter)} - ${period.end.format(formatter)}"
 
     fun sliceDailyDescription(accrualDate: LocalDate): String =
-        "Interest Cr. for ${accrualDate.format(formatter)}"
+        "Interest for ${accrualDate.format(formatter)}"
 }
 
 object SavingsInterestCalculator {

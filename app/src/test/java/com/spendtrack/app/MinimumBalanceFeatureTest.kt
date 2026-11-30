@@ -189,6 +189,35 @@ class MinimumBalanceFeatureTest {
         )
     }
 
+    @Test
+    fun testMigration15To16UpdatesInterestAndNetSettlementDescriptions() {
+        assertEquals(15, DatabaseProvider.MIGRATION_15_16.startVersion)
+        assertEquals(16, DatabaseProvider.MIGRATION_15_16.endVersion)
+
+        val executedSql = mutableListOf<String>()
+        val fakeDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL") {
+                executedSql.add(args[0] as String)
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        DatabaseProvider.MIGRATION_15_16.migrate(fakeDb)
+
+        assertEquals(2, executedSql.size)
+        assertEquals(
+            "UPDATE `transactions` SET `description` = 'Interest for ' || SUBSTR(`description`, 18) WHERE `description` GLOB 'Interest Cr. for *'",
+            executedSql[0]
+        )
+        assertEquals(
+            "UPDATE `transactions` SET `description` = 'Net Settlement ' || SUBSTR(`description`, 16) WHERE `description` GLOB 'Net settlement from *' OR `description` GLOB 'Net settlement to *'",
+            executedSql[1]
+        )
+    }
+
     // 11. Backup export key is "minimumBalancePaise" and stored in paise
     @Test
     fun testBackupExportFormat() {

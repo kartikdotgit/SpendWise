@@ -652,7 +652,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         require(amountPaise <= absNet) { "Settlement amount ($amountPaise) cannot exceed net balance ($absNet)" }
 
         val isIncoming = netSigned > 0L
-        val displayName = openEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim() ?: normalizedPersonName
+        val displayName = database.people().getByNormalizedName(targetKey)?.name?.trim()?.takeIf { it.isNotBlank() }
+            ?: openEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim()
+            ?: normalizedPersonName
         val transactionType = if (isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
         val delta = when {
             account.isCreditCard && isIncoming -> -amountPaise
@@ -662,8 +664,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         }
         val desc = when {
             settlementNote.isNotBlank() -> settlementNote
-            isIncoming -> "Net settlement from $displayName"
-            else -> "Net settlement to $displayName"
+            isIncoming -> "Net Settlement from $displayName"
+            else -> "Net Settlement to $displayName"
         }
 
         val txId = database.transactions().insert(
@@ -1236,7 +1238,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                         !tx.isExcludedFromCalculations ||
                             tx.isLoanRepayment ||
                             tx.originalExpenseId != null ||
-                            tx.description.startsWith("Settlement", ignoreCase = true)
+                            tx.description.startsWith("Settlement", ignoreCase = true) ||
+                            tx.description.startsWith("Net Settlement", ignoreCase = true)
                     }
                 }
                 .map { transaction ->
