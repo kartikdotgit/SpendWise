@@ -63,6 +63,7 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.drawLineAreaSeries
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.DayOfWeek
@@ -87,13 +88,54 @@ private data class DonutData(
     val total: Long,
 )
 
-private data class DailyBarData(
+data class DailySpendingSeries(
     val dates: List<LocalDate>,
     val values: List<Long>,
     val maxValue: Long,
+    val totalPaise: Long,
+    val dailyAveragePaise: Long,
     val isCurrentMonth: Boolean,
     val isFutureMonth: Boolean,
 )
+
+fun computeDailySpendingSeries(
+    transactions: List<TransactionEntity>,
+    selectedMonth: YearMonth,
+    today: LocalDate = LocalDate.now(),
+): DailySpendingSeries {
+    val currentMonth = YearMonth.from(today)
+    val isCurrentMonth = selectedMonth == currentMonth
+    val isFutureMonth = selectedMonth > currentMonth
+
+    val dates = when {
+        isCurrentMonth -> (6 downTo 0).map { today.minusDays(it.toLong()) }
+        isFutureMonth -> emptyList()
+        else -> {
+            val lastDay = selectedMonth.atEndOfMonth()
+            (6 downTo 0).map { lastDay.minusDays(it.toLong()) }
+        }
+    }
+    val epochDayToAmount = HashMap<Long, Long>()
+    val dateSet = dates.mapTo(HashSet()) { it.toEpochDay() }
+    for (t in transactions) {
+        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
+            epochDayToAmount[t.dateEpochDay] = (epochDayToAmount[t.dateEpochDay] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
+        }
+    }
+    val values = dates.map { date -> epochDayToAmount[date.toEpochDay()] ?: 0L }
+    val maxValue = max(values.maxOrNull() ?: 0L, 1L)
+    val totalPaise = values.sum()
+    val dailyAveragePaise = if (values.isNotEmpty()) totalPaise / values.size else 0L
+    return DailySpendingSeries(
+        dates = dates,
+        values = values,
+        maxValue = maxValue,
+        totalPaise = totalPaise,
+        dailyAveragePaise = dailyAveragePaise,
+        isCurrentMonth = isCurrentMonth,
+        isFutureMonth = isFutureMonth,
+    )
+}
 
 private data class IncomeExpenseMetrics(
     val expensePaise: Long,
@@ -244,32 +286,12 @@ fun CategorySpendingDonut(
 fun DailyTransactionBarChart(
     transactions: List<TransactionEntity>,
     selectedMonth: YearMonth = YearMonth.now(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    precomputedSeries: DailySpendingSeries? = null,
+    reducedMotion: Boolean = rememberReducedMotionEnabled(),
 ) {
-    val chartData = remember(transactions, selectedMonth) {
-        val currentMonth = YearMonth.now()
-        val today = LocalDate.now()
-        val isCurrentMonth = selectedMonth == currentMonth
-        val isFutureMonth = selectedMonth > currentMonth
-
-        val dates = when {
-            isCurrentMonth -> (6 downTo 0).map { today.minusDays(it.toLong()) }
-            isFutureMonth -> emptyList()
-            else -> {
-                val lastDay = selectedMonth.atEndOfMonth()
-                (6 downTo 0).map { lastDay.minusDays(it.toLong()) }
-            }
-        }
-        val epochDayToAmount = HashMap<Long, Long>()
-        val dateSet = dates.map { it.toEpochDay() }.toSet()
-        for (t in transactions) {
-            if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-                epochDayToAmount[t.dateEpochDay] = (epochDayToAmount[t.dateEpochDay] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
-            }
-        }
-        val values = dates.map { date -> epochDayToAmount[date.toEpochDay()] ?: 0L }
-        val maxValue = max(values.maxOrNull() ?: 0L, 1L)
-        DailyBarData(dates, values, maxValue, isCurrentMonth, isFutureMonth)
+    val chartData = precomputedSeries ?: remember(transactions, selectedMonth) {
+        computeDailySpendingSeries(transactions, selectedMonth)
     }
 
     val dates = chartData.dates
@@ -282,8 +304,8 @@ fun DailyTransactionBarChart(
         selectedMonth.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault()) + " " + selectedMonth.year
     }
 
-    val totalSpend = values.sum()
-    val dailyAvg = if (values.isNotEmpty()) totalSpend / values.size else 0L
+    val totalSpend = chartData.totalPaise
+    val dailyAvg = chartData.dailyAveragePaise
 
     var selectedIndex by remember(values) { mutableStateOf<Int?>(null) }
     val haptics = rememberSpendTrackHaptics()
@@ -354,7 +376,7 @@ fun DailyTransactionBarChart(
 
                     AnimatedContent(
                         targetState = chartMoney(displayAmount),
-                        transitionSpec = { SpendTrackMotion.numberTransition() },
+                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                         label = "DailyChartAmount"
                     ) { targetMoney ->
                         Text(
@@ -406,9 +428,11 @@ fun DailyTransactionBarChart(
                     color = onSurfaceVariant
                 )
             } else {
-                val shouldAnimate = remember { ChartAnimationState.shouldAnimate("DailyTransactionBarChart") }
-                val animatable = remember { Animatable(if (shouldAnimate) 0f else 1f) }
-                val chartKey = remember(transactions) { values.joinToString(",") }
+                val shouldAnimate = remember(reducedMotion) {
+                    !reducedMotion && ChartAnimationState.shouldAnimate("DailyTransactionBarChart")
+                }
+                val animatable = remember(reducedMotion) { Animatable(if (shouldAnimate) 0f else 1f) }
+                val chartKey = remember(values) { values.joinToString(",") }
                 LaunchedEffect(chartKey) {
                     if (shouldAnimate && animatable.value < 1f) {
                         animatable.animateTo(

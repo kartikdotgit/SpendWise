@@ -4,10 +4,14 @@ import android.os.Bundle
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import android.net.Uri
 import android.view.WindowManager
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
@@ -15,12 +19,16 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.spendtrack.app.ui.SpendTrackApp
 import com.spendtrack.app.reminders.ReminderWorker
+import com.spendtrack.app.ui.animation.isReducedMotionEnabled
 import com.spendtrack.app.ui.security.BiometricPreferences
+import com.spendtrack.app.ui.theme.ThemePreferences
+import com.spendtrack.app.ui.theme.resolveSpendTrackColorScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -35,8 +43,48 @@ class MainActivity : FragmentActivity() {
     private var draftDeepLinkDraftId by mutableStateOf<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val themeMode = ThemePreferences.mode(this)
+        val darkTheme = ThemePreferences.isDarkTheme(this, themeMode)
+        val trueBlack = ThemePreferences.isTrueBlackEnabled(this)
+        setTheme(
+            when {
+                !darkTheme -> R.style.Theme_SpendTrack_Light
+                trueBlack -> R.style.Theme_SpendTrack_TrueBlack
+                else -> R.style.Theme_SpendTrack_Dark
+            }
+        )
+
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+
+        val launchScheme = resolveSpendTrackColorScheme(
+            context = this,
+            darkTheme = darkTheme,
+            dynamicColor = true,
+            trueBlack = trueBlack
+        )
+        window.setBackgroundDrawable(ColorDrawable(launchScheme.background.toArgb()))
+
+        val barStyle = if (darkTheme) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                if (isReducedMotionEnabled(this)) {
+                    splashScreenView.remove()
+                } else {
+                    splashScreenView.animate()
+                        .alpha(0f)
+                        .setDuration(180L)
+                        .setInterpolator(DecelerateInterpolator())
+                        .withEndAction { splashScreenView.remove() }
+                        .start()
+                }
+            }
+        }
         consumeLaunchIntent(intent)
         biometricEnabled = BiometricPreferences.isEnabled(this)
         isUnlocked = !biometricEnabled
@@ -162,6 +210,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        ThemePreferences.syncApplicationNightModeIfNeeded(this)
         if (biometricEnabled && !promptShowing) isUnlocked = false
     }
 

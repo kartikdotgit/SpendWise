@@ -1,5 +1,9 @@
 package com.spendtrack.app.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,11 +19,15 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.expressiveLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
 /** Expressive Material 3 typography scale with crisp display/headline hierarchy. */
 val SpendTrackExpressiveTypography: Typography = Typography().let { base ->
@@ -66,15 +74,14 @@ val SpendTrackExpressiveShapes = Shapes(
     extraExtraLarge = RoundedCornerShape(36.dp)
 )
 
+/** Resolves the active Material 3 [ColorScheme] consistently for both Compose UI and cold-start window styling. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun SpendTrackTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+fun resolveSpendTrackColorScheme(
+    context: Context,
+    darkTheme: Boolean,
     dynamicColor: Boolean = true,
-    trueBlack: Boolean = false,
-    content: @Composable () -> Unit
-) {
-    val context = LocalContext.current
+    trueBlack: Boolean = false
+): ColorScheme {
     val colorScheme: ColorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -83,7 +90,7 @@ fun SpendTrackTheme(
         else -> expressiveLightColorScheme()
     }
 
-    val appliedColorScheme = if (darkTheme && trueBlack) colorScheme.copy(
+    return if (darkTheme && trueBlack) colorScheme.copy(
         background = Color.Black,
         surface = Color.Black,
         surfaceDim = Color.Black,
@@ -93,6 +100,44 @@ fun SpendTrackTheme(
         surfaceContainerHigh = Color(0xFF191919),
         surfaceContainerHighest = Color(0xFF222222),
     ) else colorScheme
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun SpendTrackTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = true,
+    trueBlack: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val appliedColorScheme = resolveSpendTrackColorScheme(
+        context = context,
+        darkTheme = darkTheme,
+        dynamicColor = dynamicColor,
+        trueBlack = trueBlack
+    )
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        val backgroundArgb = appliedColorScheme.background.toArgb()
+        SideEffect {
+            val window = view.context.findActivity()?.window
+            if (window != null) {
+                window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+        }
+    }
 
     MaterialExpressiveTheme(
         colorScheme = appliedColorScheme,

@@ -1,9 +1,28 @@
 <resources>
-    <style name="Theme.SpendTrack" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.SpendTrack.Base" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
+
+    <style name="Theme.SpendTrack.Light" parent="Theme.SpendTrack.Base">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/spendtrack_light_background</item>
+        <item name="android:colorBackground">@color/spendtrack_light_background</item>
+    </style>
+
+    <style name="Theme.SpendTrack.Dark" parent="Theme.SpendTrack.Base">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@color/spendtrack_dark_background</item>
+        <item name="android:colorBackground">@color/spendtrack_dark_background</item>
+    </style>
+
+    <style name="Theme.SpendTrack.TrueBlack" parent="Theme.SpendTrack.Base">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@color/spendtrack_true_black_background</item>
+        <item name="android:colorBackground">@color/spendtrack_true_black_background</item>
+    </style>
+
+    <style name="Theme.SpendTrack" parent="Theme.SpendTrack.Light" />
 </resources>

@@ -1,6 +1,8 @@
 package com.spendtrack.app.ui.animation
 
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -88,7 +90,8 @@ object SpendTrackMotion {
         return enter togetherWith exit
     }
 
-    fun numberTransition(): ContentTransform {
+    fun numberTransition(reducedMotion: Boolean = false): ContentTransform {
+        if (reducedMotion) return EnterTransition.None togetherWith ExitTransition.None
         val enter = fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)) +
             slideInVertically(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 4 }
 

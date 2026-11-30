@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -112,7 +113,11 @@ import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
+import com.spendtrack.app.ui.dashboard.DashboardSkeleton
+import com.spendtrack.app.ui.dashboard.DashboardUiState
+import com.spendtrack.app.ui.dashboard.DashboardViewModel
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -263,6 +268,21 @@ fun SpendTrackApp(
     var selectedLedgerPersonKey by rememberSaveable { mutableStateOf<String?>(null) }
     var focusedTransactionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var dashboardMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
+    val initialDashboardMonth = remember {
+        runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now())
+    }
+    val dashboardViewModel: DashboardViewModel = viewModel(
+        factory = remember(context) {
+            DashboardViewModel.provideFactory(context.applicationContext, initialDashboardMonth)
+        }
+    )
+    val dashboardUiState by dashboardViewModel.uiState.collectAsState()
+    val currentDashboardMonth = remember(dashboardMonthStr) {
+        runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now())
+    }
+    LaunchedEffect(currentDashboardMonth) {
+        dashboardViewModel.selectMonth(currentDashboardMonth)
+    }
     val spendingListState = rememberLazyListState()
     var spendingQuery by rememberSaveable { mutableStateOf("") }
     var spendingCategoryFilter by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -698,18 +718,13 @@ fun SpendTrackApp(
                                                 ) {
                                                     when (tabRoute) {
                                                         "home" -> {
-                                                            val currentDashboardMonth = remember(dashboardMonthStr) { runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now()) }
                                                             Dashboard(
-                                                                transactions = transactions,
-                                                                accounts = accounts,
-                                                                categories = categories,
-                                                                budgets = budgets,
-                                                                fixedDeposits = fixedDeposits,
-                                                                loans = loans,
-                                                                owed = owed,
+                                                                uiState = dashboardUiState,
                                                                 bottomContentPadding = bottomContentPadding,
-                                                                selectedMonth = currentDashboardMonth,
-                                                                onMonthSelected = { dashboardMonthStr = it.toString() },
+                                                                onMonthSelected = { newMonth ->
+                                                                    dashboardMonthStr = newMonth.toString()
+                                                                    dashboardViewModel.selectMonth(newMonth)
+                                                                },
                                                                 onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
                                                                 onPayCard = { bill ->
                                                                     selectedCardPaymentCardId = bill.card.id
@@ -721,7 +736,6 @@ fun SpendTrackApp(
                                                                     overlay = Overlay.NONE
                                                                     route = "settings"
                                                                 },
-                                                                pendingDraftCount = pendingDraftCount,
                                                                 onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
                                                             )
                                                         }
@@ -1252,135 +1266,64 @@ private fun CreditCardBillAlertSection(
 }
 
 @Composable private fun Dashboard(
-    transactions: List<TransactionEntity>,
-    accounts: List<AccountEntity>,
-    categories: List<CategoryEntity>,
-    budgets: List<BudgetEntity>,
-    fixedDeposits: List<FixedDepositEntity>,
-    loans: List<LoanEntity>,
-    owed: List<OwedEntity>,
+    uiState: DashboardUiState,
     bottomContentPadding: Dp,
-    selectedMonth: YearMonth,
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit,
-    pendingDraftCount: Int = 0,
     onOpenDrafts: () -> Unit = {}
+) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val isReady = uiState is DashboardUiState.Ready
+    Crossfade(
+        targetState = isReady,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 0 else SpendTrackMotion.DurationNormal,
+            easing = SpendTrackMotion.EaseOut
+        ),
+        label = "DashboardHydrationCrossfade",
+        modifier = Modifier.fillMaxSize()
+    ) { ready ->
+        if (!ready) {
+            DashboardSkeleton(
+                bottomContentPadding = bottomContentPadding,
+                onSettings = onSettings,
+                reducedMotion = reducedMotion
+            )
+        } else {
+            val readyState = uiState as? DashboardUiState.Ready ?: return@Crossfade
+            DashboardContent(
+                state = readyState,
+                bottomContentPadding = bottomContentPadding,
+                onMonthSelected = onMonthSelected,
+                onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
+                onPayCard = onPayCard,
+                onSettings = onSettings,
+                onOpenDrafts = onOpenDrafts,
+                reducedMotion = reducedMotion
+            )
+        }
+    }
+}
+
+@Composable private fun DashboardContent(
+    state: DashboardUiState.Ready,
+    bottomContentPadding: Dp,
+    onMonthSelected: (YearMonth) -> Unit,
+    onOpenNetWorthBreakdown: () -> Unit,
+    onPayCard: (PendingBill) -> Unit,
+    onSettings: () -> Unit,
+    onOpenDrafts: () -> Unit = {},
+    reducedMotion: Boolean = rememberReducedMotionEnabled()
 ) {
     val haptics = rememberSpendTrackHaptics()
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     var showMonthPicker by remember { mutableStateOf(false) }
-    val isCurrentMonth = selectedMonth == YearMonth.now()
-    val startEpoch = remember(selectedMonth) { selectedMonth.atDay(1).toEpochDay() }
-    val endEpoch = remember(selectedMonth) { selectedMonth.atEndOfMonth().toEpochDay() }
-    val inMonth = remember(transactions, startEpoch, endEpoch) {
-        transactions.filter { it.dateEpochDay in startEpoch..endEpoch }
-    }
-    val spending = remember(inMonth) {
-        inMonth.filter { it.type == TransactionType.EXPENSE && !it.isExcludedFromCalculations }.sumOf { it.mySharePaise ?: it.amountPaise }
-    }
-    val income = remember(inMonth) {
-        inMonth.filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }.sumOf { it.amountPaise }
-    }
-    val availableSavings = remember(accounts) {
-        SavingsCalculator.calculateAvailableSavingsPaise(accounts)
-    }
-    val cards = remember(accounts) {
-        accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
-    }
-    val todayDate = remember { LocalDate.now() }
-    val comparisonDate = remember(selectedMonth, todayDate) {
-        NetWorthCalculator.resolveComparisonDate(selectedMonth, todayDate)
-    }
-    val historicalAccounts = remember(accounts, transactions, comparisonDate) {
-        NetWorthCalculator.reconstructHistoricalAccounts(accounts, transactions, comparisonDate.toEpochDay())
-    }
-    val netWorthBreakdown = remember(
-        accounts, transactions, fixedDeposits, loans, owed, selectedMonth, todayDate, historicalAccounts
-    ) {
-        NetWorthCalculator.calculate(
-            accounts = accounts,
-            transactions = transactions,
-            fixedDeposits = fixedDeposits,
-            loans = loans,
-            owed = owed,
-            selectedMonth = selectedMonth,
-            todayDate = todayDate,
-            historicalAccountsOverride = historicalAccounts
-        )
-    }
-    val (spendingTrend, incomeTrend, savingsTrend, cardDuesTrend) = remember(
-        comparisonDate, historicalAccounts, transactions, spending, income, availableSavings, cards
-    ) {
-        val compareCutoffEpoch = comparisonDate.toEpochDay()
-        val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
 
-        // 1. Previous month spending MTD
-        val prevSpending = transactions.filter {
-            it.type == TransactionType.EXPENSE &&
-                !it.isExcludedFromCalculations &&
-                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
-        }.sumOf { it.mySharePaise ?: it.amountPaise }
-
-        // 2. Previous month income MTD
-        val prevIncome = transactions.filter {
-            it.type == TransactionType.INCOME &&
-                !it.isExcludedFromCalculations &&
-                it.recordAsIncome &&
-                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
-        }.sumOf { it.amountPaise }
-
-        val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
-        val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
-
-        fun calcTrendPct(current: Long, previous: Long): Int {
-            if (previous <= 0L) return if (current > 0L) 100 else 0
-            val diff = kotlin.math.abs(current - previous)
-            return ((diff.toDouble() / previous.toDouble()) * 100).roundToInt().coerceAtMost(999)
-        }
-
-        // 4. Compute trends per user rule:
-        // "The arrows should be like this 🔺🔻 in red or green depening on situation with the percentage change in same color"
-        // Spending: lower is good (green), higher is bad (red)
-        val spendTrend = MetricTrend(
-            isPositive = spending <= prevSpending,
-            isUp = spending > prevSpending,
-            percentage = calcTrendPct(spending, prevSpending)
-        )
-
-        // Income: higher is good (green), lower is bad (red)
-        val incTrend = MetricTrend(
-            isPositive = income >= prevIncome,
-            isUp = income >= prevIncome,
-            percentage = calcTrendPct(income, prevIncome)
-        )
-
-        // Savings: higher is good (green), lower is bad (red)
-        val savTrend = MetricTrend(
-            isPositive = availableSavings >= prevSavings,
-            isUp = availableSavings >= prevSavings,
-            percentage = calcTrendPct(availableSavings, prevSavings)
-        )
-
-        // Card Dues: lower is good (green), higher is bad (red)
-        val cardTrend = MetricTrend(
-            isPositive = cards <= prevCards,
-            isUp = cards > prevCards,
-            percentage = calcTrendPct(cards, prevCards)
-        )
-
-        listOf(spendTrend, incTrend, savTrend, cardTrend)
-    }
-    val pendingBills = remember(accounts, transactions, todayDate) {
-        CreditCardBillCalculator.calculateAllPendingBills(accounts, transactions, todayDate)
-    }
-    val topBudgets = remember(budgets, categories, transactions, selectedMonth) {
-        TopBudgetsCalculator.calculateTopBudgetCategories(budgets, categories, transactions, selectedMonth.toString())
-    }
-    val recentAccountMap = remember(accounts) { accounts.associateBy { it.id } }
-    val recentCategoryMap = remember(categories) { categories.associateBy { it.id } }
+    val selectedMonth = state.selectedMonth
+    val isCurrentMonth = state.isCurrentMonth
 
     if (showMonthPicker) {
         MonthSelectorDialog(
@@ -1416,7 +1359,7 @@ private fun CreditCardBillAlertSection(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     val today = remember { LocalDate.now() }
-                    val isCurrentMonth = selectedMonth == YearMonth.from(today)
+                    val isCurrentMonthBadge = selectedMonth == YearMonth.from(today)
                     val monthChipInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = {
@@ -1434,7 +1377,7 @@ private fun CreditCardBillAlertSection(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
                             val dayOfWeek = today.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
-                            val dateText = if (isCurrentMonth) {
+                            val dateText = if (isCurrentMonthBadge) {
                                 "$dayOfWeek, ${today.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))}"
                             } else {
                                 val shortDay = today.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)
@@ -1475,51 +1418,68 @@ private fun CreditCardBillAlertSection(
         item {
             SummaryCard(
                 title = "Net Worth",
-                value = money(netWorthBreakdown.netWorthPaise),
+                value = money(state.netWorthBreakdown.netWorthPaise),
                 sub = "",
-                trend = netWorthBreakdown.trend,
+                trend = state.netWorthBreakdown.trend,
                 onClick = onOpenNetWorthBreakdown
             )
         }
-        if (pendingDraftCount > 0) {
+        if (state.pendingDraftCount > 0) {
             item {
                 PendingDraftsBanner(
-                    pendingCount = pendingDraftCount,
+                    pendingCount = state.pendingDraftCount,
                     onClick = onOpenDrafts
                 )
             }
         }
-        item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(spending), Modifier.weight(1f).fillMaxHeight(), spendingTrend); SmallMetric("Income", money(income), Modifier.weight(1f).fillMaxHeight(), incomeTrend) } }
-        item { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) { SmallMetric("Savings", money(availableSavings), Modifier.weight(1f).fillMaxHeight(), savingsTrend); SmallMetric("Card Dues", money(cards), Modifier.weight(1f).fillMaxHeight(), cardDuesTrend) } }
-        if (pendingBills.isNotEmpty()) {
+        item {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(state.monthSpendingPaise), Modifier.weight(1f).fillMaxHeight(), state.spendingTrend)
+                SmallMetric("Income", money(state.monthIncomePaise), Modifier.weight(1f).fillMaxHeight(), state.incomeTrend)
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallMetric("Savings", money(state.availableSavingsPaise), Modifier.weight(1f).fillMaxHeight(), state.savingsTrend)
+                SmallMetric("Card Dues", money(state.cardDuesPaise), Modifier.weight(1f).fillMaxHeight(), state.cardDuesTrend)
+            }
+        }
+        if (state.pendingBills.isNotEmpty()) {
             item {
                 CreditCardBillAlertSection(
-                    pendingBills = pendingBills,
+                    pendingBills = state.pendingBills,
                     onPayCard = onPayCard
                 )
             }
         }
-        item { DailyTransactionBarChart(transactions, selectedMonth = selectedMonth) }
+        item {
+            DailyTransactionBarChart(
+                transactions = state.allTransactions,
+                selectedMonth = selectedMonth,
+                precomputedSeries = state.dailySpendingSeries,
+                reducedMotion = reducedMotion
+            )
+        }
         item {
             ExpressiveSectionTitle(
                 title = "Top Budgets",
-                badgeText = if (topBudgets.isNotEmpty()) "${topBudgets.size}" else null
+                badgeText = if (state.topBudgets.isNotEmpty()) "${state.topBudgets.size}" else null
             )
         }
-        if (topBudgets.isEmpty()) {
+        if (state.topBudgets.isEmpty()) {
             item { TopBudgetCategoriesEmptyCard() }
         } else {
-            items(topBudgets, key = { "top_budget_${it.categoryId}" }) { item ->
+            items(state.topBudgets, key = { "top_budget_${it.categoryId}" }) { item ->
                 TopBudgetCategoryCard(item)
             }
         }
         item {
             ExpressiveSectionTitle(
                 title = "Recent Activity",
-                badgeText = if (transactions.isNotEmpty()) "${minOf(transactions.size, 5)}" else null
+                badgeText = if (state.totalTransactionCount > 0) "${minOf(state.totalTransactionCount, 5)}" else null
             )
         }
-        if (transactions.isEmpty()) {
+        if (state.recentTransactions.isEmpty()) {
             item {
                 ExpressiveEmptyStateCard(
                     title = "No Transactions Yet",
@@ -1528,13 +1488,13 @@ private fun CreditCardBillAlertSection(
                 )
             }
         } else {
-            items(transactions.take(5), key = { "recent_tx_${it.id}" }) { t ->
+            items(state.recentTransactions, key = { "recent_tx_${it.id}" }) { t ->
                 TransactionCard(
                     transaction = t,
-                    accounts = accounts,
-                    categories = categories,
-                    accountMap = recentAccountMap,
-                    categoryMap = recentCategoryMap
+                    accounts = state.accounts,
+                    categories = state.categories,
+                    accountMap = state.accountMap,
+                    categoryMap = state.categoryMap
                 )
             }
         }
@@ -4653,9 +4613,10 @@ private fun SettingsUtilityTile(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val reducedMotion = rememberReducedMotionEnabled()
                     AnimatedContent(
                         targetState = value,
-                        transitionSpec = { SpendTrackMotion.numberTransition() },
+                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                         label = "SummaryCardValue",
                         modifier = Modifier.weight(1f, fill = false)
                     ) { targetVal ->
@@ -4835,9 +4796,10 @@ data class MetricTrend(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (fitsCompactInline) 4.dp else 6.dp)
                 ) {
+                    val reducedMotion = rememberReducedMotionEnabled()
                     AnimatedContent(
                         targetState = value,
-                        transitionSpec = { SpendTrackMotion.numberTransition() },
+                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                         label = "SmallMetricValue",
                         modifier = Modifier.weight(1f, fill = false)
                     ) { targetVal ->

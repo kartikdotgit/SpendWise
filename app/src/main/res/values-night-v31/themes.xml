@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.SpendTrack" parent="Theme.SpendTrack.TrueBlack" />
+</resources>

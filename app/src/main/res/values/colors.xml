@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="spendtrack_light_background">#FEF7FF</color>
+    <color name="spendtrack_dark_background">#141218</color>
+    <color name="spendtrack_true_black_background">#000000</color>
+</resources>
