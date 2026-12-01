@@ -21,6 +21,9 @@ import com.spendtrack.app.data.local.InterestCalculationMethod
 import com.spendtrack.app.data.local.SavingsInterestPeriod
 import com.spendtrack.app.data.local.SavingsInterestPeriods
 import com.spendtrack.app.data.local.PersonEntity
+import com.spendtrack.app.ui.ledger.EligibleSettlementTransaction
+import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
+import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import java.math.BigDecimal
@@ -189,6 +192,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             val destAccount = transaction.destinationAccountId?.let { database.accounts().getById(it) }
             database.transactions().delete(transaction)
             database.owed().deleteForTransaction(transaction.id)
+            database.owed().deleteByLinkedTransactionId(transaction.id)
             if (destAccount?.isCreditCard == true) {
                 database.cardPayments().deleteMatching(
                     cardId = destAccount.id,
@@ -212,7 +216,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         } else {
             database.transactions().delete(transaction)
             database.owed().deleteForTransaction(transaction.id)
-            if ((!transaction.isExcludedFromCalculations || transaction.isLoanRepayment) && account != null) {
+            database.owed().deleteByLinkedTransactionId(transaction.id)
+            if ((!transaction.isExcludedFromCalculations || transaction.isLoanRepayment || transaction.keepInAccountBalance) && account != null) {
                 val delta = when {
                     account.isCreditCard && transaction.type == TransactionType.EXPENSE -> transaction.amountPaise
                     account.isCreditCard -> -transaction.amountPaise
@@ -238,7 +243,42 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun updateTransaction(transaction: TransactionEntity) = database.withTransaction {
-        val previous = database.transactions().getById(transaction.id) ?: return@withTransaction
+        updateTransactionInternal(transaction)
+    }
+
+    suspend fun updateTransactionAndLinkSettlement(
+        transaction: TransactionEntity,
+        personId: Long,
+    ): Long = database.withTransaction {
+        val previous = database.transactions().getById(transaction.id)
+            ?: throw IllegalArgumentException("Transaction not found")
+        val targetExclude = transaction.isExcludedFromCalculations
+        // Keep previous exclusion flag during field update so toggling exclusion for linking
+        // does not reverse the account balance; linkTransactionToSettlementInternal applies targetExclude.
+        updateTransactionInternal(
+            transaction.copy(
+                isExcludedFromCalculations = previous.isExcludedFromCalculations,
+                keepInAccountBalance = previous.keepInAccountBalance
+            )
+        )
+        linkTransactionToSettlementInternal(
+            transactionId = transaction.id,
+            personId = personId,
+            excludeFromCalculations = targetExclude
+        )
+    }
+
+    private suspend fun updateTransactionInternal(transaction: TransactionEntity) {
+        val previous = database.transactions().getById(transaction.id) ?: return
+        val linkedSettlement = database.owed().getByLinkedTransactionId(previous.id)
+        if (linkedSettlement != null) {
+            require(transaction.type == previous.type) {
+                "Unlink this transaction from ${linkedSettlement.personName}'s settlement before changing its type"
+            }
+            require(transaction.amountPaise > 0L) {
+                "Linked settlement amount must be positive"
+            }
+        }
         val updated = if (previous.isLoanRepayment) {
             require(transaction.type == TransactionType.EXPENSE) { "A loan repayment must remain an expense" }
             require(transaction.amountPaise > 0L) { "Repayment amount must be positive" }
@@ -253,9 +293,17 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             transaction.copy(
                 isExcludedFromCalculations = true,
                 originalExpenseId = previous.originalExpenseId,
-                isLoanRepayment = true
+                isLoanRepayment = true,
+                keepInAccountBalance = false
             )
-        } else transaction
+        } else {
+            val nextKeepInBalance = if (transaction.isExcludedFromCalculations) {
+                previous.keepInAccountBalance
+            } else {
+                false
+            }
+            transaction.copy(keepInAccountBalance = nextKeepInBalance)
+        }
         val split = SharedExpenseHelper.deserialize(updated.splitDetails)
         split?.participants?.forEach { ensurePerson(it) }
         split?.shares?.keys?.forEach { ensurePerson(it) }
@@ -264,7 +312,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         // Collect all balance adjustments by account ID, then apply them at the end.
         val adjustments = mutableMapOf<Long, Long>()
         fun adjust(accountId: Long, delta: Long) { adjustments[accountId] = (adjustments[accountId] ?: 0L) + delta }
-        fun affectsBalance(value: TransactionEntity) = !value.isExcludedFromCalculations || value.isLoanRepayment
+        fun affectsBalance(value: TransactionEntity) =
+            !value.isExcludedFromCalculations || value.isLoanRepayment || value.keepInAccountBalance
 
         // Helper: balance delta for a non-transfer transaction on a given account.
         fun incExpDelta(account: AccountEntity, value: TransactionEntity): Long = when {
@@ -345,6 +394,18 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
         database.transactions().update(updated)
         reconcileSharedRecovery(previous.id, updated)
+        if (linkedSettlement != null &&
+            (linkedSettlement.amountPaise != updated.amountPaise || linkedSettlement.dateEpochDay != updated.dateEpochDay)
+        ) {
+            database.owed().update(
+                linkedSettlement.copy(
+                    amountPaise = updated.amountPaise,
+                    originalAmountPaise = updated.amountPaise,
+                    repaidAmountPaise = updated.amountPaise,
+                    dateEpochDay = updated.dateEpochDay
+                )
+            )
+        }
 
         if (!(updated.type == TransactionType.INCOME && SavingsInterestCalculator.isAutomatedInterestDescription(updated.description))) {
             val earliestEpochDay = minOf(previous.dateEpochDay, updated.dateEpochDay)
@@ -626,6 +687,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         settlementNote: String = ""
     ): Long = database.withTransaction {
         val owed = database.owed().getById(owedId) ?: error("Owed record not found")
+        require(!owed.isSettlement && owed.linkedTransactionId == null) {
+            "Linked settlement entries cannot be settled directly"
+        }
         require(amountPaise > 0) { "Settlement amount must be positive" }
         require(amountPaise <= owed.amountPaise) { "Settlement amount ($amountPaise) cannot exceed outstanding balance (${owed.amountPaise})" }
         val account = database.accounts().getById(accountId) ?: error("Account not found")
@@ -692,19 +756,21 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         require(amountPaise > 0L) { "Settlement amount must be positive" }
         val account = database.accounts().getById(accountId) ?: error("Account not found")
         val targetKey = normalizedPersonName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
-        val openEntries = database.owed().observeAll().first().filter {
-            it.personName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ") == targetKey && it.amountPaise > 0L
+        val allPersonEntries = database.owed().observeAll().first().filter {
+            it.personName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ") == targetKey
         }
-        val netSigned = openEntries.sumOf {
-            if (it.direction == OwedDirection.OWED_TO_ME) it.amountPaise else -it.amountPaise
+        val openEntries = allPersonEntries.filter {
+            !it.isSettlement && it.linkedTransactionId == null && it.amountPaise > 0L
         }
+        val netSigned = PersonalLedgerCalculator.consolidateByPerson(allPersonEntries)
+            .firstOrNull()?.netSignedPaise ?: 0L
         require(netSigned != 0L) { "Person balance is already settled" }
         val absNet = kotlin.math.abs(netSigned)
         require(amountPaise <= absNet) { "Settlement amount ($amountPaise) cannot exceed net balance ($absNet)" }
 
         val isIncoming = netSigned > 0L
         val displayName = database.people().getByNormalizedName(targetKey)?.name?.trim()?.takeIf { it.isNotBlank() }
-            ?: openEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim()
+            ?: allPersonEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim()
             ?: normalizedPersonName
         val transactionType = if (isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
         val delta = when {
@@ -763,6 +829,20 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             )
             remainingReduction -= deduct
         }
+        if (remainingReduction > 0L) {
+            database.owed().insert(
+                OwedEntity(
+                    personName = displayName,
+                    amountPaise = remainingReduction,
+                    direction = majorityDirection,
+                    note = desc,
+                    originalAmountPaise = remainingReduction,
+                    repaidAmountPaise = remainingReduction,
+                    isSettlement = true,
+                    dateEpochDay = dateEpochDay
+                )
+            )
+        }
 
         recalculateSliceAccountInterestIfNeeded(accountId, dateEpochDay)
         txId
@@ -770,9 +850,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
     suspend fun squareOffPersonBalances(normalizedPersonName: String): Int = database.withTransaction {
         val targetKey = normalizedPersonName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
-        val openEntries = database.owed().observeAll().first().filter {
-            it.personName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ") == targetKey && it.amountPaise > 0L
+        val allPersonEntries = database.owed().observeAll().first().filter {
+            it.personName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ") == targetKey
         }
+        val hasLinkedSettlements = allPersonEntries.any { it.isSettlement || it.linkedTransactionId != null }
+        require(!hasLinkedSettlements) {
+            "Square off is unavailable when linked settlements exist for this person"
+        }
+        val openEntries = allPersonEntries.filter { it.amountPaise > 0L }
         val owedToMe = openEntries.filter { it.direction == OwedDirection.OWED_TO_ME }.sumOf { it.amountPaise }
         val iOwe = openEntries.filter { it.direction == OwedDirection.I_OWE }.sumOf { it.amountPaise }
         require(owedToMe > 0L && owedToMe == iOwe) {
@@ -790,6 +875,115 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             )
         }
         openEntries.size
+    }
+
+    suspend fun linkTransactionToSettlement(
+        transactionId: Long,
+        personId: Long,
+        excludeFromCalculations: Boolean = true,
+    ): Long = database.withTransaction {
+        linkTransactionToSettlementInternal(transactionId, personId, excludeFromCalculations)
+    }
+
+    private suspend fun linkTransactionToSettlementInternal(
+        transactionId: Long,
+        personId: Long,
+        excludeFromCalculations: Boolean,
+    ): Long {
+        val tx = database.transactions().getById(transactionId)
+            ?: throw IllegalArgumentException("Transaction not found")
+        require(tx.type != TransactionType.TRANSFER) {
+            "Transfer transactions cannot be linked to a Personal Ledger settlement"
+        }
+        require(!tx.isLoanRepayment) {
+            "Loan repayment transactions cannot be linked to a Personal Ledger settlement"
+        }
+        require(tx.amountPaise > 0L) {
+            "Transaction amount must be positive"
+        }
+        val existingLink = database.owed().getByLinkedTransactionId(transactionId)
+        require(existingLink == null) {
+            "Transaction is already linked to ${existingLink?.personName ?: "a settlement"}"
+        }
+
+        val person = database.people().getById(personId)
+            ?: throw IllegalArgumentException("Person not found")
+        val personEntries = database.owed().observeAll().first().filter {
+            normalizePersonName(it.personName) == person.normalizedName
+        }
+        val summary = PersonalLedgerCalculator.consolidateByPerson(personEntries).firstOrNull()
+        require(summary != null && summary.netDirection != null && summary.netAmountPaise > 0L) {
+            "${person.name} has no open balance to settle"
+        }
+        val requiredTxType = SettlementTransactionMatcher.requiredTransactionTypeForDirection(summary.netDirection)
+        require(tx.type == requiredTxType) {
+            if (summary.netDirection == OwedDirection.OWED_TO_ME) {
+                "Direction mismatch: ${person.name} owes you, so only Income transactions can be linked"
+            } else {
+                "Direction mismatch: you owe ${person.name}, so only Expense transactions can be linked"
+            }
+        }
+
+        val note = tx.description.trim().ifBlank {
+            if (summary.netDirection == OwedDirection.OWED_TO_ME) "Linked settlement from ${person.name}"
+            else "Linked settlement to ${person.name}"
+        }
+        val settlementId = database.owed().insert(
+            OwedEntity(
+                personName = person.name,
+                amountPaise = tx.amountPaise,
+                direction = summary.netDirection,
+                note = note,
+                sourceTransactionId = null,
+                originalAmountPaise = tx.amountPaise,
+                repaidAmountPaise = tx.amountPaise,
+                linkedTransactionId = tx.id,
+                isSettlement = true,
+                dateEpochDay = tx.dateEpochDay,
+            )
+        )
+
+        val wasAlreadyAppliedToBalance =
+            !tx.isExcludedFromCalculations || tx.isLoanRepayment || tx.keepInAccountBalance
+        val nextKeepInAccountBalance = if (excludeFromCalculations) wasAlreadyAppliedToBalance else false
+        if (tx.isExcludedFromCalculations != excludeFromCalculations ||
+            tx.keepInAccountBalance != nextKeepInAccountBalance
+        ) {
+            database.transactions().update(
+                tx.copy(
+                    isExcludedFromCalculations = excludeFromCalculations,
+                    keepInAccountBalance = nextKeepInAccountBalance,
+                )
+            )
+        }
+        return settlementId
+    }
+
+    suspend fun unlinkTransactionFromSettlement(transactionId: Long): Boolean = database.withTransaction {
+        database.owed().getByLinkedTransactionId(transactionId) ?: return@withTransaction false
+        database.owed().deleteByLinkedTransactionId(transactionId)
+        true
+    }
+
+    suspend fun findEligibleTransactionsForSettlement(
+        personId: Long,
+        today: LocalDate = LocalDate.now(),
+    ): List<EligibleSettlementTransaction> {
+        val person = database.people().getById(personId) ?: return emptyList()
+        val personEntries = database.owed().observeAll().first().filter {
+            normalizePersonName(it.personName) == person.normalizedName
+        }
+        val summary = PersonalLedgerCalculator.consolidateByPerson(personEntries).firstOrNull()
+            ?: return emptyList()
+        val linkedIds = database.owed().getAllLinkedTransactionIds().toSet()
+        val cutoffEpoch = today.minusDays(SettlementTransactionMatcher.LOOKBACK_DAYS).toEpochDay()
+        val recentTxns = database.transactions().getDateRange(cutoffEpoch, Long.MAX_VALUE)
+        return SettlementTransactionMatcher.findEligibleTransactions(
+            personSummary = summary,
+            transactions = recentTxns,
+            linkedTransactionIds = linkedIds,
+            today = today,
+        )
     }
 
     suspend fun settleOwed(owed: com.spendtrack.app.data.local.OwedEntity, amountPaise: Long) = database.withTransaction {
@@ -1288,6 +1482,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     } else {
                         !tx.isExcludedFromCalculations ||
                             tx.isLoanRepayment ||
+                            tx.keepInAccountBalance ||
                             tx.originalExpenseId != null ||
                             tx.description.startsWith("Settlement", ignoreCase = true) ||
                             tx.description.startsWith("Net Settlement", ignoreCase = true)

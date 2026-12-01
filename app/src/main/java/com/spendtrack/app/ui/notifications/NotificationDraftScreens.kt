@@ -56,6 +56,8 @@ import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.*
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.ledger.EligibleSettlementPerson
+import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -168,10 +170,12 @@ fun TransactionDraftsScreen(
     defaultAccountId: Long?,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
-    onApprove: (Long) -> Unit,
-    onEdit: (PendingTransactionEntity) -> Unit,
+    onApprove: (Long, Long?) -> Unit,
+    onEdit: (PendingTransactionEntity, Long?) -> Unit,
     onDismiss: (Long) -> Unit,
     onIgnoreSimilar: (Long, String, String?) -> Unit,
+    people: List<PersonEntity> = emptyList(),
+    owed: List<OwedEntity> = emptyList(),
 ) {
     val haptics = rememberSpendTrackHaptics()
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
@@ -232,19 +236,30 @@ fun TransactionDraftsScreen(
             }
         } else {
             items(drafts, key = { it.id }) { draft ->
+                val strongMatch = remember(draft.id, draft.type, draft.amountPaise, draft.merchantName, people, owed) {
+                    if (draft.type == TransactionType.TRANSFER) null
+                    else SettlementTransactionMatcher.findStrongPersonMatch(
+                        transactionType = draft.type,
+                        amountPaise = draft.amountPaise,
+                        description = draft.merchantName,
+                        people = people,
+                        owedEntries = owed
+                    )
+                }
                 TransactionDraftCard(
                     draft = draft,
                     matchedAccount = draft.matchedAccountId?.let { accountMap[it] },
                     destinationAccount = draft.destinationAccountId?.let { accountMap[it] },
                     fallbackAccount = fallbackAccount,
                     suggestedCategory = draft.suggestedCategoryId?.let { categoryMap[it] },
-                    onApprove = {
+                    strongSettlementMatch = strongMatch,
+                    onApprove = { linkPersonId ->
                         haptics.confirm()
-                        onApprove(draft.id)
+                        onApprove(draft.id, linkPersonId)
                     },
-                    onEdit = {
+                    onEdit = { linkPersonId ->
                         haptics.click()
-                        onEdit(draft)
+                        onEdit(draft, linkPersonId)
                     },
                     onDismiss = {
                         haptics.selection()
@@ -280,8 +295,9 @@ private fun TransactionDraftCard(
     destinationAccount: AccountEntity?,
     fallbackAccount: AccountEntity?,
     suggestedCategory: CategoryEntity?,
-    onApprove: () -> Unit,
-    onEdit: () -> Unit,
+    strongSettlementMatch: EligibleSettlementPerson? = null,
+    onApprove: (Long?) -> Unit,
+    onEdit: (Long?) -> Unit,
     onDismiss: () -> Unit,
     onIgnoreSimilar: () -> Unit,
 ) {
@@ -289,6 +305,7 @@ private fun TransactionDraftCard(
     val colors = MaterialTheme.colorScheme
     var previewExpanded by remember(draft.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var linkToSettlement by remember(draft.id, strongSettlementMatch?.person?.id) { mutableStateOf(false) }
     val isTransfer = draft.type == TransactionType.TRANSFER
     val effectiveAccount = if (isTransfer) matchedAccount else (matchedAccount ?: fallbackAccount)
     val validTransferAccounts = !isTransfer ||
@@ -529,6 +546,51 @@ private fun TransactionDraftCard(
                 }
             }
 
+            // Proactive Personal Ledger Settlement Suggestion Toggle Chip
+            if (!isTransfer && strongSettlementMatch != null) {
+                val matchPerson = strongSettlementMatch.person
+                val matchSummary = strongSettlementMatch.summary
+                val directionHint = if (matchSummary.netDirection == OwedDirection.OWED_TO_ME) "Owes you" else "You owe"
+                val isOverSettled = draft.amountPaise > matchSummary.netAmountPaise
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(
+                        selected = linkToSettlement,
+                        onClick = {
+                            haptics.selection()
+                            linkToSettlement = !linkToSettlement
+                        },
+                        leadingIcon = if (linkToSettlement) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else {
+                            { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        },
+                        label = {
+                            Text(
+                                text = "Link to ${matchSummary.displayName} settlement",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = colors.secondaryContainer.copy(alpha = 0.45f),
+                            labelColor = colors.onSecondaryContainer,
+                            selectedContainerColor = colors.primaryContainer,
+                            selectedLabelColor = colors.onPrimaryContainer,
+                            selectedLeadingIconColor = colors.onPrimaryContainer
+                        )
+                    )
+                    Text(
+                        text = if (linkToSettlement && isOverSettled) {
+                            "Warning: ${formatIndianMoney(draft.amountPaise)} exceeds $directionHint balance of ${formatIndianMoney(matchSummary.netAmountPaise)}"
+                        } else {
+                            "$directionHint ${formatIndianMoney(matchSummary.netAmountPaise)}${strongSettlementMatch.matchReason?.let { " · $it" } ?: ""}"
+                        },
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = if (linkToSettlement && isOverSettled) colors.error else colors.onSurfaceVariant
+                    )
+                }
+            }
+
             // 1-Tap Action Row: Approve | Edit | Dismiss
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -538,9 +600,10 @@ private fun TransactionDraftCard(
                 val approveInt = remember { MutableInteractionSource() }
                 val editInt = remember { MutableInteractionSource() }
                 val dismissInt = remember { MutableInteractionSource() }
+                val selectedLinkPersonId = if (linkToSettlement && strongSettlementMatch != null) strongSettlementMatch.person.id else null
 
                 Button(
-                    onClick = onApprove,
+                    onClick = { onApprove(selectedLinkPersonId) },
                     enabled = canTapApprove,
                     shapes = ButtonDefaults.shapes(),
                     interactionSource = approveInt,
@@ -551,11 +614,11 @@ private fun TransactionDraftCard(
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Approve", maxLines = 1)
+                    Text(if (selectedLinkPersonId != null) "Approve & Link" else "Approve", maxLines = 1)
                 }
 
                 FilledTonalButton(
-                    onClick = onEdit,
+                    onClick = { onEdit(selectedLinkPersonId) },
                     shapes = ButtonDefaults.shapes(),
                     interactionSource = editInt,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),

@@ -433,4 +433,133 @@ class SpendingChartsCalculatorTest {
         assertEquals("FY 2025-26", yearPrev.headerTitle)
         assertEquals(2_000_00L, yearPrev.expenseTotalPaise)
     }
+
+    @Test
+    fun testLineAreaAnalyticsW1ToW5Sparse1DecAndNonLeapFeb() {
+        // 1. Sparse 1 Dec 2026: W1 = ₹140.00, W2..W5 = ₹0
+        val dec1 = LocalDate.of(2026, 12, 1)
+        val decAnalytics = SpendingChartsCalculator.computeAnalytics(
+            transactions = listOf(
+                tx(1L, dec1, 140_00L, foodCat.id, TransactionType.EXPENSE),
+                tx(2L, dec1, 5_000_00L, salaryCat.id, TransactionType.INCOME),
+                tx(3L, dec1, 2_000_00L, 0L, TransactionType.TRANSFER),
+                tx(4L, dec1, 800_00L, foodCat.id, TransactionType.EXPENSE, isExcluded = true),
+            ),
+            categories = categories,
+            period = SpendingChartPeriod.WEEK,
+            offset = 0,
+            today = dec1,
+            locale = Locale.US,
+        )
+
+        assertEquals("December 2026", decAnalytics.headerTitle)
+        assertEquals(listOf("W1", "W2", "W3", "W4", "W5"), decAnalytics.buckets.map { it.label })
+        assertEquals(140_00L, decAnalytics.totalExpensePaise)
+        assertEquals(140_00L, decAnalytics.peakExpensePaise)
+        assertEquals(28_00L, decAnalytics.averageExpensePaise) // 14000 / 5
+        assertTrue(decAnalytics.buckets[0].isAnchor)
+        assertEquals(listOf(140_00L, 0L, 0L, 0L, 0L), decAnalytics.buckets.map { it.expensePaise })
+
+        // 2. Non-leap Feb 2027 (28 days) emits W1-W5 with W5 safely empty (no double-counting)
+        val feb2027 = LocalDate.of(2027, 2, 28)
+        val febAnalytics = SpendingChartsCalculator.computeAnalytics(
+            transactions = listOf(
+                tx(1L, LocalDate.of(2027, 2, 2), 250_00L, foodCat.id),
+                tx(2L, LocalDate.of(2027, 2, 28), 300_00L, shoppingCat.id),
+            ),
+            categories = categories,
+            period = SpendingChartPeriod.WEEK,
+            offset = 0,
+            today = feb2027,
+            locale = Locale.US,
+        )
+        assertEquals("February 2027", febAnalytics.headerTitle)
+        assertEquals(listOf("W1", "W2", "W3", "W4", "W5"), febAnalytics.buckets.map { it.label })
+        assertEquals(listOf(250_00L, 0L, 0L, 300_00L, 0L), febAnalytics.buckets.map { it.expensePaise })
+        assertEquals(550_00L, febAnalytics.totalExpensePaise)
+        assertTrue(febAnalytics.buckets[3].isAnchor)
+    }
+
+    @Test
+    fun testLineAreaMonthMmmIndianFyOrderAndFiveFyLabelsAcrossLocales() {
+        val dec1 = LocalDate.of(2026, 12, 1)
+        val txs = listOf(
+            tx(1L, LocalDate.of(2022, 4, 1), 120_000_00L, foodCat.id),
+            tx(2L, LocalDate.of(2026, 3, 31), 150_000_00L, shoppingCat.id),
+            tx(3L, LocalDate.of(2026, 9, 15), 25_000_00L, transportCat.id),
+            tx(4L, LocalDate.of(2026, 12, 1), 15_000_00L, foodCat.id),
+        )
+
+        // Verify strict 3-letter MMM Apr-Mar labels even under Locale.UK (where September often returns "Sept")
+        listOf(Locale.US, Locale.UK).forEach { loc ->
+            val monthFy = SpendingChartsCalculator.computeAnalytics(
+                transactions = txs,
+                categories = categories,
+                period = SpendingChartPeriod.MONTH,
+                offset = 0,
+                today = dec1,
+                locale = loc,
+            )
+            assertEquals("FY 2026-27", monthFy.headerTitle)
+            assertEquals(
+                listOf("Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"),
+                monthFy.buckets.map { it.label },
+            )
+            assertEquals(40_000_00L, monthFy.totalExpensePaise)
+            assertEquals(25_000_00L, monthFy.buckets[5].expensePaise) // Sep 2026
+            assertEquals(15_000_00L, monthFy.buckets[8].expensePaise) // Dec 2026
+            assertTrue(monthFy.buckets[8].isAnchor)
+        }
+
+        // Verify Year mode labels ("FY 22-23" .. "FY 26-27") and 5-FY header
+        val year5Fy = SpendingChartsCalculator.computeAnalytics(
+            transactions = txs,
+            categories = categories,
+            period = SpendingChartPeriod.YEAR,
+            offset = 0,
+            today = dec1,
+            locale = Locale.US,
+        )
+        assertEquals("FY 2022-23 to FY 2026-27", year5Fy.headerTitle)
+        assertEquals(
+            listOf("FY 22-23", "FY 23-24", "FY 24-25", "FY 25-26", "FY 26-27"),
+            year5Fy.buckets.map { it.label },
+        )
+        assertEquals(
+            listOf("FY 2022-23", "FY 2023-24", "FY 2024-25", "FY 2025-26", "FY 2026-27"),
+            year5Fy.buckets.map { it.fullLabel },
+        )
+        assertTrue(year5Fy.buckets.none { it.fullLabel.contains("(") || it.fullLabel.contains("Apr") || it.fullLabel.contains("Mar") })
+        assertTrue(year5Fy.buckets[4].isAnchor)
+        assertEquals(150_000_00L, year5Fy.buckets[3].expensePaise)
+        assertEquals(40_000_00L, year5Fy.buckets[4].expensePaise)
+    }
+
+    @Test
+    fun testUnifiedLineAreaChartRestorationAndPlainXAxisContracts() {
+        fun readMain(relPath: String): String = listOf(
+            File("src/main/java/com/spendtrack/app/$relPath"),
+            File("app/src/main/java/com/spendtrack/app/$relPath"),
+        ).first { it.exists() }.readText()
+
+        val lineSupport = readMain("ui/charts/LineAreaChartSupport.kt")
+        val financeCharts = readMain("ui/FinanceCharts.kt")
+        val analyticsCard = readMain("ui/charts/SpendingAnalyticsCard.kt")
+
+        // Unified smooth cubic Line-Area chart used across both Dashboard and Spending -> Expenses
+        assertTrue(lineSupport.contains("fun SmoothLineAreaChart("))
+        assertTrue(lineSupport.contains("buildLineAreaPaths("))
+        assertTrue(lineSupport.contains("drawLineAreaSeries("))
+        assertTrue(financeCharts.contains("SmoothLineAreaChart("))
+        assertTrue(financeCharts.contains("\"Trailing 7 Days Spending\""))
+        assertTrue(analyticsCard.contains("SmoothLineAreaChart("))
+        assertTrue(analyticsCard.contains("selectedBucket.fullLabel"))
+
+        // Plain, unboxed X-axis labels with zero circular/pill backdrops or Pace clutter
+        assertFalse(lineSupport.contains("surfaceContainerHighest"))
+        assertFalse(lineSupport.contains("SelectedOnlyXAxisRow"))
+        assertFalse(lineSupport.contains("Over pace"))
+        assertFalse(analyticsCard.contains("SpendingExpenseBarChart"))
+        assertFalse(analyticsCard.contains("BudgetPace"))
+    }
 }

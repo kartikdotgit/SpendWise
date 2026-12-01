@@ -3,6 +3,7 @@ package com.spendtrack.app.ui
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -105,6 +106,17 @@ fun formatEpochDate(epochDay: Long): String = try {
 fun formatFullEpochDate(epochDay: Long): String = try {
     val d = LocalDate.ofEpochDay(epochDay)
     "${d.dayOfMonth} ${d.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${d.year}"
+} catch (_: Exception) {
+    "—"
+}
+
+private val ddMmmYyyyFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
+
+/**
+ * Formats an epoch-day integer into "dd-MMM-yyyy" (e.g. "26-Nov-2026").
+ */
+fun formatDdMmmYyyy(epochDay: Long): String = try {
+    LocalDate.ofEpochDay(epochDay).format(ddMmmYyyyFormatter)
 } catch (_: Exception) {
     "—"
 }

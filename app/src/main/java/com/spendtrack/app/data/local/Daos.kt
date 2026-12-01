@@ -102,6 +102,9 @@ interface OwedDao {
     @Query("SELECT * FROM owed WHERE id = :id") suspend fun getById(id: Long): OwedEntity?
     @Query("SELECT * FROM owed WHERE sourceTransactionId = :transactionId") suspend fun getBySourceTransactionId(transactionId: Long): List<OwedEntity>
     @Query("SELECT * FROM owed WHERE personName = :personName") suspend fun getByPerson(personName: String): List<OwedEntity>
+    @Query("SELECT * FROM owed WHERE linkedTransactionId = :transactionId LIMIT 1") suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity?
+    @Query("DELETE FROM owed WHERE linkedTransactionId = :transactionId") suspend fun deleteByLinkedTransactionId(transactionId: Long)
+    @Query("SELECT linkedTransactionId FROM owed WHERE linkedTransactionId IS NOT NULL") suspend fun getAllLinkedTransactionIds(): List<Long>
 }
 
 @Dao

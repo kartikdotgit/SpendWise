@@ -2156,6 +2156,13 @@ class ComprehensiveFeatureHardeningTest {
             list.filter { it.sourceTransactionId == transactionId }
         override suspend fun getByPerson(personName: String): List<OwedEntity> =
             list.filter { it.personName.equals(personName, ignoreCase = true) }
+        override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? =
+            list.firstOrNull { it.linkedTransactionId == transactionId }
+        override suspend fun deleteByLinkedTransactionId(transactionId: Long) {
+            list.removeAll { it.linkedTransactionId == transactionId }
+        }
+        override suspend fun getAllLinkedTransactionIds(): List<Long> =
+            list.mapNotNull { it.linkedTransactionId }
     }
 
     private class InMemoryLoanDao(private val list: MutableList<LoanEntity>) : LoanDao {

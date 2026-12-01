@@ -129,6 +129,18 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.updateTransaction(value)
         notifyWidgets()
     }
+    fun linkTransactionToSettlement(transactionId: Long, personId: Long, excludeFromCalculations: Boolean = true) = launchAction {
+        repository.linkTransactionToSettlement(transactionId, personId, excludeFromCalculations)
+        notifyWidgets()
+    }
+    fun updateTransactionAndLinkSettlement(value: TransactionEntity, personId: Long) = launchAction {
+        repository.updateTransactionAndLinkSettlement(value, personId)
+        notifyWidgets()
+    }
+    fun unlinkTransactionFromSettlement(transactionId: Long) = launchAction {
+        repository.unlinkTransactionFromSettlement(transactionId)
+        notifyWidgets()
+    }
     fun addAccount(name: String, card: Boolean, opening: Long, maskedNumber: String = "", creditLimit: Long? = null, statementCycle: Int? = null, dueDay: Int? = null, minimumBalance: Long = 0) = launchAction {
         repository.addAccount(name, card, opening, maskedNumber, creditLimit, statementCycle, dueDay, minimumBalance)
         notifyWidgets()
@@ -207,8 +219,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
     fun restoreBackup(text: String, onResult: (Result<Unit>) -> Unit) = viewModelScope.launch { runCatching { withContext(Dispatchers.IO) { backupRepository.restore(text) } }.also { onResult(it); notifyWidgets() } }
 
-    fun approveDraft(draftId: Long, fallbackDefaultAccountId: Long?) = launchAction {
-        val result = draftRepository.approveDraft(draftId, fallbackDefaultAccountId)
+    fun approveDraft(draftId: Long, fallbackDefaultAccountId: Long?, linkSettlementPersonId: Long? = null) = launchAction {
+        val result = draftRepository.approveDraft(draftId, fallbackDefaultAccountId, linkSettlementPersonId)
         if (result !is ApproveResult.NeedsAttention) {
             DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
         }
@@ -219,11 +231,15 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun approveDraftWithEditedTransaction(draftId: Long, transaction: TransactionEntity) = launchAction {
-        val result = draftRepository.approveDraftWithEditedTransaction(draftId, transaction)
-        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
-        if (result is ApproveResult.Approved) {
-            notifyWidgets()
+    fun approveDraftWithEditedTransaction(draftId: Long, transaction: TransactionEntity, linkSettlementPersonId: Long? = null) = launchAction {
+        val result = draftRepository.approveDraftWithEditedTransaction(draftId, transaction, linkSettlementPersonId)
+        if (result !is ApproveResult.NeedsAttention) {
+            DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+        }
+        when (result) {
+            is ApproveResult.Approved -> notifyWidgets()
+            is ApproveResult.NeedsAttention -> reportError(result.reason)
+            ApproveResult.AlreadyHandled -> Unit
         }
     }
 

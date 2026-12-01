@@ -69,7 +69,7 @@ object NetWorthCalculator {
     ): List<AccountEntity> {
         val postComparisonTxns = transactions.filter {
             it.dateEpochDay > compareCutoffEpoch &&
-                (!it.isExcludedFromCalculations || it.isLoanRepayment)
+                (!it.isExcludedFromCalculations || it.isLoanRepayment || it.keepInAccountBalance)
         }
         if (postComparisonTxns.isEmpty()) return accounts
 

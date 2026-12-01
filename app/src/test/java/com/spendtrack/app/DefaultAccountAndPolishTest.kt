@@ -140,18 +140,19 @@ class DefaultAccountAndPolishTest {
     }
 
     @Test
-    fun testExpensesAnd7DayLineAreaChartsAndPolishUi() {
+    fun testExpensesAnd7DayLineAreaChartsAndPlainXAxisUi() {
         val cardSource = readMainSource("ui/charts/SpendingAnalyticsCard.kt")
-        val heatmapSource = readMainSource("ui/charts/SpendingHeatmapSection.kt")
+        val lineSupport = readMainSource("ui/charts/LineAreaChartSupport.kt")
         val financeCharts = readMainSource("ui/FinanceCharts.kt")
         val appSource = readMainSource("ui/SpendTrackApp.kt")
 
         assertTrue(cardSource.contains("if (mode == SpendingChartMode.CATEGORIES)"))
         assertFalse(cardSource.contains("ProportionalSplitTrack"))
         assertFalse(cardSource.contains("Total spent in "))
-        assertTrue(cardSource.contains("ExpensesHeatmapSection("))
-        assertTrue(heatmapSource.contains("HeatmapFocusBanner("))
-        assertTrue(financeCharts.contains("drawLineAreaSeries("))
+        assertTrue(cardSource.contains("SmoothLineAreaChart("))
+        assertTrue(financeCharts.contains("SmoothLineAreaChart("))
+        assertTrue(lineSupport.contains("drawLineAreaSeries("))
+        assertFalse(lineSupport.contains("surfaceContainerHighest"))
         assertTrue(cardSource.contains("CategoryBreakdownDonutSection("))
         assertTrue(cardSource.contains("CategoriesSplitSection("))
 
@@ -178,7 +179,7 @@ class DefaultAccountAndPolishTest {
     @Test
     fun testDonutCounterRemovedResetChipAddedAndAverageLineTonedDown() {
         val cardSource = readMainSource("ui/charts/SpendingAnalyticsCard.kt")
-        val heatmapSource = readMainSource("ui/charts/SpendingHeatmapSection.kt")
+        val lineSupport = readMainSource("ui/charts/LineAreaChartSupport.kt")
         val financeCharts = readMainSource("ui/FinanceCharts.kt")
 
         // Donut hole keeps label + amount + period pill when unselected, and "% of total" pill when selected
@@ -192,11 +193,11 @@ class DefaultAccountAndPolishTest {
         assertTrue(dateDialogs.contains("Modifier.requiredSize(40.dp)"))
         assertTrue(dateDialogs.contains("Alignment.CenterHorizontally"))
 
-        // Reset selection button, peak rim guardrail, & toned-down average line on Dashboard chart
-        assertTrue(heatmapSource.contains("Clear selection"))
+        // Reset selection button & toned-down 0.9.dp average dashed line shared cleanly
+        assertTrue(financeCharts.contains("Reset selection"))
+        assertTrue(cardSource.contains("Reset selection"))
         assertFalse(financeCharts.contains("CategorySpendingDonut"))
-        assertTrue(heatmapSource.contains("1.5.dp.toPx()"))
-        assertTrue(financeCharts.contains("0.9.dp.toPx()"))
+        assertTrue(lineSupport.contains("0.9.dp.toPx()"))
     }
 
     @Test

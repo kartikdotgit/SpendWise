@@ -374,12 +374,16 @@ class NotificationDraftRepository(
 
     suspend fun approveDraft(
         draftId: Long,
-        fallbackDefaultAccountId: Long? = null
+        fallbackDefaultAccountId: Long? = null,
+        linkSettlementPersonId: Long? = null,
     ): ApproveResult = database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction ApproveResult.AlreadyHandled
         if (draft.status != PendingTransactionStatus.PENDING) {
             return@withTransaction ApproveResult.AlreadyHandled
+        }
+        if (linkSettlementPersonId != null && draft.type == TransactionType.TRANSFER) {
+            return@withTransaction ApproveResult.NeedsAttention("Transfer drafts cannot be linked to a Personal Ledger settlement.")
         }
 
         val accounts = database.accounts().observeAll().first()
@@ -436,6 +440,13 @@ class NotificationDraftRepository(
         }
 
         val txId = financeRepository.addTransaction(txEntity)
+        if (linkSettlementPersonId != null) {
+            financeRepository.linkTransactionToSettlement(
+                transactionId = txId,
+                personId = linkSettlementPersonId,
+                excludeFromCalculations = true
+            )
+        }
 
         if (draft.type == TransactionType.TRANSFER) {
             upsertMerchantRule(description, categoryId = 0L, type = TransactionType.TRANSFER)
@@ -454,15 +465,33 @@ class NotificationDraftRepository(
 
     suspend fun approveDraftWithEditedTransaction(
         draftId: Long,
-        editedTransaction: TransactionEntity
+        editedTransaction: TransactionEntity,
+        linkSettlementPersonId: Long? = null,
     ): ApproveResult = database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction ApproveResult.AlreadyHandled
         if (draft.status != PendingTransactionStatus.PENDING) {
             return@withTransaction ApproveResult.AlreadyHandled
         }
+        if (linkSettlementPersonId != null && editedTransaction.type == TransactionType.TRANSFER) {
+            return@withTransaction ApproveResult.NeedsAttention("Transfer drafts cannot be linked to a Personal Ledger settlement.")
+        }
 
-        val txId = financeRepository.addTransaction(editedTransaction.copy(id = 0L))
+        // When approving & linking in one step, ensure addTransaction records the real bank balance movement
+        // once, and linkTransactionToSettlement applies the calculation exclusion without double-mutating balance.
+        val txForInsert = if (linkSettlementPersonId != null) {
+            editedTransaction.copy(id = 0L, isExcludedFromCalculations = false, keepInAccountBalance = false)
+        } else {
+            editedTransaction.copy(id = 0L)
+        }
+        val txId = financeRepository.addTransaction(txForInsert)
+        if (linkSettlementPersonId != null) {
+            financeRepository.linkTransactionToSettlement(
+                transactionId = txId,
+                personId = linkSettlementPersonId,
+                excludeFromCalculations = editedTransaction.isExcludedFromCalculations
+            )
+        }
 
         val editedMerchant = editedTransaction.description.trim()
         val chosenCatId = if (editedTransaction.type == TransactionType.TRANSFER) 0L else editedTransaction.categoryId

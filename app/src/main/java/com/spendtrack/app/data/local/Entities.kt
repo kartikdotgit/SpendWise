@@ -68,6 +68,7 @@ data class TransactionEntity(
     val splitDetails: String = "",
     @ColumnInfo(name = "recordAsIncome")
     val recordAsIncome: Boolean = true,
+    val keepInAccountBalance: Boolean = false,
 ) {
     val isExcludedFromReports: Boolean
         get() = isExcludedFromCalculations
@@ -98,7 +99,12 @@ data class LoanEntity(
     val includeInNetWorth: Boolean = true,
 )
 
-@Entity(tableName = "owed")
+@Entity(
+    tableName = "owed",
+    indices = [
+        Index(value = ["linkedTransactionId"], unique = true)
+    ]
+)
 data class OwedEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val personName: String,
@@ -108,6 +114,9 @@ data class OwedEntity(
     val sourceTransactionId: Long? = null,
     val originalAmountPaise: Long = 0L,
     val repaidAmountPaise: Long = 0L,
+    val linkedTransactionId: Long? = null,
+    val isSettlement: Boolean = false,
+    val dateEpochDay: Long? = null,
 )
 
 enum class OwedDirection { OWED_TO_ME, I_OWE }

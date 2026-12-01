@@ -23,7 +23,7 @@ import androidx.room.TypeConverters
         MutedSenderRuleEntity::class,
         ListenerEventLogEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false,
 )
 @TypeConverters(SpendTrackConverters::class)

@@ -17,3 +17,14 @@ sealed class TopLevelDestination(val route: String, val label: String, val icon:
 }
 
 val topLevelDestinations = listOf(TopLevelDestination.Home, TopLevelDestination.Spending, TopLevelDestination.LoansOwed)
+
+const val TOP_LEVEL_PAGER_ROUTE = "top_level_pager"
+
+fun topLevelIndexForRoute(route: String): Int? =
+    topLevelDestinations.indexOfFirst { it.route == route }.takeIf { it >= 0 }
+
+fun topLevelRouteForIndex(index: Int): String =
+    topLevelDestinations[index.coerceIn(0, topLevelDestinations.lastIndex)].route
+
+fun isTopLevelTabRoute(route: String): Boolean =
+    topLevelIndexForRoute(route) != null

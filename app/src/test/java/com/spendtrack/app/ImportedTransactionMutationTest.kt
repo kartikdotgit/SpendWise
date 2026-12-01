@@ -561,6 +561,13 @@ class ImportedTransactionMutationTest {
                 owedList.filter { it.sourceTransactionId == transactionId }
             override suspend fun getByPerson(personName: String): List<OwedEntity> =
                 owedList.filter { it.personName.equals(personName, ignoreCase = true) }
+            override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? =
+                owedList.firstOrNull { it.linkedTransactionId == transactionId }
+            override suspend fun deleteByLinkedTransactionId(transactionId: Long) {
+                owedList.removeAll { it.linkedTransactionId == transactionId }
+            }
+            override suspend fun getAllLinkedTransactionIds(): List<Long> =
+                owedList.mapNotNull { it.linkedTransactionId }
         }
 
         private val _budgetDao = object : BudgetDao {

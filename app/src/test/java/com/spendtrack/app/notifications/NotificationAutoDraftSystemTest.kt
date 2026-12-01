@@ -1790,7 +1790,8 @@ class NotificationAutoDraftSystemTest {
             File("src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
             File("app/src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt")
         ).first { it.exists() }.readText()
-        assertTrue("SpendTrackDatabase must declare version = 19", dbSource.contains("version = 19"))
+        val declaredVersion = Regex("""version\s*=\s*(\d+)""").find(dbSource)?.groupValues?.get(1)?.toIntOrNull()
+        assertTrue("SpendTrackDatabase must declare version >= 19", declaredVersion != null && declaredVersion >= 19)
         val entityFields = PendingTransactionEntity::class.java.declaredFields.map { it.name }.toSet()
         assertTrue(entityFields.contains("destinationAccountId"))
         assertTrue(entityFields.contains("secondarySourcePackage"))

@@ -21,9 +21,12 @@ data class PersonLedgerSummary(
     val settledEntryCount: Int,
     val pendingOwedToMePaise: Long = 0L,
     val pendingIOwePaise: Long = 0L,
+    val settledLinkedOwedToMePaise: Long = 0L,
+    val settledLinkedIOwePaise: Long = 0L,
+    val hasLinkedSettlements: Boolean = false,
 ) {
     val canSquareOff: Boolean
-        get() = pendingOwedToMePaise > 0L && pendingOwedToMePaise == pendingIOwePaise
+        get() = pendingOwedToMePaise > 0L && pendingOwedToMePaise == pendingIOwePaise && !hasLinkedSettlements
 }
 
 object PersonalLedgerCalculator {
@@ -33,6 +36,8 @@ object PersonalLedgerCalculator {
 
     /**
      * Groups all [OwedEntity] ledger records by normalized person name and computes one net balance per person.
+     * Linked settlement rows (`isSettlement == true || linkedTransactionId != null`) reduce the owed total of their
+     * corresponding direction without mutating original IOU records, allowing safe edit-sync and unlink reversal.
      */
     fun consolidateByPerson(entries: List<OwedEntity>): List<PersonLedgerSummary> {
         if (entries.isEmpty()) return emptyList()
@@ -45,22 +50,44 @@ object PersonalLedgerCalculator {
                     .firstOrNull { it.isNotBlank() }
                     ?: "Unknown"
 
-                val pendingOwedToMe = groupEntries
+                val iouEntries = groupEntries.filter { !it.isSettlement && it.linkedTransactionId == null }
+                val settlementEntries = groupEntries.filter { it.isSettlement || it.linkedTransactionId != null }
+
+                val pendingOwedToMe = iouEntries
                     .filter { it.amountPaise > 0L && it.direction == OwedDirection.OWED_TO_ME }
                     .sumOf { it.amountPaise }
-                val pendingIOwe = groupEntries
+                val pendingIOwe = iouEntries
                     .filter { it.amountPaise > 0L && it.direction == OwedDirection.I_OWE }
                     .sumOf { it.amountPaise }
-                val netSigned = pendingOwedToMe - pendingIOwe
+
+                val settledLinkedOwedToMe = settlementEntries
+                    .filter { it.direction == OwedDirection.OWED_TO_ME && it.amountPaise > 0L }
+                    .sumOf { it.amountPaise }
+                val settledLinkedIOwe = settlementEntries
+                    .filter { it.direction == OwedDirection.I_OWE && it.amountPaise > 0L }
+                    .sumOf { it.amountPaise }
+
+                val netSigned = (pendingOwedToMe - settledLinkedOwedToMe) - (pendingIOwe - settledLinkedIOwe)
                 val direction = when {
                     netSigned > 0L -> OwedDirection.OWED_TO_ME
                     netSigned < 0L -> OwedDirection.I_OWE
                     else -> null
                 }
                 val sortedEntries = groupEntries.sortedWith(
-                    compareByDescending<OwedEntity> { it.amountPaise > 0L }
+                    compareByDescending<OwedEntity> { !it.isSettlement && it.linkedTransactionId == null && it.amountPaise > 0L }
+                        .thenByDescending { it.isSettlement || it.linkedTransactionId != null }
+                        .thenByDescending { it.dateEpochDay ?: Long.MIN_VALUE }
                         .thenByDescending { it.id }
                 )
+
+                val hasLinked = settlementEntries.isNotEmpty()
+                val rawPendingCount = iouEntries.count { it.amountPaise > 0L }
+                val effectivePendingCount = if (netSigned == 0L && hasLinked) 0 else rawPendingCount
+                val effectiveSettledCount = if (netSigned == 0L && hasLinked) {
+                    groupEntries.size
+                } else {
+                    iouEntries.count { it.amountPaise <= 0L } + settlementEntries.size
+                }
 
                 PersonLedgerSummary(
                     normalizedName = normalizedKey,
@@ -69,10 +96,13 @@ object PersonalLedgerCalculator {
                     netDirection = direction,
                     netAmountPaise = abs(netSigned),
                     entries = sortedEntries,
-                    pendingEntryCount = groupEntries.count { it.amountPaise > 0L },
-                    settledEntryCount = groupEntries.count { it.amountPaise <= 0L },
+                    pendingEntryCount = effectivePendingCount,
+                    settledEntryCount = effectiveSettledCount,
                     pendingOwedToMePaise = pendingOwedToMe,
                     pendingIOwePaise = pendingIOwe,
+                    settledLinkedOwedToMePaise = settledLinkedOwedToMe,
+                    settledLinkedIOwePaise = settledLinkedIOwe,
+                    hasLinkedSettlements = hasLinked,
                 )
             }
             .sortedWith(

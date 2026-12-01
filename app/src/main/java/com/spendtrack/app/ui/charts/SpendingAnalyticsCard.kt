@@ -38,12 +38,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -164,7 +164,7 @@ fun SpendingAnalyticsCard(
     var expenseOffset by rememberSaveable(expensePeriodName) { mutableIntStateOf(0) }
     var categoryPeriodName by rememberSaveable { mutableStateOf(SpendingChartPeriod.WEEK.name) }
     var categoryOffset by rememberSaveable(categoryPeriodName) { mutableIntStateOf(0) }
-    var selectedHeatmapCoord by remember(expensePeriodName, expenseOffset) { mutableStateOf<HeatmapCoord?>(null) }
+    var selectedExpenseIndex by remember(expensePeriodName, expenseOffset) { mutableStateOf<Int?>(null) }
     var selectedCategoryId by remember(
         modeName,
         expensePeriodName,
@@ -185,9 +185,10 @@ fun SpendingAnalyticsCard(
     val activeOffset = if (mode == SpendingChartMode.CATEGORIES) categoryOffset else expenseOffset
 
     val today = remember { LocalDate.now() }
-    val heatmapData = remember(transactions, expensePeriod, expenseOffset, today) {
-        SpendingHeatmapCalculator.computeHeatmap(
+    val expenseAnalytics = remember(transactions, categories, expensePeriod, expenseOffset, today) {
+        SpendingChartsCalculator.computeAnalytics(
             transactions = transactions,
+            categories = categories,
             period = expensePeriod,
             offset = expenseOffset,
             today = today,
@@ -204,6 +205,7 @@ fun SpendingAnalyticsCard(
     }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isTrueBlackOled = MaterialTheme.colorScheme.background.luminance() < 0.01f
     val palette = expressiveCategoryPalette(isDark)
     val reducedMotion = rememberReducedMotionEnabled()
 
@@ -235,39 +237,20 @@ fun SpendingAnalyticsCard(
     val activeHeaderTitle = if (mode == SpendingChartMode.CATEGORIES) {
         categoryAnalytics.headerTitle
     } else {
-        heatmapData.headerTitle
+        expenseAnalytics.headerTitle
     }
 
-    val cardContainerColor = if (isDark) {
-        SpendWiseHeatmapTokens.CardDark
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
-    }
-    val cardBorder = if (isDark) {
-        BorderStroke(1.dp, SpendWiseHeatmapTokens.CardBorderDark)
+    val colors = MaterialTheme.colorScheme
+    val cardContainerColor = colors.surfaceContainer
+    val cardBorder = if (isTrueBlackOled) {
+        BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.28f))
     } else {
         null
     }
-    val pillUnselectedBg = if (isDark) {
-        SpendWiseHeatmapTokens.SecondaryDark
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val pillUnselectedText = if (isDark) {
-        SpendWiseHeatmapTokens.TextSecondaryDark
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val pillCheckedBg = if (isDark) {
-        SpendWiseHeatmapTokens.ActivePillDark
-    } else {
-        SpendWiseHeatmapTokens.ActivePillLight
-    }
-    val pillCheckedText = if (isDark) {
-        SpendWiseHeatmapTokens.TextPrimaryDark
-    } else {
-        SpendWiseHeatmapTokens.ActivePillContentLight
-    }
+    val pillUnselectedBg = colors.surfaceContainerHigh
+    val pillUnselectedText = colors.onSurfaceVariant
+    val pillCheckedBg = colors.primaryContainer
+    val pillCheckedText = colors.onPrimaryContainer
 
     Card(
         modifier = modifier
@@ -318,7 +301,7 @@ fun SpendingAnalyticsCard(
                     ) {
                         Icon(
                             imageVector = if (entry == SpendingChartMode.EXPENSES) {
-                                Icons.Rounded.GridView
+                                Icons.AutoMirrored.Outlined.ShowChart
                             } else {
                                 Icons.Outlined.DonutLarge
                             },
@@ -354,7 +337,7 @@ fun SpendingAnalyticsCard(
                         text = titleText,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isDark) SpendWiseHeatmapTokens.TextPrimaryDark else MaterialTheme.colorScheme.onSurface,
+                        color = colors.onSurface,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -376,7 +359,7 @@ fun SpendingAnalyticsCard(
                             .pressScale(prevInteraction, targetScale = SpendTrackMotion.ScaleIcon),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = pillUnselectedBg,
-                            contentColor = if (isDark) SpendWiseHeatmapTokens.PrimaryAccent else pillUnselectedText,
+                            contentColor = colors.onSurfaceVariant,
                         ),
                     ) {
                         Icon(
@@ -400,7 +383,7 @@ fun SpendingAnalyticsCard(
                             .pressScale(nextInteraction, targetScale = SpendTrackMotion.ScaleIcon),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = pillUnselectedBg,
-                            contentColor = if (isDark) SpendWiseHeatmapTokens.PrimaryAccent else pillUnselectedText,
+                            contentColor = colors.onSurfaceVariant,
                             disabledContainerColor = pillUnselectedBg.copy(alpha = 0.45f),
                             disabledContentColor = pillUnselectedText.copy(alpha = 0.35f),
                         ),
@@ -414,7 +397,7 @@ fun SpendingAnalyticsCard(
                 }
             }
 
-            // 3. Active Mode Content (Expenses Multi-Column Vertical Block Heatmap vs Category Breakdown Donut Chart)
+            // 3. Active Mode Content (Expenses Smooth Line-Area Chart vs Category Breakdown Donut Chart)
             AnimatedContent(
                 targetState = mode,
                 transitionSpec = {
@@ -438,19 +421,99 @@ fun SpendingAnalyticsCard(
                 },
                 label = "SpendingChartModeTransition",
             ) { currentMode ->
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (currentMode) {
                         SpendingChartMode.EXPENSES -> {
+                            val buckets = expenseAnalytics.buckets
+                            val validIdx = selectedExpenseIndex?.takeIf { it in buckets.indices }
+                            val selectedBucket = validIdx?.let { buckets[it] }
+                            val displayAmount = selectedBucket?.expensePaise ?: expenseAnalytics.totalExpensePaise
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AnimatedContent(
+                                    targetState = formatIndianMoney(displayAmount),
+                                    transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
+                                    label = "SpendingPeriodTotalAmount",
+                                ) { targetMoney ->
+                                    Text(
+                                        text = targetMoney,
+                                        style = MaterialTheme.typography.titleLarge.merge(TabularStyle),
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (selectedBucket != null) {
+                                    Surface(
+                                        onClick = {
+                                            haptics.selection()
+                                            selectedExpenseIndex = null
+                                        },
+                                        shape = RoundedCornerShape(100),
+                                        color = colors.secondaryContainer,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = selectedBucket.fullLabel,
+                                                style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSecondaryContainer,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Reset selection",
+                                                tint = colors.onSecondaryContainer,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             val shouldAnimateExpenses = remember(reducedMotion) {
                                 !reducedMotion && ChartAnimationState.shouldAnimate("SpendingExpensesChart")
                             }
-                            ExpensesHeatmapSection(
-                                heatmap = heatmapData,
-                                selectedCoord = selectedHeatmapCoord,
-                                onSelectCoord = { selectedHeatmapCoord = it },
+                            val values = remember(buckets) { buckets.map { it.expensePaise } }
+                            val xLabels = remember(buckets) { buckets.map { it.label } }
+                            val anchorIdx = remember(buckets) {
+                                buckets.indexOfFirst { it.isAnchor }.takeIf { it >= 0 }
+                            }
+                            val animKey = remember(expensePeriod, expenseAnalytics.headerTitle, expenseAnalytics.totalExpensePaise) {
+                                "$expensePeriod-${expenseAnalytics.headerTitle}-${expenseAnalytics.totalExpensePaise}"
+                            }
+
+                            SmoothLineAreaChart(
+                                values = values,
+                                xLabels = xLabels,
+                                averagePaise = expenseAnalytics.averageExpensePaise,
+                                maxValuePaise = expenseAnalytics.maxExpenseValue,
+                                selectedIndex = validIdx,
+                                anchorIndex = anchorIdx,
+                                onTapIndex = { clicked ->
+                                    selectedExpenseIndex = if (selectedExpenseIndex == clicked) null else clicked
+                                },
+                                onScrubIndex = { scrubbed ->
+                                    selectedExpenseIndex = scrubbed
+                                },
                                 shouldAnimateEntrance = shouldAnimateExpenses,
-                                isDark = isDark,
+                                entranceAnimKey = animKey,
                                 reducedMotion = reducedMotion,
+                                chartHeight = 152.dp,
                             )
                         }
 

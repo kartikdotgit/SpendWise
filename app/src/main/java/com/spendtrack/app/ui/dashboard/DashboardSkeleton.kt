@@ -343,22 +343,21 @@ private fun Trailing7DaysChartSkeleton(modifier: Modifier = Modifier) {
                 shape = RoundedCornerShape(10.dp),
             )
 
-            // Exact 180.dp height matching DailyTransactionBarChart's Canvas
+            // Matches DailyTransactionBarChart's smooth cubic Line-Area Canvas + Y-axis ticks
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp),
+                    .height(152.dp),
             ) {
                 if (size.width <= 0f || size.height <= 0f) return@Canvas
                 val yAxisWidth = 36.dp.toPx()
                 val chartWidth = (size.width - yAxisWidth).coerceAtLeast(1f)
-                val baseline = size.height - 24.dp.toPx()
-                val chartTop = 18.dp.toPx()
+                val chartTop = 12.dp.toPx()
+                val baseline = size.height - 6.dp.toPx()
                 val chartHeight = (baseline - chartTop).coerceAtLeast(1f)
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
 
-                val yLevels = listOf(chartTop, chartTop + chartHeight / 2f, baseline)
-                yLevels.forEach { y ->
+                listOf(chartTop, chartTop + chartHeight / 2f, baseline).forEach { y ->
                     drawLine(
                         color = outlineVariant.copy(alpha = 0.28f),
                         start = Offset(0f, y),
@@ -376,7 +375,6 @@ private fun Trailing7DaysChartSkeleton(modifier: Modifier = Modifier) {
                     )
                 }
 
-                // Subtle smooth wave placeholder echoing the real 7-day line-area chart
                 val waveFractions = listOf(0.24f, 0.48f, 0.32f, 0.72f, 0.50f, 0.84f, 0.42f)
                 val slotWidth = chartWidth / waveFractions.size
                 val points = waveFractions.mapIndexed { idx, frac ->
@@ -391,7 +389,7 @@ private fun Trailing7DaysChartSkeleton(modifier: Modifier = Modifier) {
                     Brush.verticalGradient(
                         colors = listOf(
                             neutralColors.base.copy(alpha = 0.55f),
-                            neutralColors.base.copy(alpha = 0.08f),
+                            neutralColors.base.copy(alpha = 0.04f),
                         ),
                         startY = chartTop,
                         endY = baseline,
@@ -420,17 +418,21 @@ private fun Trailing7DaysChartSkeleton(modifier: Modifier = Modifier) {
                         join = StrokeJoin.Round,
                     ),
                 )
+            }
 
-                val dotW = 10.dp.toPx()
-                val dotH = 7.dp.toPx()
-                val dotY = size.height - 9.dp.toPx()
-                waveFractions.indices.forEach { idx ->
-                    val cx = idx * slotWidth + slotWidth / 2f
-                    drawRoundRect(
-                        color = neutralColors.base,
-                        topLeft = Offset(cx - dotW / 2f, dotY),
-                        size = Size(dotW, dotH),
-                        cornerRadius = CornerRadius(dotH / 2f, dotH / 2f),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 36.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(7) {
+                    SkeletonPlaceholder(
+                        modifier = Modifier
+                            .width(12.dp)
+                            .height(10.dp),
+                        shape = RoundedCornerShape(100),
                     )
                 }
             }

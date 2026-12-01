@@ -154,7 +154,7 @@ object SpendingChartsCalculator {
         }
 
         val periodStart = windows.first().startEpochDay
-        val periodEnd = windows.last().endEpochDay
+        val periodEnd = maxOf(windows.maxOf { it.endEpochDay }, periodStart)
 
         // Filter once for the whole active period window, preserving SpendTrack accounting rules.
         val periodTxs = transactions.filter { tx ->
@@ -234,7 +234,13 @@ object SpendingChartsCalculator {
         }
 
         val totalExpense = buckets.sumOf { it.expensePaise }
-        val avgExpense = if (buckets.isNotEmpty()) totalExpense / buckets.size else 0L
+        val avgExpense = if (buckets.isNotEmpty() && totalExpense > 0L) {
+            BigDecimal.valueOf(totalExpense)
+                .divide(BigDecimal.valueOf(buckets.size.toLong()), 0, RoundingMode.HALF_UP)
+                .longValueExact()
+        } else {
+            0L
+        }
         val peakExpense = buckets.maxOfOrNull { it.expensePaise } ?: 0L
         val totalIncome = buckets.sumOf { it.incomePaise }
         val netCashflow = totalIncome - totalExpense
@@ -458,28 +464,40 @@ object SpendingChartsCalculator {
             SpendingChartPeriod.WEEK -> {
                 val targetYm = YearMonth.from(today).plusMonths(offset.toLong())
                 val daysInMonth = targetYm.lengthOfMonth()
-                val weekRanges = mutableListOf(
+                val mmmLocale = if (locale.language == Locale.ENGLISH.language) Locale.US else locale
+                val monthShort = targetYm.month.getDisplayName(TextStyle.SHORT, mmmLocale)
+                val weekRanges: List<Pair<Int, Int>?> = listOf(
                     1 to 7,
                     8 to 14,
                     15 to 21,
                     22 to 28,
+                    if (daysInMonth > 28) 29 to daysInMonth else null,
                 )
-                if (daysInMonth > 28) {
-                    weekRanges.add(29 to daysInMonth)
-                }
-                val monthShort = targetYm.month.getDisplayName(TextStyle.SHORT, locale)
-                val windows = weekRanges.mapIndexed { idx, (startDay, endDay) ->
+                val monthEndEpoch = targetYm.atEndOfMonth().toEpochDay()
+                val windows = weekRanges.mapIndexed { idx, range ->
                     val wNum = idx + 1
-                    val isAnchor = today.year == targetYm.year &&
-                        today.month == targetYm.month &&
-                        today.dayOfMonth in startDay..endDay
-                    BucketWindow(
-                        label = "W$wNum",
-                        fullLabel = "Week $wNum ($startDay–$endDay $monthShort)",
-                        startEpochDay = targetYm.atDay(startDay).toEpochDay(),
-                        endEpochDay = targetYm.atDay(endDay).toEpochDay(),
-                        isAnchor = isAnchor,
-                    )
+                    if (range == null) {
+                        BucketWindow(
+                            label = "W$wNum",
+                            fullLabel = "Week $wNum · $monthShort ${targetYm.year}",
+                            startEpochDay = monthEndEpoch + 1L,
+                            endEpochDay = monthEndEpoch,
+                            isAnchor = false,
+                        )
+                    } else {
+                        val (startDay, endDay) = range
+                        val isAnchor = today.year == targetYm.year &&
+                            today.month == targetYm.month &&
+                            today.dayOfMonth in startDay..endDay
+                        val daySpan = if (startDay == endDay) "$startDay" else "$startDay–$endDay"
+                        BucketWindow(
+                            label = "W$wNum",
+                            fullLabel = "Week $wNum ($daySpan $monthShort)",
+                            startEpochDay = targetYm.atDay(startDay).toEpochDay(),
+                            endEpochDay = targetYm.atDay(endDay).toEpochDay(),
+                            isAnchor = isAnchor,
+                        )
+                    }
                 }
                 val header = targetYm.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
                 header to windows
@@ -490,12 +508,13 @@ object SpendingChartsCalculator {
                 val targetFyStart = currentFyStart + offset
                 val targetFyEnd = targetFyStart + 1
                 val currentYm = YearMonth.from(today)
+                val mmmLocale = if (locale.language == Locale.ENGLISH.language) Locale.US else locale
                 val fullMonthFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
                 val fyStartYm = YearMonth.of(targetFyStart, 4)
                 val windows = (0..11).map { monthOffset ->
                     val ym = fyStartYm.plusMonths(monthOffset.toLong())
                     BucketWindow(
-                        label = ym.month.getDisplayName(TextStyle.SHORT, locale),
+                        label = ym.month.getDisplayName(TextStyle.SHORT, mmmLocale),
                         fullLabel = ym.format(fullMonthFormatter),
                         startEpochDay = ym.atDay(1).toEpochDay(),
                         endEpochDay = ym.atEndOfMonth().toEpochDay(),
@@ -516,7 +535,7 @@ object SpendingChartsCalculator {
                     val end2 = (fyEndYear % 100).toString().padStart(2, '0')
                     BucketWindow(
                         label = "FY $start2-$end2",
-                        fullLabel = "FY $fyStartYear–$end2 (1 Apr $fyStartYear – 31 Mar $fyEndYear)",
+                        fullLabel = "FY $fyStartYear-$end2",
                         startEpochDay = LocalDate.of(fyStartYear, 4, 1).toEpochDay(),
                         endEpochDay = LocalDate.of(fyEndYear, 3, 31).toEpochDay(),
                         isAnchor = fyStartYear == currentFyStart,

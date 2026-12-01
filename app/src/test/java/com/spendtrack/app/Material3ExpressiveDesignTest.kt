@@ -1,8 +1,14 @@
 package com.spendtrack.app
 
+import com.spendtrack.app.ui.TOP_LEVEL_PAGER_ROUTE
+import com.spendtrack.app.ui.isTopLevelTabRoute
+import com.spendtrack.app.ui.topLevelDestinations
+import com.spendtrack.app.ui.topLevelIndexForRoute
+import com.spendtrack.app.ui.topLevelRouteForIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -216,5 +222,35 @@ class Material3ExpressiveDesignTest {
         assertTrue(addTx.contains("SpendTrackMotion.expandEnter(reducedMotion)"))
         assertTrue(drafts.contains("SpendTrackMotion.sizeSpec(reducedMotion)"))
         assertTrue(drafts.contains("SpendTrackMotion.expandEnter(reducedMotion)"))
+    }
+
+    @Test
+    fun testSwipeableTopLevelPagerNavigationAndModalGuard() {
+        assertEquals(listOf("home", "spending", "loans_owed"), topLevelDestinations.map { it.route })
+        assertEquals(0, topLevelIndexForRoute("home"))
+        assertEquals(1, topLevelIndexForRoute("spending"))
+        assertEquals(2, topLevelIndexForRoute("loans_owed"))
+        assertNull(topLevelIndexForRoute("accounts"))
+        assertNull(topLevelIndexForRoute("settings"))
+        assertEquals("home", topLevelRouteForIndex(0))
+        assertEquals("spending", topLevelRouteForIndex(1))
+        assertEquals("loans_owed", topLevelRouteForIndex(2))
+        assertEquals("home", topLevelRouteForIndex(-1))
+        assertEquals("loans_owed", topLevelRouteForIndex(99))
+        assertTrue(isTopLevelTabRoute("home"))
+        assertTrue(isTopLevelTabRoute("spending"))
+        assertTrue(isTopLevelTabRoute("loans_owed"))
+        assertFalse(isTopLevelTabRoute("settings"))
+        assertFalse(isTopLevelTabRoute("accounts"))
+
+        val app = readMainSource("ui/SpendTrackApp.kt")
+        assertTrue(app.contains(TOP_LEVEL_PAGER_ROUTE) || app.contains("TOP_LEVEL_PAGER_ROUTE"))
+        assertTrue(app.contains("pageCount = { topLevelDestinations.size }"))
+        assertTrue(app.contains("beyondViewportPageCount = 1"))
+        assertTrue(app.contains("topLevelPagerState.animateScrollToPage("))
+        assertTrue(app.contains("userScrollEnabled = canSwipeTabs"))
+        assertTrue(app.contains("!dashboardModalOpen"))
+        assertTrue(app.contains("!spendingModalOpen"))
+        assertTrue(app.contains("!ledgerModalOpen"))
     }
 }

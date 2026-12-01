@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -60,6 +61,9 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -78,7 +82,9 @@ import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -137,6 +143,7 @@ import com.spendtrack.app.ui.dashboard.TopBudgetCategoryCard
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoriesEmptyCard
 import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
 import com.spendtrack.app.ui.ledger.PersonLedgerSummary
+import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
 import com.spendtrack.app.notifications.AllowlistedApps
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
@@ -201,6 +208,47 @@ fun SpendTrackApp(
     }
     var route by rememberSaveable { mutableStateOf("home") }
     var previousRoute by rememberSaveable { mutableStateOf("home") }
+    val reducedMotion = rememberReducedMotionEnabled()
+    val topLevelPagerState = rememberPagerState(
+        initialPage = topLevelIndexForRoute(route) ?: 0,
+        pageCount = { topLevelDestinations.size }
+    )
+    val appCoroutineScope = rememberCoroutineScope()
+    val selectTopLevelTab: (String) -> Unit = { targetRoute ->
+        val targetIndex = topLevelIndexForRoute(targetRoute)
+        if (targetIndex != null) {
+            route = targetRoute
+            appCoroutineScope.launch {
+                topLevelPagerState.animateScrollToPage(
+                    page = targetIndex,
+                    animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 600f)
+                )
+            }
+        } else {
+            route = targetRoute
+        }
+    }
+    val jumpToRoute: (String) -> Unit = { targetRoute ->
+        route = targetRoute
+        val targetIndex = topLevelIndexForRoute(targetRoute)
+        if (targetIndex != null) {
+            appCoroutineScope.launch {
+                topLevelPagerState.scrollToPage(targetIndex)
+            }
+        }
+    }
+    LaunchedEffect(topLevelPagerState) {
+        snapshotFlow { topLevelPagerState.settledPage to topLevelPagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (settledIndex, isScrolling) ->
+                if (!isScrolling && isTopLevelTabRoute(route)) {
+                    val settledRoute = topLevelRouteForIndex(settledIndex)
+                    if (route != settledRoute) {
+                        route = settledRoute
+                    }
+                }
+            }
+    }
     var overlay by rememberSaveable(stateSaver = run {
         androidx.compose.runtime.saveable.Saver(
             save = { it.name },
@@ -211,6 +259,7 @@ fun SpendTrackApp(
     var selectedCardPaymentCardId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedCardPaymentAmount by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingDraftId by rememberSaveable { mutableLongStateOf(0L) }
+    var editingDraftLinkPersonId by rememberSaveable { mutableStateOf<Long?>(null) }
     var draftEditReturnOverlay by rememberSaveable { mutableStateOf(Overlay.TRANSACTION_DRAFTS) }
     var autoDraftReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
 
@@ -242,12 +291,12 @@ fun SpendTrackApp(
                 onWidgetActionConsumed()
             }
             "spending" -> {
-                route = "spending"
+                jumpToRoute("spending")
                 onWidgetActionConsumed()
             }
             "accounts" -> {
                 overlay = Overlay.NONE
-                route = "accounts"
+                jumpToRoute("accounts")
                 onWidgetActionConsumed()
             }
             DraftNotificationHelper.ACTION_OPEN_DRAFTS -> {
@@ -286,7 +335,12 @@ fun SpendTrackApp(
     LaunchedEffect(currentDashboardMonth) {
         dashboardViewModel.selectMonth(currentDashboardMonth)
     }
+    val dashboardListState = rememberLazyListState()
     val spendingListState = rememberLazyListState()
+    val ledgerListState = rememberLazyListState()
+    var dashboardModalOpen by remember { mutableStateOf(false) }
+    var spendingModalOpen by remember { mutableStateOf(false) }
+    var ledgerModalOpen by remember { mutableStateOf(false) }
     var spendingQuery by rememberSaveable { mutableStateOf("") }
     var spendingCategoryFilter by rememberSaveable { mutableStateOf<Long?>(null) }
     var spendingAccountFilter by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -339,15 +393,22 @@ fun SpendTrackApp(
         when {
             overlay == Overlay.TEST_PARSER_SANDBOX -> overlay = Overlay.NOTIFICATION_AUTO_DRAFT
             overlay == Overlay.NOTIFICATION_AUTO_DRAFT -> overlay = autoDraftReturnOverlay
-            overlay == Overlay.EDIT_DRAFT -> overlay = draftEditReturnOverlay
+            overlay == Overlay.EDIT_DRAFT -> {
+                editingDraftLinkPersonId = null
+                overlay = draftEditReturnOverlay
+            }
             overlay != Overlay.NONE -> overlay = Overlay.NONE
-            route == "settings" -> route = if (previousRoute == "settings" || previousRoute.isBlank()) "home" else previousRoute
-            route != "home" -> route = "home"
+            route == "settings" -> {
+                val target = if (previousRoute == "settings" || previousRoute.isBlank()) "home" else previousRoute
+                jumpToRoute(target)
+            }
+            route != "home" -> {
+                if (isTopLevelTabRoute(route)) selectTopLevelTab("home") else jumpToRoute("home")
+            }
         }
     }
     SpendTrackTheme(darkTheme = darkTheme, trueBlack = trueBlack) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            val reducedMotion = rememberReducedMotionEnabled()
             Box(Modifier.fillMaxSize()) {
                 if (isAppLocked) {
                     BiometricLockScreen(onUnlockRequest)
@@ -383,6 +444,9 @@ fun SpendTrackApp(
                         onCreatePerson = viewModel::createPerson
                     )
                     Overlay.EDIT_TRANSACTION -> transactions.find { it.id == editingTransactionId }?.let { transaction ->
+                        val linkedSettlement = remember(owed, transaction.id) {
+                            owed.firstOrNull { it.linkedTransactionId == transaction.id }
+                        }
                         AddTransactionScreen(
                             accounts = accounts,
                             categories = categories,
@@ -392,7 +456,19 @@ fun SpendTrackApp(
                             initial = transaction,
                             onSaveRecurring = { viewModel.addRecurringTransaction(it); overlay = Overlay.NONE },
                             owedParticipants = activeOwedParticipants,
-                            onCreatePerson = viewModel::createPerson
+                            onCreatePerson = viewModel::createPerson,
+                            people = people,
+                            owedEntries = owed,
+                            linkedSettlement = linkedSettlement,
+                            onUnlinkSettlement = { txId -> viewModel.unlinkTransactionFromSettlement(txId) },
+                            onSavedWithSettlementLink = { updatedTx, targetPersonId ->
+                                if (targetPersonId != null && linkedSettlement == null) {
+                                    viewModel.updateTransactionAndLinkSettlement(updatedTx, targetPersonId)
+                                } else {
+                                    viewModel.updateTransaction(updatedTx)
+                                }
+                                overlay = Overlay.NONE
+                            }
                         )
                     }
                     Overlay.ACCOUNTS -> AccountsScreen(
@@ -508,9 +584,16 @@ fun SpendTrackApp(
                             PersonalLedgerCalculator.consolidateByPerson(owed)
                                 .firstOrNull { it.normalizedName == selectedLedgerPersonKey }
                         }
+                        val personEntity = remember(people, selectedLedgerPersonKey) {
+                            selectedLedgerPersonKey?.let { key ->
+                                people.firstOrNull { it.normalizedName == key }
+                            }
+                        }
                         if (personSummary != null) {
                             PersonLedgerDetailScreen(
                                 summary = personSummary,
+                                personId = personEntity?.id,
+                                owedEntries = owed,
                                 transactions = transactions,
                                 accounts = accounts,
                                 bottomContentPadding = 0.dp,
@@ -519,6 +602,12 @@ fun SpendTrackApp(
                                 onDeleteOwed = viewModel::deleteOwed,
                                 onSettleOwed = { owedId, amount, accId -> viewModel.settleOwed(owedId, amount, accId) },
                                 onSettlePersonNet = { personKey, amount, accId -> viewModel.settlePersonNet(personKey, amount, accId) },
+                                onLinkExistingTransaction = { txId, targetPersonId ->
+                                    viewModel.linkTransactionToSettlement(txId, targetPersonId, excludeFromCalculations = true)
+                                },
+                                onUnlinkSettlement = { txId ->
+                                    viewModel.unlinkTransactionFromSettlement(txId)
+                                },
                                 onSquareOffPerson = viewModel::squareOffPerson,
                                 onNavigateToOriginalTransaction = { txId ->
                                     val targetTx = transactions.firstOrNull { it.id == txId }
@@ -553,7 +642,7 @@ fun SpendTrackApp(
                                         }
                                         focusedTransactionId = txId
                                         overlay = Overlay.NONE
-                                        route = "spending"
+                                        jumpToRoute("spending")
                                     }
                                 }
                             )
@@ -585,12 +674,14 @@ fun SpendTrackApp(
                         accounts = accounts,
                         categories = categories,
                         defaultAccountId = defaultAccountId,
+                        people = people,
+                        owed = owed,
                         onBack = { overlay = Overlay.NONE },
                         onOpenSettings = {
                             autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
                             overlay = Overlay.NOTIFICATION_AUTO_DRAFT
                         },
-                        onApprove = { draftId ->
+                        onApprove = { draftId, linkPersonId ->
                             val target = pendingDrafts.find { it.id == draftId }
                             val isIncompleteTransfer = target != null &&
                                 target.type == TransactionType.TRANSFER &&
@@ -601,14 +692,16 @@ fun SpendTrackApp(
                                     )
                             if (isIncompleteTransfer) {
                                 editingDraftId = target.id
+                                editingDraftLinkPersonId = null
                                 draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                                 overlay = Overlay.EDIT_DRAFT
                             } else {
-                                viewModel.approveDraft(draftId, defaultAccountId)
+                                viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
                             }
                         },
-                        onEdit = { draft ->
+                        onEdit = { draft, linkPersonId ->
                             editingDraftId = draft.id
+                            editingDraftLinkPersonId = linkPersonId
                             draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                             overlay = Overlay.EDIT_DRAFT
                         },
@@ -648,10 +741,14 @@ fun SpendTrackApp(
                                 initialType = draft.type,
                                 defaultAccountId = defaultAccountId,
                                 onSaved = { editedTx ->
-                                    viewModel.approveDraftWithEditedTransaction(draft.id, editedTx)
+                                    viewModel.approveDraftWithEditedTransaction(draft.id, editedTx, null)
+                                    editingDraftLinkPersonId = null
                                     overlay = draftEditReturnOverlay
                                 },
-                                onCancel = { overlay = draftEditReturnOverlay },
+                                onCancel = {
+                                    editingDraftLinkPersonId = null
+                                    overlay = draftEditReturnOverlay
+                                },
                                 owedParticipants = activeOwedParticipants,
                                 onCreatePerson = viewModel::createPerson,
                                 draftId = draft.id,
@@ -661,7 +758,15 @@ fun SpendTrackApp(
                                     draft.sourcePackage,
                                     draft.secondarySourcePackage
                                 ),
-                                originalNotificationRef = draft.utrOrRef
+                                originalNotificationRef = draft.utrOrRef,
+                                people = people,
+                                owedEntries = owed,
+                                initialLinkPersonId = editingDraftLinkPersonId,
+                                onSavedWithSettlementLink = { editedTx, linkPersonId ->
+                                    viewModel.approveDraftWithEditedTransaction(draft.id, editedTx, linkPersonId)
+                                    editingDraftLinkPersonId = null
+                                    overlay = draftEditReturnOverlay
+                                }
                             )
                         } else if (!pendingDraftsLoaded) {
                             Box(
@@ -701,8 +806,9 @@ fun SpendTrackApp(
                         }
                     )
                     else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                        val transitionRoute = if (isTopLevelTabRoute(route)) TOP_LEVEL_PAGER_ROUTE else route
                         AnimatedContent(
-                            targetState = route,
+                            targetState = transitionRoute,
                             transitionSpec = {
                                 SpendTrackMotion.routeTransition(initialState, targetState, reducedMotion)
                                     .using(SizeTransform(clip = false))
@@ -710,96 +816,119 @@ fun SpendTrackApp(
                             label = "RouteTransition",
                         ) { currentRoute ->
                             when (currentRoute) {
-                                "home" -> Dashboard(
-                                    uiState = dashboardUiState,
-                                    bottomContentPadding = bottomContentPadding,
-                                    onMonthSelected = { newMonth ->
-                                        dashboardMonthStr = newMonth.toString()
-                                        dashboardViewModel.selectMonth(newMonth)
-                                    },
-                                    onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
-                                    onPayCard = { bill ->
-                                        selectedCardPaymentCardId = bill.card.id
-                                        selectedCardPaymentAmount = bill.statementAmountPaise
-                                        overlay = Overlay.CARD_PAYMENT
-                                    },
-                                    onSettings = {
-                                        previousRoute = route
-                                        overlay = Overlay.NONE
-                                        route = "settings"
-                                    },
-                                    onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
-                                )
-                                "spending" -> {
-                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
-                                    val currentDateFilter = TransactionDateFilter(
-                                        type = currentFilterType,
-                                        customStartDateEpochDay = spendingCustomStartDay,
-                                        customEndDateEpochDay = spendingCustomEndDay
-                                    )
-                                    val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
-                                        .getOrDefault(TransactionKindFilter.ALL)
-                                    Spending(
-                                        transactions = transactions,
-                                        categories = categories,
-                                        accounts = accounts,
-                                        remove = viewModel::deleteTransaction,
-                                        bottomContentPadding = bottomContentPadding,
-                                        listState = spendingListState,
-                                        query = spendingQuery,
-                                        onQueryChange = { spendingQuery = it },
-                                        categoryFilter = spendingCategoryFilter,
-                                        onCategoryFilterChange = { spendingCategoryFilter = it },
-                                        accountFilter = spendingAccountFilter,
-                                        onAccountFilterChange = { spendingAccountFilter = it },
-                                        kindFilter = currentKindFilter,
-                                        onKindFilterChange = { spendingKindFilter = it.name },
-                                        amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                        onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
-                                        dateFilter = currentDateFilter,
-                                        onDateFilterChange = { newFilter ->
-                                            spendingDateFilterType = newFilter.type.name
-                                            spendingCustomStartDay = newFilter.customStartDateEpochDay
-                                            spendingCustomEndDay = newFilter.customEndDateEpochDay
-                                        },
-                                        onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
-                                        onSettings = {
-                                            previousRoute = route
-                                            overlay = Overlay.NONE
-                                            route = "settings"
-                                        },
-                                        focusedTransactionId = focusedTransactionId,
-                                        onFocusedTransactionConsumed = { focusedTransactionId = null },
-                                        pendingDraftCount = pendingDraftCount,
-                                        onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
-                                    )
-                                }
-                                "loans_owed" -> LoansOwed(
-                                    loans = loans,
-                                    owed = owed,
-                                    accounts = accounts,
-                                    transactions = transactions,
-                                    bottomContentPadding = bottomContentPadding,
-                                    onUpdateLoan = viewModel::updateLoan,
-                                    onDeleteLoan = viewModel::deleteLoan,
-                                    onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
-                                    onOpenPersonLedger = { personKey ->
-                                        selectedLedgerPersonKey = personKey
-                                        overlay = Overlay.PERSON_LEDGER_DETAIL
-                                    },
-                                    onSquareOffPerson = viewModel::squareOffPerson,
-                                    onSettings = {
-                                        previousRoute = route
-                                        overlay = Overlay.NONE
-                                        route = "settings"
+                                TOP_LEVEL_PAGER_ROUTE -> {
+                                    val canSwipeTabs = !isAppLocked &&
+                                        overlay == Overlay.NONE &&
+                                        isTopLevelTabRoute(route) &&
+                                        !dashboardModalOpen &&
+                                        !spendingModalOpen &&
+                                        !ledgerModalOpen
+                                    HorizontalPager(
+                                        state = topLevelPagerState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        beyondViewportPageCount = 1,
+                                        userScrollEnabled = canSwipeTabs,
+                                    ) { page ->
+                                        when (topLevelRouteForIndex(page)) {
+                                            "home" -> Dashboard(
+                                                uiState = dashboardUiState,
+                                                bottomContentPadding = bottomContentPadding,
+                                                listState = dashboardListState,
+                                                onMonthSelected = { newMonth ->
+                                                    dashboardMonthStr = newMonth.toString()
+                                                    dashboardViewModel.selectMonth(newMonth)
+                                                },
+                                                onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
+                                                onPayCard = { bill ->
+                                                    selectedCardPaymentCardId = bill.card.id
+                                                    selectedCardPaymentAmount = bill.statementAmountPaise
+                                                    overlay = Overlay.CARD_PAYMENT
+                                                },
+                                                onSettings = {
+                                                    previousRoute = topLevelRouteForIndex(topLevelPagerState.currentPage)
+                                                    overlay = Overlay.NONE
+                                                    route = "settings"
+                                                },
+                                                onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                                                onModalVisibilityChange = { dashboardModalOpen = it }
+                                            )
+                                            "spending" -> {
+                                                val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
+                                                val currentDateFilter = TransactionDateFilter(
+                                                    type = currentFilterType,
+                                                    customStartDateEpochDay = spendingCustomStartDay,
+                                                    customEndDateEpochDay = spendingCustomEndDay
+                                                )
+                                                val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
+                                                    .getOrDefault(TransactionKindFilter.ALL)
+                                                Spending(
+                                                    transactions = transactions,
+                                                    categories = categories,
+                                                    accounts = accounts,
+                                                    owed = owed,
+                                                    remove = viewModel::deleteTransaction,
+                                                    bottomContentPadding = bottomContentPadding,
+                                                    listState = spendingListState,
+                                                    query = spendingQuery,
+                                                    onQueryChange = { spendingQuery = it },
+                                                    categoryFilter = spendingCategoryFilter,
+                                                    onCategoryFilterChange = { spendingCategoryFilter = it },
+                                                    accountFilter = spendingAccountFilter,
+                                                    onAccountFilterChange = { spendingAccountFilter = it },
+                                                    kindFilter = currentKindFilter,
+                                                    onKindFilterChange = { spendingKindFilter = it.name },
+                                                    amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
+                                                    onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
+                                                    dateFilter = currentDateFilter,
+                                                    onDateFilterChange = { newFilter ->
+                                                        spendingDateFilterType = newFilter.type.name
+                                                        spendingCustomStartDay = newFilter.customStartDateEpochDay
+                                                        spendingCustomEndDay = newFilter.customEndDateEpochDay
+                                                    },
+                                                    onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
+                                                    onSettings = {
+                                                        previousRoute = topLevelRouteForIndex(topLevelPagerState.currentPage)
+                                                        overlay = Overlay.NONE
+                                                        route = "settings"
+                                                    },
+                                                    focusedTransactionId = focusedTransactionId,
+                                                    onFocusedTransactionConsumed = { focusedTransactionId = null },
+                                                    pendingDraftCount = pendingDraftCount,
+                                                    onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                                                    onModalVisibilityChange = { spendingModalOpen = it }
+                                                )
+                                            }
+                                            else -> LoansOwed(
+                                                loans = loans,
+                                                owed = owed,
+                                                accounts = accounts,
+                                                transactions = transactions,
+                                                bottomContentPadding = bottomContentPadding,
+                                                listState = ledgerListState,
+                                                onUpdateLoan = viewModel::updateLoan,
+                                                onDeleteLoan = viewModel::deleteLoan,
+                                                onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
+                                                onOpenPersonLedger = { personKey ->
+                                                    selectedLedgerPersonKey = personKey
+                                                    overlay = Overlay.PERSON_LEDGER_DETAIL
+                                                },
+                                                onSquareOffPerson = viewModel::squareOffPerson,
+                                                onSettings = {
+                                                    previousRoute = topLevelRouteForIndex(topLevelPagerState.currentPage)
+                                                    overlay = Overlay.NONE
+                                                    route = "settings"
+                                                },
+                                                onModalVisibilityChange = { ledgerModalOpen = it }
+                                            )
+                                        }
                                     }
-                                )
+                                }
                                 "accounts" -> AccountsScreen(
                                     accounts = accounts,
                                     bottomContentPadding = bottomContentPadding,
                                     defaultAccountId = defaultAccountId,
                                     onSetDefaultAccount = selectDefaultAccount,
-                                    onBack = { route = "home" },
+                                    onBack = { jumpToRoute("home") },
                                     onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal ->
                                         viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal)
                                     },
@@ -824,7 +953,7 @@ fun SpendTrackApp(
                                         onBack = {
                                             val target = if (previousRoute == "settings" || previousRoute.isBlank()) "home" else previousRoute
                                             overlay = Overlay.NONE
-                                            route = target
+                                            jumpToRoute(target)
                                         },
                                         onAccounts = { overlay = Overlay.ACCOUNTS },
                                         onCategories = { overlay = Overlay.CATEGORIES },
@@ -851,14 +980,16 @@ fun SpendTrackApp(
                             }
                         }
                         if (overlay == Overlay.LOAN_OWED_CHOOSER) LoanOwedActionDialog(onLoan = { overlay = Overlay.ADD_LOAN }, onOwed = { overlay = Overlay.ADD_OWED }, onDismiss = { overlay = Overlay.NONE })
-                        if (route in listOf("home", "spending", "loans_owed") && overlay == Overlay.NONE) {
+                        if (isTopLevelTabRoute(route) && overlay == Overlay.NONE) {
+                            val activePagerRoute = topLevelRouteForIndex(topLevelPagerState.currentPage)
                             FloatingControls(
-                                route = route,
+                                route = activePagerRoute,
+                                pagerState = topLevelPagerState,
                                 modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter).onSizeChanged { floatingControlsHeightPx = it.height },
-                                changeRoute = { route = it },
+                                changeRoute = selectTopLevelTab,
                             ) {
                                 transactionInitialType = TransactionType.EXPENSE
-                                overlay = if (route == "loans_owed") Overlay.LOAN_OWED_CHOOSER else Overlay.TRANSACTION
+                                overlay = if (activePagerRoute == "loans_owed") Overlay.LOAN_OWED_CHOOSER else Overlay.TRANSACTION
                             }
                         }
                     }
@@ -877,7 +1008,13 @@ fun SpendTrackApp(
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable private fun FloatingControls(route: String, modifier: Modifier = Modifier, changeRoute: (String) -> Unit, add: () -> Unit) {
+@Composable private fun FloatingControls(
+    route: String,
+    pagerState: PagerState,
+    modifier: Modifier = Modifier,
+    changeRoute: (String) -> Unit,
+    add: () -> Unit,
+) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
     Layout(
@@ -890,18 +1027,16 @@ fun SpendTrackApp(
                 tonalElevation = 6.dp,
                 shadowElevation = 10.dp,
             ) {
-                val selectedTabIndex = topLevelDestinations.indexOfFirst { it.route == route }.coerceAtLeast(0)
+                val pagerPosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                    .coerceIn(0f, (topLevelDestinations.size - 1).toFloat())
+                val selectedTabIndex = pagerPosition.roundToInt().coerceIn(0, topLevelDestinations.lastIndex)
                 val slotWidthDp = 54.dp
                 val slotHeightDp = 46.dp
                 val slotGapDp = 6.dp
                 val slotPitchPx = with(LocalDensity.current) { (slotWidthDp + slotGapDp).toPx() }
-                val indicatorTranslationPx by animateFloatAsState(
-                    targetValue = selectedTabIndex * slotPitchPx,
-                    animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 600f),
-                    label = "FloatingNavIndicatorX",
-                )
+                val indicatorTranslationPx = pagerPosition * slotPitchPx
                 Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                    // Composite-only sliding capsule indicator avoids per-frame relayout during tab switches
+                    // Composite-only sliding capsule indicator synced directly with pager scroll progress
                     Box(
                         modifier = Modifier
                             .size(width = slotWidthDp, height = slotHeightDp)
@@ -913,8 +1048,8 @@ fun SpendTrackApp(
                         horizontalArrangement = Arrangement.spacedBy(slotGapDp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        topLevelDestinations.forEach { destination ->
-                            val isSelected = route == destination.route
+                        topLevelDestinations.forEachIndexed { index, destination ->
+                            val isSelected = selectedTabIndex == index
                             val contentColor by animateColorAsState(
                                 targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 animationSpec = tween(
@@ -926,7 +1061,7 @@ fun SpendTrackApp(
                             val tabInteractionSource = remember { MutableInteractionSource() }
                             FilledIconButton(
                                 onClick = {
-                                    if (route != destination.route) {
+                                    if (pagerState.currentPage != index || pagerState.isScrollInProgress || route != destination.route) {
                                         haptics.selection()
                                         changeRoute(destination.route)
                                     }
@@ -1191,11 +1326,13 @@ private fun CreditCardBillAlertSection(
 @Composable private fun Dashboard(
     uiState: DashboardUiState,
     bottomContentPadding: Dp,
+    listState: LazyListState = rememberLazyListState(),
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit,
-    onOpenDrafts: () -> Unit = {}
+    onOpenDrafts: () -> Unit = {},
+    onModalVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     val isReady = uiState is DashboardUiState.Ready
@@ -1219,11 +1356,13 @@ private fun CreditCardBillAlertSection(
             DashboardContent(
                 state = readyState,
                 bottomContentPadding = bottomContentPadding,
+                listState = listState,
                 onMonthSelected = onMonthSelected,
                 onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
                 onPayCard = onPayCard,
                 onSettings = onSettings,
                 onOpenDrafts = onOpenDrafts,
+                onModalVisibilityChange = onModalVisibilityChange,
                 reducedMotion = reducedMotion
             )
         }
@@ -1233,17 +1372,25 @@ private fun CreditCardBillAlertSection(
 @Composable private fun DashboardContent(
     state: DashboardUiState.Ready,
     bottomContentPadding: Dp,
+    listState: LazyListState = rememberLazyListState(),
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit,
     onOpenDrafts: () -> Unit = {},
+    onModalVisibilityChange: (Boolean) -> Unit = {},
     reducedMotion: Boolean = rememberReducedMotionEnabled()
 ) {
     val haptics = rememberSpendTrackHaptics()
-    val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     var showMonthPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showMonthPicker) {
+        onModalVisibilityChange(showMonthPicker)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onModalVisibilityChange(false) }
+    }
 
     val selectedMonth = state.selectedMonth
     val isCurrentMonth = state.isCurrentMonth
@@ -1428,6 +1575,7 @@ private fun CreditCardBillAlertSection(
     transactions: List<TransactionEntity>,
     categories: List<CategoryEntity>,
     accounts: List<AccountEntity>,
+    owed: List<OwedEntity> = emptyList(),
     remove: (Long) -> Unit,
     bottomContentPadding: Dp,
     listState: LazyListState,
@@ -1448,18 +1596,32 @@ private fun CreditCardBillAlertSection(
     focusedTransactionId: Long? = null,
     onFocusedTransactionConsumed: () -> Unit = {},
     pendingDraftCount: Int = 0,
-    onOpenDrafts: () -> Unit = {}
+    onOpenDrafts: () -> Unit = {},
+    onModalVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
     var categoryExpanded by remember { mutableStateOf(false) }
     var dateExpanded by remember { mutableStateOf(false) }
+    var accountExpanded by remember { mutableStateOf(false) }
     var showCustomDateRangeDialog by remember { mutableStateOf(false) }
     var showAmountRangeDialog by remember { mutableStateOf(false) }
+    var deletingLinkedTx by remember { mutableStateOf<Pair<TransactionEntity, OwedEntity>?>(null) }
+
+    val hasModalOpen = categoryExpanded || dateExpanded || accountExpanded || showCustomDateRangeDialog || showAmountRangeDialog || deletingLinkedTx != null
+    LaunchedEffect(hasModalOpen) {
+        onModalVisibilityChange(hasModalOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onModalVisibilityChange(false) }
+    }
     var minimumAmountText by rememberSaveable(amountRange.minimumPaise) { mutableStateOf(amountRange.minimumPaise?.let(::formatPaiseInput).orEmpty()) }
     var maximumAmountText by rememberSaveable(amountRange.maximumPaise) { mutableStateOf(amountRange.maximumPaise?.let(::formatPaiseInput).orEmpty()) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
+    val linkedSettlementByTxId = remember(owed) {
+        owed.filter { it.linkedTransactionId != null }.associateBy { it.linkedTransactionId!! }
+    }
 
     val visible = remember(transactions, query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter, categories, accounts) {
         TransactionDateFilter.filterTransactions(
@@ -1609,6 +1771,46 @@ private fun CreditCardBillAlertSection(
                 }
             },
             dismissButton = {}
+        )
+    }
+    deletingLinkedTx?.let { (tx, linkedSettlement) ->
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+        AlertDialog(
+            onDismissRequest = { deletingLinkedTx = null },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete Linked Transaction?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "Deleting \"${tx.description.ifBlank { "this transaction" }}\" (${money(tx.amountPaise)}) will also remove its linked Personal Ledger settlement for ${linkedSettlement.personName} and restore their owed balance.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.reject()
+                        remove(tx.id)
+                        deletingLinkedTx = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shapes = ButtonDefaults.shapes()
+                ) {
+                    Text("Delete Both")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { haptics.click(); deletingLinkedTx = null },
+                    shapes = ButtonDefaults.shapes()
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -1847,7 +2049,6 @@ private fun CreditCardBillAlertSection(
                 selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                var accountExpanded by remember { mutableStateOf(false) }
                 Box(Modifier.weight(1f)) {
                     val accChipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
@@ -1947,6 +2148,7 @@ private fun CreditCardBillAlertSection(
             }
         }
         items(displayedItems, key = { it.id }) { t ->
+            val linkedSettlement = linkedSettlementByTxId[t.id]
             TransactionCard(
                 transaction = t,
                 accounts = accounts,
@@ -1954,8 +2156,15 @@ private fun CreditCardBillAlertSection(
                 accountMap = accountMap,
                 categoryMap = categoryMap,
                 onEdit = onEdit,
-                onDelete = remove,
-                isHighlighted = t.id == focusedTransactionId
+                onDelete = { txId ->
+                    if (linkedSettlement != null) {
+                        deletingLinkedTx = t to linkedSettlement
+                    } else {
+                        remove(txId)
+                    }
+                },
+                isHighlighted = t.id == focusedTransactionId,
+                linkedSettlementPersonName = linkedSettlement?.personName
             )
         }
         if (hasOlderTransactions && !canQuickRevealPast) {
@@ -2031,6 +2240,7 @@ fun TransactionCard(
     accountMap: Map<Long, AccountEntity>? = null,
     categoryMap: Map<Long, CategoryEntity>? = null,
     isHighlighted: Boolean = false,
+    linkedSettlementPersonName: String? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val isTransfer = transaction.type == TransactionType.TRANSFER
@@ -2200,6 +2410,15 @@ fun TransactionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (!linkedSettlementPersonName.isNullOrBlank()) {
+                    Text(
+                        text = "Linked settlement · $linkedSettlementPersonName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (onEdit != null || onDelete != null) {
@@ -2255,15 +2474,16 @@ fun TransactionCard(
     accounts: List<AccountEntity> = emptyList(),
     transactions: List<TransactionEntity> = emptyList(),
     bottomContentPadding: Dp,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateLoan: (LoanEntity) -> Unit,
     onDeleteLoan: (LoanEntity) -> Unit,
     onRepayLoan: (Long, Long, Long) -> Unit,
     onOpenPersonLedger: (String) -> Unit,
     onSquareOffPerson: (String) -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onModalVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val haptics = rememberSpendTrackHaptics()
-    val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val personSummaries = remember(owed) { PersonalLedgerCalculator.consolidateByPerson(owed) }
     val visiblePersonSummaries = remember(personSummaries) { PersonalLedgerCalculator.filterActive(personSummaries) }
@@ -2271,6 +2491,13 @@ fun TransactionCard(
     var managingLoan by remember { mutableStateOf<LoanEntity?>(null) }
     var historyLoan by remember { mutableStateOf<LoanEntity?>(null) }
     var squaringOffSummary by remember { mutableStateOf<PersonLedgerSummary?>(null) }
+    val hasModalOpen = managingLoan != null || historyLoan != null || squaringOffSummary != null
+    LaunchedEffect(hasModalOpen) {
+        onModalVisibilityChange(hasModalOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onModalVisibilityChange(false) }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
@@ -2501,6 +2728,8 @@ private fun PersonLedgerSummaryCard(
 @Composable
 private fun PersonLedgerDetailScreen(
     summary: PersonLedgerSummary,
+    personId: Long?,
+    owedEntries: List<OwedEntity>,
     transactions: List<TransactionEntity>,
     accounts: List<AccountEntity>,
     bottomContentPadding: Dp,
@@ -2509,11 +2738,17 @@ private fun PersonLedgerDetailScreen(
     onDeleteOwed: (OwedEntity) -> Unit,
     onSettleOwed: (Long, Long, Long) -> Unit,
     onSettlePersonNet: (String, Long, Long) -> Unit,
+    onLinkExistingTransaction: (Long, Long) -> Unit,
+    onUnlinkSettlement: (Long) -> Unit,
     onSquareOffPerson: (String) -> Unit,
     onNavigateToOriginalTransaction: (Long) -> Unit
 ) {
     val haptics = rememberSpendTrackHaptics()
     val txMap = remember(transactions) { transactions.associateBy { it.id } }
+    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
+    val linkedTransactionIds = remember(owedEntries) {
+        owedEntries.mapNotNullTo(HashSet()) { it.linkedTransactionId }
+    }
     var managingOwed by remember { mutableStateOf<OwedEntity?>(null) }
     var settlingOwed by remember { mutableStateOf<OwedEntity?>(null) }
     var settlingNet by remember { mutableStateOf(false) }
@@ -2594,7 +2829,7 @@ private fun PersonLedgerDetailScreen(
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Settle Net (${money(summary.netAmountPaise)})")
+                            Text("Settle Up (${money(summary.netAmountPaise)})")
                         }
                     }
                 }
@@ -2607,120 +2842,219 @@ private fun PersonLedgerDetailScreen(
             )
         }
         items(summary.entries, key = { "detail_owed_${it.id}" }) { entry ->
-            val originTx = entry.sourceTransactionId?.let { txMap[it] }
-            val isIncoming = entry.direction == OwedDirection.OWED_TO_ME
-            val isSettled = entry.amountPaise <= 0L
-            val badgeBg = when {
-                isSettled -> MaterialTheme.colorScheme.surfaceContainerHighest
-                isIncoming -> MaterialTheme.colorScheme.primaryContainer
-                else -> MaterialTheme.colorScheme.errorContainer
-            }
-            val badgeFg = when {
-                isSettled -> MaterialTheme.colorScheme.onSurfaceVariant
-                isIncoming -> MaterialTheme.colorScheme.onPrimaryContainer
-                else -> MaterialTheme.colorScheme.onErrorContainer
-            }
-            val badgeText = when {
-                isSettled -> "Settled"
-                isIncoming -> "Owes you"
-                else -> "You owe"
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            val isLinkedSettlement = entry.isSettlement || entry.linkedTransactionId != null
+            if (isLinkedSettlement) {
+                val linkedTx = entry.linkedTransactionId?.let { txMap[it] }
+                val linkedAcc = linkedTx?.let { accountMap[it.accountId] }
+                val isIncoming = entry.direction == OwedDirection.OWED_TO_ME
+                val dateEpoch = entry.dateEpochDay ?: linkedTx?.dateEpochDay
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(shape = RoundedCornerShape(100), color = badgeBg) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(100),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = if (isIncoming) "Linked Settlement · Received" else "Linked Settlement · Paid",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                                 Text(
-                                    badgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = badgeFg,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    text = linkedTx?.description?.ifBlank { entry.note } ?: entry.note.ifBlank { "Linked settlement" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                entry.note.ifBlank { originTx?.description?.ifBlank { "Shared entry" } ?: "Ledger entry" },
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                text = money(entry.amountPaise),
+                                style = MaterialTheme.typography.titleMedium.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            money(entry.amountPaise),
-                            style = MaterialTheme.typography.titleMedium.tabular(),
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSettled) MaterialTheme.colorScheme.onSurfaceVariant else badgeFg
+                        val metaParts = listOfNotNull(
+                            linkedAcc?.name,
+                            dateEpoch?.let { formatDdMmmYyyy(it) }
                         )
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (linkedTx != null) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.click()
+                                        onNavigateToOriginalTransaction(linkedTx.id)
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("View Transaction", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            entry.linkedTransactionId?.let { txId ->
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.selection()
+                                        onUnlinkSettlement(txId)
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = if (linkedTx == null) Modifier.weight(1f) else Modifier
+                                ) {
+                                    Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Unlink")
+                                }
+                            }
+                        }
                     }
-                    if (entry.originalAmountPaise > 0L || entry.repaidAmountPaise > 0L) {
-                        val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
-                        Text(
-                            "Original: ${money(orig)} · Settled: ${money(entry.repaidAmountPaise)}",
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (originTx != null) {
-                        Text(
-                            "Source tx: ${originTx.description.ifBlank { "Transaction" }} · ${formatDate(originTx.dateEpochDay)} · ${money(originTx.amountPaise)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (entry.sourceTransactionId != null) {
-                        Text(
-                            "Original transaction was deleted",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                }
+            } else {
+                val originTx = entry.sourceTransactionId?.let { txMap[it] }
+                val isIncoming = entry.direction == OwedDirection.OWED_TO_ME
+                val isSettled = entry.amountPaise <= 0L
+                val badgeBg = when {
+                    isSettled -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    isIncoming -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.errorContainer
+                }
+                val badgeFg = when {
+                    isSettled -> MaterialTheme.colorScheme.onSurfaceVariant
+                    isIncoming -> MaterialTheme.colorScheme.onPrimaryContainer
+                    else -> MaterialTheme.colorScheme.onErrorContainer
+                }
+                val badgeText = when {
+                    isSettled -> "Settled"
+                    isIncoming -> "Owes you"
+                    else -> "You owe"
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(shape = RoundedCornerShape(100), color = badgeBg) {
+                                    Text(
+                                        badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Text(
+                                    entry.note.ifBlank { originTx?.description?.ifBlank { "Shared entry" } ?: "Ledger entry" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                money(entry.amountPaise),
+                                style = MaterialTheme.typography.titleMedium.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSettled) MaterialTheme.colorScheme.onSurfaceVariant else badgeFg
+                            )
+                        }
+                        if (entry.originalAmountPaise > 0L || entry.repaidAmountPaise > 0L) {
+                            val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
+                            Text(
+                                "Original: ${money(orig)} · Settled: ${money(entry.repaidAmountPaise)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (originTx != null) {
-                            FilledTonalButton(
-                                onClick = {
-                                    haptics.click()
-                                    onNavigateToOriginalTransaction(originTx.id)
-                                },
-                                shapes = ButtonDefaults.shapes(),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("View Original", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
+                            Text(
+                                "Source tx: ${originTx.description.ifBlank { "Transaction" }} · ${formatDate(originTx.dateEpochDay)} · ${money(originTx.amountPaise)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (entry.sourceTransactionId != null) {
+                            Text(
+                                "Original transaction was deleted",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        if (!isSettled) {
-                            OutlinedButton(
-                                onClick = { haptics.click(); settlingOwed = entry },
-                                shapes = ButtonDefaults.shapes(),
-                                modifier = if (originTx == null) Modifier.weight(1f) else Modifier
-                            ) {
-                                Text("Settle")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (originTx != null) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.click()
+                                        onNavigateToOriginalTransaction(originTx.id)
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("View Original", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
                             }
-                        }
-                        ActionIcon(Icons.Default.Edit, "Manage entry") {
-                            haptics.click()
-                            managingOwed = entry
+                            if (!isSettled) {
+                                OutlinedButton(
+                                    onClick = { haptics.click(); settlingOwed = entry },
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = if (originTx == null) Modifier.weight(1f) else Modifier
+                                ) {
+                                    Text("Settle")
+                                }
+                            }
+                            ActionIcon(Icons.Default.Edit, "Manage entry") {
+                                haptics.click()
+                                managingOwed = entry
+                            }
                         }
                     }
                 }
@@ -2742,34 +3076,56 @@ private fun PersonLedgerDetailScreen(
         )
     }
     settlingOwed?.let { entry ->
+        val resolvedPersonId = personId
+        val canLinkForSingleEntry = resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L
         SettleOwedDialog(
             owed = entry,
             accounts = accounts,
+            personSummary = if (canLinkForSingleEntry) summary else null,
+            transactions = transactions,
+            linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingOwed = null },
             onSettle = { amount, accountId ->
                 haptics.confirm()
                 onSettleOwed(entry.id, amount, accountId)
                 settlingOwed = null
-            }
+            },
+            onLinkExisting = if (canLinkForSingleEntry && resolvedPersonId != null) {
+                { txId ->
+                    haptics.confirm()
+                    onLinkExistingTransaction(txId, resolvedPersonId)
+                    settlingOwed = null
+                }
+            } else null
         )
     }
     if (settlingNet && summary.netDirection != null && summary.netAmountPaise > 0L) {
-        SettleBalanceDialog(
-            title = "Settle net balance",
+        SettleBalanceBottomSheet(
+            title = "Settle Up",
             subtitle = if (summary.netDirection == OwedDirection.OWED_TO_ME) {
-                "Receive net settlement from ${summary.displayName}"
+                "Receive settlement from ${summary.displayName}"
             } else {
-                "Pay net settlement to ${summary.displayName}"
+                "Pay settlement to ${summary.displayName}"
             },
             maxAmountPaise = summary.netAmountPaise,
             isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
             accounts = accounts,
             itemKey = "net_${summary.normalizedName}",
+            personSummary = summary,
+            transactions = transactions,
+            linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingNet = false },
             onSettle = { amount, accountId ->
                 haptics.confirm()
                 onSettlePersonNet(summary.normalizedName, amount, accountId)
                 settlingNet = false
+            },
+            onLinkExisting = personId?.let { targetPersonId ->
+                { txId ->
+                    haptics.confirm()
+                    onLinkExistingTransaction(txId, targetPersonId)
+                    settlingNet = false
+                }
             }
         )
     }
@@ -5597,15 +5953,21 @@ data class MetricTrend(
     )
 }
 
+private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
+
 @Composable private fun SettleOwedDialog(
     owed: OwedEntity,
     accounts: List<AccountEntity> = emptyList(),
+    personSummary: PersonLedgerSummary? = null,
+    transactions: List<TransactionEntity> = emptyList(),
+    linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onSettle: (Long, Long) -> Unit
+    onSettle: (Long, Long) -> Unit,
+    onLinkExisting: ((Long) -> Unit)? = null,
 ) {
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
-    SettleBalanceDialog(
-        title = "Record settlement",
+    SettleBalanceBottomSheet(
+        title = "Settle Up",
         subtitle = if (isIncoming) {
             "Receive settlement from ${owed.personName}"
         } else {
@@ -5615,23 +5977,35 @@ data class MetricTrend(
         isIncoming = isIncoming,
         accounts = accounts,
         itemKey = "owed_${owed.id}",
+        personSummary = personSummary,
+        transactions = transactions,
+        linkedTransactionIds = linkedTransactionIds,
         onDismiss = onDismiss,
-        onSettle = onSettle
+        onSettle = onSettle,
+        onLinkExisting = onLinkExisting,
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable private fun SettleBalanceDialog(
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun SettleBalanceBottomSheet(
     title: String,
     subtitle: String,
     maxAmountPaise: Long,
     isIncoming: Boolean,
     accounts: List<AccountEntity>,
     itemKey: Any,
+    personSummary: PersonLedgerSummary? = null,
+    transactions: List<TransactionEntity> = emptyList(),
+    linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onSettle: (Long, Long) -> Unit
+    onSettle: (Long, Long) -> Unit,
+    onLinkExisting: ((Long) -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val canLinkExisting = onLinkExisting != null && personSummary != null && personSummary.netDirection != null
+    var activeTab by remember(itemKey) { mutableStateOf(SettleUpTab.RECORD_NEW) }
+
     val eligibleAccounts = remember(accounts, isIncoming) {
         if (isIncoming) accounts else accounts.filterNot { it.isCreditCard }
     }
@@ -5641,26 +6015,90 @@ data class MetricTrend(
 
     var isFullSettlement by remember(itemKey) { mutableStateOf(true) }
     var customAmountText by remember(itemKey) { mutableStateOf("") }
-
     val effectivePaise = if (isFullSettlement) {
         maxAmountPaise
     } else {
         parsePaise(customAmountText).coerceAtMost(maxAmountPaise)
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    var searchQuery by remember(itemKey) { mutableStateOf("") }
+    var selectedTxId by remember(itemKey) { mutableStateOf<Long?>(null) }
+    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
+    val allEligibleTransactions = remember(personSummary, transactions, linkedTransactionIds) {
+        SettlementTransactionMatcher.findEligibleTransactions(
+            personSummary = personSummary,
+            transactions = transactions,
+            linkedTransactionIds = linkedTransactionIds,
+        )
+    }
+    val filteredEligibleTransactions = remember(allEligibleTransactions, searchQuery, accountMap) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) allEligibleTransactions
+        else allEligibleTransactions.filter { candidate ->
+            val tx = candidate.transaction
+            val accName = accountMap[tx.accountId]?.name.orEmpty()
+            val formattedAmt = money(tx.amountPaise)
+            val formattedDate = formatDdMmmYyyy(tx.dateEpochDay)
+            tx.description.contains(q, ignoreCase = true) ||
+                accName.contains(q, ignoreCase = true) ||
+                formattedAmt.contains(q, ignoreCase = true) ||
+                formattedDate.contains(q, ignoreCase = true)
+        }
+    }
+    val selectedCandidate = remember(filteredEligibleTransactions, allEligibleTransactions, selectedTxId) {
+        selectedTxId?.let { id -> allEligibleTransactions.firstOrNull { it.transaction.id == id } }
+    }
+    val personOwedBalance = personSummary?.netAmountPaise ?: maxAmountPaise
 
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.extraExtraLarge
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+
+            if (canLinkExisting) {
+                ExpressiveConnectedButtonGroup(
+                    options = listOf(SettleUpTab.RECORD_NEW, SettleUpTab.LINK_EXISTING),
+                    selected = activeTab,
+                    onSelect = { activeTab = it },
+                    label = { tab ->
+                        when (tab) {
+                            SettleUpTab.RECORD_NEW -> "Record New"
+                            SettleUpTab.LINK_EXISTING -> "Link Existing"
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (activeTab == SettleUpTab.RECORD_NEW || !canLinkExisting) {
                 ExpressiveConnectedButtonGroup(
                     options = listOf(true, false),
                     selected = isFullSettlement,
@@ -5711,28 +6149,201 @@ data class MetricTrend(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (effectivePaise > 0 && selectedAccount != null) {
-                        haptics.confirm()
-                        onSettle(effectivePaise, selectedAccount.id)
+
+                Button(
+                    onClick = {
+                        if (effectivePaise > 0 && selectedAccount != null) {
+                            haptics.confirm()
+                            onSettle(effectivePaise, selectedAccount.id)
+                        }
+                    },
+                    enabled = effectivePaise > 0 && selectedAccount != null,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                ) {
+                    Text("Confirm (${money(effectivePaise)})")
+                }
+            } else {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Search recent transactions (last 90 days)") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (searchQuery.isNotBlank()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else null,
+                    shape = MaterialTheme.shapes.medium,
+                    singleLine = true
+                )
+
+                if (filteredEligibleTransactions.isEmpty()) {
+                    ExpressiveEmptyStateCard(
+                        title = "No eligible transactions",
+                        message = if (isIncoming) {
+                            "No unlinked Income transactions found in the last 90 days."
+                        } else {
+                            "No unlinked Expense transactions found in the last 90 days."
+                        },
+                        icon = Icons.Outlined.Link
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredEligibleTransactions, key = { it.transaction.id }) { candidate ->
+                            val tx = candidate.transaction
+                            val acc = accountMap[tx.accountId]
+                            val isSelected = selectedTxId == tx.id
+                            val isOver = tx.amountPaise > personOwedBalance
+                            val accDisplay = acc?.let {
+                                if (it.maskedNumber.isNotBlank()) "${it.name} - ${it.maskedNumber.takeLast(4)}" else it.name
+                            } ?: "Account"
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptics.selection()
+                                        selectedTxId = tx.id
+                                    },
+                                shape = MaterialTheme.shapes.large,
+                                border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    }
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = tx.description.ifBlank { "Transaction" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (candidate.isBestMatch) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(100),
+                                                    color = MaterialTheme.colorScheme.primaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = "Best Match",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = if (isIncoming) "+${money(tx.amountPaise)}" else "−${money(tx.amountPaise)}",
+                                            style = MaterialTheme.typography.titleSmall.tabular(),
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isIncoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Text(
+                                        text = "$accDisplay · ${formatDdMmmYyyy(tx.dateEpochDay)}",
+                                        style = MaterialTheme.typography.bodySmall.tabular(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val preview = when {
+                                        isOver -> "Exceeds balance by ${money(tx.amountPaise - personOwedBalance)}"
+                                        tx.amountPaise == personOwedBalance -> "Fully settles balance"
+                                        else -> "Remaining after link: ${money(personOwedBalance - tx.amountPaise)}"
+                                    }
+                                    Text(
+                                        text = preview,
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
+                                        color = if (isOver) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
                     }
-                },
-                enabled = effectivePaise > 0 && selectedAccount != null,
-                shapes = ButtonDefaults.shapes()
-            ) {
-                Text("Confirm (${money(effectivePaise)})")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
-                Text("Cancel")
+                }
+
+                if (selectedCandidate != null && selectedCandidate.transaction.amountPaise > personOwedBalance) {
+                    val overPaise = selectedCandidate.transaction.amountPaise - personOwedBalance
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Warning: ${money(selectedCandidate.transaction.amountPaise)} exceeds the current owed balance of ${money(personOwedBalance)} by ${money(overPaise)}.",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        selectedCandidate?.let { candidate ->
+                            haptics.confirm()
+                            onLinkExisting(candidate.transaction.id)
+                        }
+                    },
+                    enabled = selectedCandidate != null,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                ) {
+                    Text(
+                        if (selectedCandidate != null) {
+                            "Link Transaction (${money(selectedCandidate.transaction.amountPaise)})"
+                        } else {
+                            "Select a transaction to link"
+                        }
+                    )
+                }
             }
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

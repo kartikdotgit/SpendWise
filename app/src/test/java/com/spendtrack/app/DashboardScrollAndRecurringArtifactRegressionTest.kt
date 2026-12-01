@@ -179,28 +179,30 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertNotNull("FinanceCharts.kt source file must exist", sourceFile)
         val content = sourceFile!!.readText()
 
-        // 1. Headline subtitle should not attach 'daily avg' or 'avg'
+        val lineSupportCandidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/charts/LineAreaChartSupport.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/charts/LineAreaChartSupport.kt")
+        )
+        val lineSupportSource = lineSupportCandidates.first { it.exists() }.readText()
+
+        // 1. Headline subtitle must not attach 'daily avg' or avg suffix
         assertFalse(
             "Headline subtitle must not attach 'daily avg'",
             content.contains("daily avg")
         )
         assertFalse(
-            "Headline subtitle must not attach avg suffix",
+            "Dashboard chart must not attach avg suffix",
             content.contains("avg \${")
         )
 
-        // 2. DailyTransactionBarChart must draw chartBarMoney for the average benchmark line
-        val avgBenchmarkDraws = Regex("""chartBarMoney\(dailyAvg\)""").findAll(content).count()
-        assertEquals(
-            "DailyTransactionBarChart must draw average label on the side",
-            1,
-            avgBenchmarkDraws
-        )
-
-        // 3. chartBarMoney must format numbers with rupees sign followed by space ("₹ ")
+        // 2. Shared SmoothLineAreaChart draws average reference line + compact Y-axis ticks on the side
         assertTrue(
-            "chartBarMoney must prefix values with '₹ '",
-            content.contains("\"₹ \" + String.format")
+            "DailyTransactionBarChart must delegate to SmoothLineAreaChart",
+            content.contains("SmoothLineAreaChart(")
+        )
+        assertTrue(
+            "SmoothLineAreaChart must draw average label on the side",
+            lineSupportSource.contains("formatCompactAxisMoney(averagePaise)")
         )
     }
 
@@ -726,26 +728,23 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
 
     @Test
     fun testChartBarWidthCappedAndConsistentFormatting() {
-        val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
-        )
-        val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("FinanceCharts.kt must exist", file)
-        val content = file!!.readText()
-
         val analyticsCardCandidates = listOf(
             File("src/main/java/com/spendtrack/app/ui/charts/SpendingAnalyticsCard.kt"),
             File("app/src/main/java/com/spendtrack/app/ui/charts/SpendingAnalyticsCard.kt")
         )
         val analyticsCardSource = analyticsCardCandidates.first { it.exists() }.readText()
 
-        // 1. SpendingAnalyticsCard renders the multi-column vertical block heatmap and compact axis formatting
-        assertTrue("SpendingAnalyticsCard must render ExpensesHeatmapSection", analyticsCardSource.contains("ExpensesHeatmapSection("))
-        assertTrue("SpendingAnalyticsCard must use SpendingChartsCalculator.formatCompactAxisMoney", analyticsCardSource.contains("formatCompactAxisMoney("))
+        val calcCandidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/charts/SpendingChartsCalculator.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/charts/SpendingChartsCalculator.kt")
+        )
+        val calcSource = calcCandidates.first { it.exists() }.readText()
 
-        // 2. chartBarMoney provides consistent compact formatting
-        assertTrue("chartBarMoney must use K for thousands", content.contains("\"%.0fK\"") || content.contains("\"%.1fK\""))
+        // 1. SpendingAnalyticsCard renders unified SmoothLineAreaChart with MMM month labels
+        assertTrue("SpendingAnalyticsCard must render SmoothLineAreaChart", analyticsCardSource.contains("SmoothLineAreaChart("))
+
+        // 2. Compact axis formatter uses K/L suffixes cleanly without extra space
+        assertTrue("formatCompactAxisMoney must use K formatting", calcSource.contains("\"%.0fK\"") || calcSource.contains("\"%.1fK\""))
     }
 
     @Test
