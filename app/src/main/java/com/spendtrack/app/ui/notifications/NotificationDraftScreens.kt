@@ -1,6 +1,7 @@
 package com.spendtrack.app.ui.notifications
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +57,7 @@ import com.spendtrack.app.ui.components.*
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -659,11 +662,28 @@ fun NotificationAutoDraftSettingsScreen(
     var hasPostNotifPermission by remember { mutableStateOf(checkPostNotificationsPermission(context)) }
     var showAllSupportedApps by remember { mutableStateOf(false) }
 
+    val isListenerBound by SpendWiseNotificationListenerService.isListenerBound.collectAsState()
+    val lastConnectedAtMs by SpendWiseNotificationListenerService.lastConnectedAtMs.collectAsState()
+    var rebindRequested by remember { mutableStateOf(false) }
+    var showRebindSettingsFallback by remember { mutableStateOf(false) }
+
     val coroutineScope = rememberCoroutineScope()
     var appList by remember { mutableStateOf<List<InstalledAllowlistedApp>>(emptyList()) }
 
     LaunchedEffect(context) {
         appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
+    }
+
+    LaunchedEffect(rebindRequested, isListenerBound, hasNotificationAccess) {
+        if (isListenerBound || !hasNotificationAccess) {
+            rebindRequested = false
+            showRebindSettingsFallback = false
+        } else if (rebindRequested) {
+            delay(2_000L)
+            if (!SpendWiseNotificationListenerService.isListenerBound.value) {
+                showRebindSettingsFallback = true
+            }
+        }
     }
 
     // Refresh OS permission & battery optimization state off Main whenever returning from Android settings
@@ -673,6 +693,7 @@ fun NotificationAutoDraftSettingsScreen(
                 hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
                 ignoringBatteryOpt = NotificationAutoDraftPreferences.isIgnoringBatteryOptimizations(context)
                 hasPostNotifPermission = checkPostNotificationsPermission(context)
+                SpendWiseNotificationListenerService.requestRebindIfGranted(context)
                 coroutineScope.launch {
                     appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
                 }
@@ -743,32 +764,178 @@ fun NotificationAutoDraftSettingsScreen(
                         NotificationAutoDraftPreferences.setAutoDraftEnabled(context, autoDraftEnabled)
                     }
                 )
-                ExpressiveSettingsRow(
-                    title = "Notification Access",
-                    sub = if (hasNotificationAccess) {
-                        "Granted — SpendWise can read allowlisted alerts locally"
-                    } else {
-                        "Tap to grant Notification Access in Android Settings"
-                    },
-                    icon = Icons.Outlined.AdminPanelSettings,
-                    iconContainerColor = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer,
-                    iconTintColor = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer,
-                    shape = expressiveSegmentShape(1, 2),
-                    iconBoxSize = 40.dp,
-                    iconSize = 21.dp,
-                    horizontalSpacing = 14.dp,
-                    trailing = {
-                        DraftPill(
-                            text = if (hasNotificationAccess) "Granted" else "Not Granted",
-                            containerColor = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer,
-                            contentColor = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer
-                        )
-                    },
-                    onClick = {
-                        haptics.click()
-                        openNotificationListenerSettings(context)
+                val isDarkTheme = colors.surface.luminance() < 0.5f
+                val listenerBoundBg = if (isDarkTheme) Color(0xFF133822) else Color(0xFFDDF5E4)
+                val listenerBoundFg = if (isDarkTheme) Color(0xFF9DF0B3) else Color(0xFF0E5326)
+                val listenerWarnBg = if (isDarkTheme) Color(0xFF4A2E00) else Color(0xFFFEF3C7)
+                val listenerWarnFg = if (isDarkTheme) Color(0xFFFFD180) else Color(0xFF92400E)
+                val accessSegmentShape = expressiveSegmentShape(1, 2)
+                val accessRowInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressScale(accessRowInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                        .clip(accessSegmentShape)
+                        .clickable(interactionSource = accessRowInteraction, indication = null) {
+                            haptics.click()
+                            openNotificationListenerSettings(context)
+                        },
+                    shape = accessSegmentShape,
+                    color = colors.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .animateContentSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(
+                                        color = when {
+                                            !hasNotificationAccess -> colors.errorContainer
+                                            isListenerBound -> listenerBoundBg
+                                            else -> listenerWarnBg
+                                        },
+                                        shape = RoundedCornerShape(14.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = when {
+                                        !hasNotificationAccess -> colors.onErrorContainer
+                                        isListenerBound -> listenerBoundFg
+                                        else -> listenerWarnFg
+                                    },
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Notification Access",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        !hasNotificationAccess ->
+                                            "Tap to grant Notification Access in Android Settings"
+                                        isListenerBound -> {
+                                            val connectedSuffix = lastConnectedAtMs
+                                                ?.let { formatDraftTimestamp(it) }
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { " • Connected $it" }
+                                                .orEmpty()
+                                            "Granted — live listener active locally$connectedSuffix"
+                                        }
+                                        else ->
+                                            "Permission granted, waiting for Android / HyperOS service bind"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant
+                            )
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DraftPill(
+                                text = if (hasNotificationAccess) {
+                                    "Notification Access: Granted"
+                                } else {
+                                    "Notification Access: Not Granted"
+                                },
+                                containerColor = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer,
+                                contentColor = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer
+                            )
+                            DraftPill(
+                                text = if (hasNotificationAccess && isListenerBound) {
+                                    "Bound & Listening"
+                                } else {
+                                    "Disconnected"
+                                },
+                                containerColor = when {
+                                    hasNotificationAccess && isListenerBound -> listenerBoundBg
+                                    hasNotificationAccess && !isListenerBound -> listenerWarnBg
+                                    else -> colors.surfaceContainerHighest
+                                },
+                                contentColor = when {
+                                    hasNotificationAccess && isListenerBound -> listenerBoundFg
+                                    hasNotificationAccess && !isListenerBound -> listenerWarnFg
+                                    else -> colors.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        AnimatedVisibility(visible = hasNotificationAccess && !isListenerBound) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val rebindInt = remember { MutableInteractionSource() }
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.click()
+                                        rebindRequested = true
+                                        showRebindSettingsFallback = false
+                                        SpendWiseNotificationListenerService.requestRebindIfGranted(context)
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    interactionSource = rebindInt,
+                                    modifier = Modifier.pressScale(rebindInt, SpendTrackMotion.ScaleButton)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Rebind Listener")
+                                }
+                                if (showRebindSettingsFallback) {
+                                    val settingsInt = remember { MutableInteractionSource() }
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.click()
+                                            openNotificationListenerSettings(context)
+                                        },
+                                        shapes = ButtonDefaults.shapes(),
+                                        interactionSource = settingsInt,
+                                        modifier = Modifier.pressScale(settingsInt, SpendTrackMotion.ScaleButton)
+                                    ) {
+                                        Text("Open Access Settings")
+                                    }
+                                }
+                            }
+                        }
                     }
-                )
+                }
             }
         }
 
@@ -932,16 +1099,17 @@ fun NotificationAutoDraftSettingsScreen(
                         color = colors.surfaceContainer
                     ) {
                         Text(
-                            text = "Tip for HyperOS / MIUI / ColorOS: Open App Info → Battery → select Unrestricted, and enable Autostart so background capture stays reliable.",
+                            text = "HyperOS / MIUI / ColorOS tip: Enable Background Autostart, lock SpendWise in Recents (so SwipeUpClean will not unbind the listener), and set Battery to Unrestricted.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
                         )
                     }
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val batteryInt = remember { MutableInteractionSource() }
                         Button(
@@ -951,15 +1119,25 @@ fun NotificationAutoDraftSettingsScreen(
                             },
                             shapes = ButtonDefaults.shapes(),
                             interactionSource = batteryInt,
-                            modifier = Modifier
-                                .weight(1f)
-                                .pressScale(batteryInt, SpendTrackMotion.ScaleButton)
+                            modifier = Modifier.pressScale(batteryInt, SpendTrackMotion.ScaleButton)
                         ) {
                             Text(if (ignoringBatteryOpt) "App Battery Info" else "Set Unrestricted")
                         }
+                        val autostartInt = remember { MutableInteractionSource() }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                openHyperOsAutostartSettings(context)
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            interactionSource = autostartInt,
+                            modifier = Modifier.pressScale(autostartInt, SpendTrackMotion.ScaleButton)
+                        ) {
+                            Text("HyperOS Autostart")
+                        }
                         if (!ignoringBatteryOpt) {
                             val optListInt = remember { MutableInteractionSource() }
-                            FilledTonalButton(
+                            OutlinedButton(
                                 onClick = {
                                     haptics.click()
                                     openBatteryOptimizationList(context)
@@ -1870,4 +2048,23 @@ private fun openBatteryOptimizationList(context: Context) {
     runCatching { context.startActivity(intent) }.onFailure {
         openAppBatterySettings(context)
     }
+}
+
+private fun openHyperOsAutostartSettings(context: Context) {
+    val candidates = listOf(
+        Intent().apply {
+            component = ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+        },
+        Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT)
+    )
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) {
+            return
+        }
+    }
+    openAppBatterySettings(context)
 }

@@ -872,23 +872,374 @@ class NotificationAutoDraftSystemTest {
     }
 
     @Test
+    fun task5_backToBackSameAppAlertsNeverMergeAndNeverSwallowApproved() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+
+        // 1. First ₹1 Slice credit arrives -> creates Draft #1 (PENDING)
+        val slice1 = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹1 from Mr Nilesh Dadabhau Adhal in your slice bank a/c xx7164. Avl. Bal. ₹15,174.33"
+            )
+        )
+        assertTrue(slice1 is CaptureResult.Created)
+        val draft1 = (slice1 as CaptureResult.Created).draft
+        assertEquals(PendingTransactionStatus.PENDING, draft1.status)
+
+        // 2. Identical Slice re-post within 15s (OS re-post) -> DeduplicatedNoChange (no duplicate)
+        val repostWithin15s = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 8_000L,
+                title = "UPI payment received!",
+                text = "You've got ₹1 from Mr Nilesh Dadabhau Adhal in your slice bank a/c xx7164. Avl. Bal. ₹15,174.33"
+            )
+        )
+        assertTrue(repostWithin15s is CaptureResult.DeduplicatedNoChange)
+        assertEquals(1, db.pendingTransactionsList.size)
+
+        // 3. Second distinct ₹1 Slice credit 2 minutes later -> creates separate Draft #2 (PENDING)
+        val slice2 = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 2 * 60_000L,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹15,175.33"
+            )
+        )
+        assertTrue(slice2 is CaptureResult.Created)
+        assertEquals(2, db.pendingTransactionsList.size)
+        assertEquals(2, db.pendingTransactionsList.count { it.status == PendingTransactionStatus.PENDING })
+
+        // 4. Approve Draft #1 -> 3rd same-package Slice ₹1 alert (even identical text, 4 min later) MUST NOT swallow into APPROVED
+        val approved = repository.approveDraft(draft1.id, fallbackDefaultAccountId = sliceAccount.id)
+        assertTrue(approved is ApproveResult.Approved)
+
+        val slice3AfterApprove = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 4 * 60_000L,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹1 from Mr Nilesh Dadabhau Adhal in your slice bank a/c xx7164. Avl. Bal. ₹15,176.33"
+            )
+        )
+        assertTrue(slice3AfterApprove is CaptureResult.Created)
+        assertEquals(PendingTransactionStatus.PENDING, (slice3AfterApprove as CaptureResult.Created).draft.status)
+        assertEquals(3, db.pendingTransactionsList.size)
+    }
+
+    @Test
+    fun task5_crossPackageSlice282AndBankSmsMergeCleanlyWhileConflictsDoNot() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+
+        // 1. Slice sends clean merchant without account suffix or UTR
+        val sliceAlert = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime,
+                title = "Slice",
+                text = "Paid ₹282.00 to Blue Tokai Coffee"
+            )
+        )
+        assertTrue(sliceAlert is CaptureResult.Created)
+        assertNull((sliceAlert as CaptureResult.Created).draft.utrOrRef)
+        assertEquals("Blue Tokai Coffee", sliceAlert.draft.merchantName)
+
+        // 2. Bank SMS arrives 12 seconds later with XX7164 account suffix and UTR
+        val bankSms = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = baseTime + 12_000L,
+                title = "AD-SLICEB",
+                text = "Slice SFB A/c XX7164 debited for Rs. 282.00 on 01-12-26. UPI Ref 699887766554. Avl Bal Rs. 14,892.33"
+            )
+        )
+        assertTrue(bankSms is CaptureResult.Merged)
+        assertTrue((bankSms as CaptureResult.Merged).shouldUpdateNotification)
+        assertEquals(1, db.pendingTransactionsList.size)
+        assertEquals("Blue Tokai Coffee", bankSms.draft.merchantName)
+        assertEquals(sliceAccount.id, bankSms.draft.matchedAccountId)
+        assertEquals("699887766554", bankSms.draft.utrOrRef)
+
+        // 3. Different cross-package alert with different UTR creates a new draft (never merges across conflicting UTRs)
+        val distinctSms = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.phonepe.app",
+                postedAt = baseTime + 20_000L,
+                title = "PhonePe",
+                text = "Paid ₹282.00 to Blue Tokai Coffee via UPI. Ref: 600011122233"
+            )
+        )
+        assertTrue(distinctSms is CaptureResult.Created)
+        assertEquals(2, db.pendingTransactionsList.size)
+
+        // 4. Conflicting meaningful merchant on null-UTR cross-package alert does not merge either
+        val differentMerchantGpay = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.nbu.paisa.user",
+                postedAt = baseTime + 25_000L,
+                title = "Google Pay",
+                text = "Paid ₹282.00 to Zomato"
+            )
+        )
+        assertTrue(differentMerchantGpay is CaptureResult.Created)
+        assertEquals(3, db.pendingTransactionsList.size)
+
+        // 5. Conflicting matchedAccountId (HDFC *1234 vs Slice XX7164) with same merchant & amount in its own window does not merge
+        val window5Base = baseTime + 20 * 60_000L
+        val sliceChai = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = window5Base,
+                title = "Slice",
+                text = "Paid ₹185.00 to Chai Point"
+            )
+        ) as CaptureResult.Created
+        assertEquals(sliceAccount.id, sliceChai.draft.matchedAccountId)
+
+        val hdfcConflictSms = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = window5Base + 10_000L,
+                title = "AD-HDFCBK",
+                text = "Amt Sent Rs.185.00 From HDFC Bank A/C *1234 To Chai Point"
+            )
+        )
+        assertTrue(hdfcConflictSms is CaptureResult.Created)
+        assertEquals(5, db.pendingTransactionsList.size)
+
+        // 6. Cross-package APPROVED draft merges once per secondary package and never swallows a 2nd alert from that package
+        val window6Base = baseTime + 40 * 60_000L
+        val sliceDraft6 = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = window6Base,
+                title = "Slice",
+                text = "Paid ₹282.00 to Blue Tokai Coffee"
+            )
+        ) as CaptureResult.Created
+        assertTrue(repository.approveDraft(sliceDraft6.draft.id, fallbackDefaultAccountId = sliceAccount.id) is ApproveResult.Approved)
+
+        val firstSmsOnApproved = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = window6Base + 5_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 282.00 debited from Slice SFB A/c XX7164 to Blue Tokai Coffee."
+            )
+        )
+        assertTrue(firstSmsOnApproved is CaptureResult.Merged)
+        assertFalse((firstSmsOnApproved as CaptureResult.Merged).shouldUpdateNotification)
+
+        val repeatedSecondSms = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = window6Base + 25_000L,
+                title = "AD-SLICEB",
+                text = "Rs. 282.00 debited from Slice SFB A/c XX7164 to Blue Tokai Coffee."
+            )
+        )
+        assertTrue(repeatedSecondSms is CaptureResult.Created)
+        assertEquals(PendingTransactionStatus.PENDING, (repeatedSecondSms as CaptureResult.Created).draft.status)
+        assertEquals(7, db.pendingTransactionsList.size)
+    }
+
+    @Test
+    fun task5_fifteenMinuteActiveShadeBackfillSkipsInvalidAndIsIdempotent() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+        val nowMs = baseTime + 25 * 60_000L
+        val notifiedResults = mutableListOf<CaptureResult>()
+
+        val snapshots = listOf(
+            // Non-allowlisted -> skipped
+            ActiveNotificationSnapshot(
+                packageName = "com.whatsapp",
+                postedAt = nowMs - 2 * 60_000L,
+                isOngoing = false,
+                isGroupSummary = false,
+                category = android.app.Notification.CATEGORY_MESSAGE,
+                payload = ExtractedNotificationPayload(title = "Friend", text = "Paid ₹250.00 to Swiggy")
+            ),
+            // Ongoing allowlisted -> skipped
+            ActiveNotificationSnapshot(
+                packageName = "com.google.android.apps.nbu.paisa.user",
+                postedAt = nowMs - 60_000L,
+                isOngoing = true,
+                isGroupSummary = false,
+                category = android.app.Notification.CATEGORY_SERVICE,
+                payload = ExtractedNotificationPayload(title = "GPay", text = "Paid ₹100.00 to Uber")
+            ),
+            // Stale allowlisted (20 mins ago > 15 mins window) -> skipped
+            ActiveNotificationSnapshot(
+                packageName = "indwin.c3.shareapp",
+                postedAt = nowMs - 20 * 60_000L,
+                isOngoing = false,
+                isGroupSummary = false,
+                category = null,
+                payload = ExtractedNotificationPayload(
+                    title = "UPI payment received!",
+                    text = "You\u2019ve got ₹1 from Old Sender in your slice bank a/c xx7164."
+                )
+            ),
+            // System category -> skipped
+            ActiveNotificationSnapshot(
+                packageName = "com.google.android.apps.messaging",
+                postedAt = nowMs - 90_000L,
+                isOngoing = false,
+                isGroupSummary = false,
+                category = android.app.Notification.CATEGORY_PROGRESS,
+                payload = ExtractedNotificationPayload(title = "Messages", text = "Sending ₹500.00 to Test")
+            ),
+            // Recent missed allowlisted Slice alert (5 mins ago <= 15 mins) -> captured!
+            ActiveNotificationSnapshot(
+                packageName = "indwin.c3.shareapp",
+                postedAt = nowMs - 5 * 60_000L,
+                isOngoing = false,
+                isGroupSummary = false,
+                category = null,
+                payload = ExtractedNotificationPayload(
+                    title = "UPI payment received!",
+                    text = "You\u2019ve got ₹1 from Mr Nilesh Dadabhau Adhal in your slice bank a/c xx7164. Avl. Bal. ₹15,174.33"
+                )
+            )
+        )
+
+        val firstPassProcessed = NotificationListenerCoordinator.backfillRecentActiveNotifications(
+            repository = repository,
+            snapshots = snapshots,
+            nowMs = nowMs,
+            isMasterEnabled = true,
+            isAllowlisted = { pkg -> AllowlistedApps.isAllowlisted(pkg) },
+            isPackageEnabled = { true },
+            onCaptured = { result -> notifiedResults.add(result) }
+        )
+        assertEquals(1, firstPassProcessed)
+        assertEquals(1, db.pendingTransactionsList.size)
+        assertEquals(1, notifiedResults.size)
+        val createdDraft = db.pendingTransactionsList.first()
+        assertEquals("Nilesh Dadabhau Adhal", createdDraft.merchantName)
+
+        // Second pass on exact same active notifications -> 100% idempotent (0 new drafts, 0 re-notifications)
+        val secondPassProcessed = NotificationListenerCoordinator.backfillRecentActiveNotifications(
+            repository = repository,
+            snapshots = snapshots,
+            nowMs = nowMs + 10_000L,
+            isMasterEnabled = true,
+            isAllowlisted = { pkg -> AllowlistedApps.isAllowlisted(pkg) },
+            isPackageEnabled = { true },
+            onCaptured = { result -> notifiedResults.add(result) }
+        )
+        assertEquals(0, secondPassProcessed)
+        assertEquals(1, db.pendingTransactionsList.size)
+        assertEquals(1, notifiedResults.size)
+
+        // Even after draft approval, lingering active notification in shade does NOT create a duplicate
+        val approve = repository.approveDraft(createdDraft.id, fallbackDefaultAccountId = sliceAccount.id)
+        assertTrue(approve is ApproveResult.Approved)
+
+        val thirdPassAfterApprove = NotificationListenerCoordinator.backfillRecentActiveNotifications(
+            repository = repository,
+            snapshots = snapshots,
+            nowMs = nowMs + 60_000L,
+            isMasterEnabled = true,
+            isAllowlisted = { pkg -> AllowlistedApps.isAllowlisted(pkg) },
+            isPackageEnabled = { true },
+            onCaptured = { result -> notifiedResults.add(result) }
+        )
+        assertEquals(0, thirdPassAfterApprove)
+        assertEquals(1, db.pendingTransactionsList.size)
+        assertEquals(1, db.transactionsList.size)
+    }
+
+    @Test
+    fun task5_systemCategoriesAndRedactedPayloadsProduceExplicitSkipReasons() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+        val systemCategories = listOf(
+            android.app.Notification.CATEGORY_SERVICE,
+            android.app.Notification.CATEGORY_PROGRESS,
+            android.app.Notification.CATEGORY_TRANSPORT,
+            android.app.Notification.CATEGORY_SYSTEM,
+            android.app.Notification.CATEGORY_ALARM,
+            android.app.Notification.CATEGORY_CALL
+        )
+
+        systemCategories.forEachIndexed { idx, category ->
+            val outcome = NotificationListenerCoordinator.process(
+                repository = repository,
+                packageName = "com.google.android.apps.messaging",
+                postedAt = baseTime + idx * 1_000L,
+                isMasterEnabled = true,
+                isPackageEnabled = true,
+                isOngoing = false,
+                isGroupSummary = false,
+                payload = ExtractedNotificationPayload(title = "App", text = "Paid ₹500.00 to Swiggy"),
+                category = category
+            )
+            assertTrue(outcome is ListenerProcessOutcome.Skipped)
+            assertEquals(ListenerOutcomeReasons.systemCategory(category), (outcome as ListenerProcessOutcome.Skipped).outcomeReason)
+        }
+        assertEquals(0, db.pendingTransactionsList.size)
+
+        val blankPayloadOutcome = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "indwin.c3.shareapp",
+            postedAt = baseTime + 20_000L,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = false,
+            payload = ExtractedNotificationPayload(title = "", text = "", bigText = "", subText = "")
+        )
+        assertTrue(blankPayloadOutcome is ListenerProcessOutcome.Skipped)
+        assertEquals(
+            ListenerOutcomeReasons.SKIPPED_EMPTY_REDACTED,
+            (blankPayloadOutcome as ListenerProcessOutcome.Skipped).outcomeReason
+        )
+        val events = repository.recentListenerEvents.first()
+        assertEquals(ListenerOutcomeReasons.SKIPPED_EMPTY_REDACTED, events.first().outcomeReason)
+    }
+
+    @Test
+    fun task5_rebindReceiverAndOfflineManifestGuardsAndStateFlowsWork() {
+        val manifestFile = listOf(
+            java.io.File("src/main/AndroidManifest.xml"),
+            java.io.File("app/src/main/AndroidManifest.xml")
+        ).firstOrNull { it.exists() } ?: error("AndroidManifest.xml not found")
+        val manifestText = manifestFile.readText()
+        assertTrue(manifestText.contains("android.permission.RECEIVE_BOOT_COMPLETED"))
+        assertTrue(manifestText.contains(".notifications.ListenerRebindReceiver"))
+        assertTrue(manifestText.contains("android.intent.action.MY_PACKAGE_REPLACED"))
+        assertTrue(manifestText.contains("android.intent.action.BOOT_COMPLETED"))
+        assertFalse(manifestText.contains("android.permission.INTERNET"))
+        assertFalse(manifestText.contains("RECEIVE_SENSITIVE_NOTIFICATIONS"))
+
+        SpendWiseNotificationListenerService.setListenerBoundForTest(true, 1_700_000_000_000L)
+        assertTrue(SpendWiseNotificationListenerService.isListenerBound.value)
+        assertEquals(1_700_000_000_000L, SpendWiseNotificationListenerService.lastConnectedAtMs.value)
+        SpendWiseNotificationListenerService.setListenerBoundForTest(false, null)
+        assertFalse(SpendWiseNotificationListenerService.isListenerBound.value)
+        assertNull(SpendWiseNotificationListenerService.lastConnectedAtMs.value)
+    }
+
+    @Test
     fun task2_recentListenerEventsLoggingGroupSafetyAndRingBufferCap() = runBlocking {
         val baseTime = 1_700_000_000_000L
 
-        // 1. Non-allowlisted package is skipped and logged without creating draft
-        val nonAllowlisted = NotificationListenerCoordinator.process(
+        // 1. Package disabled in allowlist is skipped and logged without creating draft
+        val appDisabled = NotificationListenerCoordinator.process(
             repository = repository,
-            packageName = "com.whatsapp",
+            packageName = "com.phonepe.app",
             postedAt = baseTime + 1_000L,
-            isAllowlisted = false,
             isMasterEnabled = true,
             isPackageEnabled = false,
             isOngoing = false,
             isGroupSummary = false,
             payload = null
         )
-        assertTrue(nonAllowlisted is ListenerProcessOutcome.Skipped)
-        assertEquals(ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED, (nonAllowlisted as ListenerProcessOutcome.Skipped).outcomeReason)
+        assertTrue(appDisabled is ListenerProcessOutcome.Skipped)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_APP_DISABLED, (appDisabled as ListenerProcessOutcome.Skipped).outcomeReason)
         assertEquals(0, db.pendingTransactionsList.size)
 
         // 2. Master toggle off is skipped and logged
@@ -896,7 +1247,6 @@ class NotificationAutoDraftSystemTest {
             repository = repository,
             packageName = "indwin.c3.shareapp",
             postedAt = baseTime + 2_000L,
-            isAllowlisted = true,
             isMasterEnabled = false,
             isPackageEnabled = true,
             isOngoing = false,
@@ -910,7 +1260,6 @@ class NotificationAutoDraftSystemTest {
             repository = repository,
             packageName = "com.google.android.apps.messaging",
             postedAt = baseTime + 3_000L,
-            isAllowlisted = true,
             isMasterEnabled = true,
             isPackageEnabled = true,
             isOngoing = false,
@@ -930,7 +1279,6 @@ class NotificationAutoDraftSystemTest {
             repository = repository,
             packageName = "indwin.c3.shareapp",
             postedAt = baseTime + 4_000L,
-            isAllowlisted = true,
             isMasterEnabled = true,
             isPackageEnabled = true,
             isOngoing = false,
@@ -955,7 +1303,6 @@ class NotificationAutoDraftSystemTest {
             repository = repository,
             packageName = "com.google.android.apps.messaging",
             postedAt = baseTime + 5_000L,
-            isAllowlisted = true,
             isMasterEnabled = true,
             isPackageEnabled = true,
             isOngoing = false,
@@ -972,7 +1319,6 @@ class NotificationAutoDraftSystemTest {
             repository = repository,
             packageName = "com.google.android.apps.messaging",
             postedAt = baseTime + 6_000L,
-            isAllowlisted = true,
             isMasterEnabled = true,
             isPackageEnabled = true,
             isOngoing = false,
@@ -990,7 +1336,7 @@ class NotificationAutoDraftSystemTest {
         assertEquals(ListenerOutcomeReasons.SAVED_DRAFT, recent[2].outcomeReason)
         assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, recent[3].outcomeReason)
         assertEquals(ListenerOutcomeReasons.SKIPPED_MASTER_TOGGLE_OFF, recent[4].outcomeReason)
-        assertEquals(ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED, recent[5].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_APP_DISABLED, recent[5].outcomeReason)
 
         // 7. Ring buffer caps at 20 events
         for (i in 1..20) {
@@ -1325,10 +1671,32 @@ class NotificationAutoDraftSystemTest {
                             it.amountPaise == amountPaise &&
                             it.type == type &&
                             it.postedAt in minPostedAt..maxPostedAt &&
-                            (utrOrRef.isNullOrBlank() || it.utrOrRef.isNullOrBlank() || it.utrOrRef.equals(utrOrRef, ignoreCase = true))
+                            (
+                                (utrOrRef.isNullOrBlank() && it.utrOrRef.isNullOrBlank()) ||
+                                    (!utrOrRef.isNullOrBlank() && !it.utrOrRef.isNullOrBlank() && it.utrOrRef.equals(utrOrRef, ignoreCase = true))
+                                )
                     }
                     .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
                     .firstOrNull()
+            override suspend fun findCandidatesInWindow(
+                amountPaise: Long,
+                type: TransactionType,
+                minPostedAt: Long,
+                maxPostedAt: Long
+            ): List<PendingTransactionEntity> =
+                pendingTransactionsList
+                    .filter {
+                        (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) &&
+                            it.amountPaise == amountPaise &&
+                            it.type == type &&
+                            it.postedAt in minPostedAt..maxPostedAt
+                    }
+                    .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
+            override suspend fun findExactSnapshots(
+                sourcePackage: String,
+                postedAt: Long
+            ): List<PendingTransactionEntity> =
+                pendingTransactionsList.filter { it.sourcePackage == sourcePackage && it.postedAt == postedAt }
             override suspend fun insert(entity: PendingTransactionEntity): Long {
                 val id = if (entity.id == 0L) (pendingTransactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 pendingTransactionsList.add(entity.copy(id = id))

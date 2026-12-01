@@ -1,14 +1,20 @@
 package com.spendtrack.app.notifications
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import com.spendtrack.app.data.local.DatabaseProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,9 +38,20 @@ object ListenerOutcomeReasons {
     const val SKIPPED_ONGOING = "Skipped: Ongoing notification"
     const val SKIPPED_DUPLICATE = "Skipped: Duplicate"
     const val SKIPPED_MUTED_RULE = "Skipped: Muted by user rule"
+    const val SKIPPED_EMPTY_REDACTED = "Skipped: Empty or OS-redacted payload"
 
+    fun systemCategory(category: String): String = "Skipped: System category ($category)"
     fun noiseFilter(detail: String): String = "Skipped: Noise filter ($detail)"
 }
+
+data class ActiveNotificationSnapshot(
+    val packageName: String,
+    val postedAt: Long,
+    val isOngoing: Boolean,
+    val isGroupSummary: Boolean,
+    val category: String?,
+    val payload: ExtractedNotificationPayload?
+)
 
 sealed class ListenerProcessOutcome {
     data class Skipped(val outcomeReason: String) : ListenerProcessOutcome()
@@ -77,28 +94,30 @@ object NotificationListenerCoordinator {
         )
     }
 
+    private val nonTransactionalCategories = setOf(
+        Notification.CATEGORY_SERVICE,
+        Notification.CATEGORY_PROGRESS,
+        Notification.CATEGORY_TRANSPORT,
+        Notification.CATEGORY_SYSTEM,
+        Notification.CATEGORY_ALARM,
+        Notification.CATEGORY_CALL
+    )
+
+    fun isNonTransactionalCategory(category: String?): Boolean =
+        !category.isNullOrBlank() && category in nonTransactionalCategories
+
     suspend fun process(
         repository: NotificationDraftRepository,
         packageName: String,
         postedAt: Long,
-        isAllowlisted: Boolean,
         isMasterEnabled: Boolean,
         isPackageEnabled: Boolean,
         isOngoing: Boolean,
         isGroupSummary: Boolean,
         payload: ExtractedNotificationPayload?,
         customAllowlistedPackages: Set<String> = emptySet(),
+        category: String? = null,
     ): ListenerProcessOutcome {
-        if (!isAllowlisted) {
-            if (!isOngoing) {
-                repository.recordListenerEvent(
-                    packageName = packageName,
-                    outcomeReason = ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED,
-                    timestamp = postedAt
-                )
-            }
-            return ListenerProcessOutcome.Skipped(ListenerOutcomeReasons.SKIPPED_NOT_ALLOWLISTED)
-        }
         if (!isMasterEnabled) {
             repository.recordListenerEvent(
                 packageName = packageName,
@@ -123,11 +142,20 @@ object NotificationListenerCoordinator {
             )
             return ListenerProcessOutcome.Skipped(ListenerOutcomeReasons.SKIPPED_ONGOING)
         }
+        if (isNonTransactionalCategory(category)) {
+            val reason = ListenerOutcomeReasons.systemCategory(category.orEmpty())
+            repository.recordListenerEvent(
+                packageName = packageName,
+                outcomeReason = reason,
+                timestamp = postedAt
+            )
+            return ListenerProcessOutcome.Skipped(reason)
+        }
         if (payload == null || (payload.title.isBlank() && payload.bigText.isBlank() && payload.text.isBlank() && payload.subText.isBlank())) {
             val reason = if (isGroupSummary) {
                 ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY
             } else {
-                ListenerOutcomeReasons.noiseFilter("Empty notification")
+                ListenerOutcomeReasons.SKIPPED_EMPTY_REDACTED
             }
             repository.recordListenerEvent(packageName, reason, postedAt)
             return ListenerProcessOutcome.Skipped(reason)
@@ -180,6 +208,66 @@ object NotificationListenerCoordinator {
             outcomeReason = outcomeReason
         )
     }
+
+    suspend fun backfillRecentActiveNotifications(
+        repository: NotificationDraftRepository,
+        snapshots: List<ActiveNotificationSnapshot>,
+        nowMs: Long,
+        isMasterEnabled: Boolean,
+        isAllowlisted: (String) -> Boolean,
+        isPackageEnabled: (String) -> Boolean,
+        customAllowlistedPackages: Set<String> = emptySet(),
+        maxAgeMs: Long = SpendWiseNotificationListenerService.ACTIVE_BACKFILL_WINDOW_MS,
+        onCaptured: suspend (CaptureResult) -> Unit = {}
+    ): Int {
+        if (!isMasterEnabled || snapshots.isEmpty()) return 0
+        var processedCount = 0
+        val eligible = snapshots
+            .asSequence()
+            .filter { snapshot ->
+                !snapshot.isOngoing &&
+                    !isNonTransactionalCategory(snapshot.category) &&
+                    isAllowlisted(snapshot.packageName) &&
+                    snapshot.postedAt > 0L &&
+                    (nowMs - snapshot.postedAt) in 0L..maxAgeMs
+            }
+            .sortedBy { it.postedAt }
+            .toList()
+
+        for (snapshot in eligible) {
+            val payload = snapshot.payload
+            val rawBody = payload?.let {
+                it.bigText.ifBlank { it.text }.ifBlank { it.subText }
+            }.orEmpty()
+            if (rawBody.isNotBlank() &&
+                repository.hasCapturedNotificationSnapshot(
+                    sourcePackage = snapshot.packageName,
+                    postedAt = snapshot.postedAt,
+                    rawText = rawBody
+                )
+            ) {
+                continue
+            }
+
+            val outcome = process(
+                repository = repository,
+                packageName = snapshot.packageName,
+                postedAt = snapshot.postedAt,
+                isMasterEnabled = true,
+                isPackageEnabled = isPackageEnabled(snapshot.packageName),
+                isOngoing = false,
+                isGroupSummary = snapshot.isGroupSummary,
+                payload = payload,
+                customAllowlistedPackages = customAllowlistedPackages,
+                category = snapshot.category
+            )
+            processedCount++
+            if (outcome is ListenerProcessOutcome.Handled) {
+                onCaptured(outcome.captureResult)
+            }
+        }
+        return processedCount
+    }
 }
 
 /**
@@ -192,6 +280,85 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ingestMutex = Mutex()
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        val connectedAt = System.currentTimeMillis()
+        _isListenerBound.value = true
+        _lastConnectedAtMs.value = connectedAt
+        val appContext = applicationContext
+        val selfPackage = packageName
+        serviceScope.launch {
+            ingestMutex.withLock {
+                val active = runCatching { activeNotifications }
+                    .onFailure { err ->
+                        Log.e(TAG, "Failed to read activeNotifications on listener connect", err)
+                    }
+                    .getOrNull()
+                    ?: return@withLock
+                val isMasterEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(appContext)
+                if (!isMasterEnabled) return@withLock
+                val customAllowlisted = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(appContext)
+                val db = runCatching { DatabaseProvider.get(appContext) }
+                    .onFailure { err ->
+                        Log.e(TAG, "Failed to initialize Room database during active-shade backfill", err)
+                    }
+                    .getOrNull()
+                    ?: return@withLock
+                val repo = NotificationDraftRepository(appContext, db)
+                val snapshots = active.mapNotNull { sbn ->
+                    val pkg = sbn?.packageName ?: return@mapNotNull null
+                    if (pkg == selfPackage) return@mapNotNull null
+                    val notification = sbn.notification ?: return@mapNotNull null
+                    val flags = notification.flags
+                    val isOngoing = isOngoingNotification(sbn, flags)
+                    val isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+                    val category = notification.category
+                    val postedAt = sbn.postTime.takeIf { it > 0L } ?: connectedAt
+                    val isAllowlisted = AllowlistedApps.isAllowlisted(pkg, customAllowlisted)
+                    val isPkgEnabled = isAllowlisted && NotificationAutoDraftPreferences.isPackageEnabled(appContext, pkg)
+                    val payload = if (
+                        isAllowlisted &&
+                        isPkgEnabled &&
+                        !isOngoing &&
+                        !NotificationListenerCoordinator.isNonTransactionalCategory(category)
+                    ) {
+                        extractNotificationPayload(notification.extras)
+                    } else {
+                        null
+                    }
+                    ActiveNotificationSnapshot(
+                        packageName = pkg,
+                        postedAt = postedAt,
+                        isOngoing = isOngoing,
+                        isGroupSummary = isGroupSummary,
+                        category = category,
+                        payload = payload
+                    )
+                }
+                NotificationListenerCoordinator.backfillRecentActiveNotifications(
+                    repository = repo,
+                    snapshots = snapshots,
+                    nowMs = connectedAt,
+                    isMasterEnabled = true,
+                    isAllowlisted = { pkg -> AllowlistedApps.isAllowlisted(pkg, customAllowlisted) },
+                    isPackageEnabled = { pkg -> NotificationAutoDraftPreferences.isPackageEnabled(appContext, pkg) },
+                    customAllowlistedPackages = customAllowlisted,
+                    onCaptured = { result -> notifyDraftIfNeeded(appContext, result) }
+                )
+            }
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        _isListenerBound.value = false
+        super.onListenerDisconnected()
+        runCatching {
+            requestRebind(ComponentName(this, SpendWiseNotificationListenerService::class.java))
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to request notification listener rebind on disconnect", err)
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
@@ -201,8 +368,9 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
         val appContext = applicationContext
         val postedAt = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
         val flags = notification.flags
-        val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val isOngoing = isOngoingNotification(sbn, flags)
         val isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val category = notification.category
 
         // Ignore non-allowlisted notifications before touching Room/repository or flushing debug logs
         val customAllowlisted = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(appContext)
@@ -214,8 +382,9 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
         } else {
             true
         }
+        val isSystemCategory = NotificationListenerCoordinator.isNonTransactionalCategory(category)
 
-        val payload = if (isMasterEnabled && isPackageEnabled && !isOngoing) {
+        val payload = if (isMasterEnabled && isPackageEnabled && !isOngoing && !isSystemCategory) {
             extractNotificationPayload(notification.extras)
         } else {
             null
@@ -223,42 +392,28 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
 
         serviceScope.launch {
             ingestMutex.withLock {
-                val db = runCatching { DatabaseProvider.get(appContext) }.getOrNull() ?: return@withLock
+                val db = runCatching { DatabaseProvider.get(appContext) }
+                    .onFailure { err ->
+                        Log.e(TAG, "Failed to initialize Room database in notification listener", err)
+                    }
+                    .getOrNull()
+                    ?: return@withLock
                 val repo = NotificationDraftRepository(appContext, db)
                 runCatching {
                     val outcome = NotificationListenerCoordinator.process(
                         repository = repo,
                         packageName = pkg,
                         postedAt = postedAt,
-                        isAllowlisted = isAllowlisted,
                         isMasterEnabled = isMasterEnabled,
                         isPackageEnabled = isPackageEnabled,
                         isOngoing = isOngoing,
                         isGroupSummary = isGroupSummary,
                         payload = payload,
-                        customAllowlistedPackages = customAllowlisted
+                        customAllowlistedPackages = customAllowlisted,
+                        category = category
                     )
                     if (outcome is ListenerProcessOutcome.Handled) {
-                        when (val result = outcome.captureResult) {
-                            is CaptureResult.Created -> {
-                                DraftNotificationHelper.showOrUpdateDraftNotification(
-                                    context = appContext,
-                                    draft = result.draft,
-                                    isMergedUpdate = false
-                                )
-                            }
-                            is CaptureResult.Merged -> {
-                                if (result.shouldUpdateNotification) {
-                                    DraftNotificationHelper.showOrUpdateDraftNotification(
-                                        context = appContext,
-                                        draft = result.draft,
-                                        isMergedUpdate = true
-                                    )
-                                }
-                            }
-                            is CaptureResult.DeduplicatedNoChange,
-                            is CaptureResult.Ignored -> Unit
-                        }
+                        notifyDraftIfNeeded(appContext, outcome.captureResult)
                     }
                 }.onFailure { err ->
                     runCatching {
@@ -273,12 +428,73 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private suspend fun notifyDraftIfNeeded(appContext: Context, result: CaptureResult) {
+        when (result) {
+            is CaptureResult.Created -> {
+                DraftNotificationHelper.showOrUpdateDraftNotification(
+                    context = appContext,
+                    draft = result.draft,
+                    isMergedUpdate = false
+                )
+            }
+            is CaptureResult.Merged -> {
+                if (result.shouldUpdateNotification) {
+                    DraftNotificationHelper.showOrUpdateDraftNotification(
+                        context = appContext,
+                        draft = result.draft,
+                        isMergedUpdate = true
+                    )
+                }
+            }
+            is CaptureResult.DeduplicatedNoChange,
+            is CaptureResult.Ignored -> Unit
+        }
+    }
+
     override fun onDestroy() {
+        _isListenerBound.value = false
         serviceScope.cancel()
         super.onDestroy()
     }
 
     companion object {
+        private const val TAG = "SpendWiseNotifListener"
+        const val ACTIVE_BACKFILL_WINDOW_MS: Long = 15 * 60 * 1000L
+
+        private val _isListenerBound = MutableStateFlow(false)
+        val isListenerBound: StateFlow<Boolean> = _isListenerBound.asStateFlow()
+
+        private val _lastConnectedAtMs = MutableStateFlow<Long?>(null)
+        val lastConnectedAtMs: StateFlow<Long?> = _lastConnectedAtMs.asStateFlow()
+
+        fun requestRebindIfGranted(context: Context): Boolean {
+            val appContext = context.applicationContext
+            if (!NotificationAutoDraftPreferences.isNotificationAccessGranted(appContext)) {
+                return false
+            }
+            if (_isListenerBound.value) {
+                return false
+            }
+            return runCatching {
+                requestRebind(ComponentName(appContext, SpendWiseNotificationListenerService::class.java))
+                true
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to request notification listener rebind", err)
+            }.getOrDefault(false)
+        }
+
+        internal fun setListenerBoundForTest(bound: Boolean, connectedAtMs: Long? = null) {
+            _isListenerBound.value = bound
+            _lastConnectedAtMs.value = connectedAtMs
+        }
+
+        internal fun isOngoingNotification(
+            sbn: StatusBarNotification,
+            flags: Int = sbn.notification?.flags ?: 0
+        ): Boolean =
+            sbn.isOngoing ||
+                (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+                (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
         internal fun extractNotificationPayload(extras: Bundle?): ExtractedNotificationPayload? {
             if (extras == null) return null
             val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()

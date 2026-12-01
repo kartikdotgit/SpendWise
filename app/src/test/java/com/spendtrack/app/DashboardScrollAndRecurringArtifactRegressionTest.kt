@@ -740,8 +740,8 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         )
         val analyticsCardSource = analyticsCardCandidates.first { it.exists() }.readText()
 
-        // 1. SpendingAnalyticsCard uses unified line-area series and compact axis formatting
-        assertTrue("SpendingAnalyticsCard must draw line-area series", analyticsCardSource.contains("drawLineAreaSeries("))
+        // 1. SpendingAnalyticsCard renders the multi-column vertical block heatmap and compact axis formatting
+        assertTrue("SpendingAnalyticsCard must render ExpensesHeatmapSection", analyticsCardSource.contains("ExpensesHeatmapSection("))
         assertTrue("SpendingAnalyticsCard must use SpendingChartsCalculator.formatCompactAxisMoney", analyticsCardSource.contains("formatCompactAxisMoney("))
 
         // 2. chartBarMoney provides consistent compact formatting

@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Package visibility strictly for allowlisted SMS, UPI, and Indian banking apps (no INTERNET or QUERY_ALL_PACKAGES) -->
     <queries>
@@ -138,6 +139,15 @@
             <intent-filter>
                 <action android:name="com.spendtrack.app.notifications.ACTION_SAVE_DRAFT" />
                 <action android:name="com.spendtrack.app.notifications.ACTION_DISMISS_DRAFT" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".notifications.ListenerRebindReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 

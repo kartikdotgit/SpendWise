@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.spendtrack.app.notifications.DraftNotificationHelper
+import com.spendtrack.app.notifications.SpendWiseNotificationListenerService
 import com.spendtrack.app.ui.SpendTrackApp
 import com.spendtrack.app.reminders.ReminderWorker
 import com.spendtrack.app.ui.animation.isReducedMotionEnabled
@@ -153,6 +154,11 @@ class MainActivity : FragmentActivity() {
                 draftDeepLinkDraftId = draftDeepLinkDraftId
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SpendWiseNotificationListenerService.requestRebindIfGranted(this)
     }
 
     override fun onNewIntent(intent: Intent) {

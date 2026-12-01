@@ -154,11 +154,16 @@ class NotificationDraftRepository(
             val duplicate = findDuplicateDraft(parsed)
 
             if (duplicate != null) {
-                val incomingBodyTrimmed = parsed.rawText.trim()
-                if (duplicate.sourcePackage == parsed.sourcePackage &&
-                    incomingBodyTrimmed.isNotEmpty() &&
-                    duplicate.rawText.contains(incomingBodyTrimmed)
-                ) {
+                val incomingBodyNorm = normalizeBodyForDedup(parsed.rawText)
+                val existingPrimaryNorm = normalizeBodyForDedup(primaryBodyBeforeMerge(duplicate.rawText))
+                val isSamePackageRepost = duplicate.sourcePackage == parsed.sourcePackage &&
+                    incomingBodyNorm.isNotEmpty() &&
+                    (existingPrimaryNorm == incomingBodyNorm || duplicate.rawText.contains(parsed.rawText.trim()))
+                val isCrossPackageApprovedDuplicateBody = duplicate.sourcePackage != parsed.sourcePackage &&
+                    duplicate.status == PendingTransactionStatus.APPROVED &&
+                    incomingBodyNorm.isNotEmpty() &&
+                    duplicate.rawText.contains(parsed.rawText.trim())
+                if (isSamePackageRepost || isCrossPackageApprovedDuplicateBody) {
                     return@withTransaction CaptureResult.DeduplicatedNoChange(duplicate)
                 }
 
@@ -514,25 +519,106 @@ class NotificationDraftRepository(
         )
     }
 
+    suspend fun hasCapturedNotificationSnapshot(
+        sourcePackage: String,
+        postedAt: Long,
+        rawText: String
+    ): Boolean {
+        val incomingNorm = normalizeBodyForDedup(rawText)
+        if (incomingNorm.isBlank()) return false
+        return database.pendingTransactions()
+            .findExactSnapshots(sourcePackage, postedAt)
+            .any { entity ->
+                normalizeBodyForDedup(primaryBodyBeforeMerge(entity.rawText)) == incomingNorm
+            }
+    }
+
     private suspend fun findDuplicateDraft(parsed: ParsedNotificationTransaction): PendingTransactionEntity? {
         val dao = database.pendingTransactions()
-        if (!parsed.utrOrRef.isNullOrBlank()) {
-            val byUtr = dao.findByUtr(parsed.utrOrRef)
-            if (byUtr != null && (
+        val incomingUtr = parsed.utrOrRef?.trim()?.takeIf { it.isNotBlank() }
+
+        // 1. Both UTRs present and equal (case-insensitive) -> match within PENDING or 24h APPROVED window
+        if (incomingUtr != null) {
+            val byUtr = dao.findByUtr(incomingUtr)
+            if (byUtr != null &&
+                byUtr.amountPaise == parsed.amountPaise &&
+                byUtr.type == parsed.type &&
+                (
                     byUtr.status == PendingTransactionStatus.PENDING ||
                         abs(parsed.postedAt - byUtr.postedAt) <= UTR_APPROVED_WINDOW_MS
                     )
             ) {
-                return byUtr
+                val samePackageOnApproved = byUtr.status == PendingTransactionStatus.APPROVED &&
+                    byUtr.sourcePackage == parsed.sourcePackage
+                val isSameRepost = samePackageOnApproved &&
+                    normalizeBodyForDedup(primaryBodyBeforeMerge(byUtr.rawText)) == normalizeBodyForDedup(parsed.rawText)
+                if (!samePackageOnApproved || isSameRepost) {
+                    return byUtr
+                }
             }
         }
-        return dao.findDuplicateInWindow(
+
+        // 2. Inspect candidates in +/- 5 min window with same amount & type
+        val candidates = dao.findCandidatesInWindow(
             amountPaise = parsed.amountPaise,
             type = parsed.type,
             minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
-            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS,
-            utrOrRef = parsed.utrOrRef?.takeIf { it.isNotBlank() }
+            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS
         )
+        return candidates.firstOrNull { candidate ->
+            isCompatibleWindowCandidate(candidate, parsed, incomingUtr)
+        }
+    }
+
+    private fun isCompatibleWindowCandidate(
+        candidate: PendingTransactionEntity,
+        incoming: ParsedNotificationTransaction,
+        incomingUtr: String?
+    ): Boolean {
+        val candidateUtr = candidate.utrOrRef?.trim()?.takeIf { it.isNotBlank() }
+
+        // If both sides have UTRs: match only if equal; never merge conflicting UTRs
+        if (incomingUtr != null && candidateUtr != null) {
+            if (!incomingUtr.equals(candidateUtr, ignoreCase = true)) {
+                return false
+            }
+            if (candidate.status == PendingTransactionStatus.APPROVED &&
+                candidate.sourcePackage == incoming.sourcePackage &&
+                normalizeBodyForDedup(primaryBodyBeforeMerge(candidate.rawText)) != normalizeBodyForDedup(incoming.rawText)
+            ) {
+                return false
+            }
+            return true
+        }
+
+        // Same-package rules when at least one side has null UTR
+        if (candidate.sourcePackage == incoming.sourcePackage) {
+            // Never mix null UTR with non-null UTR for same-package alerts, and never suppress into APPROVED
+            if (incomingUtr != null || candidateUtr != null) return false
+            if (candidate.status != PendingTransactionStatus.PENDING) return false
+            if (abs(candidate.postedAt - incoming.postedAt) > SAME_PACKAGE_DEBOUNCE_WINDOW_MS) return false
+
+            val candidateNorm = normalizeBodyForDedup(primaryBodyBeforeMerge(candidate.rawText))
+            val incomingNorm = normalizeBodyForDedup(incoming.rawText)
+            return incomingNorm.isNotEmpty() && candidateNorm == incomingNorm
+        }
+
+        // Cross-package rules when at least one side has null UTR within +/- 5 min
+        if (candidate.matchedAccountId != null &&
+            incoming.matchedAccountId != null &&
+            candidate.matchedAccountId != incoming.matchedAccountId
+        ) {
+            return false
+        }
+        if (!areMerchantsCompatible(candidate.merchantName, incoming.merchantName)) {
+            return false
+        }
+        if (candidate.status == PendingTransactionStatus.APPROVED &&
+            hasAlreadyMergedFromPackage(candidate, incoming.sourcePackage)
+        ) {
+            return false
+        }
+        return true
     }
 
     private suspend fun mergeDraft(
@@ -569,7 +655,9 @@ class NotificationDraftRepository(
                 append(existing.rawText.trimEnd())
                 append("\n\n--- Merged from ")
                 append(secondarySourceName)
-                append(" ---\n")
+                append(" (")
+                append(incoming.sourcePackage)
+                append(") ---\n")
                 if (incoming.rawTitle.isNotBlank() && incoming.rawTitle != existing.rawTitle) {
                     append(incoming.rawTitle).append(": ")
                 }
@@ -624,6 +712,43 @@ class NotificationDraftRepository(
             ?: matching.firstOrNull()
     }
 
+    private fun areMerchantsCompatible(first: String, second: String): Boolean {
+        if (!isMeaningfulMerchant(first) || !isMeaningfulMerchant(second)) return true
+        val normFirst = normalizeMerchantTokens(first)
+        val normSecond = normalizeMerchantTokens(second)
+        if (normFirst.isBlank() || normSecond.isBlank()) return true
+        if (normFirst == normSecond) return true
+        if (normFirst.length >= 3 && normSecond.contains(normFirst)) return true
+        if (normSecond.length >= 3 && normFirst.contains(normSecond)) return true
+        val tokensFirst = normFirst.split(' ').filter { it.length >= 3 }.toSet()
+        val tokensSecond = normSecond.split(' ').filter { it.length >= 3 }.toSet()
+        return tokensFirst.isNotEmpty() && tokensSecond.isNotEmpty() && (tokensFirst intersect tokensSecond).isNotEmpty()
+    }
+
+    private fun hasAlreadyMergedFromPackage(
+        existing: PendingTransactionEntity,
+        incomingPackage: String
+    ): Boolean {
+        if (existing.sourcePackage == incomingPackage) return true
+        val displayName = AllowlistedApps.displayName(incomingPackage)
+        return existing.rawText.contains("--- Merged from $displayName") ||
+            existing.rawText.contains("($incomingPackage)")
+    }
+
+    private fun primaryBodyBeforeMerge(rawText: String): String =
+        rawText.substringBefore("\n\n--- Merged from ").trim()
+
+    private fun normalizeBodyForDedup(rawText: String): String =
+        OfflineTransactionParser.normalizeText(rawText)
+            .trim()
+            .replace(Regex("""\s+"""), " ")
+
+    private fun normalizeMerchantTokens(name: String): String =
+        name.lowercase(java.util.Locale.ROOT)
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .trim()
+            .replace(Regex("""\s+"""), " ")
+
     private fun isMeaningfulMerchant(name: String): Boolean {
         val trimmed = name.trim()
         return trimmed.isNotBlank() &&
@@ -633,6 +758,7 @@ class NotificationDraftRepository(
 
     companion object {
         const val DUPLICATE_WINDOW_MS: Long = 5 * 60 * 1000L
+        const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = 15 * 1000L
         const val UTR_APPROVED_WINDOW_MS: Long = 24 * 60 * 60 * 1000L
         const val MAX_LISTENER_EVENTS: Int = 20
     }
