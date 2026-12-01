@@ -260,6 +260,7 @@ fun SpendTrackApp(
     var selectedCardPaymentAmount by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingDraftId by rememberSaveable { mutableLongStateOf(0L) }
     var editingDraftLinkPersonId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingDraftHasExplicitLinkChoice by rememberSaveable { mutableStateOf(false) }
     var draftEditReturnOverlay by rememberSaveable { mutableStateOf(Overlay.TRANSACTION_DRAFTS) }
     var autoDraftReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
 
@@ -307,6 +308,8 @@ fun SpendTrackApp(
                 val targetDraftId = draftDeepLinkDraftId
                 if (targetDraftId != null && targetDraftId > 0L) {
                     editingDraftId = targetDraftId
+                    editingDraftLinkPersonId = null
+                    editingDraftHasExplicitLinkChoice = false
                     draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                     overlay = Overlay.EDIT_DRAFT
                 } else {
@@ -395,6 +398,7 @@ fun SpendTrackApp(
             overlay == Overlay.NOTIFICATION_AUTO_DRAFT -> overlay = autoDraftReturnOverlay
             overlay == Overlay.EDIT_DRAFT -> {
                 editingDraftLinkPersonId = null
+                editingDraftHasExplicitLinkChoice = false
                 overlay = draftEditReturnOverlay
             }
             overlay != Overlay.NONE -> overlay = Overlay.NONE
@@ -693,6 +697,7 @@ fun SpendTrackApp(
                             if (isIncompleteTransfer) {
                                 editingDraftId = target.id
                                 editingDraftLinkPersonId = null
+                                editingDraftHasExplicitLinkChoice = true
                                 draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                                 overlay = Overlay.EDIT_DRAFT
                             } else {
@@ -702,6 +707,7 @@ fun SpendTrackApp(
                         onEdit = { draft, linkPersonId ->
                             editingDraftId = draft.id
                             editingDraftLinkPersonId = linkPersonId
+                            editingDraftHasExplicitLinkChoice = true
                             draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                             overlay = Overlay.EDIT_DRAFT
                         },
@@ -743,10 +749,12 @@ fun SpendTrackApp(
                                 onSaved = { editedTx ->
                                     viewModel.approveDraftWithEditedTransaction(draft.id, editedTx, null)
                                     editingDraftLinkPersonId = null
+                                    editingDraftHasExplicitLinkChoice = false
                                     overlay = draftEditReturnOverlay
                                 },
                                 onCancel = {
                                     editingDraftLinkPersonId = null
+                                    editingDraftHasExplicitLinkChoice = false
                                     overlay = draftEditReturnOverlay
                                 },
                                 owedParticipants = activeOwedParticipants,
@@ -762,9 +770,11 @@ fun SpendTrackApp(
                                 people = people,
                                 owedEntries = owed,
                                 initialLinkPersonId = editingDraftLinkPersonId,
+                                hasExplicitInitialLinkChoice = editingDraftHasExplicitLinkChoice,
                                 onSavedWithSettlementLink = { editedTx, linkPersonId ->
                                     viewModel.approveDraftWithEditedTransaction(draft.id, editedTx, linkPersonId)
                                     editingDraftLinkPersonId = null
+                                    editingDraftHasExplicitLinkChoice = false
                                     overlay = draftEditReturnOverlay
                                 }
                             )
@@ -3090,7 +3100,7 @@ private fun PersonLedgerDetailScreen(
                 onSettleOwed(entry.id, amount, accountId)
                 settlingOwed = null
             },
-            onLinkExisting = if (canLinkForSingleEntry && resolvedPersonId != null) {
+            onLinkExisting = if (resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L) {
                 { txId ->
                     haptics.confirm()
                     onLinkExistingTransaction(txId, resolvedPersonId)
@@ -3101,7 +3111,7 @@ private fun PersonLedgerDetailScreen(
     }
     if (settlingNet && summary.netDirection != null && summary.netAmountPaise > 0L) {
         SettleBalanceBottomSheet(
-            title = "Settle Up",
+            title = "Settle Up with ${summary.displayName}",
             subtitle = if (summary.netDirection == OwedDirection.OWED_TO_ME) {
                 "Receive settlement from ${summary.displayName}"
             } else {
@@ -5967,7 +5977,7 @@ private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
 ) {
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
     SettleBalanceBottomSheet(
-        title = "Settle Up",
+        title = "Settle Up with ${owed.personName}",
         subtitle = if (isIncoming) {
             "Receive settlement from ${owed.personName}"
         } else {
@@ -6090,10 +6100,12 @@ private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
                     onSelect = { activeTab = it },
                     label = { tab ->
                         when (tab) {
-                            SettleUpTab.RECORD_NEW -> "Record New"
-                            SettleUpTab.LINK_EXISTING -> "Link Existing"
+                            SettleUpTab.RECORD_NEW -> "Create New Entry"
+                            SettleUpTab.LINK_EXISTING -> "Link Existing Transaction"
                         }
                     },
+                    textStyle = MaterialTheme.typography.labelMedium,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -6247,13 +6259,13 @@ private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            if (candidate.isBestMatch) {
+                                            if (candidate.isExactAmountMatch || candidate.isBestMatch) {
                                                 Surface(
                                                     shape = RoundedCornerShape(100),
                                                     color = MaterialTheme.colorScheme.primaryContainer
                                                 ) {
                                                     Text(
-                                                        text = "Best Match",
+                                                        text = if (candidate.isExactAmountMatch) "Exact Match" else "Best Match",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -6335,7 +6347,7 @@ private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
                 ) {
                     Text(
                         if (selectedCandidate != null) {
-                            "Link Transaction (${money(selectedCandidate.transaction.amountPaise)})"
+                            "Link & Settle ${money(selectedCandidate.transaction.amountPaise)}"
                         } else {
                             "Select a transaction to link"
                         }

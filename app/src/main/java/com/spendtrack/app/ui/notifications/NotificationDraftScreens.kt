@@ -305,7 +305,9 @@ private fun TransactionDraftCard(
     val colors = MaterialTheme.colorScheme
     var previewExpanded by remember(draft.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var linkToSettlement by remember(draft.id, strongSettlementMatch?.person?.id) { mutableStateOf(false) }
+    var linkToSettlement by remember(draft.id, strongSettlementMatch?.person?.id, strongSettlementMatch?.isHighConfidence) {
+        mutableStateOf(strongSettlementMatch?.isHighConfidence == true)
+    }
     val isTransfer = draft.type == TransactionType.TRANSFER
     val effectiveAccount = if (isTransfer) matchedAccount else (matchedAccount ?: fallbackAccount)
     val validTransferAccounts = !isTransfer ||
@@ -546,48 +548,64 @@ private fun TransactionDraftCard(
                 }
             }
 
-            // Proactive Personal Ledger Settlement Suggestion Toggle Chip
+            // Proactive Personal Ledger Smart-Match Banner & Toggle Chip
             if (!isTransfer && strongSettlementMatch != null) {
-                val matchPerson = strongSettlementMatch.person
                 val matchSummary = strongSettlementMatch.summary
-                val directionHint = if (matchSummary.netDirection == OwedDirection.OWED_TO_ME) "Owes you" else "You owe"
+                val directionHint = if (matchSummary.netDirection == OwedDirection.OWED_TO_ME) "owes you" else "you owe"
                 val isOverSettled = draft.amountPaise > matchSummary.netAmountPaise
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilterChip(
-                        selected = linkToSettlement,
-                        onClick = {
-                            haptics.selection()
-                            linkToSettlement = !linkToSettlement
-                        },
-                        leadingIcon = if (linkToSettlement) {
-                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else {
-                            { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        },
-                        label = {
-                            Text(
-                                text = "Link to ${matchSummary.displayName} settlement",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = colors.secondaryContainer.copy(alpha = 0.45f),
-                            labelColor = colors.onSecondaryContainer,
-                            selectedContainerColor = colors.primaryContainer,
-                            selectedLabelColor = colors.onPrimaryContainer,
-                            selectedLeadingIconColor = colors.onPrimaryContainer
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (linkToSettlement) {
+                        colors.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        colors.secondaryContainer.copy(alpha = 0.4f)
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Matches Personal Ledger: ${matchSummary.displayName} $directionHint ${formatIndianMoney(matchSummary.netAmountPaise)}",
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (linkToSettlement) colors.onPrimaryContainer else colors.onSecondaryContainer
                         )
-                    )
-                    Text(
-                        text = if (linkToSettlement && isOverSettled) {
-                            "Warning: ${formatIndianMoney(draft.amountPaise)} exceeds $directionHint balance of ${formatIndianMoney(matchSummary.netAmountPaise)}"
-                        } else {
-                            "$directionHint ${formatIndianMoney(matchSummary.netAmountPaise)}${strongSettlementMatch.matchReason?.let { " · $it" } ?: ""}"
-                        },
-                        style = MaterialTheme.typography.labelSmall.tabular(),
-                        color = if (linkToSettlement && isOverSettled) colors.error else colors.onSurfaceVariant
-                    )
+                        FilterChip(
+                            selected = linkToSettlement,
+                            onClick = {
+                                haptics.selection()
+                                linkToSettlement = !linkToSettlement
+                            },
+                            leadingIcon = if (linkToSettlement) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else {
+                                { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            },
+                            label = {
+                                Text(
+                                    text = "Link as Settlement on Approve",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = colors.surfaceContainerHigh,
+                                labelColor = colors.onSurface,
+                                selectedContainerColor = colors.primaryContainer,
+                                selectedLabelColor = colors.onPrimaryContainer,
+                                selectedLeadingIconColor = colors.onPrimaryContainer
+                            )
+                        )
+                        if (linkToSettlement && isOverSettled) {
+                            Text(
+                                text = "Warning: ${formatIndianMoney(draft.amountPaise)} exceeds owed balance of ${formatIndianMoney(matchSummary.netAmountPaise)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = colors.error
+                            )
+                        }
+                    }
                 }
             }
 

@@ -267,7 +267,7 @@ class SettlementLinkingFeatureTest {
         val txBeforeUnlink = db.transactions().getById(txId)!!
         assertEquals(8_000L, PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single().netAmountPaise)
 
-        val unlinked = repo.unlinkTransactionFromSettlement(txId)
+        val unlinked = repo.unlinkSettlementFromTransaction(txId)
         assertTrue(unlinked)
 
         // Owed balance restored to ₹170.00; transaction & account balance untouched
@@ -397,6 +397,17 @@ class SettlementLinkingFeatureTest {
                 type = TransactionType.INCOME
             )
         )
+        // 3b. Older (>14 days) exact amount only -> should rank behind ±14 day exact amount match
+        val txOlderAmountOnlyId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = today.minusDays(30).toEpochDay(),
+                description = "Older IMPS",
+                amountPaise = 9_000L,
+                categoryId = catId,
+                accountId = sliceId,
+                type = TransactionType.INCOME
+            )
+        )
         // 4. Exact amount + fuzzy name overlap ("Yash Sunil Mhaske" -> "Yash M.")
         val txBestId = repo.addTransaction(
             TransactionEntity(
@@ -421,12 +432,15 @@ class SettlementLinkingFeatureTest {
         )
 
         val ranked = repo.findEligibleTransactionsForSettlement(yashId, today)
-        assertEquals(listOf(txBestId, txAmountOnlyId, txOtherId), ranked.map { it.transaction.id })
+        assertEquals(listOf(txBestId, txAmountOnlyId, txOlderAmountOnlyId, txOtherId), ranked.map { it.transaction.id })
         assertTrue(ranked[0].isBestMatch)
         assertTrue(ranked[0].isExactAmountMatch)
         assertTrue(ranked[0].isNameMatch)
-        assertTrue(ranked[1].isBestMatch) // exact amount
-        assertFalse(ranked[2].isBestMatch)
+        assertTrue(ranked[0].isHighConfidence)
+        assertTrue(ranked[1].isBestMatch) // exact amount within ±14 days
+        assertFalse(ranked[1].isHighConfidence) // amount only, no name match
+        assertTrue(ranked[2].isBestMatch) // older exact amount
+        assertFalse(ranked[3].isBestMatch)
     }
 
     // -------------------------------------------------------------------------
@@ -480,6 +494,7 @@ class SettlementLinkingFeatureTest {
         )
         assertNotNull(match)
         assertEquals(yashId, match!!.person.id)
+        assertTrue(match.isHighConfidence)
 
         // Approve and link in 1 atomic step
         val approved = draftRepo.approveDraft(draft.id, fallbackDefaultAccountId = sliceId, linkSettlementPersonId = yashId)
@@ -791,6 +806,7 @@ class SettlementLinkingFeatureTest {
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true
+        @Deprecated("Deprecated in RoomDatabase")
         override fun createOpenHelper(config: DatabaseConfiguration): SupportSQLiteOpenHelper = dummyHelper
         override fun createInvalidationTracker(): InvalidationTracker =
             InvalidationTracker(this, emptyMap(), emptyMap(), "accounts", "transactions", "owed", "people")

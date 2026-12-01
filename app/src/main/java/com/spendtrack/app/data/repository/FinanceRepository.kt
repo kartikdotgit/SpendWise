@@ -965,6 +965,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         true
     }
 
+    suspend fun unlinkSettlementFromTransaction(transactionId: Long): Boolean =
+        unlinkTransactionFromSettlement(transactionId)
+
     suspend fun findEligibleTransactionsForSettlement(
         personId: Long,
         today: LocalDate = LocalDate.now(),

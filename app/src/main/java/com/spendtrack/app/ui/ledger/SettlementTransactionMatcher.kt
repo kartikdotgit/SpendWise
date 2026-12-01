@@ -31,7 +31,10 @@ data class EligibleSettlementTransaction(
     val isNameMatch: Boolean,
     val isBestMatch: Boolean,
     val matchReason: String? = null,
-)
+) {
+    val isHighConfidence: Boolean
+        get() = isNameMatch
+}
 
 data class EligibleSettlementPerson(
     val person: PersonEntity,
@@ -41,11 +44,15 @@ data class EligibleSettlementPerson(
     val isNameMatch: Boolean,
     val isBestMatch: Boolean,
     val matchReason: String? = null,
-)
+) {
+    val isHighConfidence: Boolean
+        get() = isNameMatch
+}
 
 object SettlementTransactionMatcher {
 
     const val LOOKBACK_DAYS: Long = 90L
+    const val RECENCY_WINDOW_DAYS: Long = 14L
 
     private val STOP_WORDS = setOf(
         "upi", "imps", "neft", "rtgs", "paid", "to", "from", "by", "via",
@@ -192,13 +199,14 @@ object SettlementTransactionMatcher {
             .map { tx ->
                 val exactAmount = tx.amountPaise == personSummary.netAmountPaise
                 val withinBalanceBonus = if (tx.amountPaise <= personSummary.netAmountPaise) 50 else 0
+                val recencyBonus = if (kotlin.math.abs(today.toEpochDay() - tx.dateEpochDay) <= RECENCY_WINDOW_DAYS) 200 else 0
                 val nameOverlap = computeNameOverlap(personSummary.displayName, tx.description)
-                val totalScore = (if (exactAmount) 1000 else 0) + withinBalanceBonus + nameOverlap.score
+                val totalScore = (if (exactAmount) 1000 else 0) + withinBalanceBonus + recencyBonus + nameOverlap.score
                 val isStrongName = nameOverlap.isStrongMatch
                 val isBest = exactAmount || isStrongName
                 val reason = when {
                     exactAmount && isStrongName -> "Exact amount · Name match"
-                    exactAmount -> "Exact amount match"
+                    exactAmount -> "Exact amount"
                     isStrongName -> "Name match"
                     else -> null
                 }

@@ -154,7 +154,9 @@ fun <T> ExpressiveConnectedButtonGroup(
     modifier: Modifier = Modifier,
     icon: ((T) -> ImageVector?)? = null,
     fillWidth: Boolean = true,
-    height: Dp = 42.dp
+    height: Dp = 42.dp,
+    textStyle: TextStyle = MaterialTheme.typography.labelLarge,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
 ) {
     val haptics = rememberSpendTrackHaptics()
     Row(
@@ -187,7 +189,7 @@ fun <T> ExpressiveConnectedButtonGroup(
                     checkedContainerColor = MaterialTheme.colorScheme.primary,
                     checkedContentColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                contentPadding = contentPadding,
                 interactionSource = interactionSource,
                 modifier = (if (fillWidth) Modifier.weight(1f) else Modifier)
                     .height(height)
@@ -203,7 +205,7 @@ fun <T> ExpressiveConnectedButtonGroup(
                 }
                 Text(
                     text = label(item),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = textStyle,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
