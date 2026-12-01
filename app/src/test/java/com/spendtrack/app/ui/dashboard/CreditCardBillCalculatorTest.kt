@@ -122,6 +122,29 @@ class CreditCardBillCalculatorTest {
     }
 
     @Test
+    fun testPendingBillClampsCycleDay31InShortMonths() {
+        val card = AccountEntity(
+            id = 5L,
+            name = "Cycle 31 Card",
+            isCreditCard = true,
+            balancePaise = 250000L,
+            statementCycleDay = 31
+        )
+
+        val feb28 = LocalDate.of(2026, 2, 28)
+        val febBill = CreditCardBillCalculator.calculatePendingBill(card, emptyList(), feb28)
+        assertNotNull(febBill)
+        assertEquals(LocalDate.of(2026, 2, 28), febBill!!.currStatementDate)
+        assertEquals(LocalDate.of(2026, 1, 31), febBill.prevStatementDate)
+
+        val mar15 = LocalDate.of(2026, 3, 15)
+        val marBill = CreditCardBillCalculator.calculatePendingBill(card, emptyList(), mar15)
+        assertNotNull(marBill)
+        assertEquals(LocalDate.of(2026, 2, 28), marBill!!.currStatementDate)
+        assertEquals(LocalDate.of(2026, 1, 31), marBill.prevStatementDate)
+    }
+
+    @Test
     fun testCardPaymentScreenHasNavPaddingAndStatementDefault() {
         val candidates = listOf(
             File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),

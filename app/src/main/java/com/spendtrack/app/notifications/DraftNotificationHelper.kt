@@ -18,7 +18,16 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.formatIndianMoney
+import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.flow.first
+
+internal data class DraftNotificationPresentation(
+    val title: String,
+    val contentText: String,
+    val bigText: String,
+    val subText: String,
+    val showQuickActions: Boolean,
+)
 
 /**
  * Posts and updates quiet Transaction Drafts notifications with Save, Edit, and Dismiss actions.
@@ -54,6 +63,52 @@ object DraftNotificationHelper {
         }
     }
 
+    internal fun buildPresentation(
+        draft: PendingTransactionEntity,
+        accountName: String?,
+        categoryName: String?,
+        sourceLabel: String,
+        isMergedUpdate: Boolean,
+        isLocked: Boolean,
+    ): DraftNotificationPresentation {
+        if (isLocked) {
+            val lockedMsg = "Unlock SpendWise to inspect and review"
+            return DraftNotificationPresentation(
+                title = "SpendWise · Transaction draft captured",
+                contentText = lockedMsg,
+                bigText = lockedMsg,
+                subText = "App lock active",
+                showQuickActions = false,
+            )
+        }
+        val typeLabel = when (draft.type) {
+            TransactionType.EXPENSE -> "Expense"
+            TransactionType.INCOME -> "Income"
+            TransactionType.TRANSFER -> "Transfer"
+        }
+        val title = "$typeLabel Draft · ${formatIndianMoney(draft.amountPaise)}"
+        val detailParts = buildList {
+            add(draft.merchantName.ifBlank { "Transaction" })
+            if (!accountName.isNullOrBlank()) add(accountName)
+            if (!categoryName.isNullOrBlank()) add(categoryName)
+        }
+        val contentText = detailParts.joinToString(" · ")
+        val bigText = buildString {
+            append(contentText)
+            if (!draft.utrOrRef.isNullOrBlank()) {
+                append("\nRef: ").append(draft.utrOrRef)
+            }
+        }
+        val subText = if (isMergedUpdate) "Updated · $sourceLabel" else sourceLabel
+        return DraftNotificationPresentation(
+            title = title,
+            contentText = contentText,
+            bigText = bigText,
+            subText = subText,
+            showQuickActions = true,
+        )
+    }
+
     suspend fun showOrUpdateDraftNotification(
         context: Context,
         draft: PendingTransactionEntity,
@@ -69,29 +124,28 @@ object DraftNotificationHelper {
         val manager = context.getSystemService<NotificationManager>() ?: return
         ensureChannel(context)
 
-        val db = DatabaseProvider.get(context)
-        val accounts = runCatching { db.accounts().observeAll().first() }.getOrDefault(emptyList())
-        val categories = runCatching { db.categories().observeAll().first() }.getOrDefault(emptyList())
+        val isLocked = BiometricPreferences.isEnabled(context)
+        val accounts = if (isLocked) emptyList() else {
+            runCatching { DatabaseProvider.get(context).accounts().observeAll().first() }.getOrDefault(emptyList())
+        }
+        val categories = if (isLocked) emptyList() else {
+            runCatching { DatabaseProvider.get(context).categories().observeAll().first() }.getOrDefault(emptyList())
+        }
 
         val accountName = draft.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id }?.name }
         val categoryName = if (draft.type == TransactionType.TRANSFER) null else {
             draft.suggestedCategoryId?.let { id -> categories.firstOrNull { it.id == id }?.name }
         }
 
-        val typeLabel = when (draft.type) {
-            TransactionType.EXPENSE -> "Expense"
-            TransactionType.INCOME -> "Income"
-            TransactionType.TRANSFER -> "Transfer"
-        }
-        val title = "$typeLabel Draft · ${formatIndianMoney(draft.amountPaise)}"
-        val detailParts = buildList {
-            add(draft.merchantName.ifBlank { "Transaction" })
-            if (!accountName.isNullOrBlank()) add(accountName)
-            if (!categoryName.isNullOrBlank()) add(categoryName)
-        }
-        val contentText = detailParts.joinToString(" · ")
         val sourceLabel = AllowlistedApps.displayName(draft.sourcePackage)
-        val subText = if (isMergedUpdate) "Updated · $sourceLabel" else sourceLabel
+        val presentation = buildPresentation(
+            draft = draft,
+            accountName = accountName,
+            categoryName = categoryName,
+            sourceLabel = sourceLabel,
+            isMergedUpdate = isMergedUpdate,
+            isLocked = isLocked,
+        )
         val notificationId = notificationIdForDraft(draft.id)
 
         val openDraftsIntent = Intent(context, MainActivity::class.java).apply {
@@ -107,69 +161,64 @@ object DraftNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val saveIntent = Intent(context, DraftActionReceiver::class.java).apply {
-            action = DraftActionReceiver.ACTION_SAVE_DRAFT
-            data = Uri.parse("spendtrack://draft/${draft.id}/save")
-            putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draft.id)
-            putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
-        }
-        val savePendingIntent = PendingIntent.getBroadcast(
-            context,
-            notificationId * 10 + 1,
-            saveIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val editIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            data = Uri.parse("spendtrack://draft/${draft.id}/edit")
-            putExtra(EXTRA_ACTION, ACTION_EDIT_DRAFT)
-            putExtra(EXTRA_DRAFT_ID, draft.id)
-        }
-        val editPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId * 10 + 2,
-            editIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(context, DraftActionReceiver::class.java).apply {
-            action = DraftActionReceiver.ACTION_DISMISS_DRAFT
-            data = Uri.parse("spendtrack://draft/${draft.id}/dismiss")
-            putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draft.id)
-            putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
-        }
-        val dismissPendingIntent = PendingIntent.getBroadcast(
-            context,
-            notificationId * 10 + 3,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_spendtrack_foreground)
-            .setContentTitle(title)
-            .setContentText(contentText)
-            .setSubText(subText)
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(
-                        buildString {
-                            append(contentText)
-                            if (!draft.utrOrRef.isNullOrBlank()) {
-                                append("\nRef: ").append(draft.utrOrRef)
-                            }
-                        }
-                    )
-            )
+            .setContentTitle(presentation.title)
+            .setContentText(presentation.contentText)
+            .setSubText(presentation.subText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(presentation.bigText))
             .setContentIntent(contentPendingIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, "Save", savePendingIntent)
-            .addAction(0, "Edit", editPendingIntent)
-            .addAction(0, "Dismiss", dismissPendingIntent)
+
+        if (presentation.showQuickActions) {
+            val saveIntent = Intent(context, DraftActionReceiver::class.java).apply {
+                action = DraftActionReceiver.ACTION_SAVE_DRAFT
+                data = Uri.parse("spendtrack://draft/${draft.id}/save")
+                putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draft.id)
+                putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val savePendingIntent = PendingIntent.getBroadcast(
+                context,
+                notificationId * 10 + 1,
+                saveIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val editIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                data = Uri.parse("spendtrack://draft/${draft.id}/edit")
+                putExtra(EXTRA_ACTION, ACTION_EDIT_DRAFT)
+                putExtra(EXTRA_DRAFT_ID, draft.id)
+            }
+            val editPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId * 10 + 2,
+                editIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val dismissIntent = Intent(context, DraftActionReceiver::class.java).apply {
+                action = DraftActionReceiver.ACTION_DISMISS_DRAFT
+                data = Uri.parse("spendtrack://draft/${draft.id}/dismiss")
+                putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draft.id)
+                putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val dismissPendingIntent = PendingIntent.getBroadcast(
+                context,
+                notificationId * 10 + 3,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            builder
+                .addAction(0, "Save", savePendingIntent)
+                .addAction(0, "Edit", editPendingIntent)
+                .addAction(0, "Dismiss", dismissPendingIntent)
+        }
 
         manager.notify(notificationId, builder.build())
     }

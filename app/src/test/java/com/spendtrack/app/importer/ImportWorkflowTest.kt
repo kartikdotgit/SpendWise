@@ -749,6 +749,104 @@ class ImportWorkflowTest {
         assertEquals(1000000L + hdfcCredit.amountPaise, updatedHdfc!!.balancePaise)
     }
 
+    @Test
+    fun testCommitAcceptedBatch_sameDayIdenticalCardPaymentDedupeRecordAsIncomeAndCreditToTransfer() = runBlocking {
+        val catId = fakeDb.categories().insert(
+            CategoryEntity(id = 90L, name = "Internal Reward", isIncomeCategory = true, recordAsIncome = false)
+        )
+        val epoch = 20700L
+        val coffee1 = NormalizedTransaction(
+            id = "c1",
+            dateEpochDay = epoch,
+            amountPaise = 15000L,
+            direction = Direction.DEBIT,
+            rawNarration = "UPI-STARBUCKS",
+            normalizedMerchant = "Starbucks",
+            referenceNumber = null,
+            transactionType = ImporterTransactionType.EXPENSE,
+            sourceAccountId = 2L,
+            sourceFilename = "HDFC.pdf",
+            parserIdentifier = "test",
+            duplicateFingerprint = "fp1",
+            reviewStatus = ReviewStatus.ACCEPTED
+        )
+        val coffee2 = coffee1.copy(id = "c2")
+        val rewardIncome = NormalizedTransaction(
+            id = "inc1",
+            dateEpochDay = epoch,
+            amountPaise = 50000L,
+            direction = Direction.CREDIT,
+            rawNarration = "REWARD CREDIT",
+            normalizedMerchant = "Reward",
+            referenceNumber = null,
+            transactionType = ImporterTransactionType.INCOME,
+            categoryId = catId,
+            sourceAccountId = 2L,
+            sourceFilename = "HDFC.pdf",
+            parserIdentifier = "test",
+            duplicateFingerprint = "fp2",
+            reviewStatus = ReviewStatus.ACCEPTED
+        )
+        // User edited a CREDIT entry into TRANSFER (From Account 2 -> To Account 3)
+        val creditEditedToTransfer = NormalizedTransaction(
+            id = "tr1",
+            dateEpochDay = epoch,
+            amountPaise = 100000L,
+            direction = Direction.CREDIT,
+            rawNarration = "IMPS FROM SELF",
+            normalizedMerchant = "Self Transfer",
+            referenceNumber = null,
+            transactionType = ImporterTransactionType.TRANSFER,
+            sourceAccountId = 2L,
+            destinationAccountId = 3L,
+            sourceFilename = "HDFC.pdf",
+            parserIdentifier = "test",
+            duplicateFingerprint = "fp3",
+            isEdited = true,
+            reviewStatus = ReviewStatus.ACCEPTED
+        )
+        val cardPay = NormalizedTransaction(
+            id = "cp1",
+            dateEpochDay = epoch,
+            amountPaise = 20000L,
+            direction = Direction.CREDIT,
+            rawNarration = "BILL PAYMENT CREDIT",
+            normalizedMerchant = "Card Payment",
+            referenceNumber = null,
+            transactionType = ImporterTransactionType.CARD_PAYMENT,
+            sourceAccountId = 1L,
+            sourceFilename = "HDFC.pdf",
+            parserIdentifier = "test",
+            duplicateFingerprint = "fp4",
+            reviewStatus = ReviewStatus.ACCEPTED
+        )
+
+        val batch = ImportBatch(
+            files = listOf(StatementFileEntry(filename = "HDFC.pdf", format = StatementFormat.HDFC_SAVINGS, fileHash = "h1", transactionCount = 5)),
+            accountMappings = mapOf("HDFC.pdf" to 2L),
+            transactions = listOf(coffee1, coffee2, rewardIncome, creditEditedToTransfer, cardPay)
+        )
+
+        val res1 = importRepository.commitAcceptedBatch(batch, batch.transactions)
+        assertTrue(res1.isSuccess)
+        assertEquals("All 5 including both same-day Starbucks txns must import", 5, res1.getOrNull())
+        assertEquals(2, fakeDb.transactionsList.count { it.description == "Starbucks" })
+        val savedReward = fakeDb.transactionsList.single { it.description == "Reward" }
+        assertFalse("Category recordAsIncome=false must propagate to imported INCOME tx", savedReward.recordAsIncome)
+        assertEquals(1, fakeDb.cardPaymentsList.size)
+
+        // Verify CREDIT->TRANSFER debited source 2 and credited dest 3 (never double-credited!):
+        // Account 2 initial = 1,000,000; -15000 -15000 +50000 -100000 = 920,000
+        assertEquals(920000L, fakeDb.accounts().getById(2L)!!.balancePaise)
+        // Account 3 initial = 500,000; +100000 = 600,000
+        assertEquals(600000L, fakeDb.accounts().getById(3L)!!.balancePaise)
+
+        // Re-importing the exact same card payment + txns must skip all 5 and report 0 imported
+        val res2 = importRepository.commitAcceptedBatch(batch, batch.transactions)
+        assertEquals(0, res2.getOrNull())
+        assertEquals(1, fakeDb.cardPaymentsList.size)
+    }
+
     // -------------------------------------------------------------------------
     // Concrete In-Memory Test Database implementation for Unit Tests
     // -------------------------------------------------------------------------
@@ -857,6 +955,9 @@ class ImportWorkflowTest {
                 return id
             }
             override suspend fun insertAll(entities: List<CardPaymentEntity>) { cardPaymentsList.addAll(entities) }
+            override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
+                cardPaymentsList.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
+            }
             override suspend fun clear() { cardPaymentsList.clear() }
         }
 

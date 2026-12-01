@@ -162,7 +162,7 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 - **Biometric Lock:** Protect the app with fingerprint or face unlock (`BiometricPrompt`) and block system screenshots/recents previews (`FLAG_SECURE`) while locked.
 - **Light, Dark & True Black Themes:** Follow your system theme or pick **Light**, **Dark**, or **True Black** (`#000000` surfaces for AMOLED screens).
-- **Nightly & Manual JSON Backups:** SpendWise writes an automatic local JSON backup daily to `Documents/SpendTrack Backups` (keeping the last 30 days), and lets you export or atomically restore a portable backup anytime through Android's native file picker.
+- **Nightly & Manual JSON Backups:** SpendWise saves automatic nightly JSON backups inside private app storage (keeping the last 30 days), and lets you export or atomically restore a portable backup anytime through Android's native file picker.
 
 <p align="center">
   <img src="docs/screenshots/settings_dark.png" width="230" alt="Settings screen" />
@@ -188,7 +188,7 @@ Grab the latest ready-to-install APK directly from the [GitHub Releases](https:/
 |---|---|
 | **Language & UI** | Kotlin `2.4.10`, Jetpack Compose (`BOM 2026.08.00`), Material 3 Expressive (`1.5.0-alpha27`) |
 | **Widgets** | Jetpack Glance (`glance-appwidget` & `glance-material3` `1.1.1`) |
-| **Persistence** | Room `2.8.4` (SQLite, schema v15) with transactional accounting updates |
+| **Persistence** | Room `2.8.4` (SQLite, schema v18) with transactional accounting updates |
 | **Background Work** | WorkManager `2.11.0` for reminders, recurring schedules, interest posting & daily backups |
 | **PDF Parsing** | `pdfbox-android` `2.0.27.0` (100% local extraction) |
 | **Security** | AndroidX Biometric `1.1.0` + `FLAG_SECURE` |
@@ -201,7 +201,7 @@ Grab the latest ready-to-install APK directly from the [GitHub Releases](https:/
 app/src/main/java/com/spendtrack/app/
 ├── MainActivity.kt                  # Edge-to-edge host, biometric gate, SAF file pickers
 ├── data/
-│   ├── backup/                      # DailyBackupManager (Documents/SpendTrack Backups, 30-day retention)
+│   ├── backup/                      # DailyBackupManager (private filesDir/SpendTrack Backups, 30-day retention)
 │   ├── local/                       # Room database, DAOs, entities, FD & savings interest engines, splits
 │   └── repository/                  # FinanceRepository & versioned JSON BackupRepository
 ├── importer/                        # PDF statement detection, bank/CC parsers, normalizer, reconciler & UI

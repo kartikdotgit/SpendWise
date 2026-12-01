@@ -87,8 +87,12 @@ object OfflineTransactionParser {
         """\b(?:debited|credited|spent|paid|received|sent)\s+(?:by|for|of|with)\s+([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b(?!\s*%)""",
         RegexOption.IGNORE_CASE
     )
-    private val balancePrefixRegex = Regex(
-        """(?:avl\.?\s*bal(?:ance)?|available\s+bal(?:ance)?|curr(?:ent)?\s+bal(?:ance)?|closing\s+bal(?:ance)?|total\s+bal(?:ance)?|bal(?:ance)?|avl\.?\s*lmt|available\s+lmt|available\s+limit|credit\s+limit)\s*(?:is|:|-)?\s*$""",
+    private val balanceKeywordRegex = Regex(
+        """\b(?:avl\.?\s*bal(?:ance)?|available\s+bal(?:ance)?|curr(?:ent)?\s+bal(?:ance)?|closing\s+bal(?:ance)?|total\s+bal(?:ance)?|bal(?:ance)?|avl\.?\s*lmt|available\s+lmt|available\s+limit|credit\s+limit)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val balanceBreakVerbRegex = Regex(
+        """\b(?:debited|credited|spent|paid|received|sent|refund(?:ed)?|charged|withdrawn)\b|₹|\brs\.?|\binr\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -99,6 +103,10 @@ object OfflineTransactionParser {
     )
     private val explicitTransferRegex = Regex(
         """\b(?:self[\s-]?transfer|to\s+self|own\s+a/?c|own\s+account|cc\s+repayment|credit\s+card\s+(?:bill\s+)?payment|card\s+bill\s+payment|billpay\s+to\s+own\s+card|repayment\s+towards\s+(?:credit\s+)?card|paid\s+towards\s+[^.]*credit\s+card|transferred\s+to\s+own)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val refundCreditCueRegex = Regex(
+        """\b(?:refund(?:ed)?|credited\s+back|cashback|reversed\s+[^.\n]*\bcredited|credited\s+[^.\n]*\breversal)\b""",
         RegexOption.IGNORE_CASE
     )
     private val expenseCueRegex = Regex(
@@ -316,11 +324,20 @@ object OfflineTransactionParser {
         )
     }
 
+    private fun isBalancePreceded(text: String, matchStart: Int): Boolean {
+        val windowStart = (matchStart - 110).coerceAtLeast(0)
+        val window = text.substring(windowStart, matchStart)
+        val lastBalMatch = balanceKeywordRegex.findAll(window).lastOrNull() ?: return false
+        val tail = window.substring(lastBalMatch.range.last + 1)
+        if (tail.length > 75) return false
+        if (tail.contains('\n') || tail.contains(';') || tail.contains('|')) return false
+        if (balanceBreakVerbRegex.containsMatchIn(tail)) return false
+        return true
+    }
+
     internal fun extractAmount(text: String): BigDecimal? {
         for (match in currencyAmountRegex.findAll(text)) {
-            val prefixWindowStart = (match.range.first - 45).coerceAtLeast(0)
-            val prefix = text.substring(prefixWindowStart, match.range.first)
-            if (balancePrefixRegex.containsMatchIn(prefix)) continue
+            if (isBalancePreceded(text, match.range.first)) continue
             val bd = parsePositiveBigDecimal(match.groupValues[1]) ?: continue
             return bd
         }
@@ -403,8 +420,9 @@ object OfflineTransactionParser {
         }.distinctBy { it.id }
 
         if (matchedBySuffix.isNotEmpty()) {
-            val src = matchedBySuffix.first().id
-            val dst = matchedBySuffix.getOrNull(1)?.id
+            val ordered = orderTransferAccountsByTextCue(combinedText, matchedBySuffix)
+            val src = ordered.first().id
+            val dst = ordered.getOrNull(1)?.id
             return AccountMatchResult(src, dst, matchedByLastFour = true)
         }
 
@@ -488,18 +506,64 @@ object OfflineTransactionParser {
         return creditCardMatch?.id ?: findOwnAccountMentioned(cleanedMerchant, accounts, excludeId = sourceAccountId)?.id
     }
 
+    private fun accountFourDigits(account: AccountEntity): String? {
+        val digits = account.maskedNumber.filter(Char::isDigit).takeLast(4)
+        if (digits.length == 4) return digits
+        return Regex("""\b(\d{4})\b""").find(account.name)?.groupValues?.getOrNull(1)
+    }
+
+    private fun orderTransferAccountsByTextCue(
+        combinedText: String,
+        matchedAccounts: List<AccountEntity>
+    ): List<AccountEntity> {
+        if (matchedAccounts.size < 2) return matchedAccounts
+        val first = matchedAccounts[0]
+        val second = matchedAccounts[1]
+        val d1 = accountFourDigits(first) ?: return matchedAccounts
+        val d2 = accountFourDigits(second) ?: return matchedAccounts
+
+        val incomingReversed = Regex(
+            """\b(?:credited\s+to|received\s+(?:in|into)|deposited\s+(?:in|into)|to|in|into)\b[^\n.;]{0,45}\b(?:xx+|x|\*|•+|ending\s+(?:with\s+)?|a/?c[^\d]{0,12})?${Regex.escape(d1)}\b[^\n.;]{0,60}\bfrom\b[^\n.;]{0,45}\b(?:xx+|x|\*|•+|ending\s+(?:with\s+)?|a/?c[^\d]{0,12})?${Regex.escape(d2)}\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val acctCreditedFrom = Regex(
+            """${Regex.escape(d1)}\b[^\n.;]{0,45}\b(?:credited|received|deposited)\b[^\n.;]{0,60}\bfrom\b[^\n.;]{0,45}\b(?:xx+|x|\*|•+|ending\s+(?:with\s+)?|a/?c[^\d]{0,12})?${Regex.escape(d2)}\b""",
+            RegexOption.IGNORE_CASE
+        )
+        return if (incomingReversed.containsMatchIn(combinedText) || acctCreditedFrom.containsMatchIn(combinedText)) {
+            listOf(second, first) + matchedAccounts.drop(2)
+        } else {
+            matchedAccounts
+        }
+    }
+
+    private val accountBoilerplateTokens = setOf(
+        "a/c", "ac", "acct", "account", "bank", "sfb", "card", "credit", "debit",
+        "savings", "current", "salary", "wallet", "upi", "my", "own", "self"
+    )
+
     private fun findOwnAccountMentioned(
         text: String,
         accounts: List<AccountEntity>,
-        excludeId: Long?
+        excludeId: Long?,
+        hasExplicitTransfer: Boolean = false
     ): AccountEntity? {
         val normText = text.trim().lowercase(Locale.ROOT)
         if (normText.length < 3) return null
+        val textTokens = normText.split(Regex("""\s+""")).filter { it.isNotBlank() }
         return accounts.firstOrNull { acc ->
             if (acc.id == excludeId) return@firstOrNull false
             val accName = acc.name.trim().lowercase(Locale.ROOT)
             if (accName == "cash" || accName.length < 3) return@firstOrNull false
-            normText == accName || normText.contains(accName)
+            if (normText == accName) return@firstOrNull true
+            val boundary = Regex("""\b${Regex.escape(accName)}\b""")
+            if (!boundary.containsMatchIn(normText)) return@firstOrNull false
+            val accTokens = accName.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            val extraTokens = textTokens.filter { it !in accTokens.toSet() }
+            hasExplicitTransfer ||
+                accTokens.size >= 2 ||
+                accTokens.any { it in accountBoilerplateTokens } ||
+                (extraTokens.isNotEmpty() && extraTokens.all { it in accountBoilerplateTokens })
         }
     }
 
@@ -510,7 +574,8 @@ object OfflineTransactionParser {
         sourceAccountId: Long?,
         destinationAccountId: Long?
     ): TransactionType {
-        if (explicitTransferRegex.containsMatchIn(combinedText)) {
+        val hasExplicitTransfer = explicitTransferRegex.containsMatchIn(combinedText)
+        if (hasExplicitTransfer) {
             return TransactionType.TRANSFER
         }
         if (cleanedMerchant.equals("Self", ignoreCase = true) ||
@@ -521,10 +586,14 @@ object OfflineTransactionParser {
         if (destinationAccountId != null && destinationAccountId != sourceAccountId) {
             return TransactionType.TRANSFER
         }
-        if (findOwnAccountMentioned(cleanedMerchant, accounts, excludeId = sourceAccountId) != null) {
+        if (findOwnAccountMentioned(cleanedMerchant, accounts, excludeId = sourceAccountId, hasExplicitTransfer = false) != null) {
             return TransactionType.TRANSFER
         }
 
+        // Explicit refunds / reversals-with-credit count as income even if original purchase verb ("paid"/"charged") is present
+        if (refundCreditCueRegex.containsMatchIn(combinedText)) {
+            return TransactionType.INCOME
+        }
         // Check expense first because bank UPI SMS often writes "debited from A/c ... and credited to Merchant"
         if (expenseCueRegex.containsMatchIn(combinedText)) {
             return TransactionType.EXPENSE

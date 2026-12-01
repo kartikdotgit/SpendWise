@@ -68,6 +68,26 @@ class StatementDetectorTest {
     }
 
     @Test
+    fun detectSbiAndKotakWithIciciCounterpartyInNarration() {
+        val kotakText = """
+            Account Statement
+            Kotak Mahindra Bank
+            Savings Account Transactions
+            Withdrawal (Dr.) Deposit (Cr.)
+            UPI/ICICI BANK/NEFT TRANSFER
+        """.trimIndent()
+        assertEquals(StatementFormat.KOTAK_SAVINGS, StatementDetector.detectFormat(kotakText))
+
+        val sbiText = """
+            STATEMENT OF ACCOUNT
+            State Bank of India
+            Txn Date Description
+            DEPOSIT FROM ICICI BANK SAVING ACCOUNT
+        """.trimIndent()
+        assertEquals(StatementFormat.SBI_SAVINGS, StatementDetector.detectFormat(sbiText))
+    }
+
+    @Test
     fun detectUnsupported() {
         assertEquals(StatementFormat.UNSUPPORTED, StatementDetector.detectFormat("This is some random text."))
     }

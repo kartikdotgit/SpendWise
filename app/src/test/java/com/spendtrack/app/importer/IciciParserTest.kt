@@ -82,4 +82,20 @@ class IciciParserTest {
         assertTrue(txs.isNotEmpty())
         assertTrue(txs.all { it.amountPaise > 0 })
     }
+
+    @Test
+    fun testIciciSavingsStopsAtPositionalAndSkipsMalformedDates() {
+        val rawText = """
+            Statement of Transactions in Saving Account
+            1   99.99.2026   BAD/DATE/ROW   100.00   200.00
+            2   05.09.2026   UPI/MERCHANT   100.00   900.00
+            ===POSITIONAL===
+            3   06.09.2026   SHOULD BE IGNORED   50.00   850.00
+        """.trimIndent()
+
+        val txs = IciciSavingsParser().parse(rawText, "ICICI.pdf")
+        org.junit.Assert.assertEquals(1, txs.size)
+        org.junit.Assert.assertEquals(100_00L, txs[0].amountPaise)
+        assertTrue(txs[0].rawNarration.contains("UPI/MERCHANT"))
+    }
 }

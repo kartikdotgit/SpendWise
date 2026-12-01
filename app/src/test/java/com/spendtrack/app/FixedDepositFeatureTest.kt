@@ -671,6 +671,6 @@ class FixedDepositFeatureTest {
 
         // Zero and large values
         assertEquals("₹0", FixedDepositCalculator.formatMaturityAmount(0L))
-        assertEquals("₹100,000", FixedDepositCalculator.formatMaturityAmount(100000_00L))
+        assertEquals("₹1,00,000", FixedDepositCalculator.formatMaturityAmount(100000_00L))
     }
 }

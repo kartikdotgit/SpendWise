@@ -1,5 +1,6 @@
 package com.spendtrack.app
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -104,13 +105,14 @@ class Material3ExpressiveDesignTest {
         assertTrue(widget.contains("cornerRadius(28.dp)"))
         assertTrue(widget.contains("LinearProgressIndicator("))
         assertTrue(widget.contains("ColorFilter.tint("))
+        assertEquals(3, Regex("ColorFilter\\.tint\\(GlanceTheme\\.colors\\.onPrimaryContainer\\)").findAll(widget).count())
         assertTrue(widget.contains("resolvedTopBudgets().take(3)"))
         assertTrue(widget.contains("val maxBudgets = if (isExpanded) 4 else 3"))
         assertFalse(widget.contains("text = \"+ Add\""))
 
         assertTrue(quickWidget.contains("cornerRadius(28.dp)"))
         assertTrue(quickWidget.contains("QuickActionPill("))
-        assertTrue(quickWidget.contains("ColorFilter.tint("))
+        assertTrue(quickWidget.contains("ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer)"))
 
         assertTrue(provider.contains("limit = 4"))
     }
@@ -170,5 +172,49 @@ class Material3ExpressiveDesignTest {
         assertTrue(renderer.contains("RECOMMENDED_STOP_FRACTION"))
         assertTrue(renderer.contains("\"30%\""))
         assertTrue(config.contains("Choose Credit Card"))
+    }
+
+    @Test
+    fun testAnimationCraftStandardsAndReducedMotion() {
+        val motion = readMainSource("ui/animation/SpendTrackMotion.kt")
+        val app = readMainSource("ui/SpendTrackApp.kt")
+        val card = readMainSource("ui/charts/SpendingAnalyticsCard.kt")
+        val components = readMainSource("ui/components/ExpressiveComponents.kt")
+        val importer = readMainSource("importer/ui/ImportScreen.kt")
+        val addTx = readMainSource("ui/transactions/AddTransactionScreen.kt")
+        val drafts = readMainSource("ui/notifications/NotificationDraftScreens.kt")
+
+        // Motion helpers enforce reduced-motion opacity fades, unified curves, asymmetric timing
+        assertTrue(motion.contains("reducedFadeTransition()"))
+        assertTrue(motion.contains("DurationExit = 80"))
+        assertTrue(motion.contains("expandEnter(reducedMotion"))
+        assertTrue(motion.contains("expandExit(reducedMotion"))
+        assertTrue(motion.contains("sizeSpec(reducedMotion"))
+        assertTrue(motion.contains("val reducedMotion = rememberReducedMotionEnabled()"))
+
+        // Navigation, overlays, skeletons, and forms respect reduced motion without harsh 0ms snaps or stacked layout/bounce
+        assertFalse(app.contains("TabIconScale"))
+        assertFalse(app.contains("BillPagerDotWidth"))
+        assertFalse(app.contains("HeroTileRadius"))
+        assertFalse(app.contains("FdBannerRadius"))
+        assertFalse(app.contains("UtilityTileRadius"))
+        assertFalse(app.contains("DataCardCorner"))
+        assertFalse(app.contains("targetScale = 0.90f"))
+        assertTrue(app.contains("overlayTransition(reducedMotion)"))
+        assertTrue(app.contains("routeTransition(initialState, targetState, reducedMotion)"))
+        assertTrue(app.contains("dampingRatio = 0.90f, stiffness = 600f"))
+
+        assertFalse(card.contains("targetScale = 0.92f"))
+        assertFalse(card.contains("EnterTransition.None togetherWith ExitTransition.None"))
+        assertTrue(card.contains("numberTransition(reducedMotion)"))
+        assertTrue(card.contains("!reducedMotion && ChartAnimationState.shouldAnimate(\"SpendingExpensesChart\")"))
+
+        assertTrue(components.contains("if (reducedMotion) snap()"))
+        assertTrue(components.contains("waveSpeed = if (reducedMotion) 0.dp else 12.dp"))
+        assertTrue(importer.contains("SpendTrackMotion.reducedFadeTransition()"))
+        assertTrue(addTx.contains("SpendTrackMotion.sizeSpec(reducedMotion)"))
+        assertTrue(addTx.contains("SpendTrackMotion.expandEnter(reducedMotion)"))
+        assertTrue(drafts.contains("SpendTrackMotion.sizeSpec(reducedMotion)"))
+        assertTrue(drafts.contains("SpendTrackMotion.expandEnter(reducedMotion)"))
     }
 }

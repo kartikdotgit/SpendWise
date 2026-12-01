@@ -87,4 +87,28 @@ class SliceParserTest {
         assertTrue(txs.isNotEmpty())
         assertTrue(txs.all { it.amountPaise > 0 })
     }
+
+    @Test
+    fun testSliceParsersHandleMultiSpaceColumnsAndInvalidDatesWithoutCrashing() {
+        val rawText = """
+            DETAILS   REF NO.   AMOUNT   BALANCE
+            99 Sep '26   Invalid Date Row   REF000   -₹100.00   ₹900.00
+            05 Sep '26   Coffee   Shop   REF123   -₹150.00   ₹850.00
+            06 Sep '26   Refund   REF456   ₹50.00   ₹900.00
+        """.trimIndent()
+
+        val savingsTxs = SliceSavingsParser().parse(rawText, "SliceSavings.pdf")
+        assertEquals(2, savingsTxs.size)
+        assertEquals("Coffee Shop", savingsTxs[0].rawNarration)
+        assertEquals("REF123", savingsTxs[0].referenceNumber)
+        assertEquals(150_00L, savingsTxs[0].amountPaise)
+        assertEquals(Direction.DEBIT, savingsTxs[0].direction)
+        assertEquals(850_00L, savingsTxs[0].balanceAfterPaise)
+        assertEquals(Direction.CREDIT, savingsTxs[1].direction)
+
+        val atomTxs = SliceAtomParser().parse(rawText, "SliceAtom.pdf")
+        assertEquals(2, atomTxs.size)
+        assertEquals("SLICE_ATOM_V1", atomTxs[0].parserIdentifier)
+        assertEquals(150_00L, atomTxs[0].amountPaise)
+    }
 }

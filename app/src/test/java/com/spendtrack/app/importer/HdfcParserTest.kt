@@ -43,4 +43,17 @@ class HdfcParserTest {
         // Let's assert all amounts are positive
         assertTrue(txs.all { it.amountPaise > 0 })
     }
+
+    @Test
+    fun testHdfcHandlesMultiSpaceAndInvalidDateWithoutCrash() {
+        val rawText = """
+            99/99/26   BAD DATE   REF000   01/09/26   100.00   900.00
+            02/09/26   UPI/MERCHANT   REF123   03/09/26   250.50   749.50
+        """.trimIndent()
+        val txs = HdfcSavingsParser().parse(rawText, "HDFC.pdf")
+        assertEquals(1, txs.size)
+        assertEquals("UPI/MERCHANT", txs[0].rawNarration)
+        assertEquals(250_50L, txs[0].amountPaise)
+        assertEquals(749_50L, txs[0].balanceAfterPaise)
+    }
 }

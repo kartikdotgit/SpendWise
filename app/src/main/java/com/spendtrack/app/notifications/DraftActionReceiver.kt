@@ -14,6 +14,7 @@ sealed class DraftActionOutcome {
     data class Saved(val transactionId: Long) : DraftActionOutcome()
     data object Dismissed : DraftActionOutcome()
     data object AlreadyHandledOrIgnored : DraftActionOutcome()
+    data class NeedsEdit(val reason: String) : DraftActionOutcome()
 }
 
 /**
@@ -32,6 +33,7 @@ object DraftActionExecutor {
                 when (val result = repository.approveDraft(draftId, fallbackDefaultAccountId)) {
                     is ApproveResult.Approved -> DraftActionOutcome.Saved(result.transactionId)
                     ApproveResult.AlreadyHandled -> DraftActionOutcome.AlreadyHandledOrIgnored
+                    is ApproveResult.NeedsAttention -> DraftActionOutcome.NeedsEdit(result.reason)
                 }
             }
             DraftActionReceiver.ACTION_DISMISS_DRAFT -> {
@@ -60,17 +62,33 @@ class DraftActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
+            var shouldCancelNotification = false
             try {
                 val db = DatabaseProvider.get(appContext)
                 val repo = NotificationDraftRepository(appContext, db)
                 val fallbackDefaultAccountId = DefaultAccountPreferences.getDefaultAccountId(appContext)
                 val outcome = DraftActionExecutor.execute(action, draftId, repo, fallbackDefaultAccountId)
-                if (outcome is DraftActionOutcome.Saved) {
-                    runCatching { SpendTrackWidgetUpdater.updateAll(appContext) }
+                when (outcome) {
+                    is DraftActionOutcome.Saved -> {
+                        shouldCancelNotification = true
+                        runCatching { SpendTrackWidgetUpdater.updateAll(appContext) }
+                    }
+                    DraftActionOutcome.Dismissed,
+                    DraftActionOutcome.AlreadyHandledOrIgnored -> {
+                        shouldCancelNotification = true
+                    }
+                    is DraftActionOutcome.NeedsEdit -> {
+                        // Leave notification intact so user can tap it to pick missing account/destination
+                        shouldCancelNotification = false
+                    }
                 }
+            } catch (_: Exception) {
+                shouldCancelNotification = false
             } finally {
-                DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
-                DraftNotificationHelper.cancelDraftNotification(appContext, draftId)
+                if (shouldCancelNotification) {
+                    DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
+                    DraftNotificationHelper.cancelDraftNotification(appContext, draftId)
+                }
                 pendingResult.finish()
             }
         }

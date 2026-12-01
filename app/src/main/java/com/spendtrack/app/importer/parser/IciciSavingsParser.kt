@@ -17,12 +17,6 @@ class IciciSavingsParser : StatementParser {
     private val amountRegex = Regex("""([\d,]+\.\d{2})\s+([\d,]+\.\d{2})""")
 
     override fun parse(rawText: String, sourceFilename: String): List<NormalizedTransaction> {
-        // If positional data exists in rawText, parse positional lines
-        if (rawText.contains("===POSITIONAL===")) {
-            val posTxns = parsePositional(rawText, sourceFilename)
-            if (posTxns.isNotEmpty()) return posTxns
-        }
-
         return parseText(rawText, sourceFilename)
     }
 
@@ -141,6 +135,8 @@ class IciciSavingsParser : StatementParser {
 
             val dateMatch = dateRegex.find(line)
             if (dateMatch != null) {
+                val parsedDate = runCatching { LocalDate.parse(dateMatch.groupValues[1], dateFormatter).toEpochDay() }.getOrNull()
+                    ?: continue
                 if (currentTx != null) {
                     if (bufferedNarration.isNotEmpty()) {
                         currentTx.narrationLines.addAll(bufferedNarration)
@@ -154,8 +150,7 @@ class IciciSavingsParser : StatementParser {
                 }
 
                 val newTx = TxBuilder()
-                val dateStr = dateMatch.groupValues[1]
-                newTx.dateEpochDay = LocalDate.parse(dateStr, dateFormatter).toEpochDay()
+                newTx.dateEpochDay = parsedDate
 
                 val rest = line.substring(dateMatch.range.last + 1).trim()
                 if (rest.isNotBlank()) newTx.narrationLines.add(rest)
@@ -168,7 +163,7 @@ class IciciSavingsParser : StatementParser {
                     !trimmed.contains("Sincerly") && !trimmed.contains("Page No") && !trimmed.contains("www.icici.bank.in")) {
                     bufferedNarration.add(trimmed)
                 }
-                if (trimmed.startsWith("Sincerly") || trimmed.startsWith("Legends for")) {
+                if (trimmed.startsWith("Sincerly") || trimmed.startsWith("Legends for") || trimmed == "===POSITIONAL===") {
                     break
                 }
             }
@@ -184,134 +179,5 @@ class IciciSavingsParser : StatementParser {
         }
 
         return transactions
-    }
-
-    private class PosTxCollector {
-        var dateEpochDay: Long = 0
-        var amountPaise: Long = 0
-        var direction: Direction = Direction.DEBIT
-        var balancePaise: Long = 0
-        val narrationTokens = mutableListOf<String>()
-    }
-
-    private fun parsePositional(rawText: String, sourceFilename: String): List<NormalizedTransaction> {
-        val posSection = rawText.substringAfter("===POSITIONAL===")
-        val lines = posSection.lines()
-        val transactions = mutableListOf<NormalizedTransaction>()
-
-        var currentCollector: PosTxCollector? = null
-
-        // Withdrawal column is around x = 390..450, Deposit is around x = 460..520, Balance is around x = 525..570
-        for (line in lines) {
-            if (line.isBlank()) continue
-            val tokens = line.split("~").map { tokenStr ->
-                val parts = tokenStr.split("|")
-                val text = parts.getOrNull(0) ?: ""
-                val x = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
-                val y = parts.getOrNull(2)?.toFloatOrNull() ?: 0f
-                Triple(text.trim(), x, y)
-            }
-
-            // Check if this line starts a new transaction: e.g. "1|30.1|253.02002~05.09.2026|61.4|..."
-            val firstToken = tokens.firstOrNull()?.first ?: ""
-            val secondToken = tokens.getOrNull(1)?.first ?: ""
-            val isRowStart = firstToken.toIntOrNull() != null && Regex("""\d{2}\.\d{2}\.\d{4}""").matches(secondToken)
-
-            if (isRowStart) {
-                if (currentCollector != null && currentCollector.amountPaise > 0L) {
-                    val built = buildFromPositional(currentCollector, sourceFilename)
-                    if (built != null) transactions.add(built)
-                }
-
-                currentCollector = PosTxCollector().apply {
-                    dateEpochDay = LocalDate.parse(secondToken, dateFormatter).toEpochDay()
-                }
-
-                // Add other tokens on this line to narration or amounts
-                for (i in 2 until tokens.size) {
-                    val (text, x, _) = tokens[i]
-                    if (text.isBlank()) continue
-                    processPosToken(text, x, currentCollector)
-                }
-            } else if (currentCollector != null) {
-                // Continuation line
-                if (firstToken.startsWith("Sincerly") || firstToken.startsWith("Legends for") || firstToken.startsWith("www.icici")) {
-                    break
-                }
-                for (token in tokens) {
-                    val (text, x, _) = token
-                    if (text.isBlank()) continue
-                    processPosToken(text, x, currentCollector)
-                }
-            }
-        }
-
-        if (currentCollector != null && currentCollector.amountPaise > 0L) {
-            val built = buildFromPositional(currentCollector, sourceFilename)
-            if (built != null) transactions.add(built)
-        }
-
-        return transactions
-    }
-
-    private fun processPosToken(text: String, x: Float, collector: PosTxCollector) {
-        val isAmount = Regex("""^\d[\d,]*\.\d{2}$""").matches(text)
-        if (isAmount) {
-            if (x >= 525f) {
-                collector.balancePaise = parsePaise(text)
-            } else if (x >= 455f) {
-                // Deposit column
-                collector.amountPaise = parsePaise(text)
-                collector.direction = Direction.CREDIT
-            } else if (x in 380f..454.9f) {
-                // Withdrawal column
-                collector.amountPaise = parsePaise(text)
-                collector.direction = Direction.DEBIT
-            } else {
-                collector.narrationTokens.add(text)
-            }
-        } else {
-            collector.narrationTokens.add(text)
-        }
-    }
-
-    private fun buildFromPositional(collector: PosTxCollector, sourceFilename: String): NormalizedTransaction? {
-        val cleanNarration = collector.narrationTokens.joinToString(" ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
-        var ref: String? = null
-        val rrnMatch = Regex("""\b(\d{12})\b""").find(cleanNarration)
-        if (rrnMatch != null) {
-            ref = rrnMatch.groupValues[1]
-        }
-
-        val isSelf = cleanNarration.contains("Self Trans", ignoreCase = true) ||
-                cleanNarration.contains("/Self", ignoreCase = true)
-        val isSalary = cleanNarration.contains("Salary", ignoreCase = true)
-
-        val txType = when {
-            isSelf -> ImporterTransactionType.TRANSFER
-            isSalary -> ImporterTransactionType.INCOME
-            collector.direction == Direction.CREDIT -> ImporterTransactionType.INCOME
-            else -> ImporterTransactionType.EXPENSE
-        }
-
-        val normMerchant = MerchantNormalizer.normalize(cleanNarration)
-
-        return NormalizedTransaction(
-            dateEpochDay = collector.dateEpochDay,
-            amountPaise = collector.amountPaise,
-            direction = collector.direction,
-            rawNarration = cleanNarration,
-            normalizedMerchant = normMerchant,
-            referenceNumber = ref,
-            transactionType = txType,
-            sourceAccountId = 0L,
-            balanceAfterPaise = collector.balancePaise,
-            sourceFilename = sourceFilename,
-            parserIdentifier = identifier,
-            duplicateFingerprint = "${collector.dateEpochDay}_${collector.amountPaise}_${collector.direction.name}_${cleanNarration.hashCode()}"
-        )
     }
 }

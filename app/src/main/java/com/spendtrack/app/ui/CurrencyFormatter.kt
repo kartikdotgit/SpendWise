@@ -6,33 +6,60 @@ import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 
+private fun formatIndianIntegerPart(absRupees: Long): String {
+    val rupeeStr = absRupees.toString()
+    if (rupeeStr.length <= 3) return rupeeStr
+    val lastThree = rupeeStr.takeLast(3)
+    val rest = rupeeStr.dropLast(3)
+    val sb = StringBuilder(rupeeStr.length + (rest.length / 2) + 1)
+    for (i in rest.indices) {
+        if (i > 0 && (rest.length - i) % 2 == 0) {
+            sb.append(',')
+        }
+        sb.append(rest[i])
+    }
+    return sb.append(',').append(lastThree).toString()
+}
+
 /**
  * Formats a monetary amount in paise into an Indian currency representation (e.g. ₹1,54,999.99).
  */
 fun formatIndianMoney(paise: Long): String {
-    val absPaise = Math.abs(paise)
+    val absPaise = kotlin.math.abs(paise)
     val rupees = absPaise / 100
     val remPaise = (absPaise % 100).toInt()
     val paiseStr = if (remPaise < 10) "0$remPaise" else "$remPaise"
-    val rupeeStr = rupees.toString()
-    val formattedRupees = if (rupeeStr.length <= 3) {
-        rupeeStr
-    } else {
-        val lastThree = rupeeStr.takeLast(3)
-        val rest = rupeeStr.dropLast(3)
-        val sb = java.lang.StringBuilder(rupeeStr.length + (rest.length / 2) + 1)
-        for (i in rest.indices) {
-            if (i > 0 && (rest.length - i) % 2 == 0) {
-                sb.append(',')
-            }
-            sb.append(rest[i])
-        }
-        sb.append(',').append(lastThree).toString()
-    }
-    return (if (paise < 0) "−" else "") + "₹" + formattedRupees + "." + paiseStr
+    return (if (paise < 0) "−" else "") + "₹" + formatIndianIntegerPart(rupees) + "." + paiseStr
 }
 
+/**
+ * Formats paise as whole Indian rupees (e.g. ₹1,00,000), optionally rounding to nearest rupee.
+ */
+fun formatIndianWholeRupees(paise: Long, rounded: Boolean = false): String {
+    val absPaise = kotlin.math.abs(paise)
+    val wholeRupees = if (rounded) (absPaise + 50L) / 100L else absPaise / 100L
+    val sign = if (paise < 0L && wholeRupees > 0L) "−" else ""
+    return "${sign}₹${formatIndianIntegerPart(wholeRupees)}"
+}
+
+/**
+ * Formats paise with Indian grouping, omitting `.00` when the amount is a whole rupee.
+ */
+fun formatIndianTrimmedMoney(paise: Long): String =
+    if (paise % 100L == 0L) formatIndianWholeRupees(paise, rounded = false) else formatIndianMoney(paise)
+
 fun money(paise: Long): String = formatIndianMoney(paise)
+
+/**
+ * Parses a percentage string (e.g. "1.15" or "7.75%") into exact integer basis points via BigDecimal.
+ */
+fun parsePercentBps(text: String): Int =
+    parsePaise(text.trim().removeSuffix("%")).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+/**
+ * Formats paise as a plain signed decimal rupee string for form field prefill (e.g. -105L -> "-1.05").
+ */
+fun formatPaiseInput(paise: Long): String = BigDecimal.valueOf(paise, 2).toPlainString()
 
 /**
  * Parses user-entered monetary text (in Rupees) into exact Long paise without floating-point drift.

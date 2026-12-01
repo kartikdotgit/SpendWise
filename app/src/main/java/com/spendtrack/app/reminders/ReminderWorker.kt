@@ -1,10 +1,13 @@
 package com.spendtrack.app.reminders
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -41,13 +44,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         database.accounts().observeAll().first().filter { it.isCreditCard && it.dueDay != null }.forEach { card ->
             // Skip already paid credit card bills
             if (card.balancePaise <= 0L) return@forEach
-            val dueDay = card.dueDay ?: return@forEach
-
-            var due = today.withDayOfMonth(dueDay.coerceAtMost(today.lengthOfMonth()))
-            if (due.isBefore(today)) {
-                val nextMonth = due.plusMonths(1)
-                due = nextMonth.withDayOfMonth(dueDay.coerceAtMost(nextMonth.lengthOfMonth()))
-            }
+            val rawDueDay = card.dueDay ?: return@forEach
+            val due = computeNextDueDate(rawDueDay, today)
             val daysUntil = ChronoUnit.DAYS.between(today, due)
             val notifKey = "card_${card.id}_${due}_${daysUntil}"
             notifyIfNeeded("Card payment due", "${card.name} payment is due $due", daysUntil, cardLeadTimes, "card-${card.id}".hashCode(), notifKey)
@@ -67,6 +65,11 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private fun notifyIfNeeded(title: String, text: String, daysUntil: Long, leadTimes: ReminderLeadTimes, id: Int, notifKey: String) {
         if (daysUntil !in setOf(leadTimes.firstDays.toLong(), leadTimes.secondDays.toLong())) return
         if (ReminderPreferences.hasBeenNotified(applicationContext, notifKey)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
 
         val manager = applicationContext.getSystemService<NotificationManager>() ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -77,12 +80,26 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)
-        manager.notify(id, builder.build())
-        ReminderPreferences.markNotified(applicationContext, notifKey)
+        runCatching {
+            manager.notify(id, builder.build())
+            ReminderPreferences.markNotified(applicationContext, notifKey)
+        }
     }
 
     companion object {
         private const val CHANNEL_ID = "spendtrack_reminders"
+
+        internal fun computeNextDueDate(rawDueDay: Int, today: LocalDate): LocalDate {
+            val dueDay = rawDueDay.coerceAtLeast(1)
+            val thisMonthDue = today.withDayOfMonth(dueDay.coerceAtMost(today.lengthOfMonth()))
+            return if (thisMonthDue.isBefore(today)) {
+                val nextMonth = today.plusMonths(1)
+                nextMonth.withDayOfMonth(dueDay.coerceAtMost(nextMonth.lengthOfMonth()))
+            } else {
+                thisMonthDue
+            }
+        }
+
         fun schedule(context: Context) {
             val now = LocalDateTime.now()
             // Schedule for 00:05 (5 minutes after midnight) to ensure date has rolled over
@@ -95,7 +112,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 "spendtrack-reminders",
-                ExistingPeriodicWorkPolicy.UPDATE,
+                ExistingPeriodicWorkPolicy.KEEP,
                 workRequest
             )
         }

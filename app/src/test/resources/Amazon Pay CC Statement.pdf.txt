@@ -1,13 +1,13 @@
 CREDIT CARD STATEMENT
 15092026_1
-MR KARTIK KIRAN DESHPANDE Download the iMobile Pay app to -
-P-401, Pra,,tham Housing Society View statement instantly
+MR SAMPLE ACCOUNT HOLDER Download the iMobile Pay app to -
+P-SAMPLE, Pra,,tham SAMPLE SAMPLE View statement instantly
 Kasari Road, Block/unblock ATM withdrawal, online transactions &
 international transactions in a single click
-Near Bazar Maidan Talegaon D
+Near Bazar Maidan SAMPLETOWN D
 SMS iMobile to 5676766 to get the download link or give a missed call on 9222299998
-hamdhere Talegaon Dhamdhere to assistance on call.
-MAHARASHTRA, PUNE 412208
+hamdhere Sample Town to assistance on call.
+MAHARASHTRA, PUNE 411001
  Ace your Digital Banking, with iPlay videos
 Scan the OR Code, to know about the Credit Card services,
 on ICICI Bank’s iMobile Pay.
@@ -33,9 +33,9 @@ total amount due is not paid
 Date SerNo. Transaction Details Reward Intl.# Amount (in`)
 SPENDS OVERVIEW
 Points amount
-4315XXXXXXXX8001
+4000XXXXXXXX0001
 29/08/2026 14073991487 AMAZONGROCERY MUMBAI IN 2 270.00
-06/09/2026 14122613297 4143 D MART HINJEWADI PUNE IN 12 1,273.15
+06/09/2026 14110013297 4143 D MART HINJEWADI PUNE IN 12 1,273.15
 # International Spends
 100%
  Apparel/Grocery-100%
@@ -268,14 +268,14 @@ SL. No Transaction ₹
 ===POSITIONAL===
 CREDIT CARD STATEMENT|37.5|56.15979
 15092026_1|72.05488|87.514465
-MR KARTIK KIRAN DESHPANDE|38.25006|95.28375~Download the iMobile Pay app to -|276.18243|94.03583
+MR SAMPLE ACCOUNT HOLDER|38.25006|95.28375~Download the iMobile Pay app to -|276.18243|94.03583
 P-401, Pra,,tham Housing Society|38.25006|103.755005~View statement instantly|284.7732|102.006836
 Kasari Road,|38.25006|112.22626~Block/unblock ATM withdrawal, online transactions &|284.7732|109.22296
 international transactions in a single click|284.7732|116.43909
-Near Bazar Maidan Talegaon D|38.25006|120.69751
+Near Bazar Maidan SAMPLETOWN D|38.25006|120.69751
 SMS iMobile to 5676766 to get the download link or give a missed call on 9222299998|276.7033|123.91205
-hamdhere Talegaon Dhamdhere to assistance on call.|38.25006|129.16876
-MAHARASHTRA, PUNE 412208|38.25006|137.64001
+hamdhere Sample Town to assistance on call.|38.25006|129.16876
+MAHARASHTRA, PUNE 411001|38.25006|137.64001
  Ace your Digital Banking, with iPlay videos|38.25006|147.06604
 Scan the OR Code, to know about the Credit Card services,|276.7033|154.83514
 on ICICI Bank’s iMobile Pay.|276.7033|161.49615
@@ -301,9 +301,9 @@ total amount due is not paid|75.563774|350.94305
 Date|207.83623|376.17545~SerNo.|262.36188|376.17545~Transaction Details|305.25598|376.17545~Reward|443.1907|376.17545~Intl.#|485.70148|376.17545~Amount (in`)|521.8603|376.17545
 SPENDS OVERVIEW|89.25795|378.6598
 Points|445.4266|383.45444~amount|481.19626|383.45444
-4315XXXXXXXX8001|207.83618|398.31223
+4000XXXXXXXX0001|207.83618|398.31223
 29/08/2026|207.83618|411.7355~14073991487|252.28723|411.7355~AMAZONGROCERY MUMBAI IN|305.25592|411.7355~2|452.21545|411.7355~270.00|538.1249|411.7355
-06/09/2026|207.83618|424.6838~14122613297|252.28723|424.6838~4143 D MART HINJEWADI PUNE IN|305.25592|424.6838~12|450.47546|424.6838~1,273.15|533.25287|424.6838
+06/09/2026|207.83618|424.6838~14110013297|252.28723|424.6838~4143 D MART HINJEWADI PUNE IN|305.25592|424.6838~12|450.47546|424.6838~1,273.15|533.25287|424.6838
 # International Spends|205.00153|432.88345
 100%|47.96242|464.81897
  Apparel/Grocery-100%|50.950726|528.75366

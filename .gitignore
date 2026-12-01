@@ -2,8 +2,14 @@
 .gradle/
 **/build/
 
-# Local configuration
+# Local configuration and release signing secrets
 local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pk8
 
 # Android Studio / IntelliJ
 .idea/

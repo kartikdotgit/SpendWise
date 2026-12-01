@@ -22,9 +22,6 @@ interface PendingTransactionDao {
     @Query("SELECT * FROM pending_transactions WHERE id = :id")
     suspend fun getById(id: Long): PendingTransactionEntity?
 
-    @Query("SELECT * FROM pending_transactions WHERE status = :status ORDER BY postedAt DESC, id DESC")
-    suspend fun getByStatus(status: PendingTransactionStatus): List<PendingTransactionEntity>
-
     @Query(
         """
         SELECT * FROM pending_transactions
@@ -44,6 +41,7 @@ interface PendingTransactionDao {
           AND amount = :amountPaise
           AND type = :type
           AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
+          AND (:utrOrRef IS NULL OR utrOrRef IS NULL OR TRIM(utrOrRef) = '' OR LOWER(utrOrRef) = LOWER(:utrOrRef))
         ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, postedAt DESC
         LIMIT 1
         """
@@ -52,7 +50,8 @@ interface PendingTransactionDao {
         amountPaise: Long,
         type: TransactionType,
         minPostedAt: Long,
-        maxPostedAt: Long
+        maxPostedAt: Long,
+        utrOrRef: String? = null
     ): PendingTransactionEntity?
 
     @Insert
@@ -63,9 +62,6 @@ interface PendingTransactionDao {
 
     @Update
     suspend fun update(entity: PendingTransactionEntity)
-
-    @Delete
-    suspend fun delete(entity: PendingTransactionEntity)
 
     @Query("DELETE FROM pending_transactions")
     suspend fun clear()
@@ -105,9 +101,6 @@ interface MutedSenderRuleDao {
 
     @Insert
     suspend fun insertAll(rules: List<MutedSenderRuleEntity>)
-
-    @Delete
-    suspend fun delete(rule: MutedSenderRuleEntity)
 
     @Query("DELETE FROM muted_sender_rules WHERE id = :id")
     suspend fun deleteById(id: Long)

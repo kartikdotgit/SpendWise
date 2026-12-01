@@ -178,10 +178,11 @@ class DefaultAccountAndPolishTest {
         val cardSource = readMainSource("ui/charts/SpendingAnalyticsCard.kt")
         val financeCharts = readMainSource("ui/FinanceCharts.kt")
 
-        // Donut hole keeps label + amount only when unselected, and percentage only when selected
+        // Donut hole keeps label + amount + period pill when unselected, and "% of total" pill when selected
         assertFalse(cardSource.contains("if (splits.size == 1) \"category\" else \"categories\""))
         assertFalse(cardSource.contains("transactionCount} tx"))
-        assertTrue(cardSource.contains("text = selectedItem.percentageFormatted"))
+        assertFalse(cardSource.contains("item.transactionCount"))
+        assertTrue(cardSource.contains("\${item.percentageFormatted} of total"))
 
         // Select Month dialog places year switcher on centered row with fixed equal button size
         val dateDialogs = readMainSource("ui/spending/DateFilterDialogs.kt")
@@ -190,7 +191,7 @@ class DefaultAccountAndPolishTest {
 
         // Reset selection button & toned-down average line
         assertTrue(cardSource.contains("Clear selection"))
-        assertTrue(financeCharts.contains("Clear selection"))
+        assertFalse(financeCharts.contains("CategorySpendingDonut"))
         assertTrue(cardSource.contains("0.9.dp.toPx()"))
         assertTrue(financeCharts.contains("0.9.dp.toPx()"))
     }

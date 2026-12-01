@@ -75,15 +75,15 @@ class SpendTrackCardGaugeWidget : GlanceAppWidget() {
                 }
             }
 
-            val badge = when {
-                selectedCard == null -> "Select card"
-                selectedCard.maskedNumber.isNotBlank() -> "••${selectedCard.maskedNumber}"
-                else -> "Card"
-            }
+            val (widgetTitle, badge) = resolveCardWidgetHeader(
+                cardName = selectedCard?.name,
+                maskedNumber = selectedCard?.maskedNumber,
+                isLocked = isLocked,
+            )
 
             GlanceTheme {
                 CreditCardMeterGaugeWidgetContent(
-                    title = selectedCard?.name ?: "Credit Card Limit",
+                    title = widgetTitle,
                     badgeText = badge,
                     summary = summary,
                     cardSelected = cardSelected,
@@ -94,4 +94,18 @@ class SpendTrackCardGaugeWidget : GlanceAppWidget() {
             }
         }
     }
+}
+
+internal fun resolveCardWidgetHeader(
+    cardName: String?,
+    maskedNumber: String?,
+    isLocked: Boolean,
+): Pair<String, String> {
+    if (isLocked) return "Credit Card" to "Locked"
+    val badge = when {
+        cardName == null -> "Select card"
+        !maskedNumber.isNullOrBlank() -> "••$maskedNumber"
+        else -> "Card"
+    }
+    return (cardName ?: "Credit Card Limit") to badge
 }

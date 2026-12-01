@@ -4,6 +4,7 @@ import com.spendtrack.app.data.local.BudgetEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.formatIndianTrimmedMoney
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
@@ -108,11 +109,5 @@ object TopBudgetsCalculator {
      * Formats currency cleanly without trailing .00 for whole rupees.
      * e.g. 2450_00L -> "₹2,450", 2450_50L -> "₹2,450.50"
      */
-    fun formatCompactMoney(paise: Long): String {
-        return if (paise % 100L == 0L) {
-            "₹" + String.format(Locale.US, "%,d", paise / 100L)
-        } else {
-            "₹" + String.format(Locale.US, "%,.2f", paise / 100.0)
-        }
-    }
+    fun formatCompactMoney(paise: Long): String = formatIndianTrimmedMoney(paise)
 }

@@ -21,19 +21,13 @@ data class NormalizedTransaction(
     val id: String = UUID.randomUUID().toString(),
     val reviewStatus: ReviewStatus = ReviewStatus.PENDING,
     val isEdited: Boolean = false,
-    val existingMatchDescription: String? = null,
-    val existingMatchAmountPaise: Long? = null,
-    val existingMatchDateEpochDay: Long? = null,
     val isExcludedFromCalculations: Boolean = false,
 ) {
-    val isExcludedFromReports: Boolean
-        get() = isExcludedFromCalculations
     val isAccepted: Boolean
         get() = reviewStatus == ReviewStatus.ACCEPTED || reviewStatus == ReviewStatus.EDITED
 }
 
 enum class Direction { DEBIT, CREDIT }
-typealias ImporterDirection = Direction
 
 enum class ImporterTransactionType {
     EXPENSE,

@@ -38,20 +38,14 @@ object StatementDetector {
             return StatementFormat.HDFC_SAVINGS
         }
 
-        // ICICI Savings: "ICICI Bank" + account type, excluding credit card statements
-        if (upperText.contains("ICICI BANK") && (upperText.contains("SAVING ACCOUNT") || upperText.contains("SAVINGS ACCOUNT") || upperText.contains("DEPOSIT")) && !upperText.contains("CREDIT CARD STATEMENT")) {
-            return StatementFormat.ICICI_SAVINGS
-        }
-
-        // ICICI Credit Card / Amazon Pay CC
-        if ((upperText.contains("ICICI BANK") && upperText.contains("CREDIT CARD STATEMENT")) || 
+        // ICICI Credit Card / Amazon Pay CC (checked before ICICI Savings so shared keywords don't collide)
+        if ((upperText.contains("ICICI BANK") && upperText.contains("CREDIT CARD STATEMENT")) ||
             upperText.contains("AMAZON PAY ICICI BANK CREDIT CARD") ||
             (upperText.contains("ICICI") && upperText.contains("REWARD POINTS"))) {
             return StatementFormat.ICICI_CREDIT_CARD
         }
 
-        // SBI Savings: "STATE BANK OF INDIA" as issuer (not counterparty) + statement markers,
-        // or "STATEMENT OF ACCOUNT" with SBI-specific markers
+        // SBI Savings: check before ICICI Savings so counterparty ICICI UPI entries don't misclassify SBI statements
         if (upperText.contains("STATE BANK OF INDIA") && (upperText.contains("STATEMENT OF ACCOUNT") || upperText.contains("TXN DATE") || upperText.contains("VALUE DATE"))) {
             return StatementFormat.SBI_SAVINGS
         }
@@ -59,13 +53,24 @@ object StatementDetector {
             return StatementFormat.SBI_SAVINGS
         }
 
-        // Kotak Savings: require bank name + statement-level markers.
-        // "KOTAK MAHINDRA BANK" alone is too broad — it can appear as a UPI counterparty.
+        // Kotak Savings: check before ICICI Savings so counterparty ICICI UPI entries + "SAVINGS ACCOUNT" / "DEPOSIT (CR.)" don't collide
         if ((upperText.contains("KOTAK MAHINDRA BANK") && (upperText.contains("ACCOUNT STATEMENT") || upperText.contains("SAVINGS ACCOUNT TRANSACTIONS") || upperText.contains("WITHDRAWAL (DR.)") || upperText.contains("DEPOSIT (CR.)"))) ||
             (upperText.contains("SAVINGS ACCOUNT TRANSACTIONS") && upperText.contains("WITHDRAWAL (DR.)") && upperText.contains("DEPOSIT (CR.)")) ||
             (upperText.contains("KOTAK") && upperText.contains("SAVINGS ACCOUNT TRANSACTIONS")) ||
             (upperText.contains("KOTAK811") && upperText.contains("SAVINGS") && upperText.contains("ACCOUNT STATEMENT"))) {
             return StatementFormat.KOTAK_SAVINGS
+        }
+
+        // ICICI Savings: issuer statement markers, excluding credit card statements
+        if (upperText.contains("ICICI BANK") &&
+            (upperText.contains("STATEMENT OF TRANSACTIONS IN SAVING") ||
+                upperText.contains("TRANSACTION REMARKS") ||
+                upperText.contains("LEGENDS FOR TRANSACTIONS") ||
+                upperText.contains("SAVING ACCOUNT") ||
+                upperText.contains("SAVINGS ACCOUNT") ||
+                upperText.contains("DEPOSIT")) &&
+            !upperText.contains("CREDIT CARD STATEMENT")) {
+            return StatementFormat.ICICI_SAVINGS
         }
 
         return StatementFormat.UNSUPPORTED

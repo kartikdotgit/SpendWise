@@ -1,8 +1,8 @@
 package com.spendtrack.app.data.local
 
+import com.spendtrack.app.ui.formatIndianWholeRupees
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
-import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
@@ -99,8 +99,6 @@ object FixedDepositCalculator {
      * - If decimal/fractional part is < ₹0.50 (paise % 100 < 50), round down.
      * - If decimal/fractional part is >= ₹0.50 (paise % 100 >= 50), round up.
      */
-    fun formatMaturityAmount(maturityPaise: Long): String {
-        val wholeRupees = (maxOf(0L, maturityPaise) + 50L) / 100L
-        return "₹" + String.format(Locale.US, "%,d", wholeRupees)
-    }
+    fun formatMaturityAmount(maturityPaise: Long): String =
+        formatIndianWholeRupees(maxOf(0L, maturityPaise), rounded = true)
 }

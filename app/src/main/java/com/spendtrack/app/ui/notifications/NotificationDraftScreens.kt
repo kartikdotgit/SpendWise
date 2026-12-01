@@ -50,10 +50,13 @@ import com.spendtrack.app.data.local.*
 import com.spendtrack.app.notifications.*
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.*
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -283,6 +286,10 @@ private fun TransactionDraftCard(
     val colors = MaterialTheme.colorScheme
     var previewExpanded by remember(draft.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    val effectiveAccount = matchedAccount ?: fallbackAccount
+    val validTransferDestination = draft.type != TransactionType.TRANSFER ||
+        (destinationAccount != null && effectiveAccount != null && destinationAccount.id != effectiveAccount.id)
+    val canApprove = effectiveAccount != null && validTransferDestination
 
     val typeLabel = when (draft.type) {
         TransactionType.EXPENSE -> "Expense"
@@ -310,10 +317,11 @@ private fun TransactionDraftCard(
         TransactionType.EXPENSE -> colors.onSurfaceVariant
     }
 
+    val reducedMotion = rememberReducedMotionEnabled()
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(),
+            .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)
     ) {
@@ -415,18 +423,21 @@ private fun TransactionDraftCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val accountLabel = when {
-                    draft.type == TransactionType.TRANSFER && matchedAccount != null && destinationAccount != null ->
-                        "${matchedAccount.name} → ${destinationAccount.name}"
+                    draft.type == TransactionType.TRANSFER && effectiveAccount != null && validTransferDestination && destinationAccount != null ->
+                        "${effectiveAccount.name} → ${destinationAccount.name}"
+                    draft.type == TransactionType.TRANSFER && effectiveAccount != null ->
+                        "${effectiveAccount.name} → Destination Needed"
                     matchedAccount != null ->
                         if (matchedAccount.maskedNumber.isNotBlank()) "${matchedAccount.name} (•••• ${matchedAccount.maskedNumber.takeLast(4)})"
                         else matchedAccount.name
                     fallbackAccount != null -> "Default: ${fallbackAccount.name}"
                     else -> "Account Needed"
                 }
+                val hasResolvedAccounts = matchedAccount != null && validTransferDestination
                 DraftPill(
                     text = accountLabel,
-                    containerColor = if (matchedAccount != null) colors.surfaceContainerHigh else colors.tertiaryContainer.copy(alpha = 0.65f),
-                    contentColor = if (matchedAccount != null) colors.onSurface else colors.onTertiaryContainer
+                    containerColor = if (hasResolvedAccounts) colors.surfaceContainerHigh else colors.tertiaryContainer.copy(alpha = 0.65f),
+                    contentColor = if (hasResolvedAccounts) colors.onSurface else colors.onTertiaryContainer
                 )
 
                 if (draft.type != TransactionType.TRANSFER) {
@@ -477,7 +488,11 @@ private fun TransactionDraftCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    AnimatedVisibility(visible = previewExpanded) {
+                    AnimatedVisibility(
+                        visible = previewExpanded,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
                         Column(
                             modifier = Modifier.padding(top = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -512,6 +527,7 @@ private fun TransactionDraftCard(
 
                 Button(
                     onClick = onApprove,
+                    enabled = canApprove,
                     shapes = ButtonDefaults.shapes(),
                     interactionSource = approveInt,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -643,16 +659,23 @@ fun NotificationAutoDraftSettingsScreen(
     var hasPostNotifPermission by remember { mutableStateOf(checkPostNotificationsPermission(context)) }
     var showAllSupportedApps by remember { mutableStateOf(false) }
 
-    var appList by remember { mutableStateOf(AllowlistedApps.queryAppsWithInstallStatus(context)) }
+    val coroutineScope = rememberCoroutineScope()
+    var appList by remember { mutableStateOf<List<InstalledAllowlistedApp>>(emptyList()) }
 
-    // Refresh OS permission & battery optimization state whenever returning from Android settings
+    LaunchedEffect(context) {
+        appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
+    }
+
+    // Refresh OS permission & battery optimization state off Main whenever returning from Android settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
                 ignoringBatteryOpt = NotificationAutoDraftPreferences.isIgnoringBatteryOptimizations(context)
                 hasPostNotifPermission = checkPostNotificationsPermission(context)
-                appList = AllowlistedApps.queryAppsWithInstallStatus(context)
+                coroutineScope.launch {
+                    appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -684,16 +707,19 @@ fun NotificationAutoDraftSettingsScreen(
         }
 
         // Capture Status Section
-        item { AutoDraftSectionHeader("Capture Status") }
+        item { ExpressiveSettingsSectionHeader("Capture Status", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
-            AutoDraftGroupCard {
-                AutoDraftSettingsRow(
+            ExpressiveSettingsGroupCard {
+                ExpressiveSettingsRow(
                     title = "Enable Auto-Draft",
                     sub = if (autoDraftEnabled) "Listening for allowlisted SMS, UPI, and bank alerts" else "Paused — incoming alerts are ignored",
                     icon = Icons.Outlined.AutoAwesome,
                     iconContainerColor = colors.primaryContainer,
                     iconTintColor = colors.onPrimaryContainer,
-                    shape = autoDraftSegmentShape(0, 2),
+                    shape = expressiveSegmentShape(0, 2),
+                    iconBoxSize = 40.dp,
+                    iconSize = 21.dp,
+                    horizontalSpacing = 14.dp,
                     trailing = {
                         Switch(
                             checked = autoDraftEnabled,
@@ -717,7 +743,7 @@ fun NotificationAutoDraftSettingsScreen(
                         NotificationAutoDraftPreferences.setAutoDraftEnabled(context, autoDraftEnabled)
                     }
                 )
-                AutoDraftSettingsRow(
+                ExpressiveSettingsRow(
                     title = "Notification Access",
                     sub = if (hasNotificationAccess) {
                         "Granted — SpendWise can read allowlisted alerts locally"
@@ -727,7 +753,10 @@ fun NotificationAutoDraftSettingsScreen(
                     icon = Icons.Outlined.AdminPanelSettings,
                     iconContainerColor = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer,
                     iconTintColor = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer,
-                    shape = autoDraftSegmentShape(1, 2),
+                    shape = expressiveSegmentShape(1, 2),
+                    iconBoxSize = 40.dp,
+                    iconSize = 21.dp,
+                    horizontalSpacing = 14.dp,
                     trailing = {
                         DraftPill(
                             text = if (hasNotificationAccess) "Granted" else "Not Granted",
@@ -744,10 +773,10 @@ fun NotificationAutoDraftSettingsScreen(
         }
 
         // Quick Actions and Tools
-        item { AutoDraftSectionHeader("Quick Actions and Tools") }
+        item { ExpressiveSettingsSectionHeader("Quick Actions and Tools", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
-            AutoDraftGroupCard {
-                AutoDraftSettingsRow(
+            ExpressiveSettingsGroupCard {
+                ExpressiveSettingsRow(
                     title = "Quick Action Notifications",
                     sub = when {
                         !autoDraftEnabled -> "Enable Auto-Draft above to post shade actions"
@@ -758,7 +787,10 @@ fun NotificationAutoDraftSettingsScreen(
                     icon = Icons.Outlined.NotificationsActive,
                     iconContainerColor = colors.secondaryContainer,
                     iconTintColor = colors.onSecondaryContainer,
-                    shape = autoDraftSegmentShape(0, 3),
+                    shape = expressiveSegmentShape(0, 3),
+                    iconBoxSize = 40.dp,
+                    iconSize = 21.dp,
+                    horizontalSpacing = 14.dp,
                     trailing = {
                         Switch(
                             checked = quickActionsEnabled,
@@ -785,13 +817,16 @@ fun NotificationAutoDraftSettingsScreen(
                         }
                     }
                 )
-                AutoDraftSettingsRow(
+                ExpressiveSettingsRow(
                     title = "Transaction Drafts Inbox",
                     sub = if (pendingDraftCount > 0) "$pendingDraftCount drafts awaiting review" else "Review, approve, or edit captured drafts",
                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                     iconContainerColor = colors.tertiaryContainer,
                     iconTintColor = colors.onTertiaryContainer,
-                    shape = autoDraftSegmentShape(1, 3),
+                    shape = expressiveSegmentShape(1, 3),
+                    iconBoxSize = 40.dp,
+                    iconSize = 21.dp,
+                    horizontalSpacing = 14.dp,
                     trailing = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -812,13 +847,16 @@ fun NotificationAutoDraftSettingsScreen(
                         onOpenDrafts()
                     }
                 )
-                AutoDraftSettingsRow(
+                ExpressiveSettingsRow(
                     title = "Test Parser Sandbox",
                     sub = "Paste sample SMS or UPI alerts without saving to your ledger",
                     icon = Icons.Outlined.Science,
                     iconContainerColor = colors.surfaceContainerHigh,
                     iconTintColor = colors.primary,
-                    shape = autoDraftSegmentShape(2, 3),
+                    shape = expressiveSegmentShape(2, 3),
+                    iconBoxSize = 40.dp,
+                    iconSize = 21.dp,
+                    horizontalSpacing = 14.dp,
                     trailing = {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.onSurfaceVariant)
                     },
@@ -831,7 +869,7 @@ fun NotificationAutoDraftSettingsScreen(
         }
 
         // Background Reliability Card
-        item { AutoDraftSectionHeader("Background Reliability") }
+        item { ExpressiveSettingsSectionHeader("Background Reliability", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -947,7 +985,7 @@ fun NotificationAutoDraftSettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AutoDraftSectionHeader("Allowed Apps", topPadding = 0.dp)
+                ExpressiveSettingsSectionHeader("Allowed Apps", Modifier.padding(start = 16.dp, bottom = 4.dp))
                 TextButton(
                     onClick = {
                         haptics.selection()
@@ -987,9 +1025,9 @@ fun NotificationAutoDraftSettingsScreen(
             }
         } else {
             item {
-                AutoDraftGroupCard {
+                ExpressiveSettingsGroupCard {
                     displayedApps.forEachIndexed { index, item ->
-                        AutoDraftSettingsRow(
+                        ExpressiveSettingsRow(
                             title = item.spec.displayName,
                             sub = buildString {
                                 append(item.spec.category.label)
@@ -1003,7 +1041,10 @@ fun NotificationAutoDraftSettingsScreen(
                             },
                             iconContainerColor = colors.surfaceContainerHigh,
                             iconTintColor = colors.primary,
-                            shape = autoDraftSegmentShape(index, displayedApps.size),
+                            shape = expressiveSegmentShape(index, displayedApps.size),
+                            iconBoxSize = 40.dp,
+                            iconSize = 21.dp,
+                            horizontalSpacing = 14.dp,
                             trailing = {
                                 Switch(
                                     checked = item.isEnabled,
@@ -1014,7 +1055,9 @@ fun NotificationAutoDraftSettingsScreen(
                                             item.spec.packageName,
                                             enabled
                                         )
-                                        appList = AllowlistedApps.queryAppsWithInstallStatus(context)
+                                        appList = appList.map {
+                                            if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = enabled) else it
+                                        }
                                     }
                                 )
                             },
@@ -1026,7 +1069,9 @@ fun NotificationAutoDraftSettingsScreen(
                                     item.spec.packageName,
                                     next
                                 )
-                                appList = AllowlistedApps.queryAppsWithInstallStatus(context)
+                                appList = appList.map {
+                                    if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = next) else it
+                                }
                             }
                         )
                     }
@@ -1035,7 +1080,7 @@ fun NotificationAutoDraftSettingsScreen(
         }
 
         // Muted Senders
-        item { AutoDraftSectionHeader("Muted Senders") }
+        item { ExpressiveSettingsSectionHeader("Muted Senders", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         if (mutedRules.isEmpty()) {
             item {
                 Card(
@@ -1053,7 +1098,7 @@ fun NotificationAutoDraftSettingsScreen(
             }
         } else {
             item {
-                AutoDraftGroupCard {
+                ExpressiveSettingsGroupCard {
                     mutedRules.forEachIndexed { index, rule ->
                         val title = rule.keyword.ifBlank { AllowlistedApps.displayName(rule.sourcePackage) }
                         val sub = if (rule.sourcePackage != null) {
@@ -1061,13 +1106,16 @@ fun NotificationAutoDraftSettingsScreen(
                         } else {
                             "All allowlisted apps"
                         }
-                        AutoDraftSettingsRow(
+                        ExpressiveSettingsRow(
                             title = title,
                             sub = sub,
                             icon = Icons.Outlined.NotificationsOff,
                             iconContainerColor = colors.errorContainer.copy(alpha = 0.7f),
                             iconTintColor = colors.onErrorContainer,
-                            shape = autoDraftSegmentShape(index, mutedRules.size),
+                            shape = expressiveSegmentShape(index, mutedRules.size),
+                            iconBoxSize = 40.dp,
+                            iconSize = 21.dp,
+                            horizontalSpacing = 14.dp,
                             trailing = {
                                 FilledTonalButton(
                                     onClick = {
@@ -1092,22 +1140,26 @@ fun NotificationAutoDraftSettingsScreen(
 
         // Learned Merchant Rules
         if (merchantRules.isNotEmpty()) {
-            item { AutoDraftSectionHeader("Learned Merchant Rules") }
+            item { ExpressiveSettingsSectionHeader("Learned Merchant Rules", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
             item {
-                AutoDraftGroupCard {
+                ExpressiveSettingsGroupCard {
                     merchantRules.forEachIndexed { index, rule ->
                         val catName = if (rule.defaultType == TransactionType.TRANSFER) {
                             "Transfer"
                         } else {
                             categoryMap[rule.categoryId]?.name ?: "Uncategorized"
                         }
-                        AutoDraftSettingsRow(
+                        ExpressiveSettingsRow(
                             title = OfflineTransactionParser.toTitleCase(rule.normalizedMerchant),
                             sub = "$catName · ${rule.matchCount} ${if (rule.matchCount == 1) "match" else "matches"}",
                             icon = Icons.Outlined.BookmarkAdded,
                             iconContainerColor = colors.primaryContainer.copy(alpha = 0.75f),
                             iconTintColor = colors.onPrimaryContainer,
-                            shape = autoDraftSegmentShape(index, merchantRules.size),
+                            shape = expressiveSegmentShape(index, merchantRules.size),
+                            iconBoxSize = 40.dp,
+                            iconSize = 21.dp,
+                            horizontalSpacing = 14.dp,
+                            onClick = null,
                             trailing = {
                                 IconButton(
                                     onClick = {
@@ -1348,10 +1400,11 @@ fun TestParserSandboxScreen(
 
             testResult?.let { res ->
                 item {
+                    val reducedMotion = rememberReducedMotionEnabled()
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateContentSize(),
+                            .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                         shape = MaterialTheme.shapes.extraLarge,
                         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
                         border = BorderStroke(
@@ -1498,10 +1551,11 @@ private fun RecentListenerEventsCard(
     onAddPackageToAllowlist: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotionEnabled()
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(),
+            .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)
     ) {
@@ -1559,7 +1613,11 @@ private fun RecentListenerEventsCard(
                 )
             }
 
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = SpendTrackMotion.expandEnter(reducedMotion),
+                exit = SpendTrackMotion.expandExit(reducedMotion),
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1773,116 +1831,6 @@ private fun DraftPill(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
     }
-}
-
-@Composable
-private fun AutoDraftSectionHeader(
-    text: String,
-    topPadding: androidx.compose.ui.unit.Dp = 12.dp
-) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = topPadding, bottom = 4.dp)
-    )
-}
-
-@Composable
-private fun AutoDraftGroupCard(
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-            content = content
-        )
-    }
-}
-
-@Composable
-private fun AutoDraftSettingsRow(
-    title: String,
-    sub: String = "",
-    icon: ImageVector,
-    iconContainerColor: Color,
-    iconTintColor: Color,
-    shape: RoundedCornerShape,
-    trailing: @Composable (() -> Unit)? = null,
-    onClick: (() -> Unit)? = null
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val rowMod = if (onClick != null) {
-        Modifier
-            .fillMaxWidth()
-            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
-            .clip(shape)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-    }
-    Surface(
-        modifier = rowMod,
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(iconContainerColor, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTintColor,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (sub.isNotBlank()) {
-                    Text(
-                        text = sub,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            trailing?.invoke()
-        }
-    }
-}
-
-private fun autoDraftSegmentShape(index: Int, count: Int): RoundedCornerShape = when {
-    count <= 1 -> RoundedCornerShape(24.dp)
-    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
-    else -> RoundedCornerShape(6.dp)
 }
 
 private fun formatDraftTimestamp(epochMs: Long): String = runCatching {

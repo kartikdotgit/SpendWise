@@ -40,7 +40,9 @@ class FullValidationRunner {
                 StatementFormat.SLICE_SAVINGS -> SliceSavingsParser()
                 StatementFormat.SLICE_CREDIT_CARD -> SliceCreditCardParser()
                 StatementFormat.SLICE_ATOM -> SliceAtomParser()
-                else -> null
+                StatementFormat.SBI_SAVINGS -> SbiSavingsParser()
+                StatementFormat.KOTAK_SAVINGS -> KotakSavingsParser()
+                StatementFormat.UNSUPPORTED -> null
             }
             
             if (parser != null) {

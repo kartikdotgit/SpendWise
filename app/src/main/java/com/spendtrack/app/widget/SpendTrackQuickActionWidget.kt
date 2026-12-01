@@ -82,7 +82,8 @@ fun QuickActionWidgetContent() {
             Image(
                 provider = ImageProvider(R.drawable.ic_spendtrack),
                 contentDescription = "Open SpendWise",
-                modifier = GlanceModifier.size(18.dp)
+                modifier = GlanceModifier.size(18.dp),
+                colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer)
             )
         }
 

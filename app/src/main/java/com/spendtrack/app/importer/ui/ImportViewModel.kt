@@ -71,30 +71,8 @@ class ImportViewModel(
     val state: StateFlow<ImportState> = _state
 
     private fun updateState(newState: ImportState) {
-        val tag = "SpendTrackImport"
-        val stateName = when (newState) {
-            is ImportState.Idle -> "Idle"
-            is ImportState.Analyzing -> "Analyzing"
-            is ImportState.AccountMapping -> "AccountMapping"
-            is ImportState.Review -> "Review"
-            is ImportState.Importing -> "Importing"
-            is ImportState.Success -> "Success"
-            is ImportState.Error -> "Error"
-        }
-        runCatching {
-            android.util.Log.d(tag, "IMPORT_UI_STATE=$stateName")
-        }
         _state.value = newState
     }
-
-    private fun logAction(action: String) {
-        runCatching {
-            android.util.Log.d("SpendTrackImport", "IMPORT_ACTION=$action")
-        }
-    }
-
-    private var currentFiles = mutableListOf<StatementFileEntry>()
-    private var currentMappings = mutableMapOf<String, Long>()
 
     /**
      * Step 1 & 2: Select PDF(s) and detect format locally.
@@ -107,7 +85,6 @@ class ImportViewModel(
         accounts: List<AccountEntity>
     ) {
         if (uris.isEmpty()) return
-        logAction("selectFiles_started")
         updateState(ImportState.Analyzing("Analyzing statement files..."))
 
         scope.launch(Dispatchers.IO) {
@@ -148,8 +125,6 @@ class ImportViewModel(
                     )
                 }
 
-                currentFiles = fileEntries
-
                 val validFiles = fileEntries.filter { it.format != StatementFormat.UNSUPPORTED && !it.isAlreadyImported }
                 if (validFiles.isEmpty()) {
                     val alreadyImportedCount = fileEntries.count { it.isAlreadyImported }
@@ -189,7 +164,6 @@ class ImportViewModel(
                     }
                 }
 
-                currentMappings = initialMappings
                 updateState(ImportState.AccountMapping(
                     files = validFiles,
                     mappings = initialMappings
@@ -208,7 +182,6 @@ class ImportViewModel(
         if (currentState is ImportState.AccountMapping) {
             val newMappings = currentState.mappings.toMutableMap()
             newMappings[filename] = accountId
-            currentMappings = newMappings
             updateState(currentState.copy(mappings = newMappings))
         }
     }
@@ -224,7 +197,6 @@ class ImportViewModel(
         existingTransactions: List<TransactionEntity>
     ) {
         val currentState = _state.value as? ImportState.AccountMapping ?: return
-        logAction("accountMappingConfirmed")
         val validFiles = currentState.files
         val mappings = currentState.mappings
 
@@ -293,13 +265,11 @@ class ImportViewModel(
                 )
 
                 // MANDATORY transition to REVIEW SCREEN
-                logAction("parseCompleted_transitioningToReview")
                 updateState(ImportState.Review(
                     batch = batch,
                     currentFilter = ReviewFilter.ALL
                 ))
             } catch (e: Exception) {
-                e.printStackTrace()
                 updateState(ImportState.Error("Parsing failed: ${e.message}"))
             }
         }
@@ -452,8 +422,6 @@ class ImportViewModel(
     }
 
     fun cancelImport() {
-        currentFiles.clear()
-        currentMappings.clear()
         updateState(ImportState.Idle)
     }
 
@@ -463,7 +431,6 @@ class ImportViewModel(
      */
     fun confirmImport(context: Context? = null) {
         val currentState = _state.value as? ImportState.Review ?: return
-        logAction("confirmImport")
         val batch = currentState.batch
         val acceptedTransactions = batch.transactions.filter { it.isAccepted }
 
@@ -477,20 +444,22 @@ class ImportViewModel(
         scope.launch(Dispatchers.IO) {
             val result = importRepository.commitAcceptedBatch(batch, acceptedTransactions)
             if (result.isSuccess) {
+                val insertedCount = result.getOrNull() ?: 0
                 if (context != null) {
                     com.spendtrack.app.widget.SpendTrackWidgetUpdater.updateAll(context)
                 }
                 val excludedCount = batch.transactions.count { it.reviewStatus == ReviewStatus.REMOVED }
-                val duplicatesSkipped = batch.transactions.count {
+                val reviewDuplicatesSkipped = batch.transactions.count {
                     (it.status == ImportStatus.DUPLICATE || it.status == ImportStatus.POSSIBLE_DUPLICATE) && !it.isAccepted
                 }
+                val commitDuplicatesSkipped = (acceptedTransactions.size - insertedCount).coerceAtLeast(0)
                 val transfersCount = acceptedTransactions.count { it.transactionType == ImporterTransactionType.TRANSFER }
                 val cardPaymentsCount = acceptedTransactions.count { it.transactionType == ImporterTransactionType.CARD_PAYMENT }
 
                 updateState(ImportState.Success(
-                    importedCount = acceptedTransactions.size,
+                    importedCount = insertedCount,
                     excludedCount = excludedCount,
-                    duplicatesSkippedCount = duplicatesSkipped,
+                    duplicatesSkippedCount = reviewDuplicatesSkipped + commitDuplicatesSkipped,
                     transfersCount = transfersCount,
                     cardPaymentsCount = cardPaymentsCount
                 ))
@@ -502,14 +471,11 @@ class ImportViewModel(
     }
 
     fun reset() {
-        currentFiles.clear()
-        currentMappings.clear()
         updateState(ImportState.Idle)
     }
 
     private fun computeSha256(text: String): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val digest = md.digest(text.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return md.digest(text.toByteArray(Charsets.UTF_8)).toHexString()
     }
 }

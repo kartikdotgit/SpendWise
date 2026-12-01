@@ -1,13 +1,13 @@
 15052026_1
 CREDIT CARD STATEMENT
 15052026_1
-MR KARTIK KIRAN DESHPANDE Download the iMobile Pay app to -
-P 401 Pratham Housing Society Kasari View statement instantly
-Road Near Bazar Maidan Talegaon Block/unblock ATM withdrawal, online transactions &
+MR SAMPLE ACCOUNT HOLDER Download the iMobile Pay app to -
+P SAMPLE Sample SAMPLE Kasari View statement instantly
+Road Near Bazar Maidan SAMPLETOWN Block/unblock ATM withdrawal, online transactions &
 international transactions in a single click
-Dhamdhere Talegaon
+NAGAR SAMPLETOWN
 SMS iMobile to 5676766 to get the download link or give a missed call on 9222299998
-MAHARASHTRA, NAVI MUMBAI 412208 to assistance on call.
+MAHARASHTRA, NAVI MUMBAI 411001 to assistance on call.
  
 Ace your Digital Banking, with iPlay videos
 Scan the OR Code, to know about the Credit Card services,
@@ -33,7 +33,7 @@ total amount due is not paid
 `90,000.00 `8,859.00 `900.00 `0.00
 SPENDS OVERVIEW Date SerNo. Transaction Details Reward Intl.# Amount (in`)
 Points amount
-6528XXXXXXXX4005
+4000XXXXXXXX0001
 24/04/2026 13292419188 BBPS Payment received 0 25.00 CR
 15/05/2026 13416647898 UPI-120033722580-SWIGGY  IN 3 166.00
 # International Spends
@@ -266,13 +266,13 @@ SL. No Transaction ₹
 15052026_1|-72.695114|-47.485535
 CREDIT CARD STATEMENT|37.5|56.15979
 15052026_1|72.05488|87.514465
-MR KARTIK KIRAN DESHPANDE|38.250008|95.28375~Download the iMobile Pay app to -|276.18243|94.03583
-P 401 Pratham Housing Society Kasari|38.250008|103.755005~View statement instantly|284.7732|102.006836
-Road Near Bazar Maidan Talegaon|38.250008|112.22626~Block/unblock ATM withdrawal, online transactions &|284.7732|109.22296
+MR SAMPLE ACCOUNT HOLDER|38.250008|95.28375~Download the iMobile Pay app to -|276.18243|94.03583
+P 401 Sample Residency Kasari|38.250008|103.755005~View statement instantly|284.7732|102.006836
+Road Near Bazar Maidan SAMPLETOWN|38.250008|112.22626~Block/unblock ATM withdrawal, online transactions &|284.7732|109.22296
 international transactions in a single click|284.7732|116.43909
-Dhamdhere Talegaon|38.250008|120.69751
+NAGAR SAMPLETOWN|38.250008|120.69751
 SMS iMobile to 5676766 to get the download link or give a missed call on 9222299998|276.7033|123.91205
-MAHARASHTRA, NAVI MUMBAI 412208|38.250008|129.16876~to assistance on call.|276.7033|129.34497
+MAHARASHTRA, NAVI MUMBAI 411001|38.250008|129.16876~to assistance on call.|276.7033|129.34497
  |38.250008|138.59479
 Ace your Digital Banking, with iPlay videos|276.7033|144.43481
 Scan the OR Code, to know about the Credit Card services,|276.7033|154.83514
@@ -298,7 +298,7 @@ total amount due is not paid|73.93118|350.94296
 `90,000.00|224.84454|354.8184~`8,859.00|316.788|354.8184~`900.00|414.22095|354.8184~`0.00|509.80002|354.8184
 SPENDS OVERVIEW|89.078354|373.87436~Date|207.83623|376.17545~SerNo.|262.36188|376.17545~Transaction Details|305.25598|376.17545~Reward|443.1907|376.17545~Intl.#|485.70148|376.17545~Amount (in`)|521.8603|376.17545
 Points|445.4266|383.45444~amount|481.19626|383.45444
-6528XXXXXXXX4005|207.83618|398.31223
+4000XXXXXXXX0001|207.83618|398.31223
 24/04/2026|207.83618|411.7355~13292419188|252.28723|411.7355~BBPS Payment received|305.25592|411.7355~0|452.21545|411.7355~25.00 CR|532.0465|411.7355
 15/05/2026|207.83621|424.6838~13416647898|252.28726|424.6838~UPI-120033722580-SWIGGY  IN|305.25595|424.6838~3|452.21548|424.6838~166.00|538.1249|424.6838
 # International Spends|205.00153|432.88345

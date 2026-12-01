@@ -148,7 +148,8 @@ private fun SmallCardWidget(snapshot: WidgetSnapshot, context: Context) {
                 Image(
                     provider = ImageProvider(R.drawable.ic_spendtrack),
                     contentDescription = "SpendWise",
-                    modifier = GlanceModifier.size(15.dp)
+                    modifier = GlanceModifier.size(15.dp),
+                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer)
                 )
             }
             Spacer(GlanceModifier.width(6.dp))
@@ -247,7 +248,8 @@ private fun MediumBannerWidget(snapshot: WidgetSnapshot, context: Context) {
                     Image(
                         provider = ImageProvider(R.drawable.ic_spendtrack),
                         contentDescription = null,
-                        modifier = GlanceModifier.size(13.dp)
+                        modifier = GlanceModifier.size(13.dp),
+                        colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer)
                     )
                 }
                 Spacer(GlanceModifier.width(5.dp))
@@ -380,7 +382,8 @@ private fun LargeDashboardWidget(
                 Image(
                     provider = ImageProvider(R.drawable.ic_spendtrack),
                     contentDescription = "SpendWise",
-                    modifier = GlanceModifier.size(16.dp)
+                    modifier = GlanceModifier.size(16.dp),
+                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer)
                 )
             }
             Spacer(GlanceModifier.width(7.dp))
@@ -811,7 +814,7 @@ private fun WidgetProgressBar(
     trackColor: ColorProvider,
     modifier: GlanceModifier = GlanceModifier
 ) {
-    val clampedProgress = progress.coerceIn(0.02f, 1f)
+    val clampedProgress = if (progress <= 0f) 0f else progress.coerceIn(0.02f, 1f)
     val indicatorColor = if (isOverBudget) {
         GlanceTheme.colors.error
     } else {

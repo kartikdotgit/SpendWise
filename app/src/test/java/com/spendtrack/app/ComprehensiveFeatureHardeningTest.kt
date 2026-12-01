@@ -1712,6 +1712,176 @@ class ComprehensiveFeatureHardeningTest {
         assertFalse(tx.recordAsIncome)
     }
 
+    @Test
+    fun testUpdateSharedExpensePreservesOwedRepaymentHistoryAndSkipsAutomatedInterestLoop() = runBlocking {
+        val env = createTestEnvironment()
+        val repo = env.repository
+        val accId = env.accountsDao.insert(AccountEntity(name = "Main Bank", balancePaise = 100_000L))
+        val cat1 = env.categoriesDao.insert(CategoryEntity(name = "Food", isIncomeCategory = false))
+        val cat2 = env.categoriesDao.insert(CategoryEntity(name = "Entertainment", isIncomeCategory = false))
+        val interestCat = env.categoriesDao.insert(CategoryEntity(name = "Interest", isIncomeCategory = true, recordAsIncome = false))
+
+        val splitJson = SharedExpenseHelper.serialize(
+            SplitDetails(
+                payer = "You",
+                splitMethod = SplitMethod.EQUAL,
+                participants = listOf("You", "Aryan"),
+                shares = mapOf("You" to 50_000L, "Aryan" to 50_000L)
+            )
+        )
+        val txId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 4, 10).toEpochDay(),
+                description = "Dinner",
+                amountPaise = 100_000L,
+                categoryId = cat1,
+                accountId = accId,
+                type = TransactionType.EXPENSE,
+                isShared = true,
+                mySharePaise = 50_000L,
+                sharedWith = "Aryan",
+                splitDetails = splitJson
+            )
+        )
+
+        // Record partial repayment of ₹200 (20_000L) by Aryan
+        val owedBefore = env.owedDao.getBySourceTransactionId(txId).single()
+        repo.settleOwed(owedBefore.id, 20_000L, accId, LocalDate.of(2026, 4, 11).toEpochDay(), "Part pay")
+        val settledRow = env.owedDao.getBySourceTransactionId(txId).single()
+        assertEquals(20_000L, settledRow.repaidAmountPaise)
+        assertEquals(30_000L, settledRow.amountPaise)
+
+        // User edits category/description without changing split
+        val originalTx = env.transactionsDao.getById(txId)!!
+        repo.updateTransaction(originalTx.copy(categoryId = cat2, description = "Team Dinner"))
+
+        val preservedRow = env.owedDao.getBySourceTransactionId(txId).single()
+        assertEquals(20_000L, preservedRow.repaidAmountPaise)
+        assertEquals(30_000L, preservedRow.amountPaise)
+        assertEquals(50_000L, preservedRow.originalAmountPaise)
+        assertEquals("Team Dinner", preservedRow.note)
+
+        // Updating an automated interest transaction must not trigger Slice interest recalculation
+        val sliceId = env.accountsDao.insert(
+            AccountEntity(
+                name = "Slice SFB",
+                bank = "Slice Small Finance Bank",
+                balancePaise = 1_000_000L,
+                interestRateBps = 525,
+                interestRateSchedule = SavingsInterestCalculator.defaultSliceRateScheduleSerialized(),
+                interestCreditFrequency = "DAILY",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 4, 10).toEpochDay()
+            )
+        )
+        val intTxId = env.transactionsDao.insert(
+            TransactionEntity(
+                dateEpochDay = LocalDate.of(2026, 4, 11).toEpochDay(),
+                description = "Interest for 10-Apr-2026",
+                amountPaise = 150L,
+                categoryId = interestCat,
+                accountId = sliceId,
+                type = TransactionType.INCOME,
+                recordAsIncome = false
+            )
+        )
+        val intTx = env.transactionsDao.getById(intTxId)!!
+        repo.updateTransaction(intTx.copy(amountPaise = 200L))
+        assertEquals(200L, env.transactionsDao.getById(intTxId)!!.amountPaise)
+    }
+
+    @Test
+    fun testPayCardAndDeleteTransferRemovesCardPaymentRecord() = runBlocking {
+        val env = createTestEnvironment()
+        val sourceId = env.accountsDao.insert(
+            AccountEntity(name = "HDFC Savings", balancePaise = 50_000_00L, isCreditCard = false)
+        )
+        val cardId = env.accountsDao.insert(
+            AccountEntity(name = "Coral Card", balancePaise = 12_000_00L, isCreditCard = true)
+        )
+        val payEpoch = LocalDate.of(2026, 11, 15).toEpochDay()
+
+        env.repository.payCard(cardId = cardId, sourceId = sourceId, amountPaise = 5_000_00L, dateEpochDay = payEpoch)
+        assertEquals(1, env.cardPaymentsDao.observeAll().first().size)
+        assertEquals(45_000_00L, env.accountsDao.getById(sourceId)!!.balancePaise)
+        assertEquals(7_000_00L, env.accountsDao.getById(cardId)!!.balancePaise)
+
+        val transferTx = env.transactionsDao.observeAll().first().single()
+        env.repository.deleteTransaction(transferTx.id)
+
+        assertTrue("Deleting card payment transfer must remove matching CardPaymentEntity", env.cardPaymentsDao.observeAll().first().isEmpty())
+        assertEquals(50_000_00L, env.accountsDao.getById(sourceId)!!.balancePaise)
+        assertEquals(12_000_00L, env.accountsDao.getById(cardId)!!.balancePaise)
+    }
+
+    @Test
+    fun testProcessDueSavingsInterest_quarterlyCatchUpMatchesSequentialPeriods() = runBlocking {
+        val lastPosting = LocalDate.of(2025, 12, 31).toEpochDay()
+        val depositDay = LocalDate.of(2026, 2, 15).toEpochDay()
+
+        val batchEnv = createTestEnvironment()
+        val batchCat = batchEnv.categoriesDao.insert(CategoryEntity(name = "Income", isIncomeCategory = true))
+        val batchAccId = batchEnv.accountsDao.insert(
+            AccountEntity(
+                name = "HDFC Savings",
+                bank = "HDFC Bank",
+                balancePaise = 1_500_000L,
+                interestRateBps = 350,
+                interestCreditFrequency = InterestCreditFrequency.QUARTERLY.name,
+                lastInterestPostingEpochDay = lastPosting,
+            )
+        )
+        batchEnv.transactionsDao.insert(
+            TransactionEntity(
+                dateEpochDay = depositDay,
+                description = "Bonus",
+                amountPaise = 500_000L,
+                categoryId = batchCat,
+                accountId = batchAccId,
+                type = TransactionType.INCOME,
+            )
+        )
+
+        val stepEnv = createTestEnvironment()
+        val stepCat = stepEnv.categoriesDao.insert(CategoryEntity(name = "Income", isIncomeCategory = true))
+        val stepAccId = stepEnv.accountsDao.insert(
+            AccountEntity(
+                name = "HDFC Savings",
+                bank = "HDFC Bank",
+                balancePaise = 1_500_000L,
+                interestRateBps = 350,
+                interestCreditFrequency = InterestCreditFrequency.QUARTERLY.name,
+                lastInterestPostingEpochDay = lastPosting,
+            )
+        )
+        stepEnv.transactionsDao.insert(
+            TransactionEntity(
+                dateEpochDay = depositDay,
+                description = "Bonus",
+                amountPaise = 500_000L,
+                categoryId = stepCat,
+                accountId = stepAccId,
+                type = TransactionType.INCOME,
+            )
+        )
+
+        val batchPosted = batchEnv.repository.processDueSavingsInterest(LocalDate.of(2026, 7, 1))
+        val q1Posted = stepEnv.repository.processDueSavingsInterest(LocalDate.of(2026, 4, 1))
+        val q2Posted = stepEnv.repository.processDueSavingsInterest(LocalDate.of(2026, 7, 1))
+
+        assertEquals(2, batchPosted)
+        assertEquals(1, q1Posted)
+        assertEquals(1, q2Posted)
+        assertEquals(stepEnv.accountsDao.getById(stepAccId)!!.balancePaise, batchEnv.accountsDao.getById(batchAccId)!!.balancePaise)
+        assertEquals(
+            stepEnv.accountsDao.getById(stepAccId)!!.lastInterestPostingEpochDay,
+            batchEnv.accountsDao.getById(batchAccId)!!.lastInterestPostingEpochDay
+        )
+        assertEquals(
+            stepEnv.transactionsDao.observeAll().first().filter { it.description.startsWith("Interest") }.map { it.amountPaise },
+            batchEnv.transactionsDao.observeAll().first().filter { it.description.startsWith("Interest") }.map { it.amountPaise }
+        )
+    }
+
     // =========================================================================
     // IN-MEMORY TEST ENVIRONMENT SETUP
     // =========================================================================
@@ -1815,10 +1985,25 @@ class ComprehensiveFeatureHardeningTest {
             override fun recurringOccurrences(): RecurringOccurrenceDao = recurringOccurrencesDao
             override fun importHistory(): com.spendtrack.app.data.local.ImportHistoryDao = importHistoryDao
             override fun people(): PersonDao = peopleDao
-            override fun pendingTransactions(): PendingTransactionDao = throw NotImplementedError()
-            override fun merchantRules(): MerchantRuleDao = throw NotImplementedError()
-            override fun mutedSenderRules(): MutedSenderRuleDao = throw NotImplementedError()
-            override fun listenerEventLogs(): ListenerEventLogDao = throw NotImplementedError()
+            private inline fun <reified DAO : Any> emptyNotificationDaoProxy(): DAO =
+                java.lang.reflect.Proxy.newProxyInstance(
+                    DAO::class.java.classLoader,
+                    arrayOf(DAO::class.java)
+                ) { _, method, _ ->
+                    when (method.name) {
+                        "observeAll" -> flowOf(emptyList<Any>())
+                        "getAll" -> emptyList<Any>()
+                        else -> null
+                    }
+                } as DAO
+            private val _pendingDao by lazy { emptyNotificationDaoProxy<PendingTransactionDao>() }
+            private val _merchantRuleDao by lazy { emptyNotificationDaoProxy<MerchantRuleDao>() }
+            private val _mutedRuleDao by lazy { emptyNotificationDaoProxy<MutedSenderRuleDao>() }
+            private val _listenerEventDao by lazy { emptyNotificationDaoProxy<ListenerEventLogDao>() }
+            override fun pendingTransactions(): PendingTransactionDao = _pendingDao
+            override fun merchantRules(): MerchantRuleDao = _merchantRuleDao
+            override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRuleDao
+            override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventDao
 
             override fun inTransaction(): Boolean = true
             override val isOpen: Boolean = true
@@ -1859,6 +2044,9 @@ class ComprehensiveFeatureHardeningTest {
             return id
         }
         override suspend fun insertAll(entities: List<CardPaymentEntity>) { list.addAll(entities) }
+        override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
+            list.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
+        }
         override suspend fun clear() { list.clear() }
     }
 

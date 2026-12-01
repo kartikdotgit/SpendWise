@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,15 +12,14 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.zIndex
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,11 +90,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context.CLIPBOARD_SERVICE
-import android.widget.Toast
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -103,8 +98,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 import com.spendtrack.app.data.local.*
-import com.spendtrack.app.reminders.ReminderLeadTimes
-import com.spendtrack.app.reminders.ReminderPreferences
 import com.spendtrack.app.ui.transactions.AddTransactionScreen
 import com.spendtrack.app.ui.fd.FixedDepositsScreen
 import com.spendtrack.app.ui.recurring.RecurringTransactionsScreen
@@ -129,12 +122,12 @@ import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.spendtrack.app.ui.dashboard.NetWorthBreakdownScreen
 import com.spendtrack.app.ui.dashboard.NetWorthCalculator
@@ -151,6 +144,16 @@ import com.spendtrack.app.ui.notifications.NotificationAutoDraftSettingsScreen
 import com.spendtrack.app.ui.notifications.PendingDraftsBanner
 import com.spendtrack.app.ui.notifications.TestParserSandboxScreen
 import com.spendtrack.app.ui.notifications.TransactionDraftsScreen
+import com.spendtrack.app.ui.components.ExpressiveCountBadge
+import com.spendtrack.app.ui.components.ExpressiveSettingsGroupCard
+import com.spendtrack.app.ui.components.ExpressiveSettingsRow
+import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
+import com.spendtrack.app.ui.components.expressiveSegmentShape
+import com.spendtrack.app.ui.screens.AboutScreen
+import com.spendtrack.app.ui.screens.AppearanceScreen
+import com.spendtrack.app.ui.screens.BiometricLockScreen
+import com.spendtrack.app.ui.screens.DataScreen
+import com.spendtrack.app.ui.screens.RemindersScreen
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -164,7 +167,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 
 private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
-private enum class ReminderType { CARD, LOAN }
 
 @Composable
 fun SpendTrackApp(
@@ -212,7 +214,8 @@ fun SpendTrackApp(
     var draftEditReturnOverlay by rememberSaveable { mutableStateOf(Overlay.TRANSACTION_DRAFTS) }
     var autoDraftReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
 
-    LaunchedEffect(widgetAction, draftDeepLinkDraftId) {
+    LaunchedEffect(isAppLocked, widgetAction, draftDeepLinkDraftId) {
+        if (isAppLocked) return@LaunchedEffect
         when (widgetAction) {
             "add_expense" -> {
                 transactionInitialType = TransactionType.EXPENSE
@@ -316,7 +319,9 @@ fun SpendTrackApp(
     val recurringTransactions by viewModel.recurringTransactions.collectAsState()
     val people by viewModel.people.collectAsState()
     val activePeople by viewModel.activePeople.collectAsState()
-    val pendingDrafts by viewModel.pendingDrafts.collectAsState()
+    val pendingDraftsState by viewModel.pendingDraftsState.collectAsState()
+    val pendingDraftsLoaded = pendingDraftsState != null
+    val pendingDrafts = pendingDraftsState.orEmpty()
     val pendingDraftCount by viewModel.pendingDraftCount.collectAsState()
     val mutedSenderRules by viewModel.mutedSenderRules.collectAsState()
     val merchantRules by viewModel.merchantRules.collectAsState()
@@ -330,7 +335,7 @@ fun SpendTrackApp(
             viewModel.clearError()
         }
     }
-    BackHandler(enabled = overlay != Overlay.NONE || route != "home") {
+    BackHandler(enabled = !isAppLocked && (overlay != Overlay.NONE || route != "home")) {
         when {
             overlay == Overlay.TEST_PARSER_SANDBOX -> overlay = Overlay.NOTIFICATION_AUTO_DRAFT
             overlay == Overlay.NOTIFICATION_AUTO_DRAFT -> overlay = autoDraftReturnOverlay
@@ -342,12 +347,16 @@ fun SpendTrackApp(
     }
     SpendTrackTheme(darkTheme = darkTheme, trueBlack = trueBlack) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            val reducedMotion = rememberReducedMotionEnabled()
             Box(Modifier.fillMaxSize()) {
+                if (isAppLocked) {
+                    BiometricLockScreen(onUnlockRequest)
+                } else {
             val activeOwedParticipants = remember(activePeople) { activePeople.map { it.name } }
             val effectiveOverlay = if (overlay == Overlay.LOAN_OWED_CHOOSER) Overlay.NONE else overlay
             AnimatedContent(
                 targetState = effectiveOverlay,
-                transitionSpec = { SpendTrackMotion.overlayTransition() },
+                transitionSpec = { SpendTrackMotion.overlayTransition(reducedMotion) },
                 label = "OverlayTransition",
             ) { currentOverlay ->
                 when (currentOverlay) {
@@ -631,8 +640,15 @@ fun SpendTrackApp(
                                 originalNotificationApp = AllowlistedApps.displayName(draft.sourcePackage),
                                 originalNotificationRef = draft.utrOrRef
                             )
+                        } else if (!pendingDraftsLoaded) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
                         } else {
-                            LaunchedEffect(editingDraftId) { overlay = draftEditReturnOverlay }
+                            LaunchedEffect(editingDraftId, pendingDraftsLoaded) { overlay = draftEditReturnOverlay }
                         }
                     }
                     Overlay.NOTIFICATION_AUTO_DRAFT -> NotificationAutoDraftSettingsScreen(
@@ -654,161 +670,99 @@ fun SpendTrackApp(
                         onEvaluate = viewModel::evaluateSandbox
                     )
                     else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
-                        val topLevelRoutes = remember { listOf("home", "spending", "loans_owed") }
-                        var warmupInactiveTabs by remember { mutableStateOf(false) }
-                        LaunchedEffect(Unit) {
-                            kotlinx.coroutines.yield()
-                            warmupInactiveTabs = true
-                        }
-                        val isTopLevelTab = route in topLevelRoutes
                         AnimatedContent(
-                            targetState = if (isTopLevelTab) "tabs" else route,
+                            targetState = route,
                             transitionSpec = {
-                                SpendTrackMotion.routeTransition(initialState, targetState)
+                                SpendTrackMotion.routeTransition(initialState, targetState, reducedMotion)
                                     .using(SizeTransform(clip = false))
                             },
                             label = "RouteTransition",
                         ) { currentRoute ->
                             when (currentRoute) {
-                                "tabs" -> {
-                                    val slidePx = with(LocalDensity.current) { 18.dp.toPx() }
-                                    var lastTabRoute by remember { mutableStateOf(if (route in topLevelRoutes) route else "home") }
-                                    var slideDirection by remember { mutableIntStateOf(1) }
-                                    if (route in topLevelRoutes && route != lastTabRoute) {
-                                        slideDirection = if (topLevelRoutes.indexOf(route) >= topLevelRoutes.indexOf(lastTabRoute)) 1 else -1
-                                        lastTabRoute = route
-                                    }
-                                    val activeTabRoute = if (route in topLevelRoutes) route else lastTabRoute
-                                    Box(Modifier.fillMaxSize()) {
-                                        topLevelRoutes.forEach { tabRoute ->
-                                            val isSelectedTab = activeTabRoute == tabRoute
-                                            var hasMounted by remember(tabRoute) { mutableStateOf(isSelectedTab) }
-                                            if (isSelectedTab || warmupInactiveTabs) {
-                                                hasMounted = true
-                                            }
-                                            if (hasMounted) {
-                                                val tabAlpha by animateFloatAsState(
-                                                    targetValue = if (isSelectedTab) 1f else 0f,
-                                                    animationSpec = tween(
-                                                        durationMillis = if (isSelectedTab) 170 else 110,
-                                                        easing = SpendTrackMotion.EaseOut
-                                                    ),
-                                                    label = "TabAlpha_$tabRoute"
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .zIndex(if (isSelectedTab) 1f else 0f)
-                                                        .layout { measurable, constraints ->
-                                                            val placeable = measurable.measure(constraints)
-                                                            layout(placeable.width, placeable.height) {
-                                                                if (tabAlpha > 0.001f || isSelectedTab) {
-                                                                    placeable.placeRelative(0, 0)
-                                                                }
-                                                            }
-                                                        }
-                                                        .graphicsLayer {
-                                                            alpha = tabAlpha
-                                                            translationX = if (isSelectedTab) {
-                                                                (1f - tabAlpha) * slideDirection * slidePx
-                                                            } else {
-                                                                -(1f - tabAlpha) * slideDirection * slidePx * 0.7f
-                                                            }
-                                                        }
-                                                ) {
-                                                    when (tabRoute) {
-                                                        "home" -> {
-                                                            Dashboard(
-                                                                uiState = dashboardUiState,
-                                                                bottomContentPadding = bottomContentPadding,
-                                                                onMonthSelected = { newMonth ->
-                                                                    dashboardMonthStr = newMonth.toString()
-                                                                    dashboardViewModel.selectMonth(newMonth)
-                                                                },
-                                                                onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
-                                                                onPayCard = { bill ->
-                                                                    selectedCardPaymentCardId = bill.card.id
-                                                                    selectedCardPaymentAmount = bill.statementAmountPaise
-                                                                    overlay = Overlay.CARD_PAYMENT
-                                                                },
-                                                                onSettings = {
-                                                                    previousRoute = route
-                                                                    overlay = Overlay.NONE
-                                                                    route = "settings"
-                                                                },
-                                                                onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
-                                                            )
-                                                        }
-                                                        "spending" -> {
-                                                            val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
-                                                            val currentDateFilter = TransactionDateFilter(
-                                                                type = currentFilterType,
-                                                                customStartDateEpochDay = spendingCustomStartDay,
-                                                                customEndDateEpochDay = spendingCustomEndDay
-                                                            )
-                                                            val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
-                                                                .getOrDefault(TransactionKindFilter.ALL)
-                                                            Spending(
-                                                                transactions = transactions,
-                                                                categories = categories,
-                                                                accounts = accounts,
-                                                                remove = viewModel::deleteTransaction,
-                                                                bottomContentPadding = bottomContentPadding,
-                                                                listState = spendingListState,
-                                                                query = spendingQuery,
-                                                                onQueryChange = { spendingQuery = it },
-                                                                categoryFilter = spendingCategoryFilter,
-                                                                onCategoryFilterChange = { spendingCategoryFilter = it },
-                                                                accountFilter = spendingAccountFilter,
-                                                                onAccountFilterChange = { spendingAccountFilter = it },
-                                                                kindFilter = currentKindFilter,
-                                                                onKindFilterChange = { spendingKindFilter = it.name },
-                                                                amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                                                onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
-                                                                dateFilter = currentDateFilter,
-                                                                onDateFilterChange = { newFilter ->
-                                                                    spendingDateFilterType = newFilter.type.name
-                                                                    spendingCustomStartDay = newFilter.customStartDateEpochDay
-                                                                    spendingCustomEndDay = newFilter.customEndDateEpochDay
-                                                                },
-                                                                onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
-                                                                onSettings = {
-                                                                    previousRoute = route
-                                                                    overlay = Overlay.NONE
-                                                                    route = "settings"
-                                                                },
-                                                                focusedTransactionId = focusedTransactionId,
-                                                                onFocusedTransactionConsumed = { focusedTransactionId = null },
-                                                                pendingDraftCount = pendingDraftCount,
-                                                                onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
-                                                            )
-                                                        }
-                                                        "loans_owed" -> LoansOwed(
-                                                            loans = loans,
-                                                            owed = owed,
-                                                            accounts = accounts,
-                                                            transactions = transactions,
-                                                            bottomContentPadding = bottomContentPadding,
-                                                            onUpdateLoan = viewModel::updateLoan,
-                                                            onDeleteLoan = viewModel::deleteLoan,
-                                                            onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
-                                                            onOpenPersonLedger = { personKey ->
-                                                                selectedLedgerPersonKey = personKey
-                                                                overlay = Overlay.PERSON_LEDGER_DETAIL
-                                                            },
-                                                            onSquareOffPerson = viewModel::squareOffPerson,
-                                                            onSettings = {
-                                                                previousRoute = route
-                                                                overlay = Overlay.NONE
-                                                                route = "settings"
-                                                            }
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                "home" -> Dashboard(
+                                    uiState = dashboardUiState,
+                                    bottomContentPadding = bottomContentPadding,
+                                    onMonthSelected = { newMonth ->
+                                        dashboardMonthStr = newMonth.toString()
+                                        dashboardViewModel.selectMonth(newMonth)
+                                    },
+                                    onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
+                                    onPayCard = { bill ->
+                                        selectedCardPaymentCardId = bill.card.id
+                                        selectedCardPaymentAmount = bill.statementAmountPaise
+                                        overlay = Overlay.CARD_PAYMENT
+                                    },
+                                    onSettings = {
+                                        previousRoute = route
+                                        overlay = Overlay.NONE
+                                        route = "settings"
+                                    },
+                                    onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
+                                )
+                                "spending" -> {
+                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
+                                    val currentDateFilter = TransactionDateFilter(
+                                        type = currentFilterType,
+                                        customStartDateEpochDay = spendingCustomStartDay,
+                                        customEndDateEpochDay = spendingCustomEndDay
+                                    )
+                                    val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
+                                        .getOrDefault(TransactionKindFilter.ALL)
+                                    Spending(
+                                        transactions = transactions,
+                                        categories = categories,
+                                        accounts = accounts,
+                                        remove = viewModel::deleteTransaction,
+                                        bottomContentPadding = bottomContentPadding,
+                                        listState = spendingListState,
+                                        query = spendingQuery,
+                                        onQueryChange = { spendingQuery = it },
+                                        categoryFilter = spendingCategoryFilter,
+                                        onCategoryFilterChange = { spendingCategoryFilter = it },
+                                        accountFilter = spendingAccountFilter,
+                                        onAccountFilterChange = { spendingAccountFilter = it },
+                                        kindFilter = currentKindFilter,
+                                        onKindFilterChange = { spendingKindFilter = it.name },
+                                        amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
+                                        onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
+                                        dateFilter = currentDateFilter,
+                                        onDateFilterChange = { newFilter ->
+                                            spendingDateFilterType = newFilter.type.name
+                                            spendingCustomStartDay = newFilter.customStartDateEpochDay
+                                            spendingCustomEndDay = newFilter.customEndDateEpochDay
+                                        },
+                                        onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
+                                        onSettings = {
+                                            previousRoute = route
+                                            overlay = Overlay.NONE
+                                            route = "settings"
+                                        },
+                                        focusedTransactionId = focusedTransactionId,
+                                        onFocusedTransactionConsumed = { focusedTransactionId = null },
+                                        pendingDraftCount = pendingDraftCount,
+                                        onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS }
+                                    )
                                 }
+                                "loans_owed" -> LoansOwed(
+                                    loans = loans,
+                                    owed = owed,
+                                    accounts = accounts,
+                                    transactions = transactions,
+                                    bottomContentPadding = bottomContentPadding,
+                                    onUpdateLoan = viewModel::updateLoan,
+                                    onDeleteLoan = viewModel::deleteLoan,
+                                    onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
+                                    onOpenPersonLedger = { personKey ->
+                                        selectedLedgerPersonKey = personKey
+                                        overlay = Overlay.PERSON_LEDGER_DETAIL
+                                    },
+                                    onSquareOffPerson = viewModel::squareOffPerson,
+                                    onSettings = {
+                                        previousRoute = route
+                                        overlay = Overlay.NONE
+                                        route = "settings"
+                                    }
+                                )
                                 "accounts" -> AccountsScreen(
                                     accounts = accounts,
                                     bottomContentPadding = bottomContentPadding,
@@ -884,83 +838,17 @@ fun SpendTrackApp(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = bottomContentPadding)
                 )
-                if (isAppLocked) BiometricLockScreen(onUnlockRequest)
-            }
-        }
-    }
-}
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable private fun BiometricLockScreen(onUnlock: () -> Unit) {
-    val haptics = rememberSpendTrackHaptics()
-    val unlockInteraction = remember { MutableInteractionSource() }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(onClick = {})
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            shape = MaterialTheme.shapes.extraExtraLarge,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                ExpressiveTonalIconBadge(
-                    icon = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    polygon = MaterialShapes.Cookie9Sided,
-                    size = 76.dp,
-                    iconSize = 34.dp
-                )
-                Text(
-                    "SpendWise is locked",
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Text(
-                    "Authenticate to access your balances, budgets, and recent activity.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = {
-                        haptics.click()
-                        onUnlock()
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                    interactionSource = unlockInteraction,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .pressScale(unlockInteraction, targetScale = SpendTrackMotion.ScaleButton)
-                ) {
-                    Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Unlock with biometrics", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
     }
 }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun FloatingControls(route: String, modifier: Modifier = Modifier, changeRoute: (String) -> Unit, add: () -> Unit) {
     val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
     Layout(
         content = {
             // Measurable 0: Expressive Floating Navigation Pill (Home, Spending, Ledger)
@@ -978,7 +866,7 @@ fun SpendTrackApp(
                 val slotPitchPx = with(LocalDensity.current) { (slotWidthDp + slotGapDp).toPx() }
                 val indicatorTranslationPx by animateFloatAsState(
                     targetValue = selectedTabIndex * slotPitchPx,
-                    animationSpec = tween(durationMillis = 190, easing = SpendTrackMotion.EaseOut),
+                    animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 600f),
                     label = "FloatingNavIndicatorX",
                 )
                 Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -998,13 +886,11 @@ fun SpendTrackApp(
                             val isSelected = route == destination.route
                             val contentColor by animateColorAsState(
                                 targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                animationSpec = tween(durationMillis = 160, easing = SpendTrackMotion.EaseOut),
+                                animationSpec = tween(
+                                    durationMillis = if (reducedMotion) 140 else 160,
+                                    easing = SpendTrackMotion.EaseOut,
+                                ),
                                 label = "TabContentColor",
-                            )
-                            val iconScale by animateFloatAsState(
-                                targetValue = if (isSelected) 1.08f else 1.0f,
-                                animationSpec = tween(durationMillis = 160, easing = SpendTrackMotion.EaseOut),
-                                label = "TabIconScale",
                             )
                             val tabInteractionSource = remember { MutableInteractionSource() }
                             FilledIconButton(
@@ -1017,7 +903,7 @@ fun SpendTrackApp(
                                 interactionSource = tabInteractionSource,
                                 modifier = Modifier
                                     .size(width = slotWidthDp, height = slotHeightDp)
-                                    .pressScale(tabInteractionSource, targetScale = SpendTrackMotion.ScaleIcon),
+                                    .pressScale(tabInteractionSource, targetScale = SpendTrackMotion.ScaleButton),
                                 shapes = IconButtonDefaults.shapes(),
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = Color.Transparent,
@@ -1027,12 +913,7 @@ fun SpendTrackApp(
                                 Icon(
                                     destination.icon,
                                     contentDescription = destination.label,
-                                    modifier = Modifier
-                                        .size(23.dp)
-                                        .graphicsLayer {
-                                            scaleX = iconScale
-                                            scaleY = iconScale
-                                        },
+                                    modifier = Modifier.size(23.dp),
                                 )
                             }
                         }
@@ -1236,29 +1117,40 @@ private fun CreditCardBillAlertSection(
         }
 
         if (pendingBills.size > 1) {
-            Row(
+            val reducedMotion = rememberReducedMotionEnabled()
+            val dotCount = pendingBills.size
+            val activeDotColor = MaterialTheme.colorScheme.error
+            val inactiveDotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            val totalWidthDp = ((dotCount - 1) * 13 + 22).dp
+            Box(
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center,
             ) {
-                repeat(pendingBills.size) { index ->
-                    val isCurrent = pagerState.currentPage == index
-                    val indicatorWidth by animateDpAsState(
-                        targetValue = if (isCurrent) 22.dp else 7.dp,
-                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                        label = "BillPagerDotWidth"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .height(7.dp)
-                            .width(indicatorWidth)
-                            .clip(CircleShape)
-                            .background(
-                                if (isCurrent) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            )
-                    )
+                Canvas(
+                    modifier = Modifier.width(totalWidthDp).height(7.dp),
+                ) {
+                    val activeW = 22.dp.toPx()
+                    val inactiveW = 7.dp.toPx()
+                    val gapPx = 6.dp.toPx()
+                    val cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+                    val pagePos = if (reducedMotion) {
+                        pagerState.currentPage.toFloat()
+                    } else {
+                        (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                            .coerceIn(0f, (dotCount - 1).toFloat())
+                    }
+                    var cursorX = 0f
+                    for (index in 0 until dotCount) {
+                        val activeFactor = (1f - kotlin.math.abs(pagePos - index)).coerceIn(0f, 1f)
+                        val dotW = inactiveW + (activeW - inactiveW) * activeFactor
+                        drawRoundRect(
+                            color = lerp(inactiveDotColor, activeDotColor, activeFactor),
+                            topLeft = androidx.compose.ui.geometry.Offset(cursorX, 0f),
+                            size = androidx.compose.ui.geometry.Size(dotW, size.height),
+                            cornerRadius = cornerRadius,
+                        )
+                        cursorX += dotW + gapPx
+                    }
                 }
             }
         }
@@ -1279,7 +1171,7 @@ private fun CreditCardBillAlertSection(
     Crossfade(
         targetState = isReady,
         animationSpec = tween(
-            durationMillis = if (reducedMotion) 0 else SpendTrackMotion.DurationNormal,
+            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationNormal,
             easing = SpendTrackMotion.EaseOut
         ),
         label = "DashboardHydrationCrossfade",
@@ -1689,10 +1581,16 @@ private fun CreditCardBillAlertSection(
         )
     }
 
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveBottomContentPadding = maxOf(bottomContentPadding - navBottomPadding, 120.dp)
+
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = effectiveBottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -1746,10 +1644,21 @@ private fun CreditCardBillAlertSection(
                 placeholder = { Text("Search transactions", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                 trailingIcon = {
+                    val reducedMotion = rememberReducedMotionEnabled()
                     AnimatedVisibility(
                         visible = query.isNotEmpty(),
-                        enter = fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) + scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)),
-                        exit = fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) + scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                        enter = if (reducedMotion) {
+                            fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
+                        } else {
+                            fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) +
+                                scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut))
+                        },
+                        exit = if (reducedMotion) {
+                            fadeOut(tween(100, easing = SpendTrackMotion.EaseOut))
+                        } else {
+                            fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) +
+                                scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                        }
                     ) {
                         IconButton(onClick = { haptics.click(); onQueryChange("") }) {
                             Icon(Icons.Default.Close, contentDescription = "Clear search")
@@ -2101,7 +2010,7 @@ fun TransactionCard(
     val cardModifier = if (onEdit != null) {
         modifier
             .fillMaxWidth()
-            .pressScale(cardInteractionSource, targetScale = 0.985f)
+            .pressScale(cardInteractionSource, targetScale = SpendTrackMotion.ScaleRow)
             .clickable(
                 interactionSource = cardInteractionSource,
                 indication = null,
@@ -2275,7 +2184,7 @@ fun TransactionCard(
                             interactionSource = editInteractionSource,
                             modifier = Modifier
                                 .size(40.dp)
-                                .pressScale(editInteractionSource, targetScale = 0.90f)
+                                .pressScale(editInteractionSource, targetScale = SpendTrackMotion.ScaleIcon)
                         ) {
                             Icon(
                                 Icons.Default.Edit,
@@ -2293,7 +2202,7 @@ fun TransactionCard(
                             interactionSource = deleteInteractionSource,
                             modifier = Modifier
                                 .size(40.dp)
-                                .pressScale(deleteInteractionSource, targetScale = 0.90f)
+                                .pressScale(deleteInteractionSource, targetScale = SpendTrackMotion.ScaleIcon)
                         ) {
                             Icon(
                                 Icons.Default.Delete,
@@ -2896,6 +2805,48 @@ private fun SquareOffConfirmDialog(
     var editing by remember { mutableStateOf<PersonEntity?>(null) }
     var deleting by remember { mutableStateOf<PersonEntity?>(null) }
     val dialogPerson = editing ?: deleting
+
+    // Precompute split metadata once instead of parsing JSON inside every visible list item
+    val splitStats = remember(transactions, owed, recurringTransactions) {
+        val countsByKey = HashMap<String, Int>()
+        val historyKeys = HashSet<String>()
+        transactions.forEach { tx ->
+            val participantKeys = HashSet<String>()
+            val split = SharedExpenseHelper.deserialize(tx.splitDetails)
+            split?.participants.orEmpty().forEach { n ->
+                n.trim().takeIf(String::isNotBlank)?.let { participantKeys.add(it.lowercase(Locale.ROOT)) }
+            }
+            split?.shares?.keys.orEmpty().forEach { n ->
+                n.trim().takeIf(String::isNotBlank)?.let { historyKeys.add(it.lowercase(Locale.ROOT)) }
+            }
+            tx.sharedWith.split(",").forEach { n ->
+                n.trim().takeIf(String::isNotBlank)?.let { participantKeys.add(it.lowercase(Locale.ROOT)) }
+            }
+            participantKeys.forEach { key ->
+                historyKeys.add(key)
+                countsByKey[key] = (countsByKey[key] ?: 0) + 1
+            }
+        }
+        val balanceByKey = HashMap<String, Long>()
+        owed.forEach { entry ->
+            val key = entry.personName.trim().lowercase(Locale.ROOT)
+            if (key.isNotBlank()) {
+                historyKeys.add(key)
+                val delta = if (entry.direction == OwedDirection.OWED_TO_ME) entry.amountPaise else -entry.amountPaise
+                balanceByKey[key] = (balanceByKey[key] ?: 0L) + delta
+            }
+        }
+        recurringTransactions.forEach { rt ->
+            rt.sharedWith.split(",").forEach { n ->
+                n.trim().takeIf(String::isNotBlank)?.let { historyKeys.add(it.lowercase(Locale.ROOT)) }
+            }
+        }
+        Triple(countsByKey, balanceByKey, historyKeys)
+    }
+    val txCountByPerson = splitStats.first
+    val balanceByPerson = splitStats.second
+    val historyPeopleKeys = splitStats.third
+
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
@@ -2942,12 +2893,9 @@ private fun SquareOffConfirmDialog(
             )
         }
         items(people, key = { it.id }) { person ->
-            val personOwed = owed.filter { it.personName.equals(person.name, ignoreCase = true) }
-            val relatedTransactions = transactions.filter { tx ->
-                val split = SharedExpenseHelper.deserialize(tx.splitDetails)
-                split?.participants.orEmpty().any { it.equals(person.name, true) } ||
-                    tx.sharedWith.split(",").any { it.trim().equals(person.name, true) }
-            }
+            val personKey = person.name.trim().lowercase(Locale.ROOT)
+            val relatedCount = txCountByPerson[personKey] ?: 0
+            val balance = balanceByPerson[personKey] ?: 0L
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 shape = MaterialTheme.shapes.extraLarge
@@ -2965,7 +2913,7 @@ private fun SquareOffConfirmDialog(
                         )
                         Column(Modifier.weight(1f)) {
                             Text(person.name, style = MaterialTheme.typography.titleMedium)
-                            Text("${relatedTransactions.size} shared expenses${if (!person.isActive) " · Inactive" else ""}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Text("$relatedCount shared expenses${if (!person.isActive) " · Inactive" else ""}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                         FilledTonalButton(
                             onClick = { haptics.click(); managing = person },
@@ -2973,7 +2921,6 @@ private fun SquareOffConfirmDialog(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) { Text("Edit") }
                     }
-                    val balance = personOwed.sumOf { if (it.direction == OwedDirection.OWED_TO_ME) it.amountPaise else -it.amountPaise }
                     if (balance != 0L) {
                         Surface(
                             shape = RoundedCornerShape(100),
@@ -2992,14 +2939,7 @@ private fun SquareOffConfirmDialog(
         }
     }
     managing?.let { person ->
-        val hasHistory = transactions.any { tx ->
-            val split = SharedExpenseHelper.deserialize(tx.splitDetails)
-            split?.participants.orEmpty().any { it.equals(person.name, true) } ||
-                split?.shares?.keys.orEmpty().any { it.equals(person.name, true) } ||
-                tx.sharedWith.split(",").any { it.trim().equals(person.name, true) }
-        } || owed.any { it.personName.equals(person.name, true) } || recurringTransactions.any {
-            it.sharedWith.split(",").any { name -> name.trim().equals(person.name, true) }
-        }
+        val hasHistory = person.name.trim().lowercase(Locale.ROOT) in historyPeopleKeys
         AlertDialog(
             onDismissRequest = { managing = null },
             shape = MaterialTheme.shapes.extraLarge,
@@ -3008,7 +2948,7 @@ private fun SquareOffConfirmDialog(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(
-                        onClick = { name = person.name; editing = person; managing = null },
+                        onClick = { editing = person; managing = null },
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Rename") }
@@ -3033,16 +2973,17 @@ private fun SquareOffConfirmDialog(
     }
     if (dialogPerson != null) {
         val isRename = editing != null
+        var renameName by remember(dialogPerson.id, isRename) { mutableStateOf(dialogPerson.name) }
         AlertDialog(
-            onDismissRequest = { editing = null; deleting = null; name = "" },
+            onDismissRequest = { editing = null; deleting = null },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text(if (isRename) "Rename person" else "Delete person?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 if (isRename) {
-                    val duplicate = people.any { it.id != dialogPerson.id && it.name.trim().equals(name.trim(), ignoreCase = true) }
+                    val duplicate = people.any { it.id != dialogPerson.id && it.name.trim().equals(renameName.trim(), ignoreCase = true) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                        OutlinedTextField(value = renameName, onValueChange = { renameName = it }, label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
                         if (duplicate) Text("A person with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -3051,73 +2992,32 @@ private fun SquareOffConfirmDialog(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (isRename && name.isNotBlank()) onRename(dialogPerson.id, name.trim())
+                        if (isRename && renameName.isNotBlank()) onRename(dialogPerson.id, renameName.trim())
                         else if (!isRename) onDelete(dialogPerson.id)
-                        editing = null; deleting = null; name = ""
+                        editing = null; deleting = null
                     },
-                    enabled = !isRename || (name.isNotBlank() && people.none { it.id != dialogPerson.id && it.name.trim().equals(name.trim(), ignoreCase = true) }),
+                    enabled = !isRename || (renameName.isNotBlank() && people.none { it.id != dialogPerson.id && it.name.trim().equals(renameName.trim(), ignoreCase = true) }),
                     shapes = ButtonDefaults.shapes()
                 ) { Text(if (isRename) "Save" else "Delete") }
             },
-            dismissButton = { TextButton(onClick = { editing = null; deleting = null; name = "" }, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { editing = null; deleting = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }
         )
     }
 }
 
-private fun settingsSegmentShape(index: Int, count: Int): RoundedCornerShape = when {
-    count <= 1 -> RoundedCornerShape(24.dp)
-    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
-    else -> RoundedCornerShape(6.dp)
-}
+private fun settingsSegmentShape(index: Int, count: Int): RoundedCornerShape = expressiveSegmentShape(index, count)
 
 @Composable
-private fun SettingsCountPill(text: String) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
-    }
-}
+private fun SettingsCountPill(text: String) = ExpressiveCountBadge(text)
 
 @Composable
-private fun SettingsSectionHeader(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp)
-    )
-}
+private fun SettingsSectionHeader(text: String) = ExpressiveSettingsSectionHeader(text)
 
 @Composable
 private fun SettingsGroupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            content()
-        }
-    }
-}
+) = ExpressiveSettingsGroupCard(modifier = modifier, content = content)
 
 @Composable
 private fun SettingsRow(
@@ -3130,66 +3030,17 @@ private fun SettingsRow(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     trailing: @Composable (() -> Unit)? = null,
     onClick: () -> Unit = {}
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
-            .clip(shape)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        shape = shape,
-        color = containerColor
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            if (icon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .background(iconContainerColor, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTintColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (sub.isNotBlank()) {
-                    Text(
-                        text = sub,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            trailing?.invoke()
-        }
-    }
-}
-
-@Composable
-private fun SettingsCard(title: String, sub: String, onClick: () -> Unit = {}) {
-    SettingsRow(title = title, sub = sub, onClick = onClick)
-}
+) = ExpressiveSettingsRow(
+    title = title,
+    sub = sub,
+    icon = icon,
+    iconContainerColor = iconContainerColor,
+    iconTintColor = iconTintColor,
+    shape = shape,
+    containerColor = containerColor,
+    trailing = trailing,
+    onClick = onClick
+)
 
 private enum class SettingsFilterChip(val label: String) {
     ALL("All"),
@@ -3215,21 +3066,16 @@ private fun SettingsSculptedHeroTile(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cornerRadius by animateDpAsState(
-        targetValue = if (pressed) 18.dp else 24.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "HeroTileRadius"
-    )
+    val tileShape = RoundedCornerShape(24.dp)
     Surface(
         modifier = modifier
             .pressScale(interactionSource, targetScale = 0.98f)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(tileShape)
             .clickable(interactionSource = interactionSource, indication = null) {
                 haptics.click()
                 onClick()
             },
-        shape = RoundedCornerShape(cornerRadius),
+        shape = tileShape,
         color = containerColor
     ) {
         Column(
@@ -3291,23 +3137,18 @@ private fun SettingsFixedDepositBanner(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cornerRadius by animateDpAsState(
-        targetValue = if (pressed) 18.dp else 24.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "FdBannerRadius"
-    )
+    val bannerShape = RoundedCornerShape(24.dp)
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(interactionSource, targetScale = 0.985f)
-            .clip(RoundedCornerShape(cornerRadius))
+            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
+            .clip(bannerShape)
             .clickable(interactionSource = interactionSource, indication = null) {
                 haptics.click()
                 onClick()
             },
-        shape = RoundedCornerShape(cornerRadius),
+        shape = bannerShape,
         color = colors.tertiaryContainer
     ) {
         Row(
@@ -3376,22 +3217,17 @@ private fun SettingsUtilityTile(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cornerRadius by animateDpAsState(
-        targetValue = if (pressed) 16.dp else 22.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "UtilityTileRadius"
-    )
+    val utilityShape = RoundedCornerShape(22.dp)
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier
             .pressScale(interactionSource, targetScale = 0.98f)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(utilityShape)
             .clickable(interactionSource = interactionSource, indication = null) {
                 haptics.click()
                 onClick()
             },
-        shape = RoundedCornerShape(cornerRadius),
+        shape = utilityShape,
         color = colors.surfaceContainerLow
     ) {
         Column(
@@ -3688,11 +3524,14 @@ private fun SettingsUtilityTile(
     val hasAdvancedContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.DATA) &&
         (showDataCard || showAboutCard)
 
+    val reducedMotion = rememberReducedMotionEnabled()
     LazyColumn(
         Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp)
-            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+            .animateContentSize(
+                animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
+            ),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -3780,22 +3619,18 @@ private fun SettingsUtilityTile(
                 ) {
                     items(SettingsFilterChip.entries, key = { it.name }) { chip ->
                         val isSelected = selectedChip == chip && query.isEmpty()
-                        val chipCorner by animateDpAsState(
-                            targetValue = if (isSelected) 24.dp else 12.dp,
-                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                            label = "FilterChipCorner_${chip.name}"
-                        )
+                        val chipShape = RoundedCornerShape(if (isSelected) 24.dp else 12.dp)
                         val chipInteraction = remember { MutableInteractionSource() }
                         Surface(
                             modifier = Modifier
-                                .pressScale(chipInteraction, targetScale = 0.96f)
-                                .clip(RoundedCornerShape(chipCorner))
+                                .pressScale(chipInteraction, targetScale = SpendTrackMotion.ScaleButton)
+                                .clip(chipShape)
                                 .clickable(interactionSource = chipInteraction, indication = null) {
                                     haptics.selection()
                                     selectedChip = chip
                                     if (query.isNotEmpty()) searchQuery = ""
                                 },
-                            shape = RoundedCornerShape(chipCorner),
+                            shape = chipShape,
                             color = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
                         ) {
                             Row(
@@ -3945,22 +3780,17 @@ private fun SettingsUtilityTile(
                 if (showDataCard) {
                     item {
                         val cardInteraction = remember { MutableInteractionSource() }
-                        val pressed by cardInteraction.collectIsPressedAsState()
-                        val dataCorner by animateDpAsState(
-                            targetValue = if (pressed) 18.dp else 24.dp,
-                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                            label = "DataCardCorner"
-                        )
+                        val dataShape = RoundedCornerShape(24.dp)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .pressScale(cardInteraction, targetScale = 0.99f)
-                                .clip(RoundedCornerShape(dataCorner))
+                                .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                                .clip(dataShape)
                                 .clickable(interactionSource = cardInteraction, indication = null) {
                                     haptics.click()
                                     onData()
                                 },
-                            shape = RoundedCornerShape(dataCorner),
+                            shape = dataShape,
                             color = colors.surfaceContainerLow
                         ) {
                             Column(
@@ -4106,432 +3936,6 @@ private fun SettingsUtilityTile(
     }
 }
 
-@Composable private fun AppearanceScreen(
-    themeMode: AppThemeMode,
-    trueBlack: Boolean,
-    onThemeModeChange: (AppThemeMode) -> Unit,
-    onTrueBlackChange: (Boolean) -> Unit,
-    onBack: () -> Unit,
-) {
-    val haptics = rememberSpendTrackHaptics()
-    LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        item {
-            ExpressiveScreenHeader(
-                title = "Appearance",
-                subtitle = "Theme & surface palette",
-                onBack = onBack,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-        }
-        item { SettingsSectionHeader("Theme") }
-        item {
-            SettingsGroupCard {
-                AppThemeMode.entries.forEachIndexed { index, mode ->
-                    val isSelected = themeMode == mode
-                    val shape = settingsSegmentShape(index, AppThemeMode.entries.size)
-                    val rowInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
-                            .clip(shape)
-                            .clickable(interactionSource = rowInteraction, indication = null) {
-                                haptics.selection()
-                                onThemeModeChange(mode)
-                            },
-                        shape = shape,
-                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { haptics.selection(); onThemeModeChange(mode) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        item { SettingsSectionHeader("Additional options") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "True black",
-                    sub = "Use pure black surfaces when dark theme is active.",
-                    icon = Icons.Outlined.Palette,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = settingsSegmentShape(0, 1),
-                    trailing = {
-                        Switch(checked = trueBlack, onCheckedChange = { haptics.selection(); onTrueBlackChange(it) })
-                    },
-                    onClick = { haptics.selection(); onTrueBlackChange(!trueBlack) }
-                )
-            }
-        }
-    }
-}
-
-@Composable private fun AboutScreen(onBack: () -> Unit) {
-    val haptics = rememberSpendTrackHaptics()
-    val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
-    val clipboard = context.getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-    val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-    fun copy(label: String, value: String) {
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
-        Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
-    }
-    fun open(uri: String) { runCatching { uriHandler.openUri(uri) } }
-    LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        item {
-            ExpressiveScreenHeader(
-                title = "About",
-                onBack = onBack,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-        }
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    ExpressiveTonalIconBadge(
-                        icon = Icons.Outlined.AccountBalanceWallet,
-                        contentDescription = null,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        polygon = MaterialShapes.Cookie9Sided,
-                        size = 54.dp,
-                        iconSize = 26.dp
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("SpendWise", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Version $version", style = MaterialTheme.typography.bodyMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        item { SettingsSectionHeader("Links & resources") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Read the README",
-                    sub = "Project guide and feature details",
-                    icon = Icons.Outlined.Info,
-                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    shape = settingsSegmentShape(0, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise#readme") }
-                )
-                SettingsRow(
-                    title = "Latest release",
-                    sub = "View the newest app release",
-                    icon = Icons.Outlined.Info,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = settingsSegmentShape(1, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise/releases/latest") }
-                )
-                SettingsRow(
-                    title = "Report an issue",
-                    sub = "Open a GitHub issue",
-                    icon = Icons.Outlined.Info,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shape = settingsSegmentShape(2, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise/issues/new") }
-                )
-                SettingsRow(
-                    title = "Sponsor",
-                    sub = "UPI · kartik.deshpande@slc",
-                    icon = Icons.Outlined.Savings,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = settingsSegmentShape(3, 4),
-                    onClick = { haptics.click(); open("upi://pay?pa=kartik.deshpande%40slc&pn=Kartik%20Deshpande&cu=INR") },
-                    trailing = {
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        FilledTonalButton(
-                            onClick = { haptics.click(); copy("UPI ID", "kartik.deshpande@slc") },
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) { Text("Copy") }
-                    }
-                )
-            }
-        }
-        item { SettingsSectionHeader("App info") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Version",
-                    sub = "Tap to copy build version",
-                    icon = Icons.Outlined.Info,
-                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    iconTintColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    shape = settingsSegmentShape(0, 1),
-                    trailing = { SettingsCountPill(version) },
-                    onClick = { haptics.click(); copy("Version", version) }
-                )
-            }
-        }
-    }
-}
-
-@Composable private fun RemindersScreen(onBack: () -> Unit) {
-    val haptics = rememberSpendTrackHaptics()
-    val context = LocalContext.current
-    var isEnabled by remember { mutableStateOf(ReminderPreferences.isNotificationsEnabled(context)) }
-    var cardTimes by remember { mutableStateOf(ReminderPreferences.cardLeadTimes(context)) }
-    var loanTimes by remember { mutableStateOf(ReminderPreferences.loanLeadTimes(context)) }
-    var editing by remember { mutableStateOf<ReminderType?>(null) }
-    LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        item {
-            ExpressiveScreenHeader(
-                title = "Alerts & reminders",
-                subtitle = "Lead times for upcoming bills & EMIs",
-                onBack = onBack,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-        }
-        item { SettingsSectionHeader("Notification preferences") }
-        item {
-            SettingsGroupCard {
-                SettingsRow(
-                    title = "Bill reminders",
-                    sub = if (isEnabled) "Notifications enabled" else "Notifications disabled",
-                    icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = settingsSegmentShape(0, 3),
-                    trailing = {
-                        Switch(checked = isEnabled, onCheckedChange = {
-                            haptics.selection()
-                            isEnabled = it
-                            ReminderPreferences.setNotificationsEnabled(context, it)
-                        })
-                    },
-                    onClick = {
-                        haptics.selection()
-                        isEnabled = !isEnabled
-                        ReminderPreferences.setNotificationsEnabled(context, isEnabled)
-                    }
-                )
-                SettingsRow(
-                    title = "Card reminders",
-                    sub = cardTimes.summary(),
-                    icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shape = settingsSegmentShape(1, 3),
-                    onClick = { haptics.click(); editing = ReminderType.CARD }
-                )
-                SettingsRow(
-                    title = "Loan reminders",
-                    sub = loanTimes.summary(),
-                    icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    shape = settingsSegmentShape(2, 3),
-                    onClick = { haptics.click(); editing = ReminderType.LOAN }
-                )
-            }
-        }
-    }
-    when (editing) {
-        ReminderType.CARD -> ReminderConfigDialog("Card reminders", cardTimes, onDismiss = { editing = null }) { value -> haptics.confirm(); ReminderPreferences.saveCardLeadTimes(context, value); cardTimes = value; editing = null }
-        ReminderType.LOAN -> ReminderConfigDialog("Loan reminders", loanTimes, onDismiss = { editing = null }) { value -> haptics.confirm(); ReminderPreferences.saveLoanLeadTimes(context, value); loanTimes = value; editing = null }
-        null -> Unit
-    }
-}
-
-@Composable private fun ReminderSettingsCard(title: String, summary: String, onClick: () -> Unit) {
-    SettingsRow(title = title, sub = summary, icon = Icons.Outlined.Notifications, onClick = onClick)
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable private fun ReminderConfigDialog(title: String, initial: ReminderLeadTimes, onDismiss: () -> Unit, onSave: (ReminderLeadTimes) -> Unit) {
-    var first by remember(initial) { mutableStateOf(initial.firstDays.toString()) }
-    var second by remember(initial) { mutableStateOf(initial.secondDays.toString()) }
-    val firstDays = first.toIntOrNull()
-    val secondDays = second.toIntOrNull()
-    val isValid = firstDays != null && secondDays != null && firstDays > 0 && secondDays > 0 && firstDays != secondDays
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Choose two different days before the due date.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(first, { first = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("First reminder (days before)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-            OutlinedTextField(second, { second = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Second reminder (days before)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-            if (!isValid) Text("Use two different positive day values.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        } },
-        confirmButton = { Button({ onSave(ReminderLeadTimes(firstDays!!, secondDays!!)) }, enabled = isValid, shapes = ButtonDefaults.shapes()) { Text("Save") } },
-        dismissButton = { TextButton(onDismiss, shapes = ButtonDefaults.shapes()) { Text("Cancel") } },
-    )
-}
-@Composable private fun DataScreen(
-    viewModel: FinanceViewModel,
-    restoreBackupUri: Uri?,
-    onRestoreBackupUriConsumed: () -> Unit,
-    onPickRestoreBackup: () -> Unit,
-    onCreateBackup: (String) -> Unit,
-    onBack: () -> Unit,
-    onImportStatement: (() -> Unit)? = null
-) {
-    val haptics = rememberSpendTrackHaptics()
-    val context = LocalContext.current
-    var pendingRestore by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf("") }
-    var isRestoring by remember { mutableStateOf(false) }
-    LaunchedEffect(restoreBackupUri) {
-        val uri = restoreBackupUri ?: return@LaunchedEffect
-        val result = withContext(Dispatchers.IO) {
-            runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Unable to read file") }
-        }
-        result.fold({ pendingRestore = it }, { status = "Restore failed: ${it.localizedMessage ?: "Unable to read file"}" })
-        onRestoreBackupUriConsumed()
-    }
-    val actionCount = if (onImportStatement != null) 3 else 2
-    LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        item {
-            ExpressiveScreenHeader(
-                title = "Data & backup",
-                onBack = onBack,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    ExpressiveTonalIconBadge(
-                        icon = Icons.Outlined.Storage,
-                        contentDescription = null,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        polygon = MaterialShapes.Cookie9Sided,
-                        size = 54.dp,
-                        iconSize = 26.dp
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Data Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Automated nightly backups saved to Documents/SpendTrack Backups", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
-        item { SettingsSectionHeader("Backup & restore actions") }
-        item {
-            SettingsGroupCard {
-                var idx = 0
-                if (onImportStatement != null) {
-                    SettingsRow(
-                        title = "Import statement",
-                        sub = "Parse bank or credit card statements (PDF)",
-                        icon = Icons.Default.FileOpen,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = settingsSegmentShape(idx++, actionCount),
-                        onClick = { haptics.click(); onImportStatement() }
-                    )
-                }
-                SettingsRow(
-                    title = "Create backup",
-                    sub = "Export manual JSON backup file now",
-                    icon = Icons.Default.CloudUpload,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = settingsSegmentShape(idx++, actionCount),
-                    onClick = {
-                        haptics.click()
-                        viewModel.exportBackup { result ->
-                            result.onSuccess(onCreateBackup).onFailure { status = "Backup failed: ${it.localizedMessage ?: "Unable to create backup"}" }
-                        }
-                    }
-                )
-                SettingsRow(
-                    title = "Restore backup",
-                    sub = "Restore accounts and transactions from a JSON file",
-                    icon = Icons.Outlined.Storage,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shape = settingsSegmentShape(idx, actionCount),
-                    onClick = {
-                        haptics.click()
-                        runCatching { onPickRestoreBackup() }
-                            .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
-                    }
-                )
-            }
-        }
-
-        if (status.isNotBlank()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-                ) {
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
-        }
-    }
-    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-    pendingRestore?.let { text -> AlertDialog(onDismissRequest = { if (!isRestoring) pendingRestore = null }, shape = MaterialTheme.shapes.extraLarge, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, title = { Text("Restore backup?", style = MaterialTheme.typography.titleLarge) }, text = { Text("This replaces the current local data.") }, confirmButton = { Button({ isRestoring = true; viewModel.restoreBackup(text) { result -> isRestoring = false; status = result.fold({ "Backup restored" }, { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" }); pendingRestore = null } }, enabled = !isRestoring, shapes = ButtonDefaults.shapes()) { Text(if (isRestoring) "Restoring…" else "Restore") } }, dismissButton = { TextButton(onClick = { if (!isRestoring) pendingRestore = null }, enabled = !isRestoring, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }) }
-}
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun SummaryCard(
     title: String,
@@ -4881,8 +4285,9 @@ data class MetricTrend(
             )
         }
         if (adding) item {
+            val reducedMotion = rememberReducedMotionEnabled()
             Card(
-                modifier = Modifier.fillMaxWidth().animateContentSize(),
+                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
@@ -5015,8 +4420,9 @@ data class MetricTrend(
             )
         }
         if (adding) item {
+            val reducedMotion = rememberReducedMotionEnabled()
             Card(
-                modifier = Modifier.fillMaxWidth().animateContentSize(),
+                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
@@ -5655,8 +5061,9 @@ data class MetricTrend(
             )
         }
         if (adding) item {
+            val reducedMotion = rememberReducedMotionEnabled()
             Card(
-                modifier = Modifier.fillMaxWidth().animateContentSize(),
+                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
@@ -6403,7 +5810,7 @@ data class MetricTrend(
         }
         val saveInteraction = remember { MutableInteractionSource() }
         Button(
-            onClick = { haptics.confirm(); onSave(LoanEntity(name = name.trim(), originalPrincipalPaise = toPaise(principal), currentOutstandingPaise = toPaise(outstanding), interestRateBps = ((interest.toDoubleOrNull() ?: 0.0) * 100).toInt(), emiPaise = toPaise(emi), nextDueEpochDay = dueEpochDay, remainingTenureMonths = tenure.toIntOrNull() ?: 0, principalPaidPaise = (toPaise(principal) - toPaise(outstanding)).coerceAtLeast(0), interestPaidPaise = 0, includeInNetWorth = includeNetWorth)) },
+            onClick = { haptics.confirm(); onSave(LoanEntity(name = name.trim(), originalPrincipalPaise = toPaise(principal), currentOutstandingPaise = toPaise(outstanding), interestRateBps = parsePercentBps(interest), emiPaise = toPaise(emi), nextDueEpochDay = dueEpochDay, remainingTenureMonths = tenure.toIntOrNull() ?: 0, principalPaidPaise = (toPaise(principal) - toPaise(outstanding)).coerceAtLeast(0), interestPaidPaise = 0, includeInNetWorth = includeNetWorth)) },
             enabled = name.isNotBlank() && toPaise(principal) > 0 && toPaise(outstanding) >= 0,
             shapes = ButtonDefaults.shapes(),
             interactionSource = saveInteraction,
@@ -6619,7 +6026,8 @@ private fun CardPaymentScreen(
             )
 
             // Amount details card
-            Column(Modifier.fillMaxWidth().animateContentSize()) {
+            val reducedMotion = rememberReducedMotionEnabled()
+            Column(Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion))) {
                 when (paymentMode) {
                     CardPaymentMode.STATEMENT -> {
                         Card(
@@ -6719,8 +6127,6 @@ private fun CardPaymentScreen(
         }
     }
 }
-
-private fun formatPaiseInput(paise: Long): String = "${paise / 100}.${(paise % 100).toString().padStart(2, '0')}"
 
 private fun TransactionAmountRange.toLabel(): String = when {
     minimumPaise != null && maximumPaise != null -> "${money(minimumPaise)} – ${money(maximumPaise)}"

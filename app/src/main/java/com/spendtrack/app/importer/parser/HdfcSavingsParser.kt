@@ -51,13 +51,12 @@ class HdfcSavingsParser : StatementParser {
         for (line in lines) {
             val dateMatch = dateRegex.find(line)
             if (dateMatch != null) {
-                buildTx()
-                
-                val dateStr = dateMatch.groupValues[1]
-                dateEpochDay = LocalDate.parse(dateStr, DateTimeFormatter.ofPattern("dd/MM/yy")).toEpochDay()
-                
-                val parts = line.trim().split(" ")
+                val parsedDate = runCatching { LocalDate.parse(dateMatch.groupValues[1], DateTimeFormatter.ofPattern("dd/MM/yy")).toEpochDay() }.getOrNull()
+                    ?: continue
+                val parts = line.trim().split(Regex("""\s+"""))
                 if (parts.size >= 4) {
+                    buildTx()
+                    dateEpochDay = parsedDate
                     val balanceStr = parts.last()
                     val amountStr = parts[parts.size - 2]
                     

@@ -1,4 +1,4 @@
-Kartik's
+USER's
 Credit card statement
 X X X X  X X X X  X X X X  4 8 3 1
 15 AUG - 14 SEP
@@ -145,7 +145,7 @@ S
 Surekha petrole… ₹786
 S
 16 Aug '26 • UPI
-Maharashtra pet… ₹560.15
+MAHARASHTRA pet… ₹560.15
 M
 16 Aug '26 • UPI
 Refunds & repayments
@@ -253,7 +253,7 @@ Block, Ward No. 68, Bengaluru –
 560034, Karnataka
 
 ===POSITIONAL===
-Kartik's|18.0|72.75
+USER's|18.0|72.75
 Credit card statement|18.0|90.75
 X|18.0|112.5~X|26.247036|112.5~X|34.494072|112.5~X|42.741108|112.5~ X|50.988144|112.5~X|63.99019|112.5~X|72.23723|112.5~X|80.48426|112.5~ X|88.73129|112.5~X|101.73334|112.5~X|109.98038|112.5~X|118.22742|112.5~ 4|126.47445|112.5~8|139.3685|112.5~3|147.64253|112.5~1|155.43845|112.5
 15 AUG - 14 SEP|18.0|133.5
@@ -395,7 +395,7 @@ S|28.03125|185.25
 Surekha petrole…|57.0|232.5~₹786|222.375|232.5
 S|28.03125|241.5
 16 Aug '26 • UPI|57.0|249.0
-Maharashtra pet…|57.0|288.75~₹560.15|206.40234|288.75
+MAHARASHTRA pet…|57.0|288.75~₹560.15|206.40234|288.75
 M|26.765625|297.75
 16 Aug '26 • UPI|57.0|305.25
 Refunds & repayments|18.0|349.5

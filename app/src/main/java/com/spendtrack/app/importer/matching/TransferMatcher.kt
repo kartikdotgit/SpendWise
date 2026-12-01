@@ -6,6 +6,31 @@ import com.spendtrack.app.importer.model.NormalizedTransaction
 import kotlin.math.abs
 
 object TransferMatcher {
+    private val transferCueRegex = Regex(
+        """\b(?:transfer|self|own\s*a/?c|internal|sweep|neft|imps|rtgs|card\s*payment|credit\s*card|cc\s*payment|billdesk|cred|repayment|auto\s*debit|nach)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun hasTransferEvidence(tx1: NormalizedTransaction, tx2: NormalizedTransaction): Boolean {
+        val ref1 = tx1.referenceNumber?.trim()?.takeIf { it.isNotBlank() }
+        val ref2 = tx2.referenceNumber?.trim()?.takeIf { it.isNotBlank() }
+        if (ref1 != null && ref2 != null) {
+            if (!ref1.contains(ref2, ignoreCase = true) && !ref2.contains(ref1, ignoreCase = true)) {
+                return false
+            }
+            return true
+        }
+        if (tx1.transactionType == ImporterTransactionType.TRANSFER ||
+            tx1.transactionType == ImporterTransactionType.CARD_PAYMENT ||
+            tx2.transactionType == ImporterTransactionType.TRANSFER ||
+            tx2.transactionType == ImporterTransactionType.CARD_PAYMENT
+        ) {
+            return true
+        }
+        return transferCueRegex.containsMatchIn("${tx1.rawNarration} ${tx1.normalizedMerchant}") ||
+            transferCueRegex.containsMatchIn("${tx2.rawNarration} ${tx2.normalizedMerchant}")
+    }
+
     fun matchTransfers(transactions: List<NormalizedTransaction>): List<NormalizedTransaction> {
         val result = transactions.toMutableList()
         val processedIndices = mutableSetOf<Int>()
@@ -14,13 +39,14 @@ object TransferMatcher {
             if (i in processedIndices) continue
             val tx1 = result[i]
 
-            // Try to find a matching transaction in the opposite direction across different accounts
+            // Require transfer/payment cues or matching reference before pairing cross-account entries
             val matchIndex = result.indices.firstOrNull { j ->
                 j != i && j !in processedIndices &&
                         result[j].sourceAccountId != tx1.sourceAccountId &&
                         result[j].amountPaise == tx1.amountPaise &&
                         result[j].direction != tx1.direction &&
-                        abs(result[j].dateEpochDay - tx1.dateEpochDay) <= 2
+                        abs(result[j].dateEpochDay - tx1.dateEpochDay) <= 2 &&
+                        hasTransferEvidence(tx1, result[j])
             }
 
             if (matchIndex != null) {

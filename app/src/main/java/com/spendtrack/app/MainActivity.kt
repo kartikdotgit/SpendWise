@@ -14,21 +14,22 @@ import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.ui.SpendTrackApp
 import com.spendtrack.app.reminders.ReminderWorker
 import com.spendtrack.app.ui.animation.isReducedMotionEnabled
+import com.spendtrack.app.ui.security.BiometricAuthHelper
 import com.spendtrack.app.ui.security.BiometricPreferences
 import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.theme.resolveSpendTrackColorScheme
+import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -41,6 +42,34 @@ class MainActivity : FragmentActivity() {
     private var pendingBackupText: String? = null
     private var widgetAction by mutableStateOf<String?>(null)
     private var draftDeepLinkDraftId by mutableStateOf<Long?>(null)
+
+    private val restoreBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) restoreBackupUri = uri
+    }
+
+    private val statementFilesLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) selectedStatementUris = uris
+    }
+
+    private val createBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = pendingBackupText
+        pendingBackupText = null
+        if (text != null && uri != null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val result = runCatching {
+                    contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(text) }
+                        ?: error("Unable to write backup file")
+                }
+                runOnUiThread {
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (result.isSuccess) "Backup saved" else "Backup failed: ${result.exceptionOrNull()?.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val themeMode = ThemePreferences.mode(this)
@@ -85,9 +114,15 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
-        consumeLaunchIntent(intent)
+        if (savedInstanceState == null) {
+            consumeLaunchIntent(intent)
+        }
         biometricEnabled = BiometricPreferences.isEnabled(this)
-        isUnlocked = !biometricEnabled
+        isUnlocked = if (!biometricEnabled) {
+            true
+        } else {
+            savedInstanceState?.getBoolean(STATE_IS_UNLOCKED, false) == true
+        }
         if (biometricEnabled) {
             window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -127,50 +162,22 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun consumeLaunchIntent(intent: Intent?) {
-        widgetAction = intent?.getStringExtra("extra_action")
-        val rawDraftId = intent?.getLongExtra(com.spendtrack.app.notifications.DraftNotificationHelper.EXTRA_DRAFT_ID, -1L) ?: -1L
+        if (intent == null) return
+        widgetAction = intent.getStringExtra("extra_action")
+        val rawDraftId = intent.getLongExtra(DraftNotificationHelper.EXTRA_DRAFT_ID, -1L)
         draftDeepLinkDraftId = if (rawDraftId > 0L) rawDraftId else null
+        intent.removeExtra("extra_action")
+        intent.removeExtra(DraftNotificationHelper.EXTRA_DRAFT_ID)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        when (requestCode) {
-            RESTORE_BACKUP_REQUEST -> if (resultCode == RESULT_OK) restoreBackupUri = data?.data
-            STATEMENT_FILES_REQUEST -> if (resultCode == RESULT_OK) {
-                selectedStatementUris = data?.clipData?.let { clip ->
-                    List(clip.itemCount) { clip.getItemAt(it).uri }
-                } ?: listOfNotNull(data?.data)
-            }
-            CREATE_BACKUP_REQUEST -> {
-                val text = pendingBackupText
-                pendingBackupText = null
-                val uri = data?.data
-                if (resultCode == RESULT_OK && text != null && uri != null) {
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        val result = runCatching {
-                            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(text) }
-                                ?: error("Unable to write backup file")
-                        }
-                        runOnUiThread {
-                            Toast.makeText(this@MainActivity, if (result.isSuccess) "Backup saved" else "Backup failed: ${result.exceptionOrNull()?.localizedMessage}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-            }
-        }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_IS_UNLOCKED, isUnlocked)
     }
 
     private fun pickRestoreBackup() {
         try {
-            startActivityForResult(
-                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
-                },
-                RESTORE_BACKUP_REQUEST
-            )
+            restoreBackupLauncher.launch(arrayOf("application/json", "text/plain"))
         } catch (error: Exception) {
             Toast.makeText(this, error.localizedMessage ?: "Unable to open file picker", Toast.LENGTH_LONG).show()
         }
@@ -179,14 +186,7 @@ class MainActivity : FragmentActivity() {
     private fun saveBackup(text: String) {
         pendingBackupText = text
         try {
-            startActivityForResult(
-                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/json"
-                    putExtra(Intent.EXTRA_TITLE, "spendtrack-backup.json")
-                },
-                CREATE_BACKUP_REQUEST
-            )
+            createBackupLauncher.launch("spendtrack-backup.json")
         } catch (error: Exception) {
             pendingBackupText = null
             Toast.makeText(this, error.localizedMessage ?: "Unable to open save dialog", Toast.LENGTH_LONG).show()
@@ -195,14 +195,7 @@ class MainActivity : FragmentActivity() {
 
     private fun pickStatementFiles() {
         try {
-            startActivityForResult(
-                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                },
-                STATEMENT_FILES_REQUEST
-            )
+            statementFilesLauncher.launch(arrayOf("application/pdf"))
         } catch (error: Exception) {
             Toast.makeText(this, error.localizedMessage ?: "Unable to open file picker", Toast.LENGTH_LONG).show()
         }
@@ -211,7 +204,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         ThemePreferences.syncApplicationNightModeIfNeeded(this)
-        if (biometricEnabled && !promptShowing) isUnlocked = false
+        if (biometricEnabled && !promptShowing && !isChangingConfigurations) isUnlocked = false
     }
 
     private fun updateBiometricPreference(enabled: Boolean) {
@@ -220,10 +213,10 @@ class MainActivity : FragmentActivity() {
             biometricEnabled = false
             isUnlocked = true
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            lifecycleScope.launch { SpendTrackWidgetUpdater.updateAll(applicationContext) }
             return
         }
-        val manager = BiometricManager.from(this)
-        if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) != BiometricManager.BIOMETRIC_SUCCESS) {
+        if (BiometricAuthHelper.availableEnrollmentAuthenticators(this) == null) {
             Toast.makeText(this, "Set up a biometric in device settings first.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -232,54 +225,22 @@ class MainActivity : FragmentActivity() {
             biometricEnabled = true
             isUnlocked = true
             window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+            lifecycleScope.launch { SpendTrackWidgetUpdater.updateAll(applicationContext) }
         }
     }
 
     private fun authenticate(allowDeviceCredential: Boolean, onSuccess: () -> Unit) {
-        if (promptShowing || isFinishing || isDestroyed) return
-        promptShowing = true
-        val prompt = BiometricPrompt(
-            this,
-            ContextCompat.getMainExecutor(this),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    promptShowing = false
-                    onSuccess()
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    promptShowing = false
-                    if (biometricEnabled) isUnlocked = false
-                    if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
-                        errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
-                        errorCode != BiometricPrompt.ERROR_CANCELED
-                    ) Toast.makeText(this@MainActivity, errString, Toast.LENGTH_LONG).show()
-                }
-            }
+        if (promptShowing) return
+        BiometricAuthHelper.authenticate(
+            activity = this,
+            allowDeviceCredential = allowDeviceCredential,
+            onPromptShowingChange = { promptShowing = it },
+            onErrorResetLock = { if (biometricEnabled) isUnlocked = false },
+            onSuccess = onSuccess,
         )
-        val useDeviceCredential = allowDeviceCredential && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(if (allowDeviceCredential) "Unlock SpendWise" else "Enable biometric authentication")
-            .setSubtitle(if (allowDeviceCredential) "Authenticate to continue" else "Confirm your identity to enable app lock")
-            .setAllowedAuthenticators(
-                if (useDeviceCredential) {
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                } else {
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK
-                }
-            )
-        if (!useDeviceCredential) info.setNegativeButtonText("Cancel")
-        try {
-            prompt.authenticate(info.build())
-        } catch (error: Exception) {
-            promptShowing = false
-            Toast.makeText(this, error.localizedMessage ?: "Unable to open biometric prompt", Toast.LENGTH_LONG).show()
-        }
     }
 
     private companion object {
-        const val RESTORE_BACKUP_REQUEST = 0x2451
-        const val CREATE_BACKUP_REQUEST = 0x2452
-        const val STATEMENT_FILES_REQUEST = 0x2453
+        const val STATE_IS_UNLOCKED = "spendtrack_is_unlocked"
     }
 }

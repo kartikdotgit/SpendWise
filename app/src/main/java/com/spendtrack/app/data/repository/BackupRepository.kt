@@ -23,14 +23,41 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             put("recurringTransactions", JSONArray().also { array -> database.recurringTransactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("frequency",e.frequency.name); put("startDate",e.startDateEpochDay); put("endDate",e.endDateEpochDay); put("nextOccurrence",e.nextOccurrenceEpochDay); put("isEnabled",e.isEnabled); put("isShared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId) }) } })
             put("recurringOccurrences", JSONArray().also { array -> database.recurringOccurrences().getAll().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("scheduleId",e.scheduleId); put("occurrenceDate",e.occurrenceEpochDay); put("transactionId",e.transactionId) }) } })
             put("importHistory", JSONArray().also { array -> database.importHistory().getAll().forEach { e -> array.put(JSONObject().apply { put("id", e.id); put("filename", e.filename); put("fileHash", e.fileHash); put("format", e.format); put("accountId", e.accountId); put("timestamp", e.importTimestampEpochMs); put("imported", e.transactionsImported); put("skipped", e.duplicatesSkipped) }) } })
+            put("pendingTransactions", JSONArray().also { array ->
+                database.pendingTransactions().observeAll().first().forEach { e ->
+                    val includeRaw = e.status == PendingTransactionStatus.PENDING
+                    array.put(JSONObject().apply {
+                        put("id", e.id)
+                        put("rawTitle", if (includeRaw) e.rawTitle else "")
+                        put("rawText", if (includeRaw) e.rawText else "")
+                        put("sourcePackage", e.sourcePackage)
+                        put("postedAt", e.postedAt)
+                        put("amount", e.amountPaise)
+                        put("type", e.type.name)
+                        put("merchantName", e.merchantName)
+                        put("matchedAccountId", e.matchedAccountId)
+                        put("destinationAccountId", e.destinationAccountId)
+                        put("suggestedCategoryId", e.suggestedCategoryId)
+                        put("utrOrRef", e.utrOrRef)
+                        put("status", e.status.name)
+                        put("createdAt", e.createdAt)
+                    })
+                }
+            })
+            put("merchantRules", JSONArray().also { array -> database.merchantRules().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("normalizedMerchant", e.normalizedMerchant); put("categoryId", e.categoryId); put("defaultType", e.defaultType.name); put("matchCount", e.matchCount); put("lastUpdatedAt", e.lastUpdatedAt) }) } })
+            put("mutedSenderRules", JSONArray().also { array -> database.mutedSenderRules().getAll().forEach { e -> array.put(JSONObject().apply { put("id", e.id); put("sourcePackage", e.sourcePackage); put("keyword", e.keyword); put("displayLabel", e.displayLabel); put("createdAt", e.createdAt) }) } })
         }.toString(2)
     }
 
     suspend fun restore(text: String) {
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+            "Backup file exceeds maximum allowed size of ${MAX_BACKUP_BYTES / (1024 * 1024)} MB"
+        }
         val root = JSONObject(text)
         require(root.optString("format") == "spendtrack-backup" && root.optInt("version") == 1) { "Unsupported backup file" }
         fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
         database.withTransaction {
+            database.listenerEventLogs().clear(); database.mutedSenderRules().clear(); database.merchantRules().clear(); database.pendingTransactions().clear()
             database.importHistory().clear(); database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
             database.accounts().insertAll(array("accounts").objects { o ->
                 val isCard = o.getBoolean("card")
@@ -42,11 +69,11 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     maskedNumber = o.optString("masked"),
                     balancePaise = o.getLong("balance"),
                     isCreditCard = isCard,
-                    creditLimitPaise = o.longOrNull("limit"),
+                    creditLimitPaise = o.longOrNull("limit")?.coerceAtLeast(0L),
                     statementCycleDay = o.intOrNull("cycle"),
                     dueDay = o.intOrNull("due"),
                     minimumBalancePaise = minBalance,
-                    interestRateBps = o.optInt("interestRateBps", 0),
+                    interestRateBps = o.optInt("interestRateBps", 0).coerceAtLeast(0),
                     interestCalculationMethod = o.optString("interestCalculationMethod", "DAILY"),
                     interestCreditFrequency = o.optString("interestCreditFrequency", "QUARTERLY"),
                     lastInterestPostingEpochDay = o.longOrNull("lastInterestPostingEpochDay"),
@@ -67,16 +94,18 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             })
             database.transactions().insertAll(array("transactions").objects { o ->
                 val type = runCatching { TransactionType.valueOf(o.getString("type")) }.getOrDefault(TransactionType.EXPENSE)
+                val amountPaise = o.getLong("amount")
+                require(amountPaise >= 0L) { "Invalid transaction amount" }
                 TransactionEntity(
                     id = o.getLong("id"),
                     dateEpochDay = o.getLong("date"),
                     description = o.getString("description"),
-                    amountPaise = o.getLong("amount"),
+                    amountPaise = amountPaise,
                     categoryId = o.getLong("category"),
                     accountId = o.getLong("account"),
                     type = type,
                     isShared = o.getBoolean("shared"),
-                    mySharePaise = o.longOrNull("share"),
+                    mySharePaise = o.longOrNull("share")?.coerceAtLeast(0L),
                     sharedWith = o.optString("sharedWith"),
                     destinationAccountId = o.longOrNull("destAccount"),
                     isExcludedFromCalculations = o.optBoolean("isExcludedFromCalculations", o.optBoolean("isExcludedFromReports", false)),
@@ -86,13 +115,38 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     recordAsIncome = o.optBoolean("recordAsIncome", true)
                 )
             })
-            database.budgets().insertAll(array("budgets").objects { o -> BudgetEntity(o.getLong("id"),o.getLong("category"),o.getString("month"),o.getLong("limit")) })
-            database.loans().insertAll(array("loans").objects { o -> LoanEntity(o.getLong("id"),o.getString("name"),o.getLong("principal"),o.getLong("outstanding"),o.getInt("rate"),o.getLong("emi"),o.getLong("due"),o.getInt("tenure"),o.getLong("paidPrincipal"),o.getLong("paidInterest"),o.getBoolean("netWorth")) })
+            database.budgets().insertAll(array("budgets").objects { o ->
+                val limit = o.getLong("limit")
+                require(limit >= 0L) { "Invalid budget limit" }
+                BudgetEntity(o.getLong("id"), o.getLong("category"), o.getString("month"), limit)
+            })
+            database.loans().insertAll(array("loans").objects { o ->
+                val principal = o.getLong("principal")
+                val outstanding = o.getLong("outstanding")
+                val rate = o.getInt("rate")
+                val emi = o.getLong("emi")
+                val tenure = o.getInt("tenure")
+                require(principal >= 0L && outstanding >= 0L && rate >= 0 && emi >= 0L && tenure >= 0) { "Invalid loan field" }
+                LoanEntity(
+                    o.getLong("id"),
+                    o.getString("name"),
+                    principal,
+                    outstanding,
+                    rate,
+                    emi,
+                    o.getLong("due"),
+                    tenure,
+                    o.getLong("paidPrincipal").coerceAtLeast(0L),
+                    o.getLong("paidInterest").coerceAtLeast(0L),
+                    o.getBoolean("netWorth")
+                )
+            })
             database.owed().insertAll(array("owed").objects { o ->
                 val direction = runCatching { OwedDirection.valueOf(o.getString("direction")) }.getOrDefault(OwedDirection.OWED_TO_ME)
                 val amount = o.getLong("amount")
-                val originalAmount = o.optLong("originalAmountPaise", amount).let { if (it == 0L) amount else it }
-                val repaidAmount = o.optLong("repaidAmountPaise", 0L)
+                require(amount >= 0L) { "Invalid owed amount" }
+                val originalAmount = o.optLong("originalAmountPaise", amount).let { if (it == 0L) amount else it }.coerceAtLeast(0L)
+                val repaidAmount = o.optLong("repaidAmountPaise", 0L).coerceAtLeast(0L)
                 OwedEntity(
                     id = o.getLong("id"),
                     personName = o.getString("person"),
@@ -114,20 +168,28 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     )
                 }.forEach { person -> dao.insert(person) }
             }
-            database.cardPayments().insertAll(array("cardPayments").objects { o -> CardPaymentEntity(o.getLong("id"),o.getLong("card"),o.getLong("source"),o.getLong("amount"),o.getLong("date")) })
+            database.cardPayments().insertAll(array("cardPayments").objects { o ->
+                val amount = o.getLong("amount")
+                require(amount > 0L) { "Invalid card payment amount" }
+                CardPaymentEntity(o.getLong("id"), o.getLong("card"), o.getLong("source"), amount, o.getLong("date"))
+            })
             database.fixedDeposits().insertAll(array("fixedDeposits").objects { o ->
                 val freq = runCatching { CompoundingFrequency.valueOf(o.optString("compoundingFrequency", "QUARTERLY")) }.getOrDefault(CompoundingFrequency.QUARTERLY)
                 val status = runCatching { FixedDepositStatus.valueOf(o.optString("status", "ACTIVE")) }.getOrDefault(FixedDepositStatus.ACTIVE)
                 val isExisting = o.optBoolean("isExisting", false)
+                val principal = o.getLong("principal")
+                val rate = o.getInt("rate")
+                val maturityAmount = o.getLong("maturityAmount")
+                require(principal >= 0L && rate >= 0 && maturityAmount >= 0L) { "Invalid fixed deposit field" }
                 FixedDepositEntity(
                     id = o.getLong("id"),
                     name = o.getString("name"),
                     linkedAccountId = o.getLong("accountId"),
-                    principalPaise = o.getLong("principal"),
-                    interestRateBps = o.getInt("rate"),
+                    principalPaise = principal,
+                    interestRateBps = rate,
                     startDateEpochDay = o.getLong("startDate"),
                     maturityDateEpochDay = o.getLong("maturityDate"),
-                    maturityAmountPaise = o.getLong("maturityAmount"),
+                    maturityAmountPaise = maturityAmount,
                     description = o.optString("description", ""),
                     status = status,
                     compoundingFrequency = freq,
@@ -137,10 +199,12 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             database.recurringTransactions().insertAll(array("recurringTransactions").objects { o ->
                 val type = runCatching { TransactionType.valueOf(o.getString("type")) }.getOrDefault(TransactionType.EXPENSE)
                 val frequency = runCatching { RecurrenceFrequency.valueOf(o.getString("frequency")) }.getOrDefault(RecurrenceFrequency.MONTHLY)
+                val amount = o.getLong("amount")
+                require(amount >= 0L) { "Invalid recurring transaction amount" }
                 RecurringTransactionEntity(
                     id = o.getLong("id"),
                     description = o.getString("description"),
-                    amountPaise = o.getLong("amount"),
+                    amountPaise = amount,
                     categoryId = o.getLong("category"),
                     accountId = o.getLong("account"),
                     type = type,
@@ -150,7 +214,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     nextOccurrenceEpochDay = o.getLong("nextOccurrence"),
                     isEnabled = o.optBoolean("isEnabled", true),
                     isShared = o.optBoolean("isShared", false),
-                    mySharePaise = o.longOrNull("share"),
+                    mySharePaise = o.longOrNull("share")?.coerceAtLeast(0L),
                     sharedWith = o.optString("sharedWith", ""),
                     destinationAccountId = o.longOrNull("destAccount")
                 )
@@ -175,6 +239,56 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     duplicatesSkipped = o.getInt("skipped")
                 )
             })
+            val restoredAccountIds = database.accounts().observeAll().first().mapTo(HashSet()) { it.id }
+            val restoredCategoryIds = database.categories().observeAll().first().mapTo(HashSet()) { it.id }
+            database.pendingTransactions().insertAll(array("pendingTransactions").objects { o ->
+                val type = runCatching { TransactionType.valueOf(o.optString("type", "EXPENSE")) }.getOrDefault(TransactionType.EXPENSE)
+                val status = runCatching { PendingTransactionStatus.valueOf(o.optString("status", "PENDING")) }.getOrDefault(PendingTransactionStatus.PENDING)
+                val matchedAccountId = o.longOrNull("matchedAccountId")?.takeIf { it in restoredAccountIds }
+                val destAccountId = o.longOrNull("destinationAccountId")?.takeIf { it in restoredAccountIds }
+                val suggestedCategoryId = o.longOrNull("suggestedCategoryId")?.takeIf { it in restoredCategoryIds }
+                val utrOrRef = if (o.isNull("utrOrRef")) null else o.optString("utrOrRef").takeIf { it.isNotBlank() }
+                PendingTransactionEntity(
+                    id = o.getLong("id"),
+                    rawTitle = o.optString("rawTitle", ""),
+                    rawText = o.optString("rawText", ""),
+                    sourcePackage = o.optString("sourcePackage", ""),
+                    postedAt = o.getLong("postedAt"),
+                    amountPaise = o.getLong("amount"),
+                    type = type,
+                    merchantName = o.optString("merchantName", ""),
+                    matchedAccountId = matchedAccountId,
+                    destinationAccountId = destAccountId,
+                    suggestedCategoryId = suggestedCategoryId,
+                    utrOrRef = utrOrRef,
+                    status = status,
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            })
+            database.merchantRules().insertAll(
+                array("merchantRules").objects { o ->
+                    val categoryId = o.getLong("categoryId")
+                    if (categoryId !in restoredCategoryIds) return@objects null
+                    val defaultType = runCatching { TransactionType.valueOf(o.optString("defaultType", "EXPENSE")) }.getOrDefault(TransactionType.EXPENSE)
+                    MerchantRuleEntity(
+                        normalizedMerchant = o.getString("normalizedMerchant"),
+                        categoryId = categoryId,
+                        defaultType = defaultType,
+                        matchCount = o.optInt("matchCount", 1).coerceAtLeast(1),
+                        lastUpdatedAt = o.optLong("lastUpdatedAt", System.currentTimeMillis())
+                    )
+                }.filterNotNull()
+            )
+            database.mutedSenderRules().insertAll(array("mutedSenderRules").objects { o ->
+                val sourcePkg = if (o.isNull("sourcePackage")) null else o.optString("sourcePackage").takeIf { it.isNotBlank() }
+                MutedSenderRuleEntity(
+                    id = o.getLong("id"),
+                    sourcePackage = sourcePkg,
+                    keyword = o.optString("keyword", ""),
+                    displayLabel = o.optString("displayLabel", ""),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            })
             val historicalNames = database.owed().observeAll().first().map { it.personName } +
                 database.transactions().observeAll().first().flatMap { transaction ->
                     val split = SharedExpenseHelper.deserialize(transaction.splitDetails)
@@ -194,4 +308,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
     private fun <T> JSONArray.objects(map: (JSONObject) -> T): List<T> = List(length()) { map(getJSONObject(it)) }
     private fun JSONObject.longOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
     private fun JSONObject.intOrNull(key: String): Int? = if (isNull(key)) null else getInt(key)
+
+    companion object {
+        const val MAX_BACKUP_BYTES = 25L * 1024 * 1024
+    }
 }

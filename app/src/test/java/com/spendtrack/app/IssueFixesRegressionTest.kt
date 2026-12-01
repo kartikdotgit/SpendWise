@@ -169,8 +169,8 @@ class IssueFixesRegressionTest {
         assertTrue(analyticsCardSource.contains("\"All Period\""))
         assertFalse(analyticsCardSource.contains("\"All period\""))
 
-        val financeChartsSource = readMainSource("ui/FinanceCharts.kt")
-        assertTrue(financeChartsSource.contains("FY \$firstFyStart-\$firstFyEnd to FY \$lastFyStart-\$lastFyEnd"))
+        val chartsCalcSource = readMainSource("ui/charts/SpendingChartsCalculator.kt")
+        assertTrue(chartsCalcSource.contains("FY \$firstStart-\$firstEnd2 to FY \$lastStart-\$lastEnd2"))
     }
 
     @Test

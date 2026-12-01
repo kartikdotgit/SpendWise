@@ -3,6 +3,8 @@ package com.spendtrack.app.ui.charts
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.Year
@@ -12,8 +14,13 @@ import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class SpendingChartMode(val label: String) {
     EXPENSES("Expenses"),
@@ -90,6 +97,7 @@ data class CategoryDonutData(
     val incomeTotalPaise: Long,
     val expenseSplits: List<CategorySplitItem>,
     val incomeSplits: List<CategorySplitItem>,
+    val compactPillLabel: String = headerTitle,
 )
 
 object SpendingChartsCalculator {
@@ -340,6 +348,13 @@ object SpendingChartsCalculator {
         val expenseSplits = toSplitItems(expenseTotals, expenseColors)
         val incomeSplits = toSplitItems(incomeTotals, incomeColors)
 
+        val compactPillLabel = formatCompactCenterPillLabel(
+            period = period,
+            startDate = startDate,
+            endDate = endDate,
+            locale = locale,
+        )
+
         return CategoryDonutData(
             headerTitle = headerTitle,
             startEpochDay = startEpoch,
@@ -348,7 +363,35 @@ object SpendingChartsCalculator {
             incomeTotalPaise = incomeSplits.sumOf { it.amountPaise },
             expenseSplits = expenseSplits,
             incomeSplits = incomeSplits,
+            compactPillLabel = compactPillLabel,
         )
+    }
+
+    /**
+     * Compact date pill label for the donut inner ring well, omitting redundant year info
+     * already shown in the period header above so week ranges never truncate or ellipsize.
+     */
+    fun formatCompactCenterPillLabel(
+        period: SpendingChartPeriod,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        locale: Locale = Locale.getDefault(),
+    ): String = when (period) {
+        SpendingChartPeriod.WEEK -> {
+            val startMonth = startDate.month.getDisplayName(TextStyle.SHORT, locale)
+            val endMonth = endDate.month.getDisplayName(TextStyle.SHORT, locale)
+            "${startDate.dayOfMonth} $startMonth – ${endDate.dayOfMonth} $endMonth"
+        }
+
+        SpendingChartPeriod.MONTH -> {
+            val monthShort = startDate.month.getDisplayName(TextStyle.SHORT, locale)
+            "$monthShort ${startDate.year}"
+        }
+
+        SpendingChartPeriod.YEAR -> {
+            val end2 = (endDate.year % 100).toString().padStart(2, '0')
+            "FY ${startDate.year}-$end2"
+        }
     }
 
     fun formatPercent(pct: Float): String {
@@ -358,6 +401,19 @@ object SpendingChartsCalculator {
             abs(pct - pct.roundToInt().toFloat()) < 0.05f -> "${pct.roundToInt()}%"
             else -> String.format(Locale.US, "%.1f%%", pct)
         }
+    }
+
+    /**
+     * Exact BigDecimal percentage formatting rounded HALF_UP to 1 decimal place.
+     * Returns "<0.1%" for strictly positive amounts below 0.05%.
+     */
+    fun formatPercentExact(amountPaise: Long, totalPaise: Long): String {
+        if (amountPaise <= 0L || totalPaise <= 0L) return "0.0%"
+        val amt = BigDecimal.valueOf(amountPaise)
+        val tot = BigDecimal.valueOf(totalPaise)
+        if (amt.multiply(BigDecimal(2000)) < tot) return "<0.1%"
+        val rounded = amt.multiply(BigDecimal(100)).divide(tot, 1, RoundingMode.HALF_UP)
+        return "${rounded.toPlainString()}%"
     }
 
     fun formatCompactAxisMoney(paise: Long): String {
@@ -552,7 +608,7 @@ object SpendingChartsCalculator {
                 name = acc.name,
                 amountPaise = acc.amountPaise,
                 percentage = pct,
-                percentageFormatted = formatPercent(pct),
+                percentageFormatted = formatPercentExact(acc.amountPaise, total),
                 transactionCount = acc.count,
                 colorIndex = colorAssignment[catId] ?: fallbackIdx,
                 colorHex = acc.colorHex,
@@ -577,4 +633,276 @@ object SpendingChartsCalculator {
                 )
             }
     }
+}
+
+data class Point2D(val x: Float, val y: Float)
+
+data class DonutSliceArc(
+    val item: CategorySplitItem,
+    val startDeg: Float,
+    val sweepDeg: Float,
+) {
+    val endDeg: Float get() = startDeg + sweepDeg
+    val midAngleDeg: Float get() = startDeg + sweepDeg / 2f
+}
+
+data class SquircleSectorGeometry(
+    val arc: DonutSliceArc,
+    val centerX: Float,
+    val centerY: Float,
+    val innerRadius: Float,
+    val outerRadius: Float,
+    val outerStartDeg: Float,
+    val outerSweepDeg: Float,
+    val innerStartDeg: Float,
+    val innerSweepDeg: Float,
+    val cornerRadiusPx: Float,
+    val outerCornerDeg: Float,
+    val innerCornerDeg: Float,
+    val pOuterStart: Point2D,
+    val pOuterEnd: Point2D,
+    val pInnerEnd: Point2D,
+    val pInnerStart: Point2D,
+    val pStartWallOuter: Point2D,
+    val pStartWallInner: Point2D,
+    val pEndWallOuter: Point2D,
+    val pEndWallInner: Point2D,
+    val pOuterArcStart: Point2D,
+    val pInnerArcEnd: Point2D,
+) {
+    val outerEndDeg: Float get() = outerStartDeg + outerSweepDeg
+    val innerEndDeg: Float get() = innerStartDeg + innerSweepDeg
+    val outerMidSweepDeg: Float get() = (outerSweepDeg - 2f * outerCornerDeg).coerceAtLeast(0.01f)
+    val innerMidSweepDeg: Float get() = (innerSweepDeg - 2f * innerCornerDeg).coerceAtLeast(0.01f)
+}
+
+sealed interface DonutHitResult {
+    data object CenterWell : DonutHitResult
+    data class Slice(val categoryId: Long, val index: Int) : DonutHitResult
+    data object Outside : DonutHitResult
+}
+
+/**
+ * Computes contiguous 360° angular slots for Option 1 (Tight Squircle-Corner Arcs).
+ *
+ * Guarantees every positive slice has a legible angular span (at least enough room for the
+ * uniform parallel inner radial gap plus a non-degenerate inner arc) via proportional
+ * water-filling trimming without altering exact BigDecimal percentage labels.
+ */
+fun computeSquircleDonutArcs(
+    splits: List<CategorySplitItem>,
+    innerRadiusPx: Float,
+    gapPx: Float,
+    minLegibleSweepDeg: Float = 10.0f,
+): List<DonutSliceArc> {
+    val positiveSplits = splits.filter { it.amountPaise > 0L }
+    if (positiveSplits.isEmpty()) return emptyList()
+
+    if (positiveSplits.size == 1) {
+        return listOf(
+            DonutSliceArc(
+                item = positiveSplits[0],
+                startDeg = 0f,
+                sweepDeg = 360f,
+            ),
+        )
+    }
+
+    val n = positiveSplits.size
+    val twoHalfGapInnerDeg = if (innerRadiusPx > 0f && gapPx > 0f) {
+        (2.0 * Math.toDegrees(asin(((gapPx / 2f) / innerRadiusPx).coerceIn(0f, 0.99f).toDouble()))).toFloat()
+    } else {
+        0f
+    }
+    val requiredFloor = maxOf(minLegibleSweepDeg.coerceAtLeast(0.5f), twoHalfGapInnerDeg + 1.8f)
+    val effectiveFloorDeg = minOf(requiredFloor, 360f / n)
+
+    val totalPaise = positiveSplits.sumOf { it.amountPaise }.coerceAtLeast(1L)
+    val sweeps = FloatArray(n) { i ->
+        ((positiveSplits[i].amountPaise.toDouble() / totalPaise.toDouble()) * 360.0).toFloat()
+    }
+
+    while (true) {
+        var deficit = 0f
+        var excessPool = 0f
+        var hasUnderFloor = false
+        for (i in 0 until n) {
+            if (sweeps[i] < effectiveFloorDeg - 1e-4f) {
+                hasUnderFloor = true
+                deficit += (effectiveFloorDeg - sweeps[i])
+            } else if (sweeps[i] > effectiveFloorDeg + 1e-4f) {
+                excessPool += (sweeps[i] - effectiveFloorDeg)
+            }
+        }
+        if (!hasUnderFloor || excessPool <= 1e-5f) break
+
+        val trimRatio = (deficit / excessPool).coerceIn(0f, 1f)
+        for (i in 0 until n) {
+            if (sweeps[i] < effectiveFloorDeg) {
+                sweeps[i] = effectiveFloorDeg
+            } else if (sweeps[i] > effectiveFloorDeg) {
+                sweeps[i] -= (sweeps[i] - effectiveFloorDeg) * trimRatio
+            }
+        }
+    }
+
+    var cursor = 0f
+    return positiveSplits.mapIndexed { idx, item ->
+        val start = cursor
+        val sweep = if (idx == positiveSplits.lastIndex) {
+            (360f - cursor).coerceAtLeast(0.5f)
+        } else {
+            sweeps[idx].coerceAtLeast(0.5f)
+        }
+        cursor += sweep
+        DonutSliceArc(
+            item = item,
+            startDeg = start,
+            sweepDeg = sweep,
+        )
+    }
+}
+
+private fun pointOnCircle2D(centerX: Float, centerY: Float, radius: Float, angleDeg: Float): Point2D {
+    val rad = Math.toRadians(angleDeg.toDouble())
+    return Point2D(
+        x = centerX + (radius * cos(rad)).toFloat(),
+        y = centerY + (radius * sin(rad)).toFloat(),
+    )
+}
+
+/**
+ * Computes the closed annular sector geometry with parallel uniform [gapPx] radial gaps
+ * (`halfGapOuterDeg`, `halfGapInnerDeg`) and all 4 corners softened by [cornerRadiusPx]
+ * clamped safely to `<= 42%` of inner arc length and ring thickness.
+ *
+ * Returns `null` when the slice should be rendered as a complete 360° circle or is not yet wide
+ * enough during entrance animation to form a valid non-inverted inner arc.
+ */
+fun computeSquircleSectorGeometry(
+    arc: DonutSliceArc,
+    sliceCount: Int,
+    centerX: Float,
+    centerY: Float,
+    innerRadius: Float,
+    outerRadius: Float,
+    gapPx: Float,
+    cornerRadiusPx: Float,
+    visibleSlotSweepDeg: Float = arc.sweepDeg,
+): SquircleSectorGeometry? {
+    if (innerRadius <= 0f || outerRadius <= innerRadius || visibleSlotSweepDeg <= 0.1f) return null
+    if (sliceCount <= 1 && visibleSlotSweepDeg >= 359.99f) return null
+
+    val halfGapOuterDeg = if (sliceCount > 1 && outerRadius > 0f && gapPx > 0f) {
+        Math.toDegrees(asin(((gapPx / 2f) / outerRadius).coerceIn(0f, 0.99f).toDouble())).toFloat()
+    } else {
+        0f
+    }
+    val halfGapInnerDeg = if (sliceCount > 1 && innerRadius > 0f && gapPx > 0f) {
+        Math.toDegrees(asin(((gapPx / 2f) / innerRadius).coerceIn(0f, 0.99f).toDouble())).toFloat()
+    } else {
+        0f
+    }
+
+    val slotStartCanvas = -90f + arc.startDeg
+    val slotEndCanvas = slotStartCanvas + visibleSlotSweepDeg
+    val outerStartDeg = slotStartCanvas + halfGapOuterDeg
+    val outerEndDeg = slotEndCanvas - halfGapOuterDeg
+    val innerStartDeg = slotStartCanvas + halfGapInnerDeg
+    val innerEndDeg = slotEndCanvas - halfGapInnerDeg
+
+    val outerSweepDeg = outerEndDeg - outerStartDeg
+    val innerSweepDeg = innerEndDeg - innerStartDeg
+    if (innerSweepDeg <= 0.1f || outerSweepDeg <= 0.1f) return null
+
+    val thickness = outerRadius - innerRadius
+    val innerArcLen = (innerRadius * Math.toRadians(innerSweepDeg.toDouble())).toFloat()
+    val maxCorner = minOf(innerArcLen * 0.42f, thickness * 0.42f).coerceAtLeast(0f)
+    val clampedCorner = cornerRadiusPx.coerceIn(0f, maxCorner)
+
+    val outerCornerDeg = Math.toDegrees((clampedCorner / outerRadius).toDouble()).toFloat()
+    val innerCornerDeg = Math.toDegrees((clampedCorner / innerRadius).toDouble()).toFloat()
+
+    val pOuterStart = pointOnCircle2D(centerX, centerY, outerRadius, outerStartDeg)
+    val pOuterEnd = pointOnCircle2D(centerX, centerY, outerRadius, outerEndDeg)
+    val pInnerEnd = pointOnCircle2D(centerX, centerY, innerRadius, innerEndDeg)
+    val pInnerStart = pointOnCircle2D(centerX, centerY, innerRadius, innerStartDeg)
+
+    val dxS = pOuterStart.x - pInnerStart.x
+    val dyS = pOuterStart.y - pInnerStart.y
+    val lenS = hypot(dxS, dyS).coerceAtLeast(1f)
+    val uxS = dxS / lenS
+    val uyS = dyS / lenS
+    val pStartWallOuter = Point2D(pOuterStart.x - uxS * clampedCorner, pOuterStart.y - uyS * clampedCorner)
+    val pStartWallInner = Point2D(pInnerStart.x + uxS * clampedCorner, pInnerStart.y + uyS * clampedCorner)
+
+    val dxE = pOuterEnd.x - pInnerEnd.x
+    val dyE = pOuterEnd.y - pInnerEnd.y
+    val lenE = hypot(dxE, dyE).coerceAtLeast(1f)
+    val uxE = dxE / lenE
+    val uyE = dyE / lenE
+    val pEndWallOuter = Point2D(pOuterEnd.x - uxE * clampedCorner, pOuterEnd.y - uyE * clampedCorner)
+    val pEndWallInner = Point2D(pInnerEnd.x + uxE * clampedCorner, pInnerEnd.y + uyE * clampedCorner)
+
+    val pOuterArcStart = pointOnCircle2D(centerX, centerY, outerRadius, outerStartDeg + outerCornerDeg)
+    val pInnerArcEnd = pointOnCircle2D(centerX, centerY, innerRadius, innerEndDeg - innerCornerDeg)
+
+    return SquircleSectorGeometry(
+        arc = arc,
+        centerX = centerX,
+        centerY = centerY,
+        innerRadius = innerRadius,
+        outerRadius = outerRadius,
+        outerStartDeg = outerStartDeg,
+        outerSweepDeg = outerSweepDeg,
+        innerStartDeg = innerStartDeg,
+        innerSweepDeg = innerSweepDeg,
+        cornerRadiusPx = clampedCorner,
+        outerCornerDeg = outerCornerDeg,
+        innerCornerDeg = innerCornerDeg,
+        pOuterStart = pOuterStart,
+        pOuterEnd = pOuterEnd,
+        pInnerEnd = pInnerEnd,
+        pInnerStart = pInnerStart,
+        pStartWallOuter = pStartWallOuter,
+        pStartWallInner = pStartWallInner,
+        pEndWallOuter = pEndWallOuter,
+        pEndWallInner = pEndWallInner,
+        pOuterArcStart = pOuterArcStart,
+        pInnerArcEnd = pInnerArcEnd,
+    )
+}
+
+/**
+ * Polar coordinate hit-testing (`atan2` + radial ring bounds) returning [DonutHitResult.CenterWell]
+ * inside [innerRadiusPx], [DonutHitResult.Slice] inside the ring band, or [DonutHitResult.Outside].
+ */
+fun hitTestDonutRing(
+    tapX: Float,
+    tapY: Float,
+    centerX: Float,
+    centerY: Float,
+    innerRadiusPx: Float,
+    outerRadiusPx: Float,
+    arcs: List<DonutSliceArc>,
+): DonutHitResult {
+    val dx = tapX - centerX
+    val dy = tapY - centerY
+    val dist = hypot(dx, dy)
+    if (dist < innerRadiusPx) return DonutHitResult.CenterWell
+    if (dist > outerRadiusPx || arcs.isEmpty()) return DonutHitResult.Outside
+
+    val rawDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
+    val angleDeg = ((rawDeg % 360f) + 360f) % 360f
+
+    val directIdx = arcs.indexOfFirst { angleDeg >= it.startDeg && angleDeg < it.endDeg }
+    if (directIdx >= 0) {
+        return DonutHitResult.Slice(categoryId = arcs[directIdx].item.categoryId, index = directIdx)
+    }
+
+    val nearestIdx = arcs.indices.minByOrNull { idx ->
+        val diff = abs(angleDeg - arcs[idx].midAngleDeg) % 360f
+        if (diff > 180f) 360f - diff else diff
+    } ?: return DonutHitResult.Outside
+    return DonutHitResult.Slice(categoryId = arcs[nearestIdx].item.categoryId, index = nearestIdx)
 }

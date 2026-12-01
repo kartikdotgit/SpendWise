@@ -42,6 +42,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -81,20 +82,6 @@ fun ImportScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
-
-    // DEBUG: Log the state observed by Compose to distinguish ViewModel vs UI issues
-    LaunchedEffect(state) {
-        val stateName = when (state) {
-            is ImportState.Idle -> "Idle"
-            is ImportState.Analyzing -> "Analyzing"
-            is ImportState.AccountMapping -> "AccountMapping"
-            is ImportState.Review -> "Review"
-            is ImportState.Importing -> "Importing"
-            is ImportState.Success -> "Success"
-            is ImportState.Error -> "Error"
-        }
-        android.util.Log.d("SpendTrackImport", "COMPOSE_OBSERVED_STATE=$stateName")
-    }
 
     LaunchedEffect(selectedUris) {
         if (selectedUris.isNotEmpty()) viewModel.selectFiles(context, selectedUris, accounts)
@@ -148,14 +135,19 @@ fun ImportScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            val reducedMotion = rememberReducedMotionEnabled()
             AnimatedContent(
                 targetState = state,
                 contentKey = { it::class },
                 transitionSpec = {
-                    (fadeIn(tween(180, easing = SpendTrackMotion.EaseOut)) +
-                        scaleIn(initialScale = 0.97f, animationSpec = tween(180, easing = SpendTrackMotion.EaseOut))) togetherWith
-                        (fadeOut(tween(120, easing = SpendTrackMotion.EaseOut)) +
-                            scaleOut(targetScale = 0.98f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)))
+                    if (reducedMotion) {
+                        SpendTrackMotion.reducedFadeTransition()
+                    } else {
+                        (fadeIn(tween(180, easing = SpendTrackMotion.EaseOut)) +
+                            scaleIn(initialScale = 0.97f, animationSpec = tween(180, easing = SpendTrackMotion.EaseOut))) togetherWith
+                            (fadeOut(tween(120, easing = SpendTrackMotion.EaseOut)) +
+                                scaleOut(targetScale = 0.98f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)))
+                    }
                 },
                 label = "ImportStageTransition"
             ) { s ->
@@ -764,7 +756,7 @@ private fun TransactionReviewCard(
 
                 // Format paise correctly using formatIndianMoney
                 val formattedAmount = formatIndianMoney(transaction.amountPaise)
-                val isPositive = transaction.direction == com.spendtrack.app.importer.model.ImporterDirection.CREDIT ||
+                val isPositive = transaction.direction == com.spendtrack.app.importer.model.Direction.CREDIT ||
                         transaction.transactionType == ImporterTransactionType.INCOME ||
                         transaction.transactionType == ImporterTransactionType.REFUND
 

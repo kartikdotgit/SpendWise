@@ -497,6 +497,9 @@ class ImportedTransactionMutationTest {
                 return id
             }
             override suspend fun insertAll(entities: List<CardPaymentEntity>) { cardPaymentsList.addAll(entities) }
+            override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
+                cardPaymentsList.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
+            }
             override suspend fun clear() { cardPaymentsList.clear() }
         }
 

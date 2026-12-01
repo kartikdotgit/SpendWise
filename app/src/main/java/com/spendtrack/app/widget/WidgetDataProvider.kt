@@ -5,10 +5,9 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
-import com.spendtrack.app.ui.dashboard.CreditCardUsageSummary
 import com.spendtrack.app.ui.dashboard.SavingsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
+import com.spendtrack.app.ui.formatIndianWholeRupees
 import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
@@ -167,85 +166,18 @@ object WidgetDataProvider {
 
     fun formatMoney(paise: Long, isLocked: Boolean = false): String {
         if (isLocked) return "₹••••"
-        val rupees = paise / 100.0
-        return "₹" + String.format(Locale.US, "%,.0f", rupees)
+        return formatIndianWholeRupees(paise, rounded = true)
     }
 
     fun formatCompactMoney(paise: Long, isLocked: Boolean = false): String {
         if (isLocked) return "₹••••"
-        val rupees = paise / 100.0
-        return when {
-            rupees >= 10_000_000 -> "₹" + String.format(Locale.US, "%.1fCr", rupees / 10_000_000)
-            rupees >= 100_000 -> "₹" + String.format(Locale.US, "%.1fL", rupees / 100_000)
-            rupees >= 10_000 -> "₹" + String.format(Locale.US, "%.1fK", rupees / 1_000)
-            else -> "₹" + String.format(Locale.US, "%.0f", rupees)
-        }
-    }
-
-    suspend fun loadAllCardsGaugeSnapshot(context: Context): CreditCardGaugeWidgetSnapshot {
-        return runCatching {
-            val locked = BiometricPreferences.isEnabled(context)
-            val accounts = DatabaseProvider.get(context).accounts().observeAll().first()
-            val creditCards = accounts.filter { it.isCreditCard }
-            val summary = CreditCardUsageCalculator.calculateCombined(accounts)
-            CreditCardGaugeWidgetSnapshot(
-                cardCount = creditCards.size,
-                cardFound = creditCards.isNotEmpty(),
-                summary = summary,
-                isLocked = locked,
-            )
-        }.getOrElse {
-            CreditCardGaugeWidgetSnapshot(
-                cardCount = 0,
-                cardFound = false,
-                summary = CreditCardUsageCalculator.calculate(0L, 0L, 0),
-                isLocked = BiometricPreferences.isEnabled(context),
-            )
-        }
-    }
-
-    suspend fun loadSpecificCardGaugeSnapshot(context: Context, selectedCardId: Long?): CreditCardGaugeWidgetSnapshot {
-        return runCatching {
-            val locked = BiometricPreferences.isEnabled(context)
-            val accounts = DatabaseProvider.get(context).accounts().observeAll().first()
-            val card = selectedCardId?.let { targetId ->
-                accounts.firstOrNull { it.isCreditCard && it.id == targetId }
-            }
-            if (card == null) {
-                CreditCardGaugeWidgetSnapshot(
-                    cardCount = accounts.count { it.isCreditCard },
-                    cardFound = false,
-                    summary = CreditCardUsageCalculator.calculate(0L, 0L, 0),
-                    isLocked = locked,
-                )
-            } else {
-                CreditCardGaugeWidgetSnapshot(
-                    cardId = card.id,
-                    cardName = card.name,
-                    maskedNumber = card.maskedNumber,
-                    cardCount = 1,
-                    cardFound = true,
-                    summary = CreditCardUsageCalculator.calculateForCard(card),
-                    isLocked = locked,
-                )
-            }
-        }.getOrElse {
-            CreditCardGaugeWidgetSnapshot(
-                cardCount = 0,
-                cardFound = false,
-                summary = CreditCardUsageCalculator.calculate(0L, 0L, 0),
-                isLocked = BiometricPreferences.isEnabled(context),
-            )
+        val sign = if (paise < 0L) "−" else ""
+        val absRupees = kotlin.math.abs(paise.toDouble()) / 100.0
+        return sign + when {
+            absRupees >= 10_000_000 -> "₹" + String.format(Locale.US, "%.1fCr", absRupees / 10_000_000)
+            absRupees >= 100_000 -> "₹" + String.format(Locale.US, "%.1fL", absRupees / 100_000)
+            absRupees >= 10_000 -> "₹" + String.format(Locale.US, "%.1fK", absRupees / 1_000)
+            else -> "₹" + String.format(Locale.US, "%.0f", absRupees)
         }
     }
 }
-
-data class CreditCardGaugeWidgetSnapshot(
-    val cardId: Long? = null,
-    val cardName: String = "",
-    val maskedNumber: String = "",
-    val cardCount: Int = 0,
-    val cardFound: Boolean = false,
-    val summary: CreditCardUsageSummary,
-    val isLocked: Boolean = false,
-)

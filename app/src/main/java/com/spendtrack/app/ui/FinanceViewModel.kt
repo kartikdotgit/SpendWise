@@ -14,6 +14,7 @@ import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.ListenerEventLogEntity
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.MerchantRuleEntity
 import com.spendtrack.app.data.local.MutedSenderRuleEntity
 import com.spendtrack.app.data.repository.FinanceRepository
@@ -25,6 +26,7 @@ import com.spendtrack.app.notifications.NotificationDraftRepository
 import com.spendtrack.app.notifications.SandboxTestResult
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,7 +53,6 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     private fun launchAction(action: suspend () -> Unit) = viewModelScope.launch {
         runCatching { action() }
             .onFailure {
-                it.printStackTrace()
                 _errorMessage.value = it.localizedMessage ?: "An unexpected error occurred"
             }
     }
@@ -62,11 +63,13 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     val loans = repository.loans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val owed = repository.owed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val budgets = repository.budgets.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val cardPayments = repository.cardPayments.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val fixedDeposits = repository.fixedDeposits.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val recurringTransactions = repository.recurringTransactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val people = repository.people.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val activePeople = repository.activePeople.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val pendingDraftsState = draftRepository.pendingDrafts
+        .map<List<PendingTransactionEntity>, List<PendingTransactionEntity>?> { it }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val pendingDrafts = draftRepository.pendingDrafts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val pendingDraftCount = draftRepository.pendingCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val mutedSenderRules = draftRepository.mutedRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -198,14 +201,20 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun deleteRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.deleteRecurringTransaction(schedule); notifyWidgets() }
     fun toggleRecurringTransaction(id: Long, isEnabled: Boolean) = launchAction { repository.toggleRecurringTransaction(id, isEnabled); notifyWidgets() }
     fun processDueRecurringTransactions() = launchAction { repository.processDueRecurringTransactions(); notifyWidgets() }
-    fun exportBackup(onResult: (Result<String>) -> Unit) = viewModelScope.launch { runCatching { backupRepository.export() }.also(onResult) }
+    fun exportBackup(onResult: (Result<String>) -> Unit) = viewModelScope.launch {
+        runCatching { withContext(Dispatchers.IO) { backupRepository.export() } }.also(onResult)
+    }
     fun restoreBackup(text: String, onResult: (Result<Unit>) -> Unit) = viewModelScope.launch { runCatching { withContext(Dispatchers.IO) { backupRepository.restore(text) } }.also { onResult(it); notifyWidgets() } }
 
     fun approveDraft(draftId: Long, fallbackDefaultAccountId: Long?) = launchAction {
         val result = draftRepository.approveDraft(draftId, fallbackDefaultAccountId)
-        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
-        if (result is ApproveResult.Approved) {
-            notifyWidgets()
+        if (result !is ApproveResult.NeedsAttention) {
+            DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+        }
+        when (result) {
+            is ApproveResult.Approved -> notifyWidgets()
+            is ApproveResult.NeedsAttention -> reportError(result.reason)
+            ApproveResult.AlreadyHandled -> Unit
         }
     }
 

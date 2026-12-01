@@ -37,7 +37,6 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     val loans = database.loans().observeAll()
     val owed = database.owed().observeAll()
     val budgets = database.budgets().observeAll()
-    val cardPayments = database.cardPayments().observeAll()
     val fixedDeposits = database.fixedDeposits().observeAll()
     val recurringTransactions: Flow<List<RecurringTransactionEntity>> = database.recurringTransactions().observeAll()
     val people: Flow<List<PersonEntity>> = database.people().observeAll()
@@ -190,6 +189,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             val destAccount = transaction.destinationAccountId?.let { database.accounts().getById(it) }
             database.transactions().delete(transaction)
             database.owed().deleteForTransaction(transaction.id)
+            if (destAccount?.isCreditCard == true) {
+                database.cardPayments().deleteMatching(
+                    cardId = destAccount.id,
+                    sourceId = transaction.accountId,
+                    amountPaise = transaction.amountPaise,
+                    dateEpochDay = transaction.dateEpochDay
+                )
+            }
             if (!transaction.isExcludedFromCalculations) {
                 if (account != null) {
                     val sourceDelta = if (account.isCreditCard) transaction.amountPaise else -transaction.amountPaise
@@ -337,22 +344,65 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         }
 
         database.transactions().update(updated)
-        database.owed().deleteForTransaction(previous.id)
-        if (updated.type != TransactionType.TRANSFER) recordSharedRecovery(updated)
+        reconcileSharedRecovery(previous.id, updated)
 
-        val earliestEpochDay = minOf(previous.dateEpochDay, updated.dateEpochDay)
-        setOfNotNull(
-            previous.accountId,
-            previous.destinationAccountId,
-            updated.accountId,
-            updated.destinationAccountId
-        ).forEach { affectedId ->
-            recalculateSliceAccountInterestIfNeeded(affectedId, earliestEpochDay)
+        if (!(updated.type == TransactionType.INCOME && SavingsInterestCalculator.isAutomatedInterestDescription(updated.description))) {
+            val earliestEpochDay = minOf(previous.dateEpochDay, updated.dateEpochDay)
+            setOfNotNull(
+                previous.accountId,
+                previous.destinationAccountId,
+                updated.accountId,
+                updated.destinationAccountId
+            ).forEach { affectedId ->
+                recalculateSliceAccountInterestIfNeeded(affectedId, earliestEpochDay)
+            }
+        }
+    }
+
+    private suspend fun reconcileSharedRecovery(previousId: Long, updated: TransactionEntity) {
+        if (updated.type != TransactionType.EXPENSE || !updated.isShared) {
+            database.owed().deleteForTransaction(previousId)
+            return
+        }
+        val targets = buildOwedEntities(updated)
+        val existingRemaining = database.owed().getBySourceTransactionId(previousId).toMutableList()
+        for (target in targets) {
+            val matchIndex = existingRemaining.indexOfFirst {
+                it.direction == target.direction &&
+                    it.personName.trim().equals(target.personName.trim(), ignoreCase = true)
+            }
+            if (matchIndex >= 0) {
+                val existing = existingRemaining.removeAt(matchIndex)
+                val preservedRepaid = existing.repaidAmountPaise.coerceIn(0L, target.originalAmountPaise)
+                val remaining = (target.originalAmountPaise - preservedRepaid).coerceAtLeast(0L)
+                database.owed().update(
+                    existing.copy(
+                        personName = target.personName,
+                        amountPaise = remaining,
+                        originalAmountPaise = target.originalAmountPaise,
+                        repaidAmountPaise = preservedRepaid,
+                        note = target.note
+                    )
+                )
+            } else {
+                database.owed().insert(target)
+            }
+        }
+        for (stale in existingRemaining) {
+            database.owed().delete(stale)
         }
     }
 
     private suspend fun recordSharedRecovery(transaction: TransactionEntity) {
-        if (transaction.type != TransactionType.EXPENSE || !transaction.isShared) return
+        val entries = buildOwedEntities(transaction)
+        for (entry in entries) {
+            database.owed().insert(entry)
+        }
+    }
+
+    private fun buildOwedEntities(transaction: TransactionEntity): List<OwedEntity> {
+        if (transaction.type != TransactionType.EXPENSE || !transaction.isShared) return emptyList()
+        val result = mutableListOf<OwedEntity>()
 
         // 1. Check if detailed split information exists
         val split = SharedExpenseHelper.deserialize(transaction.splitDetails)
@@ -363,7 +413,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 // I paid for the group -> participants owe me their shares
                 for ((person, share) in split.shares) {
                     if (!person.equals(payer, ignoreCase = true) && !person.equals("You", ignoreCase = true) && !person.equals("Me", ignoreCase = true) && share > 0L) {
-                        database.owed().insert(
+                        result.add(
                             OwedEntity(
                                 personName = person.trim(),
                                 amountPaise = share,
@@ -380,7 +430,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 // Another person paid -> I owe the payer my share
                 val myShare = split.shares["You"] ?: split.shares["Me"] ?: (transaction.mySharePaise ?: 0L)
                 if (myShare > 0L) {
-                    database.owed().insert(
+                    result.add(
                         OwedEntity(
                             personName = payer.trim(),
                             amountPaise = myShare,
@@ -393,7 +443,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     )
                 }
             }
-            return
+            return result
         }
 
         // 2. Comma-separated names in sharedWith or single person
@@ -405,7 +455,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 var remainder = recoverable % names.size
                 for (name in names) {
                     val share = base + if (remainder > 0L) { remainder--; 1L } else 0L
-                    database.owed().insert(
+                    result.add(
                         OwedEntity(
                             personName = name,
                             amountPaise = share,
@@ -418,7 +468,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     )
                 }
             } else if (names.size == 1) {
-                database.owed().insert(
+                result.add(
                     OwedEntity(
                         personName = names[0],
                         amountPaise = recoverable,
@@ -431,6 +481,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 )
             }
         }
+        return result
     }
 
     suspend fun addAccount(
@@ -1249,9 +1300,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 }
                 .toList()
 
+            val firstPeriodStartEpoch = SavingsInterestPeriods.containing(nextDay, frequency).start.toEpochDay()
             val startEpoch = minOf(
-                account.lastInterestPostingEpochDay ?: nextDay.toEpochDay(),
-                nextDay.toEpochDay()
+                account.lastInterestPostingEpochDay ?: firstPeriodStartEpoch,
+                firstPeriodStartEpoch
             )
 
             val dailyBalances = SavingsInterestCalculator.reconstructDailyBalances(
@@ -1326,15 +1378,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                             payout
                         }
                         else -> {
-                            val balances = SavingsInterestCalculator.reconstructDailyBalances(
-                                currentBalancePaise = currentBalance,
-                                todayEpochDay = today.toEpochDay(),
-                                accountTransactions = accountTransactions,
-                                startEpochDay = period.start.toEpochDay(),
-                                endEpochDay = period.end.toEpochDay(),
-                            )
                             SavingsInterestCalculator.calculateInterestPaise(
-                                dailyBalances = balances,
+                                dailyBalances = dailyBalances,
                                 fallbackBalancePaise = currentBalance,
                                 interestRateBps = account.interestRateBps,
                                 method = runCatching { InterestCalculationMethod.valueOf(account.interestCalculationMethod) }
@@ -1372,10 +1417,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                         allTransactions += transaction.copy(id = txId)
                         postedCount++
 
-                        if (frequency == InterestCreditFrequency.DAILY) {
-                            val postingEpochDay = postingDate.toEpochDay()
-                            for (d in postingEpochDay..through.toEpochDay()) {
-                                dailyBalances[d] = (dailyBalances[d] ?: currentBalance) + interest
+                        val balanceCreditEpochDay = minOf(period.end.plusDays(1), today).toEpochDay()
+                        for (d in balanceCreditEpochDay..through.toEpochDay()) {
+                            dailyBalances[d]?.let { existingBal ->
+                                dailyBalances[d] = existingBal + interest
                             }
                         }
                     }

@@ -30,7 +30,10 @@ import com.spendtrack.app.data.local.CompoundingFrequency
 import com.spendtrack.app.data.local.FixedDepositCalculator
 import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.FixedDepositStatus
+import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.parsePercentBps
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -149,8 +152,9 @@ fun FixedDepositsScreen(
             }
 
             item {
+                val reducedMotion = rememberReducedMotionEnabled()
                 Card(
-                    modifier = Modifier.fillMaxWidth().animateContentSize(),
+                    modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                     shape = MaterialTheme.shapes.extraLarge,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
@@ -405,7 +409,7 @@ fun FixedDepositFormScreen(
     val selectedAccount = accounts.getOrNull(accountIndex)
 
     val principalPaise = parsePaise(principal)
-    val rateBps = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt()
+    val rateBps = parsePercentBps(interestRate)
     val maturityAmountPaise = parsePaise(maturityAmount)
 
     val initialMaturityPaise = initial?.maturityAmountPaise ?: 0L
@@ -414,7 +418,7 @@ fun FixedDepositFormScreen(
             initialMaturityPaise
         } else {
             val p = parsePaise(principal)
-            val r = ((interestRate.toDoubleOrNull() ?: 0.0) * 100).toInt()
+            val r = parsePercentBps(interestRate)
             FixedDepositCalculator.calculateMaturityAmountPaise(
                 principalPaise = p,
                 interestRateBps = r,

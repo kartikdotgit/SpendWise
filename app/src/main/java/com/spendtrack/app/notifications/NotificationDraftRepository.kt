@@ -33,6 +33,7 @@ sealed class CaptureResult {
 sealed class ApproveResult {
     data class Approved(val transactionId: Long, val draft: PendingTransactionEntity) : ApproveResult()
     data object AlreadyHandled : ApproveResult()
+    data class NeedsAttention(val reason: String) : ApproveResult()
 }
 
 data class SandboxTestResult(
@@ -335,7 +336,7 @@ class NotificationDraftRepository(
             ?: fallbackDefaultAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
             ?: accounts.firstOrNull { !it.isCreditCard }
             ?: accounts.firstOrNull()
-            ?: error("No accounts available to save transaction")
+            ?: return@withTransaction ApproveResult.NeedsAttention("Add or select an account before approving this draft.")
 
         val dateEpochDay = Instant.ofEpochMilli(draft.postedAt)
             .atZone(ZoneId.systemDefault())
@@ -347,7 +348,7 @@ class NotificationDraftRepository(
         val txEntity = if (draft.type == TransactionType.TRANSFER) {
             val destAccountId = draft.destinationAccountId?.takeIf { dst ->
                 dst != resolvedAccount.id && accounts.any { it.id == dst }
-            }
+            } ?: return@withTransaction ApproveResult.NeedsAttention("Select a valid destination account before approving this transfer.")
             TransactionEntity(
                 dateEpochDay = dateEpochDay,
                 description = description,
@@ -431,7 +432,13 @@ class NotificationDraftRepository(
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction false
         if (draft.status != PendingTransactionStatus.PENDING) return@withTransaction false
-        pendingDao.update(draft.copy(status = PendingTransactionStatus.DISMISSED))
+        pendingDao.update(
+            draft.copy(
+                rawTitle = "",
+                rawText = "",
+                status = PendingTransactionStatus.DISMISSED
+            )
+        )
         true
     }
 
@@ -466,7 +473,13 @@ class NotificationDraftRepository(
         }
         val draft = database.pendingTransactions().getById(draftId)
         if (draft != null && draft.status == PendingTransactionStatus.PENDING) {
-            database.pendingTransactions().update(draft.copy(status = PendingTransactionStatus.DISMISSED))
+            database.pendingTransactions().update(
+                draft.copy(
+                    rawTitle = "",
+                    rawText = "",
+                    status = PendingTransactionStatus.DISMISSED
+                )
+            )
             true
         } else {
             false
@@ -517,7 +530,8 @@ class NotificationDraftRepository(
             amountPaise = parsed.amountPaise,
             type = parsed.type,
             minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
-            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS
+            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS,
+            utrOrRef = parsed.utrOrRef?.takeIf { it.isNotBlank() }
         )
     }
 

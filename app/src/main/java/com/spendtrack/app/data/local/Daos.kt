@@ -126,6 +126,8 @@ interface CardPaymentDao {
     fun observeAll(): Flow<List<CardPaymentEntity>>
     @Insert suspend fun insert(entity: CardPaymentEntity): Long
     @Insert suspend fun insertAll(entities: List<CardPaymentEntity>)
+    @Query("DELETE FROM card_payments WHERE cardAccountId = :cardId AND sourceAccountId = :sourceId AND amountPaise = :amountPaise AND dateEpochDay = :dateEpochDay")
+    suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long)
     @Query("DELETE FROM card_payments") suspend fun clear()
 }
 

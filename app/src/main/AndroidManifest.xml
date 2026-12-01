@@ -2,7 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- Package visibility strictly for allowlisted SMS, UPI, and Indian banking apps (no INTERNET or QUERY_ALL_PACKAGES) -->
     <queries>
@@ -35,6 +34,8 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_spendtrack"
         android:label="SpendWise"
         android:roundIcon="@mipmap/ic_spendtrack_round"

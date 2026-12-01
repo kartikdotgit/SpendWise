@@ -1,6 +1,7 @@
 package com.spendtrack.app.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.RoundedPolygon
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 
 /** Applies tabular lining numerals so dynamic financial figures never jitter horizontally. */
@@ -226,10 +228,11 @@ fun ExpressiveSelectionField(
     expanded: Boolean = false
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
     val interactionSource = remember { MutableInteractionSource() }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "SelectionArrowRotation"
     )
     Surface(
@@ -368,10 +371,11 @@ fun ExpressiveWavyProgressBar(
     trackColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotionEnabled()
     val clamped = progress.coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.defaultEffectsSpec(),
         label = "WavyProgress"
     )
     LinearWavyProgressIndicator(
@@ -380,7 +384,7 @@ fun ExpressiveWavyProgressBar(
         color = color,
         trackColor = trackColor,
         amplitude = { p -> if (p <= 0.01f || p >= 0.995f) 0f else 0.7f },
-        waveSpeed = 12.dp,
+        waveSpeed = if (reducedMotion) 0.dp else 12.dp,
         gapSize = WavyProgressIndicatorDefaults.LinearIndicatorTrackGapSize
     )
 }

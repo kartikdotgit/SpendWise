@@ -13,6 +13,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.KeyboardType
@@ -20,7 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.ui.DefaultAccountPreferences
+import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
@@ -56,22 +61,17 @@ fun AddTransactionScreen(
     originalNotificationRef: String? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
-    var description by remember(initial?.id, draftId) { mutableStateOf(initial?.description.orEmpty()) }
-    var amount by remember(initial?.id, draftId) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    var description by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.description.orEmpty()) }
+    var amount by rememberSaveable(initial?.id, draftId) {
         mutableStateOf(
             initial?.let { java.math.BigDecimal.valueOf(it.amountPaise, 2).toPlainString() }.orEmpty()
         )
     }
-    var transactionType by remember(initial?.id, draftId, initialType) { mutableStateOf(initial?.type ?: initialType) }
-    var isExcludedFromCalculations by remember(initial?.id, draftId) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
-    var shared by remember(initial?.id, draftId) { mutableStateOf(initial?.isShared == true) }
-    var share by remember(initial?.id, draftId) {
-        mutableStateOf(
-            initial?.mySharePaise?.let { java.math.BigDecimal.valueOf(it, 2).toPlainString() }.orEmpty()
-        )
-    }
-    var sharedWith by remember(initial?.id, draftId) { mutableStateOf(initial?.sharedWith.orEmpty()) }
-    var originalPreviewExpanded by remember(draftId) { mutableStateOf(false) }
+    var transactionType by rememberSaveable(initial?.id, draftId, initialType) { mutableStateOf(initial?.type ?: initialType) }
+    var isExcludedFromCalculations by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
+    var shared by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.isShared == true) }
+    var originalPreviewExpanded by rememberSaveable(draftId) { mutableStateOf(false) }
 
     // Multi-participant split state comes from the central people directory.
     val initialSplit = remember(initial?.id) { initial?.splitDetails?.let { SharedExpenseHelper.deserialize(it) } }
@@ -100,7 +100,13 @@ fun AddTransactionScreen(
         }
         list
     }
-    var selectedParticipants by remember(initial?.id, availableMembers) {
+    val participantSetSaver = remember {
+        listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    }
+    var selectedParticipants by rememberSaveable(initial?.id, draftId, stateSaver = participantSetSaver) {
         val set = mutableSetOf<String>()
         if (initialSplit != null && initialSplit.participants.isNotEmpty()) {
             set.addAll(initialSplit.participants)
@@ -116,8 +122,18 @@ fun AddTransactionScreen(
         }
         mutableStateOf(set.toSet())
     }
-    var splitMethod by remember(initial?.id) { mutableStateOf(initialSplit?.splitMethod ?: SplitMethod.EQUAL) }
-    val customShares = remember(initial?.id) {
+    var splitMethod by rememberSaveable(initial?.id, draftId) { mutableStateOf(initialSplit?.splitMethod ?: SplitMethod.EQUAL) }
+    val customSharesSaver = remember {
+        listSaver<SnapshotStateMap<String, String>, String>(
+            save = { map -> map.entries.flatMap { listOf(it.key, it.value) } },
+            restore = { flat ->
+                mutableStateMapOf<String, String>().apply {
+                    flat.chunked(2).forEach { pair -> if (pair.size == 2) put(pair[0], pair[1]) }
+                }
+            }
+        )
+    }
+    val customShares = rememberSaveable(initial?.id, draftId, saver = customSharesSaver) {
         val map = mutableStateMapOf<String, String>()
         if (initialSplit != null && initialSplit.shares.isNotEmpty()) {
             initialSplit.shares.forEach { (name, pa) ->
@@ -126,33 +142,37 @@ fun AddTransactionScreen(
         }
         map
     }
-    var showCreateParticipantDialog by remember { mutableStateOf(false) }
-    var newParticipantName by remember { mutableStateOf("") }
-    var dateEpochDay by remember(initial?.id, draftId) { mutableLongStateOf(initial?.dateEpochDay ?: LocalDate.now().toEpochDay()) }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var showCreateParticipantDialog by rememberSaveable { mutableStateOf(false) }
+    var newParticipantName by rememberSaveable { mutableStateOf("") }
+    var dateEpochDay by rememberSaveable(initial?.id, draftId) { mutableLongStateOf(initial?.dateEpochDay ?: LocalDate.now().toEpochDay()) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
 
     // Recurring options
-    var isRecurring by remember { mutableStateOf(false) }
-    var frequency by remember { mutableStateOf(RecurrenceFrequency.MONTHLY) }
-    var hasEndDate by remember { mutableStateOf(false) }
-    var endDateEpochDay by remember { mutableLongStateOf(LocalDate.now().plusMonths(6).toEpochDay()) }
-    var showEndDatePicker by remember { mutableStateOf(false) }
+    var isRecurring by rememberSaveable(initial?.id, draftId) { mutableStateOf(false) }
+    var frequency by rememberSaveable(initial?.id, draftId) { mutableStateOf(RecurrenceFrequency.MONTHLY) }
+    var hasEndDate by rememberSaveable(initial?.id, draftId) { mutableStateOf(false) }
+    var endDateEpochDay by rememberSaveable(initial?.id, draftId) { mutableLongStateOf(LocalDate.now().plusMonths(6).toEpochDay()) }
+    var showEndDatePicker by rememberSaveable { mutableStateOf(false) }
 
     // Account selection for Income/Expense (pre-select default account when adding new transaction)
-    var accountIndex by remember(initial?.id, draftId, accounts, defaultAccountId) {
+    var accountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
         mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
     }
     // Category selection (only for Income/Expense)
-    var categoryIndex by remember(initial?.id, draftId, categories, transactionType) { mutableIntStateOf(
+    var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType) { mutableIntStateOf(
         if (transactionType == TransactionType.TRANSFER) 0
-        else categories.filter { it.isIncomeCategory == (transactionType == TransactionType.INCOME) }.indexOfFirst { it.id == initial?.categoryId }.coerceAtLeast(0)
+        else resolveCategoryIndex(
+            categories = categories,
+            isIncome = transactionType == TransactionType.INCOME,
+            initialCategoryId = initial?.categoryId
+        )
     ) }
     var accountMenuExpanded by remember { mutableStateOf(false) }; var categoryMenuExpanded by remember { mutableStateOf(false) }
     // Transfer-specific: source and destination accounts (From defaults to default account for new transfers)
-    var fromAccountIndex by remember(initial?.id, draftId, accounts, defaultAccountId) {
+    var fromAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
         mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
     }
-    var toAccountIndex by remember(initial?.id, draftId, accounts, defaultAccountId) { mutableIntStateOf(
+    var toAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) { mutableIntStateOf(
         if (initial?.destinationAccountId != null) {
             accounts.indexOfFirst { it.id == initial.destinationAccountId }.coerceAtLeast(0)
         } else if (accounts.size > 1) {
@@ -165,12 +185,14 @@ fun AddTransactionScreen(
     val isTransfer = transactionType == TransactionType.TRANSFER
     val isIncome = transactionType == TransactionType.INCOME
     val filtered = remember(categories, isIncome, initial) {
-        categories.filter { it.isIncomeCategory == isIncome && (!it.isDisabled || it.id == initial?.categoryId) }
+        filterSelectableCategories(categories, isIncome, initial?.categoryId)
     }
     val accountNames = remember(accounts) { accounts.map { it.name } }
     val categoryNames = remember(filtered) { filtered.map { it.name } }
-    val account = accounts.getOrNull(accountIndex); val category = filtered.getOrNull(categoryIndex)
-    val fromAccount = accounts.getOrNull(fromAccountIndex); val toAccount = accounts.getOrNull(toAccountIndex)
+    val account = accounts.getOrNull(accountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
+    val category = filtered.getOrNull(categoryIndex.coerceIn(0, (filtered.size - 1).coerceAtLeast(0)))
+    val fromAccount = accounts.getOrNull(fromAccountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
+    val toAccount = accounts.getOrNull(toAccountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
     val paise = parsePaise(amount)
     val equalShares = remember(paise, selectedParticipants) {
         SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
@@ -213,7 +235,7 @@ fun AddTransactionScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(),
+                    .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
@@ -249,7 +271,11 @@ fun AddTransactionScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    AnimatedVisibility(visible = originalPreviewExpanded) {
+                    AnimatedVisibility(
+                        visible = originalPreviewExpanded,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (!originalNotificationTitle.isNullOrBlank()) {
                                 Text(
@@ -329,7 +355,7 @@ fun AddTransactionScreen(
             SelectionMenu("Account", account?.name ?: "No account", accountNames, accountNames.isNotEmpty(), accountMenuExpanded, { accountMenuExpanded = it }) { accountIndex = it }
             SelectionMenu("Category", category?.name ?: "No matching category", categoryNames, categoryNames.isNotEmpty(), categoryMenuExpanded, { categoryMenuExpanded = it }) { categoryIndex = it }
             if (!isIncome) {
-                Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -341,7 +367,11 @@ fun AddTransactionScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Shared expense", style = MaterialTheme.typography.bodyLarge)
                     }
-                    AnimatedVisibility(visible = shared) {
+                    AnimatedVisibility(
+                        visible = shared,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Participants", style = MaterialTheme.typography.titleSmall)
                             // Chips for group members with + Create New as last option
@@ -464,7 +494,11 @@ fun AddTransactionScreen(
                 checked = isRecurring,
                 onCheckedChange = { haptics.selection(); isRecurring = it }
             ) {
-                    AnimatedVisibility(visible = isRecurring) {
+                    AnimatedVisibility(
+                        visible = isRecurring,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Frequency", style = MaterialTheme.typography.bodyMedium)
                             RecurrenceFrequencySelector(
@@ -479,7 +513,11 @@ fun AddTransactionScreen(
                                 Text("Set End Date", style = MaterialTheme.typography.bodyMedium)
                                 Switch(checked = hasEndDate, onCheckedChange = { haptics.selection(); hasEndDate = it })
                             }
-                            AnimatedVisibility(visible = hasEndDate) {
+                            AnimatedVisibility(
+                                visible = hasEndDate,
+                                enter = SpendTrackMotion.expandEnter(reducedMotion),
+                                exit = SpendTrackMotion.expandExit(reducedMotion),
+                            ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     ExpressiveDateButton(
                                         label = "End Date",
@@ -721,8 +759,9 @@ private fun TransactionToggleCard(
     onCheckedChange: (Boolean) -> Unit,
     content: @Composable ColumnScope.() -> Unit = {}
 ) {
+    val reducedMotion = rememberReducedMotionEnabled()
     Card(
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
+        modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -762,3 +801,19 @@ private fun TransactionToggleCard(
         }
     }
 }
+
+internal fun filterSelectableCategories(
+    categories: List<CategoryEntity>,
+    isIncome: Boolean,
+    initialCategoryId: Long?,
+): List<CategoryEntity> = categories.filter {
+    it.isIncomeCategory == isIncome && (!it.isDisabled || it.id == initialCategoryId)
+}
+
+internal fun resolveCategoryIndex(
+    categories: List<CategoryEntity>,
+    isIncome: Boolean,
+    initialCategoryId: Long?,
+): Int = filterSelectableCategories(categories, isIncome, initialCategoryId)
+    .indexOfFirst { it.id == initialCategoryId }
+    .coerceAtLeast(0)

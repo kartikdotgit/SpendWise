@@ -266,4 +266,40 @@ class TransferFeatureTest {
         assertEquals(20L, result[0].destinationAccountId)
         assertEquals(com.spendtrack.app.importer.model.ImportStatus.EXCLUDED, result[1].status)
     }
+
+    @Test
+    fun testTransferMatcher_doesNotPairUnrelatedMerchantDebitAndCreditWithoutCueOrRef() {
+        val date = LocalDate.of(2026, 9, 6).toEpochDay()
+        val debit = com.spendtrack.app.importer.model.NormalizedTransaction(
+            dateEpochDay = date,
+            amountPaise = 500_00L,
+            direction = com.spendtrack.app.importer.model.Direction.DEBIT,
+            rawNarration = "UPI-SWIGGY ORDER",
+            normalizedMerchant = "Swiggy",
+            referenceNumber = null,
+            transactionType = com.spendtrack.app.importer.model.ImporterTransactionType.EXPENSE,
+            sourceAccountId = 10L,
+            sourceFilename = "stmtA.pdf",
+            parserIdentifier = "test_parser",
+            duplicateFingerprint = "fp1"
+        )
+        val credit = com.spendtrack.app.importer.model.NormalizedTransaction(
+            dateEpochDay = date + 1,
+            amountPaise = 500_00L,
+            direction = com.spendtrack.app.importer.model.Direction.CREDIT,
+            rawNarration = "ACH BONUS FROM EMPLOYER",
+            normalizedMerchant = "Employer",
+            referenceNumber = null,
+            transactionType = com.spendtrack.app.importer.model.ImporterTransactionType.INCOME,
+            sourceAccountId = 20L,
+            sourceFilename = "stmtB.pdf",
+            parserIdentifier = "test_parser",
+            duplicateFingerprint = "fp2"
+        )
+
+        val result = com.spendtrack.app.importer.matching.TransferMatcher.matchTransfers(listOf(debit, credit))
+        assertEquals(com.spendtrack.app.importer.model.ImporterTransactionType.EXPENSE, result[0].transactionType)
+        assertEquals(com.spendtrack.app.importer.model.ImporterTransactionType.INCOME, result[1].transactionType)
+        assertNotEquals(com.spendtrack.app.importer.model.ImportStatus.EXCLUDED, result[1].status)
+    }
 }

@@ -1,15 +1,15 @@
 01 Sep '26 - 26 Sep '26
 1/2
-KARTIK KIRAN DESHPANDE
-Customer ID 380004185728 atom name Emergency fund
+SAMPLE ACCOUNT HOLDER
+Customer ID 000000000099 atom name Emergency fund
 Phone 9284893719 Branch Ground Floor, Ashford Park View, Indiqube, 80
 Feet Rd, 3rd Block, Koramangala, Bengaluru,
-Email kartikdeshpande15@gmail.com Karnataka, INDIA, 560034
-CKYC number 40010806826738 Address C O KIRAN DIGAMBAR DESHPANDE P 401
-PRATHAM, HOUSING SOCIETY KASARI ROAD
-Nominee Shubhankar Deshpande TALEGAON DHAMDHERE, PUNE, NEAR BAZAR
-MAIDAN TALEGAON DHAMDHERE TALEGAON,
-MAHARASHTRA, INDIA, 412208
+Email sample.user@example.com Karnataka, INDIA, 560034
+CKYC number 40010806826738 Address C O KIRAN DIGAMBAR HOLDER P SAMPLE
+SAMPLE, SAMPLE SAMPLE KASARI ROAD
+Nominee Shubhankar HOLDER Sample Town, PUNE, NEAR BAZAR
+MAIDAN Sample Town SAMPLETOWN,
+MAHARASHTRA, INDIA, 411001
 Opening balance Total credits Interest earned Total debits Closing balance
 + + - =
 ₹3,961.23 ₹3,991 ₹21.35 ₹1 ₹7,972.58
@@ -29,7 +29,7 @@ DATE DETAILS REF NO. AMOUNT BALANCE
 11 Sep '26 Add money 815566871_1 ₹500 ₹4,952.13
 12 Sep '26 Daily interest cr. for 11-Sep-2026 836559828_1 ₹0.71 ₹4,952.84
 13 Sep '26 Daily interest cr. for 12-Sep-2026 858270451_1 ₹0.71 ₹4,953.55
-Need help? Contact our support team at help@slice.bank.in or +91-8048329999 slice small finance bank
+Need help? Contact our support team at user@sampleupi.bank.in or +91-8048329999 slice small finance bank
 01 Sep '26 - 26 Sep '26
 2/2
 14 Sep '26 Daily interest cr. for 13-Sep-2026 879920325_1 ₹0.71 ₹4,954.26
@@ -51,22 +51,22 @@ Need help? Contact our support team at help@slice.bank.in or +91-8048329999 slic
 26 Sep '26 Daily interest cr. for 25-Sep-2026 1147898508_1 ₹1.15 ₹7,972.58
  Generated on 26 Sep '26
 ⓘ  This statement shows transactions for your Emergency fund atom only. For a consolidated statement including your savings account,
-please contact customer support at help@slice.bank.in
-Need help? Contact our support team at help@slice.bank.in or +91-8048329999 slice small finance bank
+please contact customer support at user@sampleupi.bank.in
+Need help? Contact our support team at user@sampleupi.bank.in or +91-8048329999 slice small finance bank
 
 ===POSITIONAL===
 01 Sep '26 - 26 Sep '26|454.8856|41.0
 1/2|551.41156|55.599976
-KARTIK KIRAN DESHPANDE|32.0|98.400024
-Customer ID|32.0|121.39996~380004185728|107.0|121.39996~atom name|310.0|121.39996~Emergency fund|385.0|121.39996
+SAMPLE ACCOUNT HOLDER|32.0|98.400024
+Customer ID|32.0|121.39996~000000000099|107.0|121.39996~atom name|310.0|121.39996~Emergency fund|385.0|121.39996
 Phone|32.0|141.0~9284893719|107.0|141.0~Branch|310.0|141.0~Ground Floor, Ashford Park View, Indiqube, 80|385.0|141.0
 Feet Rd, 3rd Block, Koramangala, Bengaluru,|385.0|151.79999
-Email|32.0|160.59998~kartikdeshpande15@gmail.com|107.0|160.59998~Karnataka, INDIA, 560034|385.0|162.59998
-CKYC number|32.0|180.20001~40010806826738|107.0|180.20001~Address|310.0|182.19995~C O KIRAN DIGAMBAR DESHPANDE P 401|385.0|182.19995
-PRATHAM, HOUSING SOCIETY KASARI ROAD|385.0|193.0
-Nominee|32.0|199.79999~Shubhankar Deshpande|107.0|199.79999~TALEGAON DHAMDHERE, PUNE, NEAR BAZAR|385.0|203.79999
-MAIDAN TALEGAON DHAMDHERE TALEGAON,|385.0|214.59998
-MAHARASHTRA, INDIA, 412208|385.0|225.39996
+Email|32.0|160.59998~sample.user@example.com|107.0|160.59998~Karnataka, INDIA, 560034|385.0|162.59998
+CKYC number|32.0|180.20001~40010806826738|107.0|180.20001~Address|310.0|182.19995~C O KIRAN DIGAMBAR HOLDER P 401|385.0|182.19995
+SAMPLE, HOUSING SOCIETY KASARI ROAD|385.0|193.0
+Nominee|32.0|199.79999~Shubhankar HOLDER|107.0|199.79999~Sample Town, PUNE, NEAR BAZAR|385.0|203.79999
+MAIDAN Sample Town SAMPLETOWN,|385.0|214.59998
+MAHARASHTRA, INDIA, 411001|385.0|225.39996
 Opening balance|41.144|290.39996~Total credits|162.088|290.39996~Interest earned|268.896|290.39996~Total debits|388.596|290.39996~Closing balance|493.328|290.39996
 +|124.916|300.8~+|237.516|300.8~-|350.914|300.8~=|462.992|300.8
 ₹3,961.23|49.11|309.09998~₹3,991|169.195|309.09998~₹21.35|281.535|309.09998~₹1|404.82|309.09998~₹7,972.58|499.605|309.09998
@@ -86,7 +86,7 @@ DATE|32.0|369.0~DETAILS|92.0|369.0~REF NO.|284.0|369.0~AMOUNT|441.656|369.0~BALA
 11 Sep '26|32.0|707.8~Add money|92.0|707.8~815566871_1|284.0|707.8~₹500|447.4|707.8~₹4,952.13|527.928|707.8
 12 Sep '26|32.0|733.4~Daily interest cr. for 11-Sep-2026|92.0|733.4~836559828_1|284.0|733.4~₹0.71|448.048|733.39996~₹4,952.84|525.648|733.4
 13 Sep '26|32.0|759.0~Daily interest cr. for 12-Sep-2026|92.0|759.0~858270451_1|284.0|759.0~₹0.71|448.048|759.0~₹4,953.55|526.008|759.0
-Need help? Contact our support team at help@slice.bank.in or +91-8048329999|24.0|817.8898~slice small finance bank|467.6436|817.8898~01 Sep '26 - 26 Sep '26|454.8856|41.0
+Need help? Contact our support team at user@sampleupi.bank.in or +91-8048329999|24.0|817.8898~slice small finance bank|467.6436|817.8898~01 Sep '26 - 26 Sep '26|454.8856|41.0
 2/2|550.1396|55.599976
 14 Sep '26|32.0|103.599976~Daily interest cr. for 13-Sep-2026|92.0|103.599976~879920325_1|284.0|103.599976~₹0.71|448.048|103.599976~₹4,954.26|525.952|103.599976
 15 Sep '26|32.0|129.20001~Daily interest cr. for 14-Sep-2026|92.0|129.20001~901399439_1|284.0|129.20001~₹0.71|448.048|129.19995~₹4,954.97|526.984|129.20001
@@ -107,4 +107,4 @@ Need help? Contact our support team at help@slice.bank.in or +91-8048329999|24.0
 26 Sep '26|32.0|513.2~Daily interest cr. for 25-Sep-2026|92.0|513.2~1147898508_1|284.0|513.2~₹1.15|449.232|513.2~₹7,972.58|527.69604|513.2
  Generated on 26 Sep '26|32.0|560.8
 ⓘ  This statement shows transactions for your Emergency fund atom only. For a consolidated statement including your savings account,|44.0|627.0
-please contact customer support at help@slice.bank.in|44.0|637.8
+please contact customer support at user@sampleupi.bank.in|44.0|637.8

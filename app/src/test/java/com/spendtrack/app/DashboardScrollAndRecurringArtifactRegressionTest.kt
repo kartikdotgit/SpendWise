@@ -185,15 +185,15 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             content.contains("daily avg")
         )
         assertFalse(
-            "Headline subtitle must not attach 'avg /day' or 'avg /mo'",
-            content.contains("avg \${chartMoney(averageSpend)}")
+            "Headline subtitle must not attach avg suffix",
+            content.contains("avg \${")
         )
 
-        // 2. Both charts must draw chartBarMoney for the average benchmark line
-        val avgBenchmarkDraws = Regex("""chartBarMoney\((dailyAvg|averageSpend)\)""").findAll(content).count()
+        // 2. DailyTransactionBarChart must draw chartBarMoney for the average benchmark line
+        val avgBenchmarkDraws = Regex("""chartBarMoney\(dailyAvg\)""").findAll(content).count()
         assertEquals(
-            "Both DailyTransactionBarChart and SpendingTrendChart must draw average label on the side",
-            2,
+            "DailyTransactionBarChart must draw average label on the side",
+            1,
             avgBenchmarkDraws
         )
 
@@ -246,21 +246,29 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         )
         val sourceFile = candidates.firstOrNull { it.exists() }
         assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
-        val content = sourceFile!!.readText()
+        val mainDir = sourceFile!!.parentFile!!
+        val subScreensFile = File(mainDir, "screens/SettingsSubScreens.kt")
+        val expressiveSettingsFile = File(mainDir, "components/ExpressiveSettings.kt")
+        val content = sourceFile.readText()
+        val combinedContent = listOfNotNull(
+            sourceFile,
+            subScreensFile.takeIf { it.exists() },
+            expressiveSettingsFile.takeIf { it.exists() },
+        ).joinToString("\n") { it.readText() }
 
-        // Must define and use SettingsGroupCard for Material 3 Expressive grouped containers
+        // Must define and use SettingsGroupCard / ExpressiveSettingsGroupCard for Material 3 Expressive grouped containers
         assertTrue(
             "Settings must utilize SettingsGroupCard with Material 3 Expressive containers",
             content.contains("private fun SettingsGroupCard(")
         )
-        val groupCardCount = Regex("SettingsGroupCard\\s*\\{").findAll(content).count()
+        val groupCardCount = Regex("(?:Expressive)?SettingsGroupCard\\s*\\{").findAll(combinedContent).count()
         assertTrue(
             "Settings and sub-screens must use SettingsGroupCard for grouped settings",
             groupCardCount >= 4
         )
         assertTrue(
             "Settings rows must feature squircle icon containers",
-            content.contains("RoundedCornerShape(14.dp)")
+            combinedContent.contains("RoundedCornerShape(14.dp)")
         )
     }
 
@@ -620,22 +628,28 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testSpendingChartActualUnits() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/FinanceCharts.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/FinanceCharts.kt")
+            File("src/main/java/com/spendtrack/app/ui/charts/SpendingChartsCalculator.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/charts/SpendingChartsCalculator.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("FinanceCharts.kt must exist", file)
+        assertNotNull("SpendingChartsCalculator.kt must exist", file)
         val content = file!!.readText()
 
         // 1. Week tab shows weeks of month (W1..W5)
-        assertTrue("Week tab must divide month into week ranges", content.contains("Pair(1, 7)") && content.contains("Pair(8, 14)") && content.contains("Pair(15, 21)") && content.contains("Pair(22, 28)"))
+        assertTrue(
+            "Week tab must divide month into week ranges",
+            content.contains("1 to 7") &&
+                content.contains("8 to 14") &&
+                content.contains("15 to 21") &&
+                content.contains("22 to 28")
+        )
         assertTrue("Week tab must label weeks W1..W5", content.contains("\"W\$wNum\""))
 
         // 2. Month tab shows 12 months in the Indian Financial Year (April to March)
         assertTrue(
             "Month tab must iterate 12 months starting April (FY)",
             content.contains("val fyStartYm = YearMonth.of(targetFyStart, 4)") &&
-                content.contains("(0..11).map { fyStartYm.plusMonths(it.toLong()) }") &&
+                content.contains("(0..11).map { monthOffset ->") &&
                 content.contains("\"FY \$targetFyStart-\$end2\"")
         )
 
@@ -720,15 +734,17 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertNotNull("FinanceCharts.kt must exist", file)
         val content = file!!.readText()
 
-        // 1. Bar width is capped so few bars (like 5 FYs) don't become giant rectangles
-        assertTrue("Bar width must have a max limit (maxBarWidth)", content.contains("maxBarWidth = 22.dp.toPx()"))
-        assertTrue("Bar must be centered within its slot", content.contains("slotWidth - barWidth"))
+        val analyticsCardCandidates = listOf(
+            File("src/main/java/com/spendtrack/app/ui/charts/SpendingAnalyticsCard.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/charts/SpendingAnalyticsCard.kt")
+        )
+        val analyticsCardSource = analyticsCardCandidates.first { it.exists() }.readText()
 
-        // 2. Subtitle must have informative default when unselected
-        assertTrue("Must have defaultSubtitle when no bar is tapped", content.contains("defaultSubtitle"))
-        assertTrue("Must show 'Total for \$headerTitle'", content.contains("\"Total for \$headerTitle\""))
+        // 1. SpendingAnalyticsCard uses unified line-area series and compact axis formatting
+        assertTrue("SpendingAnalyticsCard must draw line-area series", analyticsCardSource.contains("drawLineAreaSeries("))
+        assertTrue("SpendingAnalyticsCard must use SpendingChartsCalculator.formatCompactAxisMoney", analyticsCardSource.contains("formatCompactAxisMoney("))
 
-        // 3. chartBarMoney provides consistent compact formatting
+        // 2. chartBarMoney provides consistent compact formatting
         assertTrue("chartBarMoney must use K for thousands", content.contains("\"%.0fK\"") || content.contains("\"%.1fK\""))
     }
 

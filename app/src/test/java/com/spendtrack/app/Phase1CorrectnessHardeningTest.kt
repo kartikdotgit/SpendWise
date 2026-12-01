@@ -5,16 +5,28 @@ import androidx.room.InvalidationTracker
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.spendtrack.app.data.backup.DailyBackupManager
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.BackupRepository
+import com.spendtrack.app.reminders.ReminderWorker
 import com.spendtrack.app.ui.formatEpochDate
+import com.spendtrack.app.ui.formatIndianTrimmedMoney
+import com.spendtrack.app.ui.formatIndianWholeRupees
+import com.spendtrack.app.ui.formatPaiseInput
 import com.spendtrack.app.ui.parsePaise
+import com.spendtrack.app.ui.parsePercentBps
+import com.spendtrack.app.ui.transactions.filterSelectableCategories
+import com.spendtrack.app.ui.transactions.resolveCategoryIndex
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.lang.reflect.Proxy
+import java.nio.file.Files
 import java.time.LocalDate
 import java.util.concurrent.Executor
 
@@ -456,6 +468,219 @@ class Phase1CorrectnessHardeningTest {
         assertEquals(com.spendtrack.app.importer.model.ImportStatus.DUPLICATE, results[0].status)
         assertEquals(com.spendtrack.app.importer.model.ImportStatus.POSSIBLE_DUPLICATE, results[1].status)
         assertEquals(com.spendtrack.app.importer.model.ImportStatus.NEW, results[2].status)
+    }
+
+    @Test
+    fun testBackupRepository_exportsAndClearsNotificationTablesAndSanitizesForeignIds() = runBlocking {
+        val sourceDb = TestSpendTrackDatabase()
+        sourceDb.accountsList.add(AccountEntity(id = 10L, name = "HDFC", balancePaise = 50_000_00L))
+        sourceDb.categoriesList.add(CategoryEntity(id = 20L, name = "Food", isIncomeCategory = false))
+        sourceDb.pendingTransactionsList.add(
+            PendingTransactionEntity(
+                id = 1L,
+                rawTitle = "AD-HDFCBK",
+                rawText = "Rs. 250.00 debited to Swiggy",
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                amountPaise = 250_00L,
+                type = TransactionType.EXPENSE,
+                merchantName = "Swiggy",
+                matchedAccountId = 10L,
+                destinationAccountId = 999L, // Dangling missing account ID
+                suggestedCategoryId = 20L,
+                utrOrRef = "612345678901",
+                status = PendingTransactionStatus.PENDING,
+                createdAt = 1_700_000_000_100L
+            )
+        )
+        sourceDb.merchantRulesList.add(
+            MerchantRuleEntity(normalizedMerchant = "swiggy", categoryId = 20L, defaultType = TransactionType.EXPENSE, matchCount = 3, lastUpdatedAt = 1_700_000_000_200L)
+        )
+        sourceDb.merchantRulesList.add(
+            MerchantRuleEntity(normalizedMerchant = "orphan_merchant", categoryId = 888L, defaultType = TransactionType.EXPENSE)
+        )
+        sourceDb.mutedSenderRulesList.add(
+            MutedSenderRuleEntity(id = 5L, sourcePackage = "com.phonepe.app", keyword = "Dream11", displayLabel = "Dream11 · PhonePe", createdAt = 1_700_000_000_300L)
+        )
+
+        val jsonStr = BackupRepository(sourceDb).export()
+
+        // Destination DB has stale entries in all 4 notification tables before restore
+        val destDb = TestSpendTrackDatabase()
+        destDb.pendingTransactionsList.add(
+            PendingTransactionEntity(id = 99L, rawTitle = "Old", rawText = "Old", sourcePackage = "p", postedAt = 1L, amountPaise = 100L, merchantName = "Old")
+        )
+        destDb.merchantRulesList.add(MerchantRuleEntity("stale", categoryId = 1L))
+        destDb.mutedSenderRulesList.add(MutedSenderRuleEntity(id = 77L, keyword = "Stale"))
+        destDb.listenerEventLogsList.add(ListenerEventLogEntity(id = 88L, timestamp = 1L, packageName = "p", outcomeReason = "Saved"))
+
+        BackupRepository(destDb).restore(jsonStr)
+
+        assertTrue("Listener logs must be cleared on restore", destDb.listenerEventLogsList.isEmpty())
+        assertEquals(1, destDb.pendingTransactionsList.size)
+        assertEquals("Swiggy", destDb.pendingTransactionsList[0].merchantName)
+        assertEquals(10L, destDb.pendingTransactionsList[0].matchedAccountId)
+        assertNull("Missing foreign account ID must be nulled on restore", destDb.pendingTransactionsList[0].destinationAccountId)
+        assertEquals(20L, destDb.pendingTransactionsList[0].suggestedCategoryId)
+
+        assertEquals(1, destDb.merchantRulesList.size)
+        assertEquals("swiggy", destDb.merchantRulesList[0].normalizedMerchant)
+
+        assertEquals(1, destDb.mutedSenderRulesList.size)
+        assertEquals("Dream11", destDb.mutedSenderRulesList[0].keyword)
+    }
+
+    @Test
+    fun testParsePercentBps_andIndianCurrencyHelpers() {
+        assertEquals(115, parsePercentBps("1.15"))
+        assertEquals(415, parsePercentBps("4.15%"))
+        assertEquals(775, parsePercentBps(" 7.75% "))
+        assertEquals(0, parsePercentBps("-2.5"))
+        assertEquals(0, parsePercentBps(""))
+
+        assertEquals("₹1,00,000", formatIndianWholeRupees(100000_00L))
+        assertEquals("₹101", formatIndianWholeRupees(100_60L, rounded = true))
+        assertEquals("₹1,00,000", formatIndianTrimmedMoney(100000_00L))
+        assertEquals("₹1,00,000.50", formatIndianTrimmedMoney(100000_50L))
+    }
+
+    @Test
+    fun testReminderWorker_computeNextDueDateClampsShortMonthsAndLowDays() {
+        assertEquals(
+            LocalDate.of(2026, 3, 1),
+            ReminderWorker.computeNextDueDate(0, LocalDate.of(2026, 2, 10))
+        )
+        assertEquals(
+            LocalDate.of(2026, 2, 28),
+            ReminderWorker.computeNextDueDate(31, LocalDate.of(2026, 2, 10))
+        )
+        assertEquals(
+            LocalDate.of(2026, 4, 30),
+            ReminderWorker.computeNextDueDate(31, LocalDate.of(2026, 4, 15))
+        )
+        assertEquals(
+            LocalDate.of(2026, 5, 15),
+            ReminderWorker.computeNextDueDate(15, LocalDate.of(2026, 4, 20))
+        )
+    }
+
+    @Test
+    fun testDailyBackupManager_performDailyBackupRunsConcurrentSafeOffMainAndPrunes() = runBlocking {
+        val fakeDb = TestSpendTrackDatabase()
+        fakeDb.accountsList.add(
+            AccountEntity(id = 1L, name = "Salary", balancePaise = 500_000L)
+        )
+        val tempDir = Files.createTempDirectory("daily_backup_test").toFile()
+        try {
+            val expiredBackup = java.io.File(tempDir, DailyBackupManager.backupFileName(LocalDate.of(2026, 9, 1))).apply {
+                writeText("{}")
+            }
+            val today = LocalDate.of(2026, 11, 21)
+            val results = coroutineScope {
+                (1..3).map {
+                    async {
+                        DailyBackupManager.performDailyBackup(
+                            context = null,
+                            database = fakeDb,
+                            today = today,
+                            customBackupDir = tempDir
+                        )
+                    }
+                }.awaitAll()
+            }
+
+            assertTrue(results.all { it.isSuccess })
+            val outFile = results.first().getOrThrow()
+            assertTrue(outFile.exists())
+            assertTrue(outFile.readText().contains("spendtrack-backup"))
+            assertFalse("Expired backup older than 30 days should be pruned", expiredBackup.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testFormatPaiseInput_negativeZeroAndFractionalAmounts() {
+        assertEquals("-1.05", formatPaiseInput(-105L))
+        assertEquals("-0.05", formatPaiseInput(-5L))
+        assertEquals("0.00", formatPaiseInput(0L))
+        assertEquals("100.50", formatPaiseInput(10050L))
+    }
+
+    @Test
+    fun testResolveCategoryIndex_ignoresDisabledCategoriesExceptCurrentInitial() {
+        val categories = listOf(
+            CategoryEntity(id = 1L, name = "Archived Food", isIncomeCategory = false, isDisabled = true),
+            CategoryEntity(id = 2L, name = "Salary", isIncomeCategory = true, isDisabled = false),
+            CategoryEntity(id = 3L, name = "Groceries", isIncomeCategory = false, isDisabled = false),
+            CategoryEntity(id = 4L, name = "Transport", isIncomeCategory = false, isDisabled = false),
+        )
+
+        val selectableForNewOrActive = filterSelectableCategories(categories, isIncome = false, initialCategoryId = 4L)
+        assertEquals(listOf(3L, 4L), selectableForNewOrActive.map { it.id })
+        assertEquals(1, resolveCategoryIndex(categories, isIncome = false, initialCategoryId = 4L))
+
+        val selectableForArchivedEdit = filterSelectableCategories(categories, isIncome = false, initialCategoryId = 1L)
+        assertEquals(listOf(1L, 3L, 4L), selectableForArchivedEdit.map { it.id })
+        assertEquals(0, resolveCategoryIndex(categories, isIncome = false, initialCategoryId = 1L))
+    }
+
+    @Test
+    fun testBackupRepository_redactsSettledDraftRawTextAndRejectsNegativeOrOversizedRestore() = runBlocking {
+        val srcDb = TestSpendTrackDatabase()
+        srcDb.accountsList.add(AccountEntity(id = 1L, name = "HDFC", balancePaise = 10_000_00L))
+        srcDb.pendingTransactionsList.add(
+            PendingTransactionEntity(
+                id = 1L,
+                rawTitle = "PendingTitle",
+                rawText = "Pending secret SMS body",
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                amountPaise = 500_00L,
+                merchantName = "MerchantA",
+                status = PendingTransactionStatus.PENDING,
+            )
+        )
+        srcDb.pendingTransactionsList.add(
+            PendingTransactionEntity(
+                id = 2L,
+                rawTitle = "ApprovedTitle",
+                rawText = "Approved secret SMS body",
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_100_000L,
+                amountPaise = 800_00L,
+                merchantName = "MerchantB",
+                status = PendingTransactionStatus.APPROVED,
+            )
+        )
+
+        val exported = BackupRepository(srcDb).export()
+        assertTrue(exported.contains("Pending secret SMS body"))
+        assertFalse(exported.contains("Approved secret SMS body"))
+        assertFalse(exported.contains("ApprovedTitle"))
+
+        val negativeBudgetBackup = """
+        {
+          "format": "spendtrack-backup",
+          "version": 1,
+          "accounts": [],
+          "categories": [{ "id": 1, "name": "Food", "income": false, "fallback": false }],
+          "transactions": [],
+          "budgets": [{ "id": 1, "category": 1, "month": "2026-11", "limit": -500 }],
+          "loans": [],
+          "owed": [],
+          "cardPayments": [],
+          "fixedDeposits": [],
+          "recurringTransactions": [],
+          "recurringOccurrences": []
+        }
+        """.trimIndent()
+        val negResult = runCatching { BackupRepository(TestSpendTrackDatabase()).restore(negativeBudgetBackup) }
+        assertTrue(negResult.exceptionOrNull() is IllegalArgumentException)
+
+        val oversizedPayload = "x".repeat((BackupRepository.MAX_BACKUP_BYTES + 1).toInt())
+        val oversizedResult = runCatching { BackupRepository(TestSpendTrackDatabase()).restore(oversizedPayload) }
+        assertTrue(oversizedResult.exceptionOrNull() is IllegalArgumentException)
     }
 
     /**

@@ -1029,6 +1029,96 @@ class NotificationAutoDraftSystemTest {
         assertTrue(executedSql.any { it.contains("index_listener_event_logs_timestamp") })
     }
 
+    @Test
+    fun auditMustFix_distinctUtrNoCollisionMissingTransferNeedsAttentionAndParserHardening() = runBlocking {
+        // 1. Distinct UTRs with same amount/type within 5-minute window must NOT merge (#2)
+        val t0 = 1_700_000_000_000L
+        val d1 = repository.ingestNotification(
+            CapturedNotificationInput("com.phonepe.app", t0, "PhonePe", "Paid ₹50.00 to Chai Point. UTR: 111111111111")
+        )
+        val d2 = repository.ingestNotification(
+            CapturedNotificationInput("com.phonepe.app", t0 + 90_000L, "PhonePe", "Paid ₹50.00 to Bakery. UTR: 222222222222")
+        )
+        assertTrue(d1 is CaptureResult.Created)
+        assertTrue(d2 is CaptureResult.Created)
+        assertEquals(2, db.pendingTransactionsList.size)
+
+        // 2. approveDraft / DraftActionExecutor reject TRANSFER with missing destination (#7)
+        val missingDestTransfer = db.pendingTransactions().insert(
+            PendingTransactionEntity(
+                rawTitle = "AD-HDFCBK",
+                rawText = "Transferred ₹1,000.00 to own account",
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = t0 + 120_000L,
+                amountPaise = 100_000L,
+                type = TransactionType.TRANSFER,
+                merchantName = "Own Account",
+                matchedAccountId = hdfcSavings.id,
+                destinationAccountId = null
+            )
+        )
+        val transferApprove = repository.approveDraft(missingDestTransfer, hdfcSavings.id)
+        assertTrue("Transfer without destination must require user review", transferApprove is ApproveResult.NeedsAttention)
+        val receiverOutcome = DraftActionExecutor.execute(
+            action = DraftActionReceiver.ACTION_SAVE_DRAFT,
+            draftId = missingDestTransfer,
+            repository = repository,
+            fallbackDefaultAccountId = hdfcSavings.id
+        )
+        assertTrue(receiverOutcome is DraftActionOutcome.NeedsEdit)
+        assertEquals(PendingTransactionStatus.PENDING, db.pendingTransactions().getById(missingDestTransfer)?.status)
+
+        // Also when zero accounts exist at all, approveDraft returns NeedsAttention instead of crashing (#7)
+        val savedAccounts = db.accountsList.toList()
+        db.accountsList.clear()
+        val firstDraftId = (d1 as CaptureResult.Created).draft.id
+        assertTrue(repository.approveDraft(firstDraftId, null) is ApproveResult.NeedsAttention)
+        db.accountsList.addAll(savedAccounts)
+
+        // 3. Parser hardening (#8):
+        // (a) Refund with "paid"/"charged" must classify as INCOME
+        val refundPaid = parseSuccess(
+            pkg = "com.google.android.apps.messaging",
+            title = "AD-HDFCBK",
+            text = "Refund of Rs. 450.00 processed for order paid at Swiggy on A/c XX1234"
+        )
+        assertEquals(TransactionType.INCOME, refundPaid.type)
+        assertEquals(450_00L, refundPaid.amountPaise)
+
+        // (b) Two-suffix incoming transfer ("in A/c X from A/c Y") keeps source=Y, destination=X
+        val incomingTwoSuffix = parseSuccess(
+            pkg = "com.google.android.apps.messaging",
+            title = "AD-ICICIB",
+            text = "Received ₹5,000.00 in ICICI A/c XX4321 from HDFC A/c XX1234. Ref 677889900222"
+        )
+        assertEquals(TransactionType.TRANSFER, incomingTwoSuffix.type)
+        assertEquals(hdfcSavings.id, incomingTwoSuffix.matchedAccountId)
+        assertEquals(iciciSavings.id, incomingTwoSuffix.destinationAccountId)
+
+        // (c) Merchant substring ("HDFC Ergo") must not false-match user's "HDFC" account into TRANSFER
+        val hdfcShortAcc = AccountEntity(id = 99L, name = "HDFC", bank = "HDFC", maskedNumber = "8888", balancePaise = 10_000_00L)
+        val insuranceOutcome = OfflineTransactionParser.parse(
+            CapturedNotificationInput("com.google.android.apps.nbu.paisa.user", t0, "Google Pay", "Paid ₹2,500.00 to HDFC Ergo via UPI. Ref: 788990011223"),
+            accounts = listOf(hdfcShortAcc)
+        ) as ParseOutcome.Parsed
+        assertEquals(TransactionType.EXPENSE, insuranceOutcome.transaction.type)
+        assertNull(insuranceOutcome.transaction.destinationAccountId)
+
+        // (d) Balance prefix longer than 45 chars must still be skipped
+        val longBalancePrefix = parseSuccess(
+            pkg = "com.google.android.apps.messaging",
+            title = "AD-HDFCBK",
+            text = "Available Balance in your HDFC Bank Account XX1234 as of today is Rs. 49,550.00; Paid Rs. 320.00 to Zomato"
+        )
+        assertEquals(320_00L, longBalancePrefix.amountPaise)
+        assertEquals("Zomato", longBalancePrefix.merchantName)
+
+        // (e) "Auto debit" must not match Transport via "auto" keyword in merchant_keywords.json
+        val dict = KeywordDictionary.load(null)
+        val matchedCat = dict.matchCategory("SBI Card Auto Debit", "SBI Card Auto Debit", TransactionType.EXPENSE, db.categoriesList)
+        assertNotEquals(catTransport.id, matchedCat?.id)
+    }
+
     private fun parseSuccess(pkg: String, title: String, text: String): ParsedNotificationTransaction {
         val outcome = OfflineTransactionParser.parse(
             CapturedNotificationInput(
@@ -1041,6 +1131,38 @@ class NotificationAutoDraftSystemTest {
         )
         assertTrue("Expected Parsed for [$pkg] $text but got $outcome", outcome is ParseOutcome.Parsed)
         return (outcome as ParseOutcome.Parsed).transaction
+    }
+
+    @Test
+    fun phase3_dismissDraftAndMuteRuleScrubRawNotificationBody() = runBlocking {
+        val first = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.google.android.apps.messaging",
+                postedAt = 1_700_000_000_000L,
+                title = "AD-HDFCBK",
+                text = "Rs. 300.00 debited from A/c XX1234 to Zomato"
+            )
+        ) as CaptureResult.Created
+        assertTrue(first.draft.rawText.contains("XX1234"))
+
+        assertTrue(repository.dismissDraft(first.draft.id))
+        val dismissed = db.pendingTransactions().getById(first.draft.id)!!
+        assertEquals(PendingTransactionStatus.DISMISSED, dismissed.status)
+        assertEquals("", dismissed.rawTitle)
+        assertEquals("", dismissed.rawText)
+
+        val second = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.phonepe.app",
+                postedAt = 1_700_010_000_000L,
+                title = "PhonePe",
+                text = "Paid ₹99.00 to PromoApp"
+            )
+        ) as CaptureResult.Created
+        assertTrue(repository.ignoreSimilarAlerts(second.draft.id, "PromoApp", "com.phonepe.app"))
+        val mutedDraft = db.pendingTransactions().getById(second.draft.id)!!
+        assertEquals("", mutedDraft.rawTitle)
+        assertEquals("", mutedDraft.rawText)
     }
 
     // =========================================================================
@@ -1181,8 +1303,6 @@ class NotificationAutoDraftSystemTest {
                 pendingFlow.map { list -> list.count { it.status == PendingTransactionStatus.PENDING } }
             override suspend fun getById(id: Long): PendingTransactionEntity? =
                 pendingTransactionsList.firstOrNull { it.id == id }
-            override suspend fun getByStatus(status: PendingTransactionStatus): List<PendingTransactionEntity> =
-                pendingTransactionsList.filter { it.status == status }
             override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? =
                 pendingTransactionsList
                     .filter {
@@ -1196,14 +1316,16 @@ class NotificationAutoDraftSystemTest {
                 amountPaise: Long,
                 type: TransactionType,
                 minPostedAt: Long,
-                maxPostedAt: Long
+                maxPostedAt: Long,
+                utrOrRef: String?
             ): PendingTransactionEntity? =
                 pendingTransactionsList
                     .filter {
                         (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) &&
                             it.amountPaise == amountPaise &&
                             it.type == type &&
-                            it.postedAt in minPostedAt..maxPostedAt
+                            it.postedAt in minPostedAt..maxPostedAt &&
+                            (utrOrRef.isNullOrBlank() || it.utrOrRef.isNullOrBlank() || it.utrOrRef.equals(utrOrRef, ignoreCase = true))
                     }
                     .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
                     .firstOrNull()
@@ -1220,10 +1342,6 @@ class NotificationAutoDraftSystemTest {
             override suspend fun update(entity: PendingTransactionEntity) {
                 val idx = pendingTransactionsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) pendingTransactionsList[idx] = entity
-                syncPending()
-            }
-            override suspend fun delete(entity: PendingTransactionEntity) {
-                pendingTransactionsList.removeAll { it.id == entity.id }
                 syncPending()
             }
             override suspend fun clear() {
@@ -1269,10 +1387,6 @@ class NotificationAutoDraftSystemTest {
             }
             override suspend fun insertAll(rules: List<MutedSenderRuleEntity>) {
                 mutedRulesList.addAll(rules)
-                mutedFlow.value = mutedRulesList.toList()
-            }
-            override suspend fun delete(rule: MutedSenderRuleEntity) {
-                mutedRulesList.removeAll { it.id == rule.id }
                 mutedFlow.value = mutedRulesList.toList()
             }
             override suspend fun deleteById(id: Long) {

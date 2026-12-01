@@ -12,6 +12,7 @@ import com.spendtrack.app.importer.model.ImportBatch
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 class ImportRepository(private val db: SpendTrackDatabase) {
@@ -37,9 +38,27 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                     val current = minEpochByAccount[accId]
                     if (current == null || epochDay < current) minEpochByAccount[accId] = epochDay
                 }
+
+                // Snapshot pre-existing rows before inserting so same-day identical
+                // transactions inside the same batch do not collide with each other.
+                val preExistingTxns = if (acceptedTransactions.isNotEmpty()) {
+                    val minDate = acceptedTransactions.minOf { it.dateEpochDay }
+                    val maxDate = acceptedTransactions.maxOf { it.dateEpochDay }
+                    db.transactions().getDateRange(minDate, maxDate).toMutableList()
+                } else {
+                    mutableListOf()
+                }
+                val preExistingCardPayments = db.cardPayments().observeAll().first().toMutableList()
+                val categoriesById = db.categories().observeAll().first().associateBy { it.id }
+
+                var insertedTotal = 0
+                val insertedByFile = mutableMapOf<String, Int>()
+                fun recordInserted(filename: String) {
+                    insertedTotal++
+                    insertedByFile[filename] = (insertedByFile[filename] ?: 0) + 1
+                }
+
                 for (tx in acceptedTransactions) {
-                    trackAffected(tx.sourceAccountId, tx.dateEpochDay)
-                    trackAffected(tx.destinationAccountId, tx.dateEpochDay)
                     val account = db.accounts().getById(tx.sourceAccountId)
                     val isCardPayment = tx.transactionType == ImporterTransactionType.CARD_PAYMENT ||
                             (!tx.isEdited && account?.isCreditCard == true && tx.direction == Direction.CREDIT &&
@@ -53,6 +72,17 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                         isCardPayment -> {
                             val cardAccountId = tx.destinationAccountId ?: tx.sourceAccountId
                             val sourceAccountId = tx.sourceAccountId
+
+                            val dupCardIdx = preExistingCardPayments.indexOfFirst {
+                                it.cardAccountId == cardAccountId &&
+                                    it.sourceAccountId == sourceAccountId &&
+                                    it.amountPaise == tx.amountPaise &&
+                                    it.dateEpochDay == tx.dateEpochDay
+                            }
+                            if (dupCardIdx >= 0) {
+                                preExistingCardPayments.removeAt(dupCardIdx)
+                                continue
+                            }
 
                             val cardPayment = CardPaymentEntity(
                                 cardAccountId = cardAccountId,
@@ -87,14 +117,24 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 )
                                 db.transactions().insert(cardTx)
                             }
+                            trackAffected(tx.sourceAccountId, tx.dateEpochDay)
+                            trackAffected(tx.destinationAccountId, tx.dateEpochDay)
+                            recordInserted(tx.sourceFilename)
                         }
                         tx.transactionType == ImporterTransactionType.TRANSFER -> {
                             val destAccountId = tx.destinationAccountId
 
-                            // Deduplication check: check if an identical transaction already exists
-                            val existingTx = db.transactions().getDateRange(tx.dateEpochDay, tx.dateEpochDay)
-                                .firstOrNull { it.accountId == tx.sourceAccountId && it.amountPaise == tx.amountPaise && it.description == tx.normalizedMerchant && it.type == TransactionType.TRANSFER }
-                            if (existingTx != null) continue
+                            val dupIdx = preExistingTxns.indexOfFirst {
+                                it.dateEpochDay == tx.dateEpochDay &&
+                                    it.accountId == tx.sourceAccountId &&
+                                    it.amountPaise == tx.amountPaise &&
+                                    it.description == tx.normalizedMerchant &&
+                                    it.type == TransactionType.TRANSFER
+                            }
+                            if (dupIdx >= 0) {
+                                preExistingTxns.removeAt(dupIdx)
+                                continue
+                            }
 
                             val transactionEntity = TransactionEntity(
                                 dateEpochDay = tx.dateEpochDay,
@@ -111,12 +151,8 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             if (!tx.isExcludedFromCalculations) {
                                 val source = db.accounts().getById(tx.sourceAccountId)
                                 if (source != null) {
-                                    val srcDelta = when {
-                                        source.isCreditCard && tx.direction == Direction.DEBIT -> tx.amountPaise
-                                        source.isCreditCard -> -tx.amountPaise
-                                        tx.direction == Direction.DEBIT -> -tx.amountPaise
-                                        else -> tx.amountPaise
-                                    }
+                                    // sourceAccountId is always "From Account", regardless of original statement direction
+                                    val srcDelta = if (source.isCreditCard) tx.amountPaise else -tx.amountPaise
                                     db.accounts().update(source.copy(balancePaise = source.balancePaise + srcDelta))
                                 }
                                 if (destAccountId != null) {
@@ -127,6 +163,9 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                     }
                                 }
                             }
+                            trackAffected(tx.sourceAccountId, tx.dateEpochDay)
+                            trackAffected(tx.destinationAccountId, tx.dateEpochDay)
+                            recordInserted(tx.sourceFilename)
                         }
                         else -> {
                             val type = when {
@@ -142,11 +181,19 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 else -> TransactionType.EXPENSE
                             }
 
-                            // Deduplication check
-                            val existingTx = db.transactions().getDateRange(tx.dateEpochDay, tx.dateEpochDay)
-                                .firstOrNull { it.accountId == tx.sourceAccountId && it.amountPaise == tx.amountPaise && it.description == tx.normalizedMerchant && it.type == type }
-                            if (existingTx != null) continue
+                            val dupIdx = preExistingTxns.indexOfFirst {
+                                it.dateEpochDay == tx.dateEpochDay &&
+                                    it.accountId == tx.sourceAccountId &&
+                                    it.amountPaise == tx.amountPaise &&
+                                    it.description == tx.normalizedMerchant &&
+                                    it.type == type
+                            }
+                            if (dupIdx >= 0) {
+                                preExistingTxns.removeAt(dupIdx)
+                                continue
+                            }
 
+                            val recordAsIncome = tx.categoryId?.let { categoriesById[it]?.recordAsIncome } ?: true
                             val transactionEntity = TransactionEntity(
                                 dateEpochDay = tx.dateEpochDay,
                                 description = tx.normalizedMerchant,
@@ -155,7 +202,8 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 accountId = tx.sourceAccountId,
                                 type = type,
                                 destinationAccountId = tx.destinationAccountId,
-                                isExcludedFromCalculations = tx.isExcludedFromCalculations
+                                isExcludedFromCalculations = tx.isExcludedFromCalculations,
+                                recordAsIncome = recordAsIncome
                             )
                             db.transactions().insert(transactionEntity)
 
@@ -168,15 +216,18 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 }
                                 db.accounts().update(account.copy(balancePaise = account.balancePaise + delta))
                             }
+                            trackAffected(tx.sourceAccountId, tx.dateEpochDay)
+                            trackAffected(tx.destinationAccountId, tx.dateEpochDay)
+                            recordInserted(tx.sourceFilename)
                         }
                     }
                 }
 
                 // Insert import history for each statement file in the batch
                 for (file in batch.files) {
-                    val fileAcceptedCount = acceptedTransactions.count { it.sourceFilename == file.filename }
+                    val fileInsertedCount = insertedByFile[file.filename] ?: 0
                     val fileTotalCount = batch.transactions.count { it.sourceFilename == file.filename }
-                    val duplicatesSkipped = fileTotalCount - fileAcceptedCount
+                    val duplicatesSkipped = (fileTotalCount - fileInsertedCount).coerceAtLeast(0)
                     val accountId = batch.accountMappings[file.filename] ?: 0L
 
                     val history = ImportHistoryEntity(
@@ -185,7 +236,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                         format = file.format.name,
                         accountId = accountId,
                         importTimestampEpochMs = System.currentTimeMillis(),
-                        transactionsImported = fileAcceptedCount,
+                        transactionsImported = fileInsertedCount,
                         duplicatesSkipped = duplicatesSkipped
                     )
                     db.importHistory().insert(history)
@@ -196,8 +247,8 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                         FinanceRepository.recalculateSliceAccountInterest(db, accId, minEpoch)
                     }
                 }
-            }
-            Result.success(acceptedTransactions.size)
+                insertedTotal
+            }.let { Result.success(it) }
         } catch (e: Exception) {
             Result.failure(e)
         }

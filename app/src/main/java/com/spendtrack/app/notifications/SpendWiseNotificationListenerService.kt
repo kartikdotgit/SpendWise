@@ -204,24 +204,22 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
         val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
-        // Discard non-allowlisted / disabled notifications BEFORE inspecting notification extras
+        // Ignore non-allowlisted notifications before touching Room/repository or flushing debug logs
         val customAllowlisted = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(appContext)
         val isAllowlisted = AllowlistedApps.isAllowlisted(pkg, customAllowlisted)
-        val isMasterEnabled = if (isAllowlisted) NotificationAutoDraftPreferences.isAutoDraftEnabled(appContext) else true
-        val isPackageEnabled = if (isAllowlisted && isMasterEnabled) {
+        if (!isAllowlisted) return
+        val isMasterEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(appContext)
+        val isPackageEnabled = if (isMasterEnabled) {
             NotificationAutoDraftPreferences.isPackageEnabled(appContext, pkg)
         } else {
             true
         }
 
-        val payload = if (isAllowlisted && isMasterEnabled && isPackageEnabled && !isOngoing) {
+        val payload = if (isMasterEnabled && isPackageEnabled && !isOngoing) {
             extractNotificationPayload(notification.extras)
         } else {
             null
         }
-
-        // Skip logging noisy ongoing background progress bars from non-allowlisted apps
-        if (!isAllowlisted && isOngoing) return
 
         serviceScope.launch {
             ingestMutex.withLock {

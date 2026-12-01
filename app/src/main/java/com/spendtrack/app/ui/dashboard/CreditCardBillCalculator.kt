@@ -31,14 +31,17 @@ object CreditCardBillCalculator {
         todayDate: LocalDate = LocalDate.now()
     ): PendingBill? {
         if (!account.isCreditCard || account.balancePaise <= 0L) return null
-        val cycleDay = account.statementCycleDay ?: 1
+        val cycleDay = (account.statementCycleDay ?: 1).coerceAtLeast(1)
 
-        val currStatementDate = if (todayDate.dayOfMonth >= cycleDay) {
-            todayDate.withDayOfMonth(cycleDay)
+        val currMonthDay = cycleDay.coerceAtMost(todayDate.lengthOfMonth())
+        val currStatementDate = if (todayDate.dayOfMonth >= currMonthDay) {
+            todayDate.withDayOfMonth(currMonthDay)
         } else {
-            todayDate.minusMonths(1).withDayOfMonth(cycleDay)
+            val prevMonth = todayDate.minusMonths(1)
+            prevMonth.withDayOfMonth(cycleDay.coerceAtMost(prevMonth.lengthOfMonth()))
         }
-        val prevStatementDate = currStatementDate.minusMonths(1)
+        val prevStatementMonth = currStatementDate.minusMonths(1)
+        val prevStatementDate = prevStatementMonth.withDayOfMonth(cycleDay.coerceAtMost(prevStatementMonth.lengthOfMonth()))
         val periodEndEpoch = currStatementDate.toEpochDay()
 
         // Net post-statement charges (expenses minus refunds/cashbacks) on this card.
