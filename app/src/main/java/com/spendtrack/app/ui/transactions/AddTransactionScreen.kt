@@ -168,18 +168,29 @@ fun AddTransactionScreen(
         )
     ) }
     var accountMenuExpanded by remember { mutableStateOf(false) }; var categoryMenuExpanded by remember { mutableStateOf(false) }
-    // Transfer-specific: source and destination accounts (From defaults to default account for new transfers)
+    // Transfer-specific: source and destination accounts (From defaults to default account for new transfers;
+    // when reviewing an incomplete Transfer draft, keep missing side unselected so user picks it explicitly)
     var fromAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
+        mutableIntStateOf(
+            if (initial?.type == TransactionType.TRANSFER) {
+                if (initial.accountId > 0L) accounts.indexOfFirst { it.id == initial.accountId } else -1
+            } else {
+                DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId)
+            }
+        )
     }
-    var toAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) { mutableIntStateOf(
-        if (initial?.destinationAccountId != null) {
-            accounts.indexOfFirst { it.id == initial.destinationAccountId }.coerceAtLeast(0)
-        } else if (accounts.size > 1) {
-            val srcIdx = DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId)
-            if (srcIdx == 0) 1 else 0
-        } else 0
-    ) }
+    var toAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
+        mutableIntStateOf(
+            if (initial?.type == TransactionType.TRANSFER) {
+                initial.destinationAccountId?.let { dstId ->
+                    accounts.indexOfFirst { it.id == dstId }
+                } ?: -1
+            } else if (accounts.size > 1) {
+                val srcIdx = DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId)
+                if (srcIdx == 0) 1 else 0
+            } else 0
+        )
+    }
     var fromMenuExpanded by remember { mutableStateOf(false) }; var toMenuExpanded by remember { mutableStateOf(false) }
 
     val isTransfer = transactionType == TransactionType.TRANSFER
@@ -191,8 +202,8 @@ fun AddTransactionScreen(
     val categoryNames = remember(filtered) { filtered.map { it.name } }
     val account = accounts.getOrNull(accountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
     val category = filtered.getOrNull(categoryIndex.coerceIn(0, (filtered.size - 1).coerceAtLeast(0)))
-    val fromAccount = accounts.getOrNull(fromAccountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
-    val toAccount = accounts.getOrNull(toAccountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
+    val fromAccount = accounts.getOrNull(fromAccountIndex)
+    val toAccount = accounts.getOrNull(toAccountIndex)
     val paise = parsePaise(amount)
     val equalShares = remember(paise, selectedParticipants) {
         SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
@@ -257,10 +268,14 @@ fun AddTransactionScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            if (!originalNotificationApp.isNullOrBlank()) {
+                            if (!originalNotificationApp.isNullOrBlank() || !originalNotificationRef.isNullOrBlank()) {
+                                val headerSub = listOfNotNull(
+                                    originalNotificationApp?.takeIf { it.isNotBlank() },
+                                    originalNotificationRef?.takeIf { it.isNotBlank() }?.let { "Ref: $it" }
+                                ).joinToString(" · ")
                                 Text(
-                                    text = originalNotificationApp,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = headerSub,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -309,7 +324,16 @@ fun AddTransactionScreen(
             selected = transactionType,
             onSelect = { selectedType ->
                 transactionType = selectedType
-                if (selectedType != TransactionType.TRANSFER) categoryIndex = 0
+                if (selectedType == TransactionType.TRANSFER) {
+                    if (fromAccountIndex < 0 && accounts.isNotEmpty() && initial?.type != TransactionType.TRANSFER) {
+                        fromAccountIndex = accountIndex.coerceIn(0, accounts.lastIndex)
+                    }
+                    if (toAccountIndex < 0 && accounts.size > 1 && initial?.type != TransactionType.TRANSFER) {
+                        toAccountIndex = if (fromAccountIndex == 0) 1 else 0
+                    }
+                } else {
+                    categoryIndex = 0
+                }
             },
             label = {
                 when (it) {
@@ -345,8 +369,22 @@ fun AddTransactionScreen(
 
         if (isTransfer) {
             // From/To account pickers for transfers
-            SelectionMenu("From account", fromAccount?.name ?: "No account", accountNames, accountNames.isNotEmpty(), fromMenuExpanded, { fromMenuExpanded = it }) { fromAccountIndex = it }
-            SelectionMenu("To account", toAccount?.name ?: "No account", accountNames, accountNames.isNotEmpty(), toMenuExpanded, { toMenuExpanded = it }) { toAccountIndex = it }
+            SelectionMenu(
+                "From account",
+                fromAccount?.name ?: if (accounts.isEmpty()) "No account" else "Select source account",
+                accountNames,
+                accountNames.isNotEmpty(),
+                fromMenuExpanded,
+                { fromMenuExpanded = it }
+            ) { fromAccountIndex = it }
+            SelectionMenu(
+                "To account",
+                toAccount?.name ?: if (accounts.isEmpty()) "No account" else "Select destination account",
+                accountNames,
+                accountNames.isNotEmpty(),
+                toMenuExpanded,
+                { toMenuExpanded = it }
+            ) { toAccountIndex = it }
             if (fromAccount != null && toAccount != null && fromAccount.id == toAccount.id) {
                 Text("Source and destination must be different accounts.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }

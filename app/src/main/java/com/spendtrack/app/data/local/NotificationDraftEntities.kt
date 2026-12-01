@@ -39,6 +39,7 @@ data class PendingTransactionEntity(
     val utrOrRef: String? = null,
     val status: PendingTransactionStatus = PendingTransactionStatus.PENDING,
     val createdAt: Long = System.currentTimeMillis(),
+    val secondarySourcePackage: String? = null,
 ) {
     fun amountBigDecimal(): BigDecimal = BigDecimal.valueOf(amountPaise, 2)
 }

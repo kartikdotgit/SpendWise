@@ -22,6 +22,7 @@ import com.spendtrack.app.data.repository.BackupRepository
 import com.spendtrack.app.notifications.ApproveResult
 import com.spendtrack.app.notifications.CapturedNotificationInput
 import com.spendtrack.app.notifications.DraftNotificationHelper
+import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
 import com.spendtrack.app.notifications.NotificationDraftRepository
 import com.spendtrack.app.notifications.SandboxTestResult
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
@@ -256,13 +257,15 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         input: CapturedNotificationInput,
         checkPackageAllowlist: Boolean,
         isPackageEnabledInSettings: Boolean,
-        customAllowlistedPackages: Set<String> = emptySet()
+        customAllowlistedPackages: Set<String> = emptySet(),
+        selfTransferNames: Set<String>? = null,
     ): SandboxTestResult = withContext(Dispatchers.IO) {
         draftRepository.evaluateSandbox(
             input = input,
             checkPackageAllowlist = checkPackageAllowlist,
             isPackageEnabledInSettings = isPackageEnabledInSettings,
-            customAllowlistedPackages = customAllowlistedPackages
+            customAllowlistedPackages = customAllowlistedPackages,
+            selfTransferNames = selfTransferNames ?: NotificationAutoDraftPreferences.getSelfTransferNames(getApplication()),
         )
     }
 }

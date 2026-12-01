@@ -590,7 +590,23 @@ fun SpendTrackApp(
                             autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
                             overlay = Overlay.NOTIFICATION_AUTO_DRAFT
                         },
-                        onApprove = { draftId -> viewModel.approveDraft(draftId, defaultAccountId) },
+                        onApprove = { draftId ->
+                            val target = pendingDrafts.find { it.id == draftId }
+                            val isIncompleteTransfer = target != null &&
+                                target.type == TransactionType.TRANSFER &&
+                                (
+                                    target.matchedAccountId == null ||
+                                        target.destinationAccountId == null ||
+                                        target.matchedAccountId == target.destinationAccountId
+                                    )
+                            if (isIncompleteTransfer) {
+                                editingDraftId = target.id
+                                draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                overlay = Overlay.EDIT_DRAFT
+                            } else {
+                                viewModel.approveDraft(draftId, defaultAccountId)
+                            }
+                        },
                         onEdit = { draft ->
                             editingDraftId = draft.id
                             draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
@@ -602,7 +618,11 @@ fun SpendTrackApp(
                     Overlay.EDIT_DRAFT -> {
                         val draft = pendingDrafts.find { it.id == editingDraftId }
                         if (draft != null) {
-                            val prefillAccountId = draft.matchedAccountId ?: defaultAccountId ?: accounts.firstOrNull { !it.isCreditCard }?.id ?: accounts.firstOrNull()?.id ?: 0L
+                            val prefillAccountId = if (draft.type == TransactionType.TRANSFER) {
+                                draft.matchedAccountId ?: 0L
+                            } else {
+                                draft.matchedAccountId ?: defaultAccountId ?: accounts.firstOrNull { !it.isCreditCard }?.id ?: accounts.firstOrNull()?.id ?: 0L
+                            }
                             val prefillEpochDay = remember(draft.id) {
                                 Instant.ofEpochMilli(draft.postedAt)
                                     .atZone(ZoneId.systemDefault())
@@ -637,7 +657,10 @@ fun SpendTrackApp(
                                 draftId = draft.id,
                                 originalNotificationTitle = draft.rawTitle,
                                 originalNotificationText = draft.rawText,
-                                originalNotificationApp = AllowlistedApps.displayName(draft.sourcePackage),
+                                originalNotificationApp = AllowlistedApps.mergedSourceDisplayName(
+                                    draft.sourcePackage,
+                                    draft.secondarySourcePackage
+                                ),
                                 originalNotificationRef = draft.utrOrRef
                             )
                         } else if (!pendingDraftsLoaded) {
@@ -667,7 +690,15 @@ fun SpendTrackApp(
                         onRefreshListenerEvents = viewModel::refreshRecentListenerEvents,
                         onClearListenerEvents = viewModel::clearRecentListenerEvents,
                         onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
-                        onEvaluate = viewModel::evaluateSandbox
+                        onEvaluate = { input, checkAllowlist, pkgEnabled, customSet, selfNames ->
+                            viewModel.evaluateSandbox(
+                                input = input,
+                                checkPackageAllowlist = checkAllowlist,
+                                isPackageEnabledInSettings = pkgEnabled,
+                                customAllowlistedPackages = customSet,
+                                selfTransferNames = selfNames
+                            )
+                        }
                     )
                     else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
                         AnimatedContent(

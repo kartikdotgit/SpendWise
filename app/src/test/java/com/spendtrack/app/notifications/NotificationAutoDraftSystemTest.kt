@@ -1512,6 +1512,342 @@ class NotificationAutoDraftSystemTest {
     }
 
     // =========================================================================
+    // SELF-TRANSFER DETECTION & OPPOSITE-LEG PAIRING (v19)
+    // =========================================================================
+
+    private fun createSelfTransferEnv(): Triple<InMemoryDraftDatabase, AccountEntity, AccountEntity> {
+        val localDb = InMemoryDraftDatabase()
+        val hdfcBank9642 = AccountEntity(
+            id = 10L,
+            name = "HDFC Bank - 9642",
+            bank = "HDFC",
+            maskedNumber = "9642",
+            balancePaise = 25_000_00L
+        )
+        val slice7164 = AccountEntity(
+            id = 11L,
+            name = "Slice SFB - 7164",
+            bank = "Slice",
+            maskedNumber = "7164",
+            balancePaise = 10_000_00L
+        )
+        localDb.accountsList.addAll(listOf(hdfcBank9642, slice7164))
+        localDb.categoriesList.addAll(
+            listOf(
+                CategoryEntity(id = 1L, name = "Food"),
+                CategoryEntity(id = 5L, name = "Other", isSystemFallback = true),
+                CategoryEntity(id = 9L, name = "Other income", isIncomeCategory = true),
+            )
+        )
+        return Triple(localDb, hdfcBank9642, slice7164)
+    }
+
+    @Test
+    fun selfTransfer_exact424PmScenario_collapsesBothOrdersWithAndWithoutSelfNames() = runBlocking {
+        val baseTime = 1_700_050_000_000L
+        val hdfcDebitSms = CapturedNotificationInput(
+            sourcePackage = "com.android.mms",
+            postedAt = baseTime,
+            title = "AD-HDFCBK",
+            text = "Sent Rs.2.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE On 01/12/26 Ref 133602714152. Not You? Call 18002586161"
+        )
+        val sliceCreditPush = CapturedNotificationInput(
+            sourcePackage = "indwin.c3.shareapp",
+            postedAt = baseTime + 12_000L,
+            title = "UPI payment received!",
+            text = "You\u2019ve got ₹2 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164. Avl. Bal. ₹335.45"
+        )
+
+        val selfNameConfigs = listOf(emptySet(), setOf("Kartik Kiran Deshpande"))
+        for (selfNames in selfNameConfigs) {
+            // Order 1: HDFC SMS debit first, then Slice push credit
+            val (db1, hdfc1, slice1) = createSelfTransferEnv()
+            val repo1 = NotificationDraftRepository(db1, KeywordDictionary.load(null), FinanceRepository(db1))
+            val r1a = repo1.ingestNotification(hdfcDebitSms, selfTransferNames = selfNames)
+            assertTrue(r1a is CaptureResult.Created)
+            val r1b = repo1.ingestNotification(sliceCreditPush, selfTransferNames = selfNames)
+            assertTrue("Expected Merged in order 1 for selfNames=$selfNames but got $r1b", r1b is CaptureResult.Merged)
+            assertTrue((r1b as CaptureResult.Merged).shouldUpdateNotification)
+            assertEquals(1, db1.pendingTransactionsList.size)
+
+            val paired1 = db1.pendingTransactionsList.single()
+            assertEquals(PendingTransactionStatus.PENDING, paired1.status)
+            assertEquals(TransactionType.TRANSFER, paired1.type)
+            assertEquals(200L, paired1.amountPaise)
+            assertEquals(hdfc1.id, paired1.matchedAccountId)
+            assertEquals(slice1.id, paired1.destinationAccountId)
+            assertNull(paired1.suggestedCategoryId)
+            assertEquals("133602714152", paired1.utrOrRef)
+            assertEquals("Messages + Slice", AllowlistedApps.mergedSourceDisplayName(paired1.sourcePackage, paired1.secondarySourcePackage))
+            assertTrue(paired1.rawText.contains("HDFC Bank A/C *9642"))
+            assertTrue(paired1.rawText.contains("slice bank a/c xx7164"))
+
+            // Order 2: Slice push credit first, then HDFC SMS debit
+            val (db2, hdfc2, slice2) = createSelfTransferEnv()
+            val repo2 = NotificationDraftRepository(db2, KeywordDictionary.load(null), FinanceRepository(db2))
+            val r2a = repo2.ingestNotification(sliceCreditPush, selfTransferNames = selfNames)
+            assertTrue(r2a is CaptureResult.Created)
+            val r2b = repo2.ingestNotification(hdfcDebitSms, selfTransferNames = selfNames)
+            assertTrue("Expected Merged in order 2 for selfNames=$selfNames but got $r2b", r2b is CaptureResult.Merged)
+            assertTrue((r2b as CaptureResult.Merged).shouldUpdateNotification)
+            assertEquals(1, db2.pendingTransactionsList.size)
+
+            val paired2 = db2.pendingTransactionsList.single()
+            assertEquals(PendingTransactionStatus.PENDING, paired2.status)
+            assertEquals(TransactionType.TRANSFER, paired2.type)
+            assertEquals(200L, paired2.amountPaise)
+            assertEquals(hdfc2.id, paired2.matchedAccountId)
+            assertEquals(slice2.id, paired2.destinationAccountId)
+            assertNull(paired2.suggestedCategoryId)
+            assertEquals("133602714152", paired2.utrOrRef)
+            assertEquals("Slice + Messages", AllowlistedApps.mergedSourceDisplayName(paired2.sourcePackage, paired2.secondarySourcePackage))
+            assertTrue(paired2.rawText.contains("slice bank a/c xx7164"))
+            assertTrue(paired2.rawText.contains("HDFC Bank A/C *9642"))
+        }
+    }
+
+    @Test
+    fun selfTransfer_singleLegViaSelfNameAndOwnAccountStringThenMissingLegPairs() = runBlocking {
+        val baseTime = 1_700_060_000_000L
+        val (localDb, hdfc, slice) = createSelfTransferEnv()
+        val repo = NotificationDraftRepository(localDb, KeywordDictionary.load(null), FinanceRepository(localDb))
+
+        // 1. Token-aware self-name matching (honorifics, partial >= 70%, single-word exact)
+        assertTrue(OfflineTransactionParser.matchesSelfTransferName("Mr. KARTIK KIRAN DESHPANDE", setOf("Kartik Kiran Deshpande")))
+        assertTrue(OfflineTransactionParser.matchesSelfTransferName("Kartik Deshpande", setOf("Kartik Kiran Deshpande")))
+        assertFalse(OfflineTransactionParser.matchesSelfTransferName("Kartik Sharma", setOf("Kartik Kiran Deshpande")))
+        assertFalse(OfflineTransactionParser.matchesSelfTransferName("Kartik Kumar", setOf("Kartik")))
+        assertTrue(OfflineTransactionParser.matchesSelfTransferName("Kartik", setOf("Kartik")))
+        assertFalse(OfflineTransactionParser.matchesSelfTransferName("Kartik Deshpande Pvt Ltd", setOf("Kartik Deshpande")))
+
+        // 2. Single-leg debit via selfTransferNames -> From = HDFC, To = null
+        val singleDebitOutcome = OfflineTransactionParser.parse(
+            CapturedNotificationInput(
+                sourcePackage = "com.android.mms",
+                postedAt = baseTime,
+                title = "AD-HDFCBK",
+                text = "Sent Rs.2.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE Ref 133602714152"
+            ),
+            accounts = localDb.accountsList,
+            selfTransferNames = setOf("Kartik Kiran Deshpande")
+        ) as ParseOutcome.Parsed
+        assertEquals(TransactionType.TRANSFER, singleDebitOutcome.transaction.type)
+        assertEquals(hdfc.id, singleDebitOutcome.transaction.matchedAccountId)
+        assertNull(singleDebitOutcome.transaction.destinationAccountId)
+        assertTrue(singleDebitOutcome.transaction.isDebitLeg)
+
+        // 3. Single-leg credit via own-account merchant string ("HDFC Bank A/c XX9642") -> TRANSFER To = HDFC, From = null
+        val ownAcctCreditInput = CapturedNotificationInput(
+            sourcePackage = "com.google.android.apps.messaging",
+            postedAt = baseTime + 100_000L,
+            title = "AD-HDFCBK",
+            text = "Rs.2.00 credited to HDFC Bank A/c XX9642 on 01-12-26"
+        )
+        val createdOwnCredit = repo.ingestNotification(ownAcctCreditInput) as CaptureResult.Created
+        assertEquals(TransactionType.TRANSFER, createdOwnCredit.draft.type)
+        assertNull(createdOwnCredit.draft.matchedAccountId)
+        assertEquals(hdfc.id, createdOwnCredit.draft.destinationAccountId)
+
+        // Single-leg TRANSFER missing From must require user edit rather than falling back to default account
+        val incompleteApprove = repo.approveDraft(createdOwnCredit.draft.id, fallbackDefaultAccountId = slice.id)
+        assertTrue(incompleteApprove is ApproveResult.NeedsAttention)
+        assertEquals(0, localDb.transactionsList.size)
+
+        // 4. Missing debit leg arrives from Slice SFB - 7164 within ±5 min -> pairs and fills From = Slice SFB - 7164
+        val sliceDebitInput = CapturedNotificationInput(
+            sourcePackage = "indwin.c3.shareapp",
+            postedAt = baseTime + 115_000L,
+            title = "Slice SFB",
+            text = "Rs.2.00 debited from Slice SFB A/c XX7164 to Kartik Kiran Deshpande. UPI Ref 600112233445"
+        )
+        val paired = repo.ingestNotification(sliceDebitInput, selfTransferNames = setOf("Kartik Kiran Deshpande"))
+        assertTrue(paired is CaptureResult.Merged)
+        val mergedDraft = (paired as CaptureResult.Merged).draft
+        assertEquals(TransactionType.TRANSFER, mergedDraft.type)
+        assertEquals(slice.id, mergedDraft.matchedAccountId)
+        assertEquals(hdfc.id, mergedDraft.destinationAccountId)
+        assertEquals("600112233445", mergedDraft.utrOrRef)
+    }
+
+    @Test
+    fun selfTransfer_antiFalsePositiveGuardsAndApprovedCandidateBehavior() = runBlocking {
+        val baseTime = 1_700_070_000_000L
+        val (localDb, hdfc, slice) = createSelfTransferEnv()
+        val repo = NotificationDraftRepository(localDb, KeywordDictionary.load(null), FinanceRepository(localDb))
+
+        // 1. Coincidental ₹200 Swiggy expense + ₹200 Yash Sunil Mhaske income within 5 min NEVER pair
+        val swiggyExpense = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.android.mms",
+                postedAt = baseTime,
+                title = "AD-HDFCBK",
+                text = "Sent Rs.200.00 From HDFC Bank A/C *9642 To Swiggy On 01/12/26 Ref 911111111111"
+            )
+        )
+        val yashIncome = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 30_000L,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹200 from YASH SUNIL MHASKE in your slice bank a/c xx7164."
+            )
+        )
+        assertTrue(swiggyExpense is CaptureResult.Created)
+        assertTrue(yashIncome is CaptureResult.Created)
+        assertEquals(2, localDb.pendingTransactionsList.size)
+        assertEquals(TransactionType.EXPENSE, localDb.pendingTransactionsList[0].type)
+        assertEquals(TransactionType.INCOME, localDb.pendingTransactionsList[1].type)
+
+        // 2. Conflicting UTRs on opposite legs NEVER pair even with same name
+        val debitWithUtr1 = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.android.mms",
+                postedAt = baseTime + 600_000L,
+                title = "AD-HDFCBK",
+                text = "Sent Rs.500.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE Ref 111111111111"
+            )
+        )
+        val creditWithUtr2 = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 620_000L,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹500 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164. Ref 222222222222"
+            )
+        )
+        assertTrue(debitWithUtr1 is CaptureResult.Created)
+        assertTrue(creditWithUtr2 is CaptureResult.Created)
+        assertEquals(4, localDb.pendingTransactionsList.size)
+
+        // 3. If opposite-leg candidate is already APPROVED, incoming leg creates a pre-filled TRANSFER without mutating approved draft
+        val leg1Approved = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.android.mms",
+                postedAt = baseTime + 1_200_000L,
+                title = "AD-HDFCBK",
+                text = "Sent Rs.750.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE Ref 333333333333"
+            )
+        ) as CaptureResult.Created
+        assertTrue(repo.approveDraft(leg1Approved.draft.id, fallbackDefaultAccountId = hdfc.id) is ApproveResult.Approved)
+
+        val leg2AfterApproval = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 1_220_000L,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹750 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164."
+            )
+        )
+        assertTrue(leg2AfterApproval is CaptureResult.Created)
+        val createdTransfer = (leg2AfterApproval as CaptureResult.Created).draft
+        assertEquals(TransactionType.TRANSFER, createdTransfer.type)
+        assertEquals(hdfc.id, createdTransfer.matchedAccountId)
+        assertEquals(slice.id, createdTransfer.destinationAccountId)
+        // Approved leg 1 stayed untouched as EXPENSE/APPROVED
+        val preservedApproved = localDb.pendingTransactions().getById(leg1Approved.draft.id)!!
+        assertEquals(PendingTransactionStatus.APPROVED, preservedApproved.status)
+        assertEquals(TransactionType.EXPENSE, preservedApproved.type)
+    }
+
+    @Test
+    fun selfTransfer_approvingPairedTransferUpdatesBothBalancesAndMigration18To19Valid() = runBlocking {
+        val baseTime = 1_700_080_000_000L
+        val (localDb, hdfc, slice) = createSelfTransferEnv()
+        val repo = NotificationDraftRepository(localDb, KeywordDictionary.load(null), FinanceRepository(localDb))
+
+        val r1 = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.android.mms",
+                postedAt = baseTime,
+                title = "AD-HDFCBK",
+                text = "Sent Rs.2.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE Ref 133602714152"
+            )
+        ) as CaptureResult.Created
+        val r2 = repo.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "indwin.c3.shareapp",
+                postedAt = baseTime + 10_000L,
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹2 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164."
+            )
+        ) as CaptureResult.Merged
+
+        assertEquals(r1.draft.id, r2.draft.id)
+        val approved = repo.approveDraft(r2.draft.id)
+        assertTrue(approved is ApproveResult.Approved)
+
+        val savedTx = localDb.transactionsList.single()
+        assertEquals(TransactionType.TRANSFER, savedTx.type)
+        assertEquals(200L, savedTx.amountPaise)
+        assertEquals(0L, savedTx.categoryId)
+        assertEquals(hdfc.id, savedTx.accountId)
+        assertEquals(slice.id, savedTx.destinationAccountId)
+        assertEquals(25_000_00L - 200L, localDb.accounts().getById(hdfc.id)!!.balancePaise)
+        assertEquals(10_000_00L + 200L, localDb.accounts().getById(slice.id)!!.balancePaise)
+
+        // Room v18 -> v19 migration, entity columns, & schema version checks
+        val dbSource = listOf(
+            File("src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
+            File("app/src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt")
+        ).first { it.exists() }.readText()
+        assertTrue("SpendTrackDatabase must declare version = 19", dbSource.contains("version = 19"))
+        val entityFields = PendingTransactionEntity::class.java.declaredFields.map { it.name }.toSet()
+        assertTrue(entityFields.contains("destinationAccountId"))
+        assertTrue(entityFields.contains("secondarySourcePackage"))
+
+        assertEquals(18, DatabaseProvider.MIGRATION_18_19.startVersion)
+        assertEquals(19, DatabaseProvider.MIGRATION_18_19.endVersion)
+        val executedSql = mutableListOf<String>()
+        val fakeSqlite = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql.add(args[0] as String)
+            }
+            null
+        } as SupportSQLiteDatabase
+        DatabaseProvider.MIGRATION_18_19.migrate(fakeSqlite)
+        assertTrue(executedSql.any { it.contains("ALTER TABLE `pending_transactions` ADD COLUMN `secondarySourcePackage` TEXT") })
+
+        // Preferences parser & compact source badge helper checks
+        assertEquals(
+            setOf("Kartik Kiran Deshpande", "Kartik Deshpande"),
+            NotificationAutoDraftPreferences.parseSelfTransferNames(" Kartik  Kiran Deshpande , Kartik Deshpande ")
+        )
+        assertEquals("Messages", AllowlistedApps.compactDisplayName("com.android.mms"))
+        assertEquals("Messages + Slice", AllowlistedApps.mergedSourceDisplayName("com.android.mms", "indwin.c3.shareapp"))
+    }
+
+    @Test
+    fun selfTransfer_uiContractsSettingsTitleCaseAndDraftCardRouteLabels() {
+        val screensSource = listOf(
+            File("src/main/java/com/spendtrack/app/ui/notifications/NotificationDraftScreens.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/notifications/NotificationDraftScreens.kt")
+        ).first { it.exists() }.readText()
+        val addTxSource = listOf(
+            File("src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/transactions/AddTransactionScreen.kt")
+        ).first { it.exists() }.readText()
+        val appSource = listOf(
+            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+        ).first { it.exists() }.readText()
+
+        assertTrue(screensSource.contains("Self-Transfer Detection"))
+        assertTrue(screensSource.contains("Your Name (Self-Transfer Detection)"))
+        assertTrue(screensSource.contains("weight(1f, fill = false)"))
+        assertTrue(screensSource.contains("softWrap = false"))
+        assertTrue(screensSource.contains("Select source →"))
+        assertTrue(screensSource.contains("→ Select destination"))
+        assertTrue(screensSource.contains("From Account"))
+        assertTrue(screensSource.contains("To Account"))
+        assertTrue(addTxSource.contains("Select source account"))
+        assertTrue(addTxSource.contains("Select destination account"))
+        assertTrue(appSource.contains("isIncompleteTransfer"))
+    }
+
+    // =========================================================================
     // In-Memory SpendTrackDatabase for Notification Draft Integration Tests
     // =========================================================================
     private class InMemoryDraftDatabase : SpendTrackDatabase() {
@@ -1690,6 +2026,23 @@ class NotificationAutoDraftSystemTest {
                             it.amountPaise == amountPaise &&
                             it.type == type &&
                             it.postedAt in minPostedAt..maxPostedAt
+                    }
+                    .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
+            override suspend fun findOppositeLegTransferCandidates(
+                amountPaise: Long,
+                oppositeType: TransactionType,
+                minPostedAt: Long,
+                maxPostedAt: Long
+            ): List<PendingTransactionEntity> =
+                pendingTransactionsList
+                    .filter {
+                        (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) &&
+                            it.amountPaise == amountPaise &&
+                            it.postedAt in minPostedAt..maxPostedAt &&
+                            (
+                                it.type == oppositeType ||
+                                    (it.type == TransactionType.TRANSFER && (it.matchedAccountId == null || it.destinationAccountId == null))
+                                )
                     }
                     .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
             override suspend fun findExactSnapshots(

@@ -14,7 +14,7 @@ object DatabaseProvider {
                 context.applicationContext,
                 SpendTrackDatabase::class.java,
                 "spendtrack.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
                 .build()
                 .also { instance = it }
         }
@@ -144,6 +144,11 @@ object DatabaseProvider {
                 "CREATE TABLE IF NOT EXISTS `listener_event_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `outcomeReason` TEXT NOT NULL)"
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_listener_event_logs_timestamp` ON `listener_event_logs` (`timestamp`)")
+        }
+    }
+    internal val MIGRATION_18_19 = object : Migration(18, 19) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `pending_transactions` ADD COLUMN `secondarySourcePackage` TEXT")
         }
     }
 }

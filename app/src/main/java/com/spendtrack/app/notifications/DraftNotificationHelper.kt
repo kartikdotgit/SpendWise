@@ -133,14 +133,23 @@ object DraftNotificationHelper {
         }
 
         val accountName = draft.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id }?.name }
+        val destinationName = draft.destinationAccountId?.let { id -> accounts.firstOrNull { it.id == id }?.name }
+        val formattedAccountLabel = if (draft.type == TransactionType.TRANSFER) {
+            "${accountName ?: "Select source"} → ${destinationName ?: "Select destination"}"
+        } else {
+            accountName
+        }
         val categoryName = if (draft.type == TransactionType.TRANSFER) null else {
             draft.suggestedCategoryId?.let { id -> categories.firstOrNull { it.id == id }?.name }
         }
 
-        val sourceLabel = AllowlistedApps.displayName(draft.sourcePackage)
+        val sourceLabel = AllowlistedApps.mergedSourceDisplayName(
+            draft.sourcePackage,
+            draft.secondarySourcePackage
+        )
         val presentation = buildPresentation(
             draft = draft,
-            accountName = accountName,
+            accountName = formattedAccountLabel,
             categoryName = categoryName,
             sourceLabel = sourceLabel,
             isMergedUpdate = isMergedUpdate,

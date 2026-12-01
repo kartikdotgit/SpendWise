@@ -15,6 +15,7 @@ object NotificationAutoDraftPreferences {
     private const val KEY_QUICK_ACTIONS_ENABLED = "quick_actions_enabled"
     private const val KEY_PKG_PREFIX = "pkg_enabled_"
     private const val KEY_CUSTOM_ALLOWLIST = "custom_allowlisted_packages"
+    private const val KEY_SELF_TRANSFER_NAMES = "self_transfer_names"
 
     fun isAutoDraftEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
@@ -82,6 +83,27 @@ object NotificationAutoDraftPreferences {
             .putBoolean("$KEY_PKG_PREFIX$packageName", enabled)
             .apply()
     }
+
+    fun getSelfTransferNamesRaw(context: Context): String =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SELF_TRANSFER_NAMES, "")
+            .orEmpty()
+
+    fun setSelfTransferNamesRaw(context: Context, rawNames: String) {
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SELF_TRANSFER_NAMES, rawNames.trim())
+            .apply()
+    }
+
+    fun getSelfTransferNames(context: Context): Set<String> =
+        parseSelfTransferNames(getSelfTransferNamesRaw(context))
+
+    fun parseSelfTransferNames(rawNames: String): Set<String> =
+        rawNames.split(',', '\n', ';')
+            .map { it.trim().replace(Regex("""\s+"""), " ") }
+            .filter { it.isNotBlank() }
+            .toCollection(LinkedHashSet())
 
     fun isNotificationAccessGranted(context: Context): Boolean {
         val enabledPackages = runCatching {

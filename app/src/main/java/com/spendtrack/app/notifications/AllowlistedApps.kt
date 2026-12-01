@@ -88,6 +88,38 @@ object AllowlistedApps {
     fun displayName(packageName: String?): String =
         specFor(packageName)?.displayName ?: packageName.orEmpty().ifBlank { "Notification" }
 
+    fun compactDisplayName(packageName: String?): String = when (packageName) {
+        "com.google.android.apps.messaging",
+        "com.android.mms",
+        "com.miui.mms",
+        "com.xiaomi.mms",
+        "com.samsung.android.messaging",
+        "com.oplus.mms",
+        "com.coloros.mms",
+        "com.oneplus.mms" -> "Messages"
+        "com.hdfcbank.android.now",
+        "com.snapwork.hdfc" -> "HDFC"
+        "com.csam.icici.bank.imobile" -> "ICICI"
+        "com.kotak.bank.mobile",
+        "com.msf.kbank.mobile" -> "Kotak"
+        "com.sbi.lotusintouch",
+        "com.sbi.SBIFreedomPlus" -> "SBI"
+        "com.axis.mobile" -> "Axis"
+        else -> displayName(packageName)
+    }
+
+    fun mergedSourceDisplayName(primaryPackage: String?, secondaryPackage: String?): String {
+        val primary = compactDisplayName(primaryPackage)
+        val secondary = secondaryPackage
+            ?.takeIf { it.isNotBlank() && it != primaryPackage }
+            ?.let { compactDisplayName(it) }
+        return if (secondary != null && !secondary.equals(primary, ignoreCase = true)) {
+            "$primary + $secondary"
+        } else {
+            primary
+        }
+    }
+
     fun isUpiApp(packageName: String?): Boolean =
         specFor(packageName)?.category == AppCategory.UPI
 

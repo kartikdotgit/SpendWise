@@ -43,6 +43,9 @@ data class ParsedNotificationTransaction(
     val matchedByLastFour: Boolean,
     val extractedAccountSuffixes: List<String>,
     val utrOrRef: String?,
+    val isDebitLeg: Boolean = false,
+    val isCreditLeg: Boolean = false,
+    val hasSelfTransferCue: Boolean = false,
 )
 
 sealed class ParseOutcome {
@@ -108,6 +111,16 @@ object OfflineTransactionParser {
     private val refundCreditCueRegex = Regex(
         """\b(?:refund(?:ed)?|credited\s+back|cashback|reversed\s+[^.\n]*\bcredited|credited\s+[^.\n]*\breversal)\b""",
         RegexOption.IGNORE_CASE
+    )
+    private val nonTransferIncomeCueRegex = Regex(
+        """\b(?:interest(?:\s+cr\.?|\s+credited)?|cashback|refund(?:ed)?|salary|dividend|reimbursement|bonus)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val selfNameHonorificTokens = setOf("mr", "mrs", "ms", "miss", "shri", "smt", "dr", "er")
+    private val businessCounterpartyTokens = setOf(
+        "pvt", "ltd", "llp", "inc", "corp", "enterprises", "enterprise", "traders",
+        "store", "stores", "mart", "india", "technologies", "tech", "solutions",
+        "services", "agency", "ventures", "foods", "restaurant", "cafe", "hotel"
     )
     private val expenseCueRegex = Regex(
         """\b(?:debited|spent|paid\s+to|paid|sent\s+to|sent|amt\s+sent|withdrawn|charged|purchase|auto[\s-]?debited|autopay\s+debited|trf\s+to)\b""",
@@ -213,7 +226,8 @@ object OfflineTransactionParser {
         input: CapturedNotificationInput,
         accounts: List<AccountEntity>,
         checkPackageAllowlist: Boolean = true,
-        customAllowlistedPackages: Set<String> = emptySet()
+        customAllowlistedPackages: Set<String> = emptySet(),
+        selfTransferNames: Set<String> = emptySet(),
     ): ParseOutcome {
         if (checkPackageAllowlist && !AllowlistedApps.isAllowlisted(input.sourcePackage, customAllowlistedPackages)) {
             return ParseOutcome.Ignored(
@@ -274,7 +288,7 @@ object OfflineTransactionParser {
             .ifBlank { fallbackMerchantFromTitle(rawTitle) }
             .ifBlank { "Transaction" }
 
-        // 5. Match accounts & classify transaction type (handles self-transfer & CC repayment)
+        // 5. Match accounts, detect self-transfers, & place single-leg accounts by leg direction
         val isCardSpendCue = Regex("""\b(?:spent|charged|purchase)\s+(?:on|using)\s+[^.]*card\b""", RegexOption.IGNORE_CASE)
             .containsMatchIn(combinedText)
         val prefersCardSource = isCardSpendCue && !explicitTransferRegex.containsMatchIn(combinedText)
@@ -288,22 +302,81 @@ object OfflineTransactionParser {
             prefersCardSource = prefersCardSource
         )
 
+        val isRefundCredit = refundCreditCueRegex.containsMatchIn(combinedText)
+        val hasExpenseCue = expenseCueRegex.containsMatchIn(combinedText)
+        val hasIncomeCue = incomeCueRegex.containsMatchIn(combinedText)
+        val isCreditLeg = isRefundCredit || (!hasExpenseCue && hasIncomeCue)
+        val isDebitLeg = !isCreditLeg && hasExpenseCue
+
+        val isNonTransferIncome = nonTransferIncomeCueRegex.containsMatchIn(combinedText)
+        val matchesSelfName = matchesSelfTransferName(cleanedMerchant, selfTransferNames)
+        val ownCounterpartyMatch = if (!isNonTransferIncome) {
+            findOwnAccountInMerchantString(cleanedMerchant, accounts)
+        } else {
+            null
+        }
+        val singleMatchedAccount = accountMatchResult.sourceAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val isCreditFromOwnAccount = isCreditLeg &&
+            !isDebitLeg &&
+            !isNonTransferIncome &&
+            accountMatchResult.destinationAccountId == null &&
+            singleMatchedAccount != null &&
+            isAccountPrecededByFrom(combinedText, singleMatchedAccount)
+        val hasExplicitTransfer = explicitTransferRegex.containsMatchIn(combinedText) ||
+            cleanedMerchant.equals("Self", ignoreCase = true) ||
+            cleanedMerchant.equals("Self Transfer", ignoreCase = true)
+        val hasSelfTransferCue = hasExplicitTransfer ||
+            matchesSelfName ||
+            ownCounterpartyMatch != null ||
+            isCreditFromOwnAccount
+
         val type = classifyType(
             combinedText = combinedText,
             cleanedMerchant = cleanedMerchant,
             accounts = accounts,
             sourceAccountId = accountMatchResult.sourceAccountId,
-            destinationAccountId = accountMatchResult.destinationAccountId
+            destinationAccountId = accountMatchResult.destinationAccountId,
+            selfTransferNames = selfTransferNames,
+            hasSelfTransferCue = hasSelfTransferCue,
         )
 
-        val finalDestinationId = if (type == TransactionType.TRANSFER) {
-            accountMatchResult.destinationAccountId ?: resolveTransferDestination(
+        var finalMatchedAccountId: Long? = accountMatchResult.sourceAccountId
+        var finalDestinationId: Long? = null
+
+        if (type == TransactionType.TRANSFER) {
+            val resolvedDst = accountMatchResult.destinationAccountId ?: resolveTransferDestination(
                 combinedText = combinedText,
                 cleanedMerchant = cleanedMerchant,
                 sourceAccountId = accountMatchResult.sourceAccountId,
                 accounts = accounts
             )
-        } else null
+            if (accountMatchResult.sourceAccountId != null && resolvedDst != null && accountMatchResult.sourceAccountId != resolvedDst) {
+                finalMatchedAccountId = accountMatchResult.sourceAccountId
+                finalDestinationId = resolvedDst
+            } else {
+                val singleAccountId = accountMatchResult.sourceAccountId ?: resolvedDst
+                val singleAccount = singleAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+                if (singleAccount != null && isCreditLeg && !isDebitLeg) {
+                    if (isAccountPrecededByFrom(combinedText, singleAccount)) {
+                        // e.g. "You've got ₹2.00 from HDFC Bank A/c XX9642" -> HDFC is source (From)
+                        finalMatchedAccountId = singleAccount.id
+                        finalDestinationId = resolveCreditDestinationFromPackage(
+                            sourcePackage = input.sourcePackage,
+                            accounts = accounts,
+                            excludeAccountId = singleAccount.id
+                        )
+                    } else {
+                        // Single-leg credit transfer: known account goes to destination (To), From stays null
+                        finalMatchedAccountId = null
+                        finalDestinationId = singleAccount.id
+                    }
+                } else {
+                    // Single-leg debit transfer (or neutral): known account goes to source (From), To stays null
+                    finalMatchedAccountId = singleAccountId
+                    finalDestinationId = null
+                }
+            }
+        }
 
         return ParseOutcome.Parsed(
             ParsedNotificationTransaction(
@@ -315,11 +388,14 @@ object OfflineTransactionParser {
                 amountPaise = amountPaise,
                 type = type,
                 merchantName = cleanedMerchant,
-                matchedAccountId = accountMatchResult.sourceAccountId,
+                matchedAccountId = finalMatchedAccountId,
                 destinationAccountId = finalDestinationId,
                 matchedByLastFour = accountMatchResult.matchedByLastFour,
                 extractedAccountSuffixes = suffixes,
-                utrOrRef = utrOrRef
+                utrOrRef = utrOrRef,
+                isDebitLeg = isDebitLeg,
+                isCreditLeg = isCreditLeg,
+                hasSelfTransferCue = hasSelfTransferCue,
             )
         )
     }
@@ -567,19 +643,124 @@ object OfflineTransactionParser {
         }
     }
 
+    internal fun normalizePersonTokens(name: String): List<String> {
+        val cleaned = normalizeText(name)
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[._\-,/]"""), " ")
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .trim()
+            .replace(Regex("""\s+"""), " ")
+        if (cleaned.isBlank()) return emptyList()
+        val rawTokens = cleaned.split(' ').filter { it.isNotBlank() }
+        val withoutHonorifics = rawTokens.dropWhile { it in selfNameHonorificTokens }
+        return withoutHonorifics.ifEmpty { rawTokens }
+    }
+
+    internal fun matchesSelfTransferName(
+        merchantName: String,
+        selfTransferNames: Set<String>
+    ): Boolean {
+        if (selfTransferNames.isEmpty() || merchantName.isBlank()) return false
+        val merchantTokens = normalizePersonTokens(merchantName)
+        if (merchantTokens.isEmpty()) return false
+        val merchantTokenSet = merchantTokens.toSet()
+
+        for (alias in selfTransferNames) {
+            val aliasTokens = normalizePersonTokens(alias)
+            if (aliasTokens.isEmpty()) continue
+            if (aliasTokens.size == 1) {
+                if (merchantTokens == aliasTokens) return true
+                continue
+            }
+            if (merchantTokens == aliasTokens) return true
+            val aliasTokenSet = aliasTokens.toSet()
+            val hasUnmatchedCorporateToken = merchantTokens.any {
+                it in businessCounterpartyTokens && it !in aliasTokenSet
+            }
+            if (hasUnmatchedCorporateToken) continue
+
+            val overlapCount = (merchantTokenSet intersect aliasTokenSet).size
+            if (overlapCount >= 2) {
+                val minOverlapRatio = overlapCount.toDouble() / minOf(merchantTokens.size, aliasTokens.size).toDouble()
+                val maxOverlapRatio = overlapCount.toDouble() / maxOf(merchantTokens.size, aliasTokens.size).toDouble()
+                if (minOverlapRatio >= 0.70 && (maxOverlapRatio >= 0.65 || merchantTokens.size <= 3)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    internal fun findOwnAccountInMerchantString(
+        merchantName: String,
+        accounts: List<AccountEntity>
+    ): AccountEntity? {
+        if (merchantName.isBlank() || accounts.isEmpty()) return null
+        val normMerchant = merchantName.trim().lowercase(Locale.ROOT)
+        if (normMerchant == "transaction" || normMerchant == "merchant") return null
+
+        findOwnAccountMentioned(merchantName, accounts, excludeId = null, hasExplicitTransfer = false)?.let {
+            return it
+        }
+
+        val suffixesInMerchant = extractAccountSuffixes(merchantName)
+            .ifEmpty { Regex("""\b(\d{4})\b""").findAll(merchantName).map { it.groupValues[1] }.toList() }
+        if (suffixesInMerchant.isEmpty()) return null
+
+        val hasAccountCue = Regex("""\b(?:a/?c|ac|acct|account|bank|card|sfb)\b|xx|\*""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(merchantName)
+        if (!hasAccountCue) return null
+
+        return accounts.firstOrNull { acc ->
+            val accDigits = accountFourDigits(acc) ?: return@firstOrNull false
+            if (accDigits !in suffixesInMerchant) return@firstOrNull false
+            val bankToken = acc.bank.trim().lowercase(Locale.ROOT).takeIf { it.length >= 3 }
+            val nameTokens = acc.name.trim().lowercase(Locale.ROOT)
+                .split(Regex("""[\s\-]+"""))
+                .filter { it.length >= 3 && it !in accountBoilerplateTokens && !it.all(Char::isDigit) }
+            (bankToken != null && normMerchant.contains(bankToken)) ||
+                nameTokens.any { token -> Regex("""\b${Regex.escape(token)}\b""").containsMatchIn(normMerchant) }
+        }
+    }
+
+    private fun isAccountPrecededByFrom(combinedText: String, account: AccountEntity): Boolean {
+        val digits = accountFourDigits(account) ?: return false
+        val fromAccountRegex = Regex(
+            """\bfrom\b(?:(?!\b(?:in|into|to)\b)[^\n.;]){0,45}\b(?:xx+|x|\*|•+)?${Regex.escape(digits)}\b""",
+            RegexOption.IGNORE_CASE
+        )
+        return fromAccountRegex.containsMatchIn(combinedText)
+    }
+
+    private fun resolveCreditDestinationFromPackage(
+        sourcePackage: String,
+        accounts: List<AccountEntity>,
+        excludeAccountId: Long
+    ): Long? {
+        val bankHint = AllowlistedApps.specFor(sourcePackage)?.bankHint ?: return null
+        val matches = accounts.filter {
+            it.id != excludeAccountId &&
+                !it.isCreditCard &&
+                (it.bank.contains(bankHint, ignoreCase = true) || it.name.contains(bankHint, ignoreCase = true))
+        }
+        return if (matches.size == 1) matches.first().id else null
+    }
+
     private fun classifyType(
         combinedText: String,
         cleanedMerchant: String,
         accounts: List<AccountEntity>,
         sourceAccountId: Long?,
-        destinationAccountId: Long?
+        destinationAccountId: Long?,
+        selfTransferNames: Set<String> = emptySet(),
+        hasSelfTransferCue: Boolean = false,
     ): TransactionType {
-        val hasExplicitTransfer = explicitTransferRegex.containsMatchIn(combinedText)
-        if (hasExplicitTransfer) {
+        if (hasSelfTransferCue || explicitTransferRegex.containsMatchIn(combinedText)) {
             return TransactionType.TRANSFER
         }
         if (cleanedMerchant.equals("Self", ignoreCase = true) ||
-            cleanedMerchant.equals("Self Transfer", ignoreCase = true)
+            cleanedMerchant.equals("Self Transfer", ignoreCase = true) ||
+            matchesSelfTransferName(cleanedMerchant, selfTransferNames)
         ) {
             return TransactionType.TRANSFER
         }
@@ -587,6 +768,11 @@ object OfflineTransactionParser {
             return TransactionType.TRANSFER
         }
         if (findOwnAccountMentioned(cleanedMerchant, accounts, excludeId = sourceAccountId, hasExplicitTransfer = false) != null) {
+            return TransactionType.TRANSFER
+        }
+        if (!nonTransferIncomeCueRegex.containsMatchIn(combinedText) &&
+            findOwnAccountInMerchantString(cleanedMerchant, accounts) != null
+        ) {
             return TransactionType.TRANSFER
         }
 

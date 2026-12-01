@@ -41,6 +41,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                         put("utrOrRef", e.utrOrRef)
                         put("status", e.status.name)
                         put("createdAt", e.createdAt)
+                        put("secondarySourcePackage", e.secondarySourcePackage)
                     })
                 }
             })
@@ -248,6 +249,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 val destAccountId = o.longOrNull("destinationAccountId")?.takeIf { it in restoredAccountIds }
                 val suggestedCategoryId = o.longOrNull("suggestedCategoryId")?.takeIf { it in restoredCategoryIds }
                 val utrOrRef = if (o.isNull("utrOrRef")) null else o.optString("utrOrRef").takeIf { it.isNotBlank() }
+                val secondarySourcePkg = if (o.isNull("secondarySourcePackage")) null else o.optString("secondarySourcePackage").takeIf { it.isNotBlank() }
                 PendingTransactionEntity(
                     id = o.getLong("id"),
                     rawTitle = o.optString("rawTitle", ""),
@@ -262,7 +264,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     suggestedCategoryId = suggestedCategoryId,
                     utrOrRef = utrOrRef,
                     status = status,
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    secondarySourcePackage = secondarySourcePkg
                 )
             })
             database.merchantRules().insertAll(

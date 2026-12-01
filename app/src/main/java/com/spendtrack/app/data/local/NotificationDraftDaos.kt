@@ -77,6 +77,26 @@ interface PendingTransactionDao {
     @Query(
         """
         SELECT * FROM pending_transactions
+        WHERE status IN ('PENDING', 'APPROVED')
+          AND amount = :amountPaise
+          AND (
+              type = :oppositeType
+              OR (type = 'TRANSFER' AND (matchedAccountId IS NULL OR destinationAccountId IS NULL))
+          )
+          AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
+        ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, postedAt DESC
+        """
+    )
+    suspend fun findOppositeLegTransferCandidates(
+        amountPaise: Long,
+        oppositeType: TransactionType,
+        minPostedAt: Long,
+        maxPostedAt: Long
+    ): List<PendingTransactionEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_transactions
         WHERE sourcePackage = :sourcePackage
           AND postedAt = :postedAt
         """

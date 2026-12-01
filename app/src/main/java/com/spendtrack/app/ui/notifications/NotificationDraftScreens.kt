@@ -289,10 +289,11 @@ private fun TransactionDraftCard(
     val colors = MaterialTheme.colorScheme
     var previewExpanded by remember(draft.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    val effectiveAccount = matchedAccount ?: fallbackAccount
-    val validTransferDestination = draft.type != TransactionType.TRANSFER ||
-        (destinationAccount != null && effectiveAccount != null && destinationAccount.id != effectiveAccount.id)
-    val canApprove = effectiveAccount != null && validTransferDestination
+    val isTransfer = draft.type == TransactionType.TRANSFER
+    val effectiveAccount = if (isTransfer) matchedAccount else (matchedAccount ?: fallbackAccount)
+    val validTransferAccounts = !isTransfer ||
+        (matchedAccount != null && destinationAccount != null && matchedAccount.id != destinationAccount.id)
+    val canTapApprove = isTransfer || effectiveAccount != null
 
     val typeLabel = when (draft.type) {
         TransactionType.EXPENSE -> "Expense"
@@ -343,12 +344,18 @@ private fun TransactionDraftCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     DraftPill(
-                        text = AllowlistedApps.displayName(draft.sourcePackage),
+                        text = AllowlistedApps.mergedSourceDisplayName(
+                            draft.sourcePackage,
+                            draft.secondarySourcePackage
+                        ),
                         containerColor = colors.surfaceContainerHigh,
-                        contentColor = colors.onSurfaceVariant
+                        contentColor = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     DraftPill(
                         text = typeLabel,
@@ -426,17 +433,21 @@ private fun TransactionDraftCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val accountLabel = when {
-                    draft.type == TransactionType.TRANSFER && effectiveAccount != null && validTransferDestination && destinationAccount != null ->
-                        "${effectiveAccount.name} → ${destinationAccount.name}"
-                    draft.type == TransactionType.TRANSFER && effectiveAccount != null ->
-                        "${effectiveAccount.name} → Destination Needed"
+                    isTransfer && matchedAccount != null && destinationAccount != null && matchedAccount.id != destinationAccount.id ->
+                        "${matchedAccount.name} → ${destinationAccount.name}"
+                    isTransfer && matchedAccount != null ->
+                        "${matchedAccount.name} → Select destination"
+                    isTransfer && destinationAccount != null ->
+                        "Select source → ${destinationAccount.name}"
+                    isTransfer ->
+                        "Select source → Select destination"
                     matchedAccount != null ->
                         if (matchedAccount.maskedNumber.isNotBlank()) "${matchedAccount.name} (•••• ${matchedAccount.maskedNumber.takeLast(4)})"
                         else matchedAccount.name
                     fallbackAccount != null -> "Default: ${fallbackAccount.name}"
                     else -> "Account Needed"
                 }
-                val hasResolvedAccounts = matchedAccount != null && validTransferDestination
+                val hasResolvedAccounts = if (isTransfer) validTransferAccounts else matchedAccount != null
                 DraftPill(
                     text = accountLabel,
                     containerColor = if (hasResolvedAccounts) colors.surfaceContainerHigh else colors.tertiaryContainer.copy(alpha = 0.65f),
@@ -530,7 +541,7 @@ private fun TransactionDraftCard(
 
                 Button(
                     onClick = onApprove,
-                    enabled = canApprove,
+                    enabled = canTapApprove,
                     shapes = ButtonDefaults.shapes(),
                     interactionSource = approveInt,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -657,6 +668,7 @@ fun NotificationAutoDraftSettingsScreen(
 
     var autoDraftEnabled by remember { mutableStateOf(NotificationAutoDraftPreferences.isAutoDraftEnabled(context)) }
     var quickActionsEnabled by remember { mutableStateOf(NotificationAutoDraftPreferences.isQuickActionNotificationsEnabled(context)) }
+    var selfTransferNamesInput by remember { mutableStateOf(NotificationAutoDraftPreferences.getSelfTransferNamesRaw(context)) }
     var hasNotificationAccess by remember { mutableStateOf(NotificationAutoDraftPreferences.isNotificationAccessGranted(context)) }
     var ignoringBatteryOpt by remember { mutableStateOf(NotificationAutoDraftPreferences.isIgnoringBatteryOptimizations(context)) }
     var hasPostNotifPermission by remember { mutableStateOf(checkPostNotificationsPermission(context)) }
@@ -932,6 +944,86 @@ fun NotificationAutoDraftSettingsScreen(
                                         Text("Open Access Settings")
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Self-Transfer Detection
+        item { ExpressiveSettingsSectionHeader("Self-Transfer Detection", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item {
+            val parsedAliases = remember(selfTransferNamesInput) {
+                NotificationAutoDraftPreferences.parseSelfTransferNames(selfTransferNamesInput)
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ExpressiveTonalIconBadge(
+                            icon = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            containerColor = colors.secondaryContainer,
+                            contentColor = colors.onSecondaryContainer,
+                            polygon = MaterialShapes.Cookie9Sided,
+                            size = 40.dp,
+                            iconSize = 20.dp
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Your Name (Self-Transfer Detection)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = "Detects UPI self-transfers between your own accounts 100% offline",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = selfTransferNamesInput,
+                        onValueChange = { updated ->
+                            selfTransferNamesInput = updated
+                            NotificationAutoDraftPreferences.setSelfTransferNamesRaw(context, updated)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Legal Name & Optional Aliases") },
+                        placeholder = { Text("e.g. Kartik Kiran Deshpande, Kartik Deshpande") },
+                        supportingText = {
+                            Text("Separate multiple aliases with commas. Opposite-leg bank & UPI alerts also pair automatically.")
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        singleLine = false,
+                        maxLines = 3
+                    )
+
+                    if (parsedAliases.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            parsedAliases.forEach { alias ->
+                                DraftPill(
+                                    text = alias,
+                                    containerColor = colors.primaryContainer.copy(alpha = 0.7f),
+                                    contentColor = colors.onPrimaryContainer
+                                )
                             }
                         }
                     }
@@ -1367,7 +1459,7 @@ fun TestParserSandboxScreen(
     onRefreshListenerEvents: suspend () -> List<ListenerEventLogEntity> = { recentListenerEvents },
     onClearListenerEvents: () -> Unit = {},
     onBack: () -> Unit,
-    onEvaluate: suspend (CapturedNotificationInput, Boolean, Boolean, Set<String>) -> SandboxTestResult,
+    onEvaluate: suspend (CapturedNotificationInput, Boolean, Boolean, Set<String>, Set<String>) -> SandboxTestResult,
 ) {
     val context = LocalContext.current
     val haptics = rememberSpendTrackHaptics()
@@ -1406,6 +1498,7 @@ fun TestParserSandboxScreen(
     var appMenuExpanded by remember { mutableStateOf(false) }
     var sampleTitle by remember { mutableStateOf("") }
     var sampleText by remember { mutableStateOf("") }
+    var selfNamesInput by remember { mutableStateOf(NotificationAutoDraftPreferences.getSelfTransferNamesRaw(context)) }
     var testResult by remember { mutableStateOf<SandboxTestResult?>(null) }
     var eventsExpanded by remember { mutableStateOf(false) }
     var refreshedEvents by remember { mutableStateOf<List<ListenerEventLogEntity>?>(null) }
@@ -1421,6 +1514,8 @@ fun TestParserSandboxScreen(
             "Slice SFB" to Triple("indwin.c3.shareapp", "Slice SFB", "Rs.250.00 debited from Slice SFB A/c XX7164 on 20-11-26 to SWIGGY INDIA. UPI Ref 612345678901. Avl Bal Rs.15,400.00"),
             "HDFC Card" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "Alert: INR 1,299.00 spent on HDFC Bank Credit Card XX9642 at AMAZON PAY INDIA on 20-11-26. Avl Lmt INR 88,701.00"),
             "GPay" to Triple("com.google.android.apps.nbu.paisa.user", "Swiggy", "Paid ₹340.00 to Zomato via UPI. Ref: 612345678902"),
+            "Self Debit" to Triple("com.android.mms", "AD-HDFCBK", "Sent Rs.2.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE On 01-12-26 Ref 133602714152"),
+            "Self Credit" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹2 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164. Avl. Bal. ₹335.45"),
             "Self Transfer" to Triple("com.google.android.apps.messaging", "HDFC Bank", "Paid ₹15,000.00 from HDFC XX7164 towards HDFC Credit Card XX9642 bill payment. Ref 699887766554"),
             "OTP Noise" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "482910 is your OTP for transaction of Rs. 2,500.00 at Flipkart. Do not share this OTP."),
             "Promo Noise" to Triple("com.dreamplug.androidapp", "CRED", "Win up to ₹1,000 cashback offer! Pay your bill now.")
@@ -1543,6 +1638,18 @@ fun TestParserSandboxScreen(
             }
 
             item {
+                OutlinedTextField(
+                    value = selfNamesInput,
+                    onValueChange = { selfNamesInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Your Name / Aliases (Optional Self-Transfer Context)") },
+                    placeholder = { Text("e.g. Kartik Kiran Deshpande, Kartik Deshpande") },
+                    shape = MaterialTheme.shapes.medium,
+                    singleLine = true
+                )
+            }
+
+            item {
                 val testInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = {
@@ -1553,6 +1660,7 @@ fun TestParserSandboxScreen(
                         val pkgEnabled = if (AllowlistedApps.isAllowlisted(choice.packageName, customSet)) {
                             NotificationAutoDraftPreferences.isPackageEnabled(context, choice.packageName)
                         } else true
+                        val selfNames = NotificationAutoDraftPreferences.parseSelfTransferNames(selfNamesInput)
                         val input = CapturedNotificationInput(
                             sourcePackage = choice.packageName,
                             postedAt = System.currentTimeMillis(),
@@ -1561,7 +1669,7 @@ fun TestParserSandboxScreen(
                             bigText = sampleText
                         )
                         scope.launch {
-                            testResult = onEvaluate(input, choice.checkAllowlist, pkgEnabled, customSet)
+                            testResult = onEvaluate(input, choice.checkAllowlist, pkgEnabled, customSet, selfNames)
                         }
                     },
                     enabled = sampleText.isNotBlank() || sampleTitle.isNotBlank(),
@@ -1647,17 +1755,28 @@ fun TestParserSandboxScreen(
                                     label = "Cleaned Merchant",
                                     value = res.cleanedMerchant.orEmpty().ifBlank { "—" }
                                 )
-                                SandboxOutputRow(
-                                    label = "Matched Account",
-                                    value = res.matchedAccount?.let { acc ->
-                                        if (acc.maskedNumber.isNotBlank()) "${acc.name} (•••• ${acc.maskedNumber.takeLast(4)})"
-                                        else acc.name
-                                    } ?: "No matching account"
-                                )
-                                if (res.type == TransactionType.TRANSFER && res.destinationAccount != null) {
+                                if (res.type == TransactionType.TRANSFER) {
                                     SandboxOutputRow(
-                                        label = "Destination Account",
-                                        value = res.destinationAccount.name
+                                        label = "From Account",
+                                        value = res.matchedAccount?.let { acc ->
+                                            if (acc.maskedNumber.isNotBlank()) "${acc.name} (•••• ${acc.maskedNumber.takeLast(4)})"
+                                            else acc.name
+                                        } ?: "Select source"
+                                    )
+                                    SandboxOutputRow(
+                                        label = "To Account",
+                                        value = res.destinationAccount?.let { acc ->
+                                            if (acc.maskedNumber.isNotBlank()) "${acc.name} (•••• ${acc.maskedNumber.takeLast(4)})"
+                                            else acc.name
+                                        } ?: "Select destination"
+                                    )
+                                } else {
+                                    SandboxOutputRow(
+                                        label = "Matched Account",
+                                        value = res.matchedAccount?.let { acc ->
+                                            if (acc.maskedNumber.isNotBlank()) "${acc.name} (•••• ${acc.maskedNumber.takeLast(4)})"
+                                            else acc.name
+                                        } ?: "No matching account"
                                     )
                                 }
                                 SandboxOutputRow(
@@ -1994,9 +2113,11 @@ private fun SandboxOutputRow(label: String, value: String) {
 private fun DraftPill(
     text: String,
     containerColor: Color,
-    contentColor: Color
+    contentColor: Color,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
+        modifier = modifier,
         shape = CircleShape,
         color = containerColor
     ) {
@@ -2005,6 +2126,7 @@ private fun DraftPill(
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular(),
             color = contentColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
