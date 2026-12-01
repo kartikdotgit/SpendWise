@@ -695,6 +695,7 @@ class Phase1CorrectnessHardeningTest {
         val budgetsList = mutableListOf<BudgetEntity>()
         val loansList = mutableListOf<LoanEntity>()
         val owedList = mutableListOf<OwedEntity>()
+        val settlementAllocationsList = mutableListOf<SettlementAllocationEntity>()
         val cardPaymentsList = mutableListOf<CardPaymentEntity>()
         val fixedDepositsList = mutableListOf<FixedDepositEntity>()
         val recurringTransactionsList = mutableListOf<RecurringTransactionEntity>()
@@ -755,6 +756,7 @@ class Phase1CorrectnessHardeningTest {
                 when (method.name) {
                     "observeAll" -> flowOf(list.toList())
                     "getAll" -> list.toList()
+                    "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
                     "clear" -> { list.clear(); null }
                     "insertAll" -> {
                         if (args != null && args.isNotEmpty() && args[0] is List<*>) {
@@ -773,6 +775,7 @@ class Phase1CorrectnessHardeningTest {
         private val _budgetsDao by lazy { createDaoProxy<BudgetDao, BudgetEntity>(budgetsList) }
         private val _loansDao by lazy { createDaoProxy<LoanDao, LoanEntity>(loansList) }
         private val _owedDao by lazy { createDaoProxy<OwedDao, OwedEntity>(owedList) }
+        private val _settlementAllocationsDao by lazy { createDaoProxy<SettlementAllocationDao, SettlementAllocationEntity>(settlementAllocationsList) }
         private val _cardPaymentsDao by lazy { createDaoProxy<CardPaymentDao, CardPaymentEntity>(cardPaymentsList) }
         private val _fixedDepositsDao by lazy { createDaoProxy<FixedDepositDao, FixedDepositEntity>(fixedDepositsList) }
         private val _recurringTransactionsDao by lazy { createDaoProxy<RecurringTransactionDao, RecurringTransactionEntity>(recurringTransactionsList) }
@@ -789,6 +792,7 @@ class Phase1CorrectnessHardeningTest {
         override fun budgets(): BudgetDao = _budgetsDao
         override fun loans(): LoanDao = _loansDao
         override fun owed(): OwedDao = _owedDao
+        override fun settlementAllocations(): SettlementAllocationDao = _settlementAllocationsDao
         override fun cardPayments(): CardPaymentDao = _cardPaymentsDao
         override fun fixedDeposits(): FixedDepositDao = _fixedDepositsDao
         override fun recurringTransactions(): RecurringTransactionDao = _recurringTransactionsDao

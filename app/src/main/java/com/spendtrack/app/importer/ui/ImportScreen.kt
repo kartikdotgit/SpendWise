@@ -171,7 +171,7 @@ fun ImportScreen(
                             viewModel.updateAccountMapping(filename, accountId)
                         },
                         onProceed = {
-                            viewModel.confirmAccountMapping(context, categories, existingTransactions)
+                            viewModel.confirmAccountMapping(context, categories, existingTransactions, accounts)
                         },
                         onCancel = { viewModel.cancelImport() }
                     )
@@ -745,7 +745,7 @@ private fun TransactionReviewCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val dateStr = runCatching {
-                    LocalDate.ofEpochDay(transaction.dateEpochDay).format(DateTimeFormatter.ofPattern("dd MMM yyyy"))
+                    LocalDate.ofEpochDay(transaction.dateEpochDay).format(DateTimeFormatter.ofPattern("dd-MMM-yyyy", java.util.Locale.ENGLISH))
                 }.getOrDefault("Day ${transaction.dateEpochDay}")
 
                 Text(
@@ -758,7 +758,8 @@ private fun TransactionReviewCard(
                 val formattedAmount = formatIndianMoney(transaction.amountPaise)
                 val isPositive = transaction.direction == com.spendtrack.app.importer.model.Direction.CREDIT ||
                         transaction.transactionType == ImporterTransactionType.INCOME ||
-                        transaction.transactionType == ImporterTransactionType.REFUND
+                        transaction.transactionType == ImporterTransactionType.REFUND ||
+                        transaction.transactionType == ImporterTransactionType.INTEREST
 
                 Text(
                     text = "${if (isPositive) "+" else "-"}$formattedAmount",
@@ -786,6 +787,18 @@ private fun TransactionReviewCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            val mismatchPaise = transaction.interestMismatchPaise
+            if (mismatchPaise != null && mismatchPaise != 0L) {
+                val calcText = transaction.calculatedInterestPaise?.let { formatIndianMoney(it) }
+                val sign = if (mismatchPaise > 0L) "+" else "-"
+                val diffText = "$sign${formatIndianMoney(kotlin.math.abs(mismatchPaise))}"
+                Text(
+                    text = if (calcText != null) "Interest check: differs by $diffText vs calculated $calcText" else "Interest check: differs by $diffText",
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = Color(0xFFE65100),
+                    fontWeight = FontWeight.Medium
                 )
             }
 

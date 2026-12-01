@@ -511,6 +511,7 @@ class ComprehensiveFeatureHardeningTest {
         val repo = env.repository
         val accId = env.accountsDao.insert(AccountEntity(id = 1L, name = "Test Bank", balancePaise = 10000L))
         val catId = env.categoriesDao.insert(CategoryEntity(id = 1L, name = "General", isIncomeCategory = false))
+        val incCatId = env.categoriesDao.insert(CategoryEntity(id = 2L, name = "General Income", isIncomeCategory = true))
 
         // 1. Add expense with isExcludedFromCalculations = true -> balance must remain 10000
         val tx1 = TransactionEntity(
@@ -531,7 +532,7 @@ class ComprehensiveFeatureHardeningTest {
             dateEpochDay = LocalDate.now().toEpochDay(),
             description = "Excluded Income",
             amountPaise = 5000L,
-            categoryId = catId,
+            categoryId = incCatId,
             accountId = accId,
             type = TransactionType.INCOME,
             isExcludedFromCalculations = true
@@ -1992,7 +1993,7 @@ class ComprehensiveFeatureHardeningTest {
                 ) { _, method, _ ->
                     when (method.name) {
                         "observeAll" -> flowOf(emptyList<Any>())
-                        "getAll" -> emptyList<Any>()
+                        "getAll", "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
                         else -> null
                     }
                 } as DAO
@@ -2000,6 +2001,8 @@ class ComprehensiveFeatureHardeningTest {
             private val _merchantRuleDao by lazy { emptyNotificationDaoProxy<MerchantRuleDao>() }
             private val _mutedRuleDao by lazy { emptyNotificationDaoProxy<MutedSenderRuleDao>() }
             private val _listenerEventDao by lazy { emptyNotificationDaoProxy<ListenerEventLogDao>() }
+            private val _settlementAllocationsDao by lazy { emptyNotificationDaoProxy<SettlementAllocationDao>() }
+            override fun settlementAllocations(): SettlementAllocationDao = _settlementAllocationsDao
             override fun pendingTransactions(): PendingTransactionDao = _pendingDao
             override fun merchantRules(): MerchantRuleDao = _merchantRuleDao
             override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRuleDao
@@ -2044,6 +2047,15 @@ class ComprehensiveFeatureHardeningTest {
             return id
         }
         override suspend fun insertAll(entities: List<CardPaymentEntity>) { list.addAll(entities) }
+        override suspend fun update(entity: CardPaymentEntity) {
+            val idx = list.indexOfFirst { it.id == entity.id }
+            if (idx >= 0) list[idx] = entity
+        }
+        override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
+            list.firstOrNull { it.transactionId == transactionId }
+        override suspend fun deleteByTransactionId(transactionId: Long) {
+            list.removeAll { it.transactionId == transactionId }
+        }
         override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
             list.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
         }
@@ -2255,6 +2267,11 @@ class ComprehensiveFeatureHardeningTest {
         override suspend fun forSchedule(scheduleId: Long): List<RecurringOccurrenceEntity> =
             list.filter { it.scheduleId == scheduleId }
         override suspend fun getAll(): List<RecurringOccurrenceEntity> = list.toList()
+        override suspend fun getByTransactionId(transactionId: Long): List<RecurringOccurrenceEntity> =
+            list.filter { it.transactionId == transactionId }
+        override suspend fun deleteByTransactionId(transactionId: Long) {
+            list.removeAll { it.transactionId == transactionId }
+        }
         override suspend fun deleteForSchedule(scheduleId: Long) {
             list.removeAll { it.scheduleId == scheduleId }
         }

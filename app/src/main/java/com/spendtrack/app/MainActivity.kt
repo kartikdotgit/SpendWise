@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.spendtrack.app.data.repository.BackupRepository
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.SpendWiseNotificationListenerService
 import com.spendtrack.app.ui.SpendTrackApp
@@ -58,13 +59,12 @@ class MainActivity : FragmentActivity() {
         if (text != null && uri != null) {
             lifecycleScope.launch(Dispatchers.IO) {
                 val result = runCatching {
-                    contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(text) }
-                        ?: error("Unable to write backup file")
+                    BackupRepository.writeSafBackupTruncated(contentResolver, uri, text)
                 }
                 runOnUiThread {
                     Toast.makeText(
                         this@MainActivity,
-                        if (result.isSuccess) "Backup saved" else "Backup failed: ${result.exceptionOrNull()?.localizedMessage}",
+                        if (result.isSuccess) "Backup saved (${result.getOrNull()} bytes)" else "Backup failed: ${result.exceptionOrNull()?.localizedMessage}",
                         Toast.LENGTH_LONG
                     ).show()
                 }

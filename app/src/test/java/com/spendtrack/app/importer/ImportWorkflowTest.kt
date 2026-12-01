@@ -955,6 +955,15 @@ class ImportWorkflowTest {
                 return id
             }
             override suspend fun insertAll(entities: List<CardPaymentEntity>) { cardPaymentsList.addAll(entities) }
+            override suspend fun update(entity: CardPaymentEntity) {
+                val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) cardPaymentsList[idx] = entity
+            }
+            override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
+                cardPaymentsList.firstOrNull { it.transactionId == transactionId }
+            override suspend fun deleteByTransactionId(transactionId: Long) {
+                cardPaymentsList.removeAll { it.transactionId == transactionId }
+            }
             override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
                 cardPaymentsList.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
             }
@@ -1006,6 +1015,7 @@ class ImportWorkflowTest {
         override fun budgets(): BudgetDao = throw NotImplementedError()
         override fun loans(): LoanDao = throw NotImplementedError()
         override fun owed(): OwedDao = throw NotImplementedError()
+        override fun settlementAllocations(): SettlementAllocationDao = throw NotImplementedError()
         override fun fixedDeposits(): FixedDepositDao = throw NotImplementedError()
         override fun recurringTransactions(): RecurringTransactionDao = throw NotImplementedError()
         override fun recurringOccurrences(): RecurringOccurrenceDao = throw NotImplementedError()

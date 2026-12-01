@@ -497,6 +497,15 @@ class ImportedTransactionMutationTest {
                 return id
             }
             override suspend fun insertAll(entities: List<CardPaymentEntity>) { cardPaymentsList.addAll(entities) }
+            override suspend fun update(entity: CardPaymentEntity) {
+                val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) cardPaymentsList[idx] = entity
+            }
+            override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
+                cardPaymentsList.firstOrNull { it.transactionId == transactionId }
+            override suspend fun deleteByTransactionId(transactionId: Long) {
+                cardPaymentsList.removeAll { it.transactionId == transactionId }
+            }
             override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
                 cardPaymentsList.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
             }
@@ -593,6 +602,7 @@ class ImportedTransactionMutationTest {
         override fun people(): PersonDao = _peopleDao
         override fun categories(): CategoryDao = _categoriesDao
         override fun owed(): OwedDao = _owedDao
+        override fun settlementAllocations(): SettlementAllocationDao = _settlementAllocationsDao
         override fun budgets(): BudgetDao = _budgetDao
 
         @Suppress("UNCHECKED_CAST")
@@ -603,6 +613,7 @@ class ImportedTransactionMutationTest {
             ) { _, method, _ ->
                 when (method.name) {
                     "observeAll" -> flowOf(emptyList<Any>())
+                    "getAll", "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
                     else -> when (method.returnType) {
                         java.lang.Boolean.TYPE -> false
                         java.lang.Integer.TYPE -> 0
@@ -614,6 +625,7 @@ class ImportedTransactionMutationTest {
         }
 
         private val _loansDao by lazy { createEmptyDao<LoanDao>() }
+        private val _settlementAllocationsDao by lazy { createEmptyDao<SettlementAllocationDao>() }
         private val _fixedDepositsDao by lazy { createEmptyDao<FixedDepositDao>() }
         private val _recurringTransactionsDao by lazy { createEmptyDao<RecurringTransactionDao>() }
         private val _recurringOccurrencesDao by lazy { createEmptyDao<RecurringOccurrenceDao>() }

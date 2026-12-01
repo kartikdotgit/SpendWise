@@ -641,10 +641,15 @@ class NotificationDraftRepository(
                 val isComplementarySingleLegTransfer = isSameType &&
                     byUtr.type == TransactionType.TRANSFER &&
                     isComplementaryTransferLegs(byUtr, parsed)
+                val isReciprocalCrossPkg = byUtr.type == TransactionType.TRANSFER &&
+                    parsed.type == TransactionType.TRANSFER &&
+                    byUtr.sourcePackage != parsed.sourcePackage &&
+                    abs(parsed.postedAt - byUtr.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
+                    isReciprocalTransferPair(byUtr, parsed)
                 val isLegOfAlreadyPairedTransfer = byUtr.type == TransactionType.TRANSFER &&
                     byUtr.matchedAccountId != null &&
                     byUtr.destinationAccountId != null &&
-                    matchesPairedTransferLeg(byUtr, parsed)
+                    (matchesPairedTransferLeg(byUtr, parsed) || isReciprocalCrossPkg)
 
                 if ((isSameType && !isComplementarySingleLegTransfer) || isLegOfAlreadyPairedTransfer) {
                     val samePackageOnApproved = byUtr.status == PendingTransactionStatus.APPROVED &&
@@ -669,23 +674,66 @@ class NotificationDraftRepository(
             isCompatibleWindowCandidate(candidate, parsed, incomingUtr)
         }?.let { return it }
 
-        // 3. Also check if incoming is a 3rd alert for an already-paired TRANSFER in the +/- 5 min window
-        if (parsed.type != TransactionType.TRANSFER) {
-            val pairedTransfers = dao.findCandidatesInWindow(
-                amountPaise = parsed.amountPaise,
-                type = TransactionType.TRANSFER,
-                minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
-                maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS
-            )
-            return pairedTransfers.firstOrNull { candidate ->
-                candidate.matchedAccountId != null &&
-                    candidate.destinationAccountId != null &&
-                    matchesPairedTransferLeg(candidate, parsed) &&
-                    isUtrCompatible(candidate.utrOrRef, incomingUtr) &&
-                    !(candidate.status == PendingTransactionStatus.APPROVED && hasAlreadyMergedFromPackage(candidate, parsed.sourcePackage))
+        // 3. Also check if incoming is a duplicate/3rd alert for an already-paired TRANSFER in the +/- 5 min window
+        val pairedTransfers = dao.findCandidatesInWindow(
+            amountPaise = parsed.amountPaise,
+            type = TransactionType.TRANSFER,
+            minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
+            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS
+        )
+        return pairedTransfers.firstOrNull { candidate ->
+            candidate.matchedAccountId != null &&
+                candidate.destinationAccountId != null &&
+                isUtrCompatible(candidate.utrOrRef, incomingUtr) &&
+                (
+                    matchesPairedTransferLeg(candidate, parsed) ||
+                        (
+                            parsed.type == TransactionType.TRANSFER &&
+                                candidate.sourcePackage != parsed.sourcePackage &&
+                                abs(candidate.postedAt - parsed.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
+                                isReciprocalTransferPair(candidate, parsed)
+                            )
+                    ) &&
+                !(candidate.status == PendingTransactionStatus.APPROVED && hasAlreadyMergedTransferLeg(candidate, parsed))
+        }
+    }
+
+    private fun isReciprocalTransferPair(
+        existing: PendingTransactionEntity,
+        incoming: ParsedNotificationTransaction,
+    ): Boolean {
+        val eSrc = existing.matchedAccountId ?: return false
+        val eDst = existing.destinationAccountId ?: return false
+        val iSrc = incoming.matchedAccountId ?: return false
+        val iDst = incoming.destinationAccountId ?: return false
+        return eSrc != eDst && eSrc == iDst && eDst == iSrc
+    }
+
+    private fun hasAlreadyMergedTransferLeg(
+        existing: PendingTransactionEntity,
+        incoming: ParsedNotificationTransaction,
+    ): Boolean {
+        if (abs(existing.postedAt - incoming.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
+            incoming.sourcePackage != existing.sourcePackage &&
+            !hasAlreadyMergedFromPackage(existing, incoming.sourcePackage)
+        ) {
+            return false
+        }
+        // Within ±120s from shared SMS inbox (e.g. HDFC SMS + Slice SMS), check whether this exact alert leg/suffix was already captured
+        if (abs(existing.postedAt - incoming.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
+            incoming.sourcePackage == existing.sourcePackage &&
+            incoming.matchedAccountId != existing.matchedAccountId
+        ) {
+            val primaryBody = normalizeBodyForDedup(primaryBodyBeforeMerge(existing.rawText))
+            val incomingBody = normalizeBodyForDedup(incoming.rawText)
+            val alreadyContainsBody = incomingBody.isNotBlank() && existing.rawText.contains(incoming.rawText.trim())
+            val sameSuffixAlreadyPresent = incoming.extractedAccountSuffixes.isNotEmpty() &&
+                incoming.extractedAccountSuffixes.any { suffix -> primaryBody.contains(suffix) }
+            if (!alreadyContainsBody && !sameSuffixAlreadyPresent) {
+                return false
             }
         }
-        return null
+        return hasAlreadyMergedFromPackage(existing, incoming.sourcePackage)
     }
 
     private fun isComplementaryTransferLegs(
@@ -872,19 +920,26 @@ class NotificationDraftRepository(
         }
 
         // Cross-package rules when at least one side has null UTR within +/- 5 min
-        if (candidate.matchedAccountId != null &&
-            incoming.matchedAccountId != null &&
-            candidate.matchedAccountId != incoming.matchedAccountId
-        ) {
-            return false
+        val isReciprocalCrossPkgSelfTransfer = candidate.type == TransactionType.TRANSFER &&
+            incoming.type == TransactionType.TRANSFER &&
+            candidate.sourcePackage != incoming.sourcePackage &&
+            abs(candidate.postedAt - incoming.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
+            isReciprocalTransferPair(candidate, incoming)
+        if (!isReciprocalCrossPkgSelfTransfer) {
+            if (candidate.matchedAccountId != null &&
+                incoming.matchedAccountId != null &&
+                candidate.matchedAccountId != incoming.matchedAccountId
+            ) {
+                return false
+            }
+            if (candidate.destinationAccountId != null &&
+                incoming.destinationAccountId != null &&
+                candidate.destinationAccountId != incoming.destinationAccountId
+            ) {
+                return false
+            }
         }
-        if (candidate.destinationAccountId != null &&
-            incoming.destinationAccountId != null &&
-            candidate.destinationAccountId != incoming.destinationAccountId
-        ) {
-            return false
-        }
-        if (!areMerchantsCompatible(candidate.merchantName, incoming.merchantName)) {
+        if (!isReciprocalCrossPkgSelfTransfer && !areMerchantsCompatible(candidate.merchantName, incoming.merchantName)) {
             return false
         }
         if (candidate.status == PendingTransactionStatus.APPROVED &&
@@ -1043,6 +1098,7 @@ class NotificationDraftRepository(
 
     companion object {
         const val DUPLICATE_WINDOW_MS: Long = 5 * 60 * 1000L
+        const val SELF_TRANSFER_DEDUP_WINDOW_MS: Long = 120 * 1000L
         const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = 15 * 1000L
         const val UTR_APPROVED_WINDOW_MS: Long = 24 * 60 * 60 * 1000L
         const val MAX_LISTENER_EVENTS: Int = 20

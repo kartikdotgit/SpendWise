@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.BoundedFileReader
+import com.spendtrack.app.data.repository.BackupInspectionResult
 import com.spendtrack.app.data.repository.BackupRepository
 import com.spendtrack.app.reminders.ReminderLeadTimes
 import com.spendtrack.app.reminders.ReminderPreferences
@@ -384,22 +385,33 @@ internal fun DataScreen(
     onPickRestoreBackup: () -> Unit,
     onCreateBackup: (String) -> Unit,
     onBack: () -> Unit,
-    onImportStatement: (() -> Unit)? = null
+    onImportStatement: (() -> Unit)? = null,
+    onOpenDataHealthAudit: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     var pendingRestore by remember { mutableStateOf<String?>(null) }
+    var pendingInspection by remember { mutableStateOf<BackupInspectionResult?>(null) }
     var status by remember { mutableStateOf("") }
     var isRestoring by remember { mutableStateOf(false) }
     LaunchedEffect(restoreBackupUri) {
         val uri = restoreBackupUri ?: return@LaunchedEffect
         val result = withContext(Dispatchers.IO) {
-            runCatching { BoundedFileReader.readUtf8Text(context, uri, BackupRepository.MAX_BACKUP_BYTES) }
+            runCatching {
+                val text = BoundedFileReader.readUtf8Text(context, uri, BackupRepository.MAX_BACKUP_BYTES)
+                text to BackupRepository.inspectBackupText(text)
+            }
         }
-        result.fold({ pendingRestore = it }, { status = "Restore failed: ${it.localizedMessage ?: "Unable to read file"}" })
+        result.fold(
+            onSuccess = { (rawText, inspection) ->
+                pendingRestore = rawText
+                pendingInspection = inspection
+            },
+            onFailure = { status = "Restore failed: ${it.localizedMessage ?: "Unable to inspect backup file"}" }
+        )
         onRestoreBackupUriConsumed()
     }
-    val actionCount = if (onImportStatement != null) 3 else 2
+    val actionCount = 2 + (if (onImportStatement != null) 1 else 0) + (if (onOpenDataHealthAudit != null) 1 else 0)
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
@@ -477,13 +489,24 @@ internal fun DataScreen(
                     icon = Icons.Outlined.Storage,
                     iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shape = expressiveSegmentShape(idx, actionCount),
+                    shape = expressiveSegmentShape(idx++, actionCount),
                     onClick = {
                         haptics.click()
                         runCatching { onPickRestoreBackup() }
                             .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
                     }
                 )
+                if (onOpenDataHealthAudit != null) {
+                    ExpressiveSettingsRow(
+                        title = "Data Health & Balance Audit",
+                        sub = "Verify balances, interest continuity, categories & orphans",
+                        icon = Icons.Outlined.Info,
+                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = expressiveSegmentShape(idx, actionCount),
+                        onClick = { haptics.click(); onOpenDataHealthAudit() }
+                    )
+                }
             }
         }
 
@@ -506,27 +529,72 @@ internal fun DataScreen(
     }
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     pendingRestore?.let { text ->
+        val inspection = pendingInspection
+        val hasTrailing = inspection?.hadTrailingGarbage == true
         AlertDialog(
-            onDismissRequest = { if (!isRestoring) pendingRestore = null },
+            onDismissRequest = { if (!isRestoring) { pendingRestore = null; pendingInspection = null } },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Restore backup?", style = MaterialTheme.typography.titleLarge) },
-            text = { Text("This replaces the current local data.") },
+            title = {
+                Text(
+                    if (hasTrailing) "Recover corrupted backup?" else "Restore backup?",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasTrailing && inspection != null) {
+                        Text(
+                            "Detected ${inspection.trailingByteCount} trailing garbage bytes after the valid JSON end (likely caused by an earlier non-truncating file overwrite).",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            "SpendWise verified the valid JSON prefix up to byte ${inspection.validEndIndex}. Sanitize & recover clean data? This replaces current local data.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text("This replaces the current local data.")
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     {
                         isRestoring = true
-                        viewModel.restoreBackup(text) { result ->
+                        viewModel.restoreBackup(text, sanitizeTrailingGarbage = hasTrailing) { result ->
                             isRestoring = false
-                            status = result.fold({ "Backup restored" }, { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" })
+                            status = result.fold(
+                                onSuccess = {
+                                    if (hasTrailing) "Sanitized trailing garbage & restored backup"
+                                    else "Backup restored"
+                                },
+                                onFailure = { "Restore failed: ${it.localizedMessage ?: "Invalid backup"}" }
+                            )
                             pendingRestore = null
+                            pendingInspection = null
                         }
                     },
                     enabled = !isRestoring,
                     shapes = ButtonDefaults.shapes()
-                ) { Text(if (isRestoring) "Restoring…" else "Restore") }
+                ) {
+                    Text(
+                        when {
+                            isRestoring -> "Restoring…"
+                            hasTrailing -> "Sanitize & Recover"
+                            else -> "Restore"
+                        }
+                    )
+                }
             },
-            dismissButton = { TextButton(onClick = { if (!isRestoring) pendingRestore = null }, enabled = !isRestoring, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!isRestoring) { pendingRestore = null; pendingInspection = null } },
+                    enabled = !isRestoring,
+                    shapes = ButtonDefaults.shapes()
+                ) { Text("Cancel") }
+            }
         )
     }
 }

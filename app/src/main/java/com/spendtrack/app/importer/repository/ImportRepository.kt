@@ -2,10 +2,14 @@ package com.spendtrack.app.importer.repository
 
 import androidx.room.withTransaction
 import com.spendtrack.app.data.local.CardPaymentEntity
+import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.ImportHistoryEntity
+import com.spendtrack.app.data.local.InterestCreditFrequency
+import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.DataHealthAuditor
 import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImportBatch
@@ -14,6 +18,7 @@ import com.spendtrack.app.importer.model.NormalizedTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 class ImportRepository(private val db: SpendTrackDatabase) {
 
@@ -42,14 +47,26 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                 // Snapshot pre-existing rows before inserting so same-day identical
                 // transactions inside the same batch do not collide with each other.
                 val preExistingTxns = if (acceptedTransactions.isNotEmpty()) {
-                    val minDate = acceptedTransactions.minOf { it.dateEpochDay }
-                    val maxDate = acceptedTransactions.maxOf { it.dateEpochDay }
+                    val minDate = acceptedTransactions.minOf { it.dateEpochDay } - 5L
+                    val maxDate = acceptedTransactions.maxOf { it.dateEpochDay } + 5L
                     db.transactions().getDateRange(minDate, maxDate).toMutableList()
                 } else {
                     mutableListOf()
                 }
+                val preExistingInterestAccruals = hashSetOf<Pair<Long, Long>>()
+                for (existingTx in preExistingTxns) {
+                    if (existingTx.type == TransactionType.INCOME &&
+                        (SavingsInterestCalculator.isAutomatedInterestDescription(existingTx.description) ||
+                            existingTx.description.contains("interest", ignoreCase = true))
+                    ) {
+                        SavingsInterestCalculator.extractAccrualDate(existingTx, InterestCreditFrequency.DAILY)
+                            ?.toEpochDay()
+                            ?.let { accEpoch -> preExistingInterestAccruals += (existingTx.accountId to accEpoch) }
+                    }
+                }
                 val preExistingCardPayments = db.cardPayments().observeAll().first().toMutableList()
-                val categoriesById = db.categories().observeAll().first().associateBy { it.id }
+                val allCategories = db.categories().observeAll().first().toMutableList()
+                val categoriesById = allCategories.associateByTo(HashMap()) { it.id }
 
                 var insertedTotal = 0
                 val insertedByFile = mutableMapOf<String, Int>()
@@ -84,27 +101,8 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 continue
                             }
 
-                            val cardPayment = CardPaymentEntity(
-                                cardAccountId = cardAccountId,
-                                sourceAccountId = sourceAccountId,
-                                amountPaise = tx.amountPaise,
-                                dateEpochDay = tx.dateEpochDay
-                            )
-                            db.cardPayments().insert(cardPayment)
-
-                            // Update balances: card dues decrease, source balance decreases (if distinct bank account)
                             val card = db.accounts().getById(cardAccountId)
-                            if (card != null) {
-                                db.accounts().update(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
-                            }
-                            if (sourceAccountId != cardAccountId) {
-                                val source = db.accounts().getById(sourceAccountId)
-                                if (source != null && !source.isCreditCard) {
-                                    db.accounts().update(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
-                                }
-                            }
-
-                            if (tx.destinationAccountId != null && tx.destinationAccountId != tx.sourceAccountId) {
+                            val cardTxId = if (tx.destinationAccountId != null && tx.destinationAccountId != tx.sourceAccountId) {
                                 val cardTx = TransactionEntity(
                                     dateEpochDay = tx.dateEpochDay,
                                     description = if (tx.normalizedMerchant.isNotBlank()) tx.normalizedMerchant else "Bill Payment: ${card?.name ?: "Credit Card"}",
@@ -116,6 +114,26 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                     isExcludedFromCalculations = tx.isExcludedFromCalculations
                                 )
                                 db.transactions().insert(cardTx)
+                            } else null
+
+                            val cardPayment = CardPaymentEntity(
+                                cardAccountId = cardAccountId,
+                                sourceAccountId = sourceAccountId,
+                                amountPaise = tx.amountPaise,
+                                dateEpochDay = tx.dateEpochDay,
+                                transactionId = cardTxId
+                            )
+                            db.cardPayments().insert(cardPayment)
+
+                            // Update balances: card dues decrease, source balance decreases (if distinct bank account)
+                            if (card != null) {
+                                db.accounts().update(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
+                            }
+                            if (sourceAccountId != cardAccountId) {
+                                val source = db.accounts().getById(sourceAccountId)
+                                if (source != null && !source.isCreditCard) {
+                                    db.accounts().update(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
+                                }
                             }
                             trackAffected(tx.sourceAccountId, tx.dateEpochDay)
                             trackAffected(tx.destinationAccountId, tx.dateEpochDay)
@@ -168,7 +186,12 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             recordInserted(tx.sourceFilename)
                         }
                         else -> {
+                            val isInterestRow = tx.transactionType == ImporterTransactionType.INTEREST ||
+                                SavingsInterestCalculator.isAutomatedInterestDescription(tx.rawNarration) ||
+                                SavingsInterestCalculator.isAutomatedInterestDescription(tx.normalizedMerchant)
+
                             val type = when {
+                                isInterestRow -> TransactionType.INCOME
                                 tx.isEdited -> when (tx.transactionType) {
                                     ImporterTransactionType.INCOME, ImporterTransactionType.REFUND, ImporterTransactionType.INTEREST -> TransactionType.INCOME
                                     ImporterTransactionType.TRANSFER -> TransactionType.TRANSFER
@@ -179,6 +202,18 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 tx.transactionType == ImporterTransactionType.REFUND ||
                                 tx.transactionType == ImporterTransactionType.INTEREST -> TransactionType.INCOME
                                 else -> TransactionType.EXPENSE
+                            }
+
+                            val interestAccrualDate = if (isInterestRow) {
+                                SavingsInterestCalculator.parseInterestDate(tx.rawNarration)
+                                    ?: SavingsInterestCalculator.parseInterestDate(tx.normalizedMerchant)
+                                    ?: LocalDate.ofEpochDay(tx.dateEpochDay).minusDays(1)
+                            } else null
+
+                            if (interestAccrualDate != null &&
+                                !preExistingInterestAccruals.add(tx.sourceAccountId to interestAccrualDate.toEpochDay())
+                            ) {
+                                continue
                             }
 
                             val dupIdx = preExistingTxns.indexOfFirst {
@@ -193,17 +228,46 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 continue
                             }
 
-                            val recordAsIncome = tx.categoryId?.let { categoriesById[it]?.recordAsIncome } ?: true
+                            // Enforce strict category direction & resolve Interest category on statement interest credits
+                            val isIncomeTx = type == TransactionType.INCOME
+                            val rawSelectedCat = tx.categoryId?.let { categoriesById[it] }
+                            val resolvedCat = when {
+                                isInterestRow -> {
+                                    allCategories.firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }
+                                        ?: CategoryEntity(name = "Interest", isIncomeCategory = true).let { newCat ->
+                                            val newId = db.categories().insert(newCat)
+                                            newCat.copy(id = newId).also { created ->
+                                                allCategories += created
+                                                categoriesById[created.id] = created
+                                            }
+                                        }
+                                }
+                                rawSelectedCat != null && rawSelectedCat.isIncomeCategory == isIncomeTx -> rawSelectedCat
+                                rawSelectedCat != null -> DataHealthAuditor.resolveSuggestedCategoryForDirection(
+                                    currentCategory = rawSelectedCat,
+                                    isIncome = isIncomeTx,
+                                    allCategories = allCategories,
+                                )
+                                else -> null
+                            }
+
+                            val recordAsIncome = resolvedCat?.recordAsIncome ?: true
+                            val postingEpochDay = if (interestAccrualDate != null) {
+                                interestAccrualDate.plusDays(1).toEpochDay()
+                            } else {
+                                tx.dateEpochDay
+                            }
                             val transactionEntity = TransactionEntity(
-                                dateEpochDay = tx.dateEpochDay,
+                                dateEpochDay = postingEpochDay,
                                 description = tx.normalizedMerchant,
                                 amountPaise = tx.amountPaise,
-                                categoryId = tx.categoryId ?: 0L,
+                                categoryId = resolvedCat?.id ?: 0L,
                                 accountId = tx.sourceAccountId,
                                 type = type,
                                 destinationAccountId = tx.destinationAccountId,
                                 isExcludedFromCalculations = tx.isExcludedFromCalculations,
-                                recordAsIncome = recordAsIncome
+                                recordAsIncome = recordAsIncome,
+                                isStatementVerified = isInterestRow,
                             )
                             db.transactions().insert(transactionEntity)
 
@@ -214,10 +278,23 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                     type == TransactionType.EXPENSE -> -tx.amountPaise
                                     else -> tx.amountPaise
                                 }
-                                db.accounts().update(account.copy(balancePaise = account.balancePaise + delta))
+                                val nextLastInterestDay = if (interestAccrualDate != null) {
+                                    maxOf(
+                                        account.lastInterestPostingEpochDay ?: Long.MIN_VALUE,
+                                        interestAccrualDate.toEpochDay()
+                                    )
+                                } else {
+                                    account.lastInterestPostingEpochDay
+                                }
+                                db.accounts().update(
+                                    account.copy(
+                                        balancePaise = account.balancePaise + delta,
+                                        lastInterestPostingEpochDay = nextLastInterestDay,
+                                    )
+                                )
                             }
-                            trackAffected(tx.sourceAccountId, tx.dateEpochDay)
-                            trackAffected(tx.destinationAccountId, tx.dateEpochDay)
+                            trackAffected(tx.sourceAccountId, postingEpochDay)
+                            trackAffected(tx.destinationAccountId, postingEpochDay)
                             recordInserted(tx.sourceFilename)
                         }
                     }

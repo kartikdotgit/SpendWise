@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.importer.classification.Categorizer
 import com.spendtrack.app.importer.detector.PdfTextExtractor
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
+import java.time.LocalDate
 
 sealed class ImportState {
     object Idle : ImportState()
@@ -194,7 +196,8 @@ class ImportViewModel(
     fun confirmAccountMapping(
         context: Context? = null,
         categories: List<CategoryEntity>,
-        existingTransactions: List<TransactionEntity>
+        existingTransactions: List<TransactionEntity>,
+        accounts: List<AccountEntity> = emptyList(),
     ) {
         val currentState = _state.value as? ImportState.AccountMapping ?: return
         val validFiles = currentState.files
@@ -231,17 +234,23 @@ class ImportViewModel(
                     val accountId = mappings[file.filename] ?: 0L
                     val parsed = parser.parse(file.rawText, file.filename)
 
-                    val normalized = parsed.map { tx ->
+                    val normalizedBase = parsed.map { tx ->
                         val normMerchant = MerchantNormalizer.normalize(tx.rawNarration)
-                        val cat = Categorizer.categorize(tx.copy(normalizedMerchant = normMerchant), categories)
-                        tx.copy(
+                        val enrichedTx = tx.copy(normalizedMerchant = normMerchant)
+                        val cat = Categorizer.categorize(enrichedTx, categories)
+                        enrichedTx.copy(
                             sourceAccountId = accountId,
-                            normalizedMerchant = normMerchant,
                             categoryId = cat?.id,
                             sourceFilename = file.filename,
                             duplicateFingerprint = "${file.fileHash}_${tx.dateEpochDay}_${tx.amountPaise}_${tx.direction.name}",
                             reviewStatus = ReviewStatus.PENDING
                         )
+                    }
+                    val mappedAccount = accounts.firstOrNull { it.id == accountId }
+                    val normalized = if (file.format == StatementFormat.SLICE_SAVINGS) {
+                        annotateSliceInterestMismatches(normalizedBase, mappedAccount)
+                    } else {
+                        normalizedBase
                     }
 
                     val isReconciled = Reconciler.reconcile(normalized).isSuccessful
@@ -284,7 +293,8 @@ class ImportViewModel(
         filename: String,
         accountId: Long,
         categories: List<CategoryEntity> = emptyList(),
-        existingTransactions: List<TransactionEntity> = emptyList()
+        existingTransactions: List<TransactionEntity> = emptyList(),
+        account: AccountEntity? = null,
     ) {
         val parser = parsers[format] ?: run {
             updateState(ImportState.Error("Unsupported format"))
@@ -292,17 +302,22 @@ class ImportViewModel(
         }
         val fileHash = computeSha256(text)
         val parsed = parser.parse(text, filename)
-        val normalized = parsed.map { tx ->
+        val normalizedBase = parsed.map { tx ->
             val normMerchant = MerchantNormalizer.normalize(tx.rawNarration)
-            val cat = Categorizer.categorize(tx.copy(normalizedMerchant = normMerchant), categories)
-            tx.copy(
+            val enrichedTx = tx.copy(normalizedMerchant = normMerchant)
+            val cat = Categorizer.categorize(enrichedTx, categories)
+            enrichedTx.copy(
                 sourceAccountId = accountId,
-                normalizedMerchant = normMerchant,
                 categoryId = cat?.id,
                 sourceFilename = filename,
                 duplicateFingerprint = "${fileHash}_${tx.dateEpochDay}_${tx.amountPaise}_${tx.direction.name}",
                 reviewStatus = ReviewStatus.PENDING
             )
+        }
+        val normalized = if (format == StatementFormat.SLICE_SAVINGS) {
+            annotateSliceInterestMismatches(normalizedBase, account)
+        } else {
+            normalizedBase
         }
         val afterDuplicates = DuplicateDetector.flagDuplicates(normalized, existingTransactions)
         val afterTransfers = TransferMatcher.matchTransfers(afterDuplicates)
@@ -320,6 +335,53 @@ class ImportViewModel(
             transactions = afterTransfers
         )
         updateState(ImportState.Review(batch = batch, currentFilter = ReviewFilter.ALL))
+    }
+
+    internal fun annotateSliceInterestMismatches(
+        transactions: List<NormalizedTransaction>,
+        mappedAccount: AccountEntity?,
+    ): List<NormalizedTransaction> {
+        if (transactions.isEmpty()) return transactions
+        val statementEodByDay = linkedMapOf<Long, Long>()
+        for (tx in transactions) {
+            val bal = tx.balanceAfterPaise ?: continue
+            statementEodByDay[tx.dateEpochDay] = bal
+        }
+        val sortedStatementDays = statementEodByDay.keys.sorted()
+        fun eodBalanceForAccrualDay(accrualEpochDay: Long): Long? {
+            if (sortedStatementDays.isEmpty()) return null
+            val key = sortedStatementDays.lastOrNull { it <= accrualEpochDay } ?: return null
+            return statementEodByDay[key]
+        }
+
+        return transactions.map { tx ->
+            val isInterest = tx.transactionType == ImporterTransactionType.INTEREST ||
+                SavingsInterestCalculator.isAutomatedInterestDescription(tx.rawNarration) ||
+                SavingsInterestCalculator.isAutomatedInterestDescription(tx.normalizedMerchant)
+            if (!isInterest) return@map tx
+
+            val accrualDate = SavingsInterestCalculator.parseInterestDate(tx.rawNarration)
+                ?: SavingsInterestCalculator.parseInterestDate(tx.normalizedMerchant)
+                ?: LocalDate.ofEpochDay(tx.dateEpochDay).minusDays(1)
+            val eodPaise = eodBalanceForAccrualDay(accrualDate.toEpochDay()) ?: return@map tx
+            val rateBps = mappedAccount?.let { SavingsInterestCalculator.effectiveRateBpsForDate(it, accrualDate) }
+                ?: if (accrualDate.isBefore(SavingsInterestCalculator.SLICE_OCT_2026_EFFECTIVE_DATE)) {
+                    SavingsInterestCalculator.SLICE_PRE_OCT_2026_RATE_BPS
+                } else {
+                    SavingsInterestCalculator.SLICE_OCT_2026_RATE_BPS
+                }
+            val expectedPaise = SavingsInterestCalculator.calculateNominalDailyInterestPaise(
+                eodBalancePaise = eodPaise,
+                annualRateBps = rateBps,
+                date = accrualDate,
+            )
+            val mismatch = (tx.amountPaise - expectedPaise).takeIf { it != 0L }
+            tx.copy(
+                transactionType = ImporterTransactionType.INTEREST,
+                calculatedInterestPaise = expectedPaise,
+                interestMismatchPaise = mismatch,
+            )
+        }
     }
 
     fun setReviewFilter(filter: ReviewFilter) {

@@ -21,9 +21,10 @@ import androidx.room.TypeConverters
         PendingTransactionEntity::class,
         MerchantRuleEntity::class,
         MutedSenderRuleEntity::class,
-        ListenerEventLogEntity::class
+        ListenerEventLogEntity::class,
+        SettlementAllocationEntity::class
     ],
-    version = 20,
+    version = 21,
     exportSchema = false,
 )
 @TypeConverters(SpendTrackConverters::class)
@@ -34,6 +35,7 @@ abstract class SpendTrackDatabase : RoomDatabase() {
     abstract fun budgets(): BudgetDao
     abstract fun loans(): LoanDao
     abstract fun owed(): OwedDao
+    abstract fun settlementAllocations(): SettlementAllocationDao
     abstract fun cardPayments(): CardPaymentDao
     abstract fun fixedDeposits(): FixedDepositDao
     abstract fun recurringTransactions(): RecurringTransactionDao

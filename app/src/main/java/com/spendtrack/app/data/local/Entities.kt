@@ -69,6 +69,7 @@ data class TransactionEntity(
     @ColumnInfo(name = "recordAsIncome")
     val recordAsIncome: Boolean = true,
     val keepInAccountBalance: Boolean = false,
+    val isStatementVerified: Boolean = false,
 ) {
     val isExcludedFromReports: Boolean
         get() = isExcludedFromCalculations
@@ -121,6 +122,25 @@ data class OwedEntity(
 
 enum class OwedDirection { OWED_TO_ME, I_OWE }
 
+@Entity(
+    tableName = "settlement_allocations",
+    indices = [
+        Index(value = ["settlementTransactionId"]),
+        Index(value = ["owedId"]),
+        Index(value = ["settlementTransactionId", "owedId"], unique = true)
+    ]
+)
+data class SettlementAllocationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val settlementTransactionId: Long,
+    val owedId: Long,
+    val appliedPaise: Long,
+    val personName: String,
+    val direction: OwedDirection,
+    val dateEpochDay: Long,
+    val affectedAccountBalance: Boolean = true,
+)
+
 @Entity(tableName = "people", indices = [Index(value = ["normalizedName"], unique = true)])
 data class PersonEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -130,13 +150,17 @@ data class PersonEntity(
 )
 
 /** A transfer, intentionally separate from transactions so it never becomes spending or income. */
-@Entity(tableName = "card_payments")
+@Entity(
+    tableName = "card_payments",
+    indices = [Index(value = ["transactionId"])]
+)
 data class CardPaymentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val cardAccountId: Long,
     val sourceAccountId: Long,
     val amountPaise: Long,
     val dateEpochDay: Long,
+    val transactionId: Long? = null,
 )
 
 enum class FixedDepositStatus {

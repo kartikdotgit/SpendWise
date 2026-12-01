@@ -17,7 +17,11 @@ import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.MerchantRuleEntity
 import com.spendtrack.app.data.local.MutedSenderRuleEntity
+import com.spendtrack.app.data.repository.DataHealthReport
+import com.spendtrack.app.data.repository.DataHealthRepairSummary
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.data.repository.InterestBackfillPreview
+import com.spendtrack.app.data.repository.InterestBackfillResult
 import com.spendtrack.app.data.repository.BackupRepository
 import com.spendtrack.app.notifications.ApproveResult
 import com.spendtrack.app.notifications.CapturedNotificationInput
@@ -63,6 +67,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     val transactions = repository.transactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val loans = repository.loans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val owed = repository.owed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val settlementAllocations = repository.settlementAllocations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val budgets = repository.budgets.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val fixedDeposits = repository.fixedDeposits.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val recurringTransactions = repository.recurringTransactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -208,6 +213,31 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.postSavingsInterest(accountId, amountPaise, dateEpochDay)
         notifyWidgets()
     }
+    suspend fun previewMissingDailyInterest(accountId: Long): Result<InterestBackfillPreview> = runCatching {
+        withContext(Dispatchers.IO) { repository.previewMissingDailyInterest(accountId) }
+    }
+    fun recalculateAndBackfillInterest(
+        accountId: Long,
+        onComplete: (Result<InterestBackfillResult>) -> Unit = {},
+    ) = viewModelScope.launch {
+        val result = runCatching {
+            withContext(Dispatchers.IO) { repository.recalculateAndBackfillInterest(accountId) }
+        }
+        onComplete(result)
+        notifyWidgets()
+    }
+    suspend fun auditDataHealth(): Result<DataHealthReport> = runCatching {
+        withContext(Dispatchers.IO) { repository.auditDataHealth() }
+    }
+    fun repairDataHealth(
+        onComplete: (Result<DataHealthRepairSummary>) -> Unit = {},
+    ) = viewModelScope.launch {
+        val result = runCatching {
+            withContext(Dispatchers.IO) { repository.repairDataHealth() }
+        }
+        onComplete(result)
+        notifyWidgets()
+    }
     fun payCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = launchAction { repository.payCard(cardId, sourceId, amountPaise, dateEpochDay); notifyWidgets() }
     fun addRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.addRecurringTransaction(schedule); notifyWidgets() }
     fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.updateRecurringTransaction(schedule); notifyWidgets() }
@@ -217,7 +247,20 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun exportBackup(onResult: (Result<String>) -> Unit) = viewModelScope.launch {
         runCatching { withContext(Dispatchers.IO) { backupRepository.export() } }.also(onResult)
     }
-    fun restoreBackup(text: String, onResult: (Result<Unit>) -> Unit) = viewModelScope.launch { runCatching { withContext(Dispatchers.IO) { backupRepository.restore(text) } }.also { onResult(it); notifyWidgets() } }
+    fun restoreBackup(
+        text: String,
+        sanitizeTrailingGarbage: Boolean = false,
+        onResult: (Result<Unit>) -> Unit,
+    ) = viewModelScope.launch {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                backupRepository.restore(text, sanitizeTrailingGarbage = sanitizeTrailingGarbage)
+            }
+        }.also {
+            onResult(it)
+            notifyWidgets()
+        }
+    }
 
     fun approveDraft(draftId: Long, fallbackDefaultAccountId: Long?, linkSettlementPersonId: Long? = null) = launchAction {
         val result = draftRepository.approveDraft(draftId, fallbackDefaultAccountId, linkSettlementPersonId)

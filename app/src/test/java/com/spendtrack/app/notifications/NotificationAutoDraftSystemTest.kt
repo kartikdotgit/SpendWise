@@ -2161,6 +2161,7 @@ class NotificationAutoDraftSystemTest {
         ) { _, method, _ ->
             when (method.name) {
                 "observeAll" -> flowOf(emptyList<Any>())
+                "getAll", "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
                 else -> when (method.returnType) {
                     java.lang.Boolean.TYPE -> false
                     java.lang.Integer.TYPE -> 0
@@ -2176,6 +2177,7 @@ class NotificationAutoDraftSystemTest {
         override fun budgets(): BudgetDao = stubDao()
         override fun loans(): LoanDao = stubDao()
         override fun owed(): OwedDao = stubDao()
+        override fun settlementAllocations(): SettlementAllocationDao = stubDao()
         override fun cardPayments(): CardPaymentDao = stubDao()
         override fun fixedDeposits(): FixedDepositDao = stubDao()
         override fun recurringTransactions(): RecurringTransactionDao = stubDao()

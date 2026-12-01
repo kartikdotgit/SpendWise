@@ -14,7 +14,7 @@ object DatabaseProvider {
                 context.applicationContext,
                 SpendTrackDatabase::class.java,
                 "spendtrack.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
                 .build()
                 .also { instance = it }
         }
@@ -158,6 +158,58 @@ object DatabaseProvider {
             db.execSQL("ALTER TABLE `owed` ADD COLUMN `isSettlement` INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE `owed` ADD COLUMN `dateEpochDay` INTEGER")
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_owed_linkedTransactionId` ON `owed` (`linkedTransactionId`)")
+        }
+    }
+    internal val MIGRATION_20_21 = object : Migration(20, 21) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `isStatementVerified` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `card_payments` ADD COLUMN `transactionId` INTEGER")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_card_payments_transactionId` ON `card_payments` (`transactionId`)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `settlement_allocations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `settlementTransactionId` INTEGER NOT NULL, `owedId` INTEGER NOT NULL, `appliedPaise` INTEGER NOT NULL, `personName` TEXT NOT NULL, `direction` TEXT NOT NULL, `dateEpochDay` INTEGER NOT NULL, `affectedAccountBalance` INTEGER NOT NULL)"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_settlement_allocations_settlementTransactionId` ON `settlement_allocations` (`settlementTransactionId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_settlement_allocations_owedId` ON `settlement_allocations` (`owedId`)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_settlement_allocations_settlementTransactionId_owedId` ON `settlement_allocations` (`settlementTransactionId`, `owedId`)")
+            // Non-destructive category direction auto-remap (e.g. INCOME transactions mapped to EXPENSE 'Return' -> INCOME 'Return')
+            db.execSQL(
+                """
+                UPDATE `transactions`
+                SET `recordAsIncome` = COALESCE(
+                        (
+                            SELECT c2.recordAsIncome
+                            FROM `categories` c1
+                            JOIN `categories` c2
+                              ON LOWER(TRIM(c1.name)) = LOWER(TRIM(c2.name))
+                            WHERE c1.id = `transactions`.`categoryId`
+                              AND c2.isIncomeCategory = (CASE WHEN `transactions`.`type` = 'INCOME' THEN 1 ELSE 0 END)
+                            ORDER BY c2.isDisabled ASC, c2.id ASC
+                            LIMIT 1
+                        ),
+                        `transactions`.`recordAsIncome`
+                    ),
+                    `categoryId` = COALESCE(
+                        (
+                            SELECT c2.id
+                            FROM `categories` c1
+                            JOIN `categories` c2
+                              ON LOWER(TRIM(c1.name)) = LOWER(TRIM(c2.name))
+                            WHERE c1.id = `transactions`.`categoryId`
+                              AND c2.isIncomeCategory = (CASE WHEN `transactions`.`type` = 'INCOME' THEN 1 ELSE 0 END)
+                            ORDER BY c2.isDisabled ASC, c2.id ASC
+                            LIMIT 1
+                        ),
+                        `transactions`.`categoryId`
+                    )
+                WHERE `type` IN ('INCOME', 'EXPENSE')
+                  AND `categoryId` > 0
+                  AND EXISTS (
+                      SELECT 1 FROM `categories` c
+                      WHERE c.id = `transactions`.`categoryId`
+                        AND c.isIncomeCategory != (CASE WHEN `transactions`.`type` = 'INCOME' THEN 1 ELSE 0 END)
+                  )
+                """.trimIndent()
+            )
         }
     }
 }

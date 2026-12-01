@@ -22,6 +22,8 @@ data class NormalizedTransaction(
     val reviewStatus: ReviewStatus = ReviewStatus.PENDING,
     val isEdited: Boolean = false,
     val isExcludedFromCalculations: Boolean = false,
+    val calculatedInterestPaise: Long? = null,
+    val interestMismatchPaise: Long? = null,
 ) {
     val isAccepted: Boolean
         get() = reviewStatus == ReviewStatus.ACCEPTED || reviewStatus == ReviewStatus.EDITED

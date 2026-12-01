@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.ledger
 
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import java.util.Locale
 import kotlin.math.abs
 
@@ -39,8 +40,12 @@ object PersonalLedgerCalculator {
      * Linked settlement rows (`isSettlement == true || linkedTransactionId != null`) reduce the owed total of their
      * corresponding direction without mutating original IOU records, allowing safe edit-sync and unlink reversal.
      */
-    fun consolidateByPerson(entries: List<OwedEntity>): List<PersonLedgerSummary> {
+    fun consolidateByPerson(
+        entries: List<OwedEntity>,
+        allocations: List<SettlementAllocationEntity> = emptyList(),
+    ): List<PersonLedgerSummary> {
         if (entries.isEmpty()) return emptyList()
+        val allocatedPeopleKeys = allocations.mapTo(HashSet()) { normalizePersonKey(it.personName) }
 
         return entries
             .groupBy { normalizePersonKey(it.personName) }
@@ -80,7 +85,7 @@ object PersonalLedgerCalculator {
                         .thenByDescending { it.id }
                 )
 
-                val hasLinked = settlementEntries.isNotEmpty()
+                val hasLinked = settlementEntries.isNotEmpty() || normalizedKey in allocatedPeopleKeys
                 val rawPendingCount = iouEntries.count { it.amountPaise > 0L }
                 val effectivePendingCount = if (netSigned == 0L && hasLinked) 0 else rawPendingCount
                 val effectiveSettledCount = if (netSigned == 0L && hasLinked) {

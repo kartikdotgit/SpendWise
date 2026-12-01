@@ -1,10 +1,21 @@
 package com.spendtrack.app.data.repository
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.room.withTransaction
 import com.spendtrack.app.data.local.*
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FileOutputStream
+
+data class BackupInspectionResult(
+    val sanitizedJsonText: String,
+    val hadTrailingGarbage: Boolean,
+    val trailingByteCount: Int,
+    val validEndIndex: Int,
+    val trailingPreview: String,
+)
 
 /** Portable, versioned JSON backup. IDs are preserved so every local relationship survives restore. */
 class BackupRepository(private val database: SpendTrackDatabase) {
@@ -13,12 +24,13 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             put("format", "spendtrack-backup"); put("version", 1)
             put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay); put("interestRateSchedule",e.interestRateSchedule) }) } })
             put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled); put("recordAsIncome",e.recordAsIncome) }) } })
-            put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome); put("keepInAccountBalance",e.keepInAccountBalance) }) } })
+            put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome); put("keepInAccountBalance",e.keepInAccountBalance); put("isStatementVerified",e.isStatementVerified) }) } })
             put("budgets", JSONArray().also { array -> database.budgets().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("category",e.categoryId); put("month",e.monthKey); put("limit",e.limitPaise) }) } })
             put("loans", JSONArray().also { array -> database.loans().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("principal",e.originalPrincipalPaise); put("outstanding",e.currentOutstandingPaise); put("rate",e.interestRateBps); put("emi",e.emiPaise); put("due",e.nextDueEpochDay); put("tenure",e.remainingTenureMonths); put("paidPrincipal",e.principalPaidPaise); put("paidInterest",e.interestPaidPaise); put("netWorth",e.includeInNetWorth) }) } })
             put("owed", JSONArray().also { array -> database.owed().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("person",e.personName); put("amount",e.amountPaise); put("direction",e.direction.name); put("note",e.note); put("source",e.sourceTransactionId); put("originalAmountPaise",e.originalAmountPaise); put("repaidAmountPaise",e.repaidAmountPaise); put("linkedTransactionId",e.linkedTransactionId); put("isSettlement",e.isSettlement); put("dateEpochDay",e.dateEpochDay) }) } })
+            put("settlementAllocations", JSONArray().also { array -> database.settlementAllocations().getAll().forEach { e -> array.put(JSONObject().apply { put("id", e.id); put("settlementTransactionId", e.settlementTransactionId); put("owedId", e.owedId); put("appliedPaise", e.appliedPaise); put("personName", e.personName); put("direction", e.direction.name); put("dateEpochDay", e.dateEpochDay); put("affectedAccountBalance", e.affectedAccountBalance) }) } })
             put("people", JSONArray().also { array -> database.people().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id", e.id); put("name", e.name); put("active", e.isActive) }) } })
-            put("cardPayments", JSONArray().also { array -> database.cardPayments().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("card",e.cardAccountId); put("source",e.sourceAccountId); put("amount",e.amountPaise); put("date",e.dateEpochDay) }) } })
+            put("cardPayments", JSONArray().also { array -> database.cardPayments().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("card",e.cardAccountId); put("source",e.sourceAccountId); put("amount",e.amountPaise); put("date",e.dateEpochDay); put("transactionId",e.transactionId) }) } })
             put("fixedDeposits", JSONArray().also { array -> database.fixedDeposits().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("accountId",e.linkedAccountId); put("principal",e.principalPaise); put("rate",e.interestRateBps); put("startDate",e.startDateEpochDay); put("maturityDate",e.maturityDateEpochDay); put("maturityAmount",e.maturityAmountPaise); put("description",e.description); put("status",e.status.name); put("compoundingFrequency",e.compoundingFrequency.name); put("isExisting",e.isExisting) }) } })
             put("recurringTransactions", JSONArray().also { array -> database.recurringTransactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("frequency",e.frequency.name); put("startDate",e.startDateEpochDay); put("endDate",e.endDateEpochDay); put("nextOccurrence",e.nextOccurrenceEpochDay); put("isEnabled",e.isEnabled); put("isShared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId) }) } })
             put("recurringOccurrences", JSONArray().also { array -> database.recurringOccurrences().getAll().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("scheduleId",e.scheduleId); put("occurrenceDate",e.occurrenceEpochDay); put("transactionId",e.transactionId) }) } })
@@ -50,16 +62,24 @@ class BackupRepository(private val database: SpendTrackDatabase) {
         }.toString(2)
     }
 
-    suspend fun restore(text: String) {
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+    suspend fun restore(text: String, sanitizeTrailingGarbage: Boolean = false) {
+        val rawBytes = text.toByteArray(Charsets.UTF_8)
+        require(rawBytes.size <= MAX_BACKUP_BYTES) {
             "Backup file exceeds maximum allowed size of ${MAX_BACKUP_BYTES / (1024 * 1024)} MB"
         }
-        val root = JSONObject(text)
+        val inspection = inspectBackupText(text)
+        if (inspection.hadTrailingGarbage && !sanitizeTrailingGarbage) {
+            throw IllegalArgumentException(
+                "Backup file has ${inspection.trailingByteCount} trailing garbage bytes after JSON root object"
+            )
+        }
+        val effectiveText = if (sanitizeTrailingGarbage) inspection.sanitizedJsonText else text
+        val root = JSONObject(effectiveText)
         require(root.optString("format") == "spendtrack-backup" && root.optInt("version") == 1) { "Unsupported backup file" }
         fun array(name: String) = root.optJSONArray(name) ?: JSONArray()
         database.withTransaction {
             database.listenerEventLogs().clear(); database.mutedSenderRules().clear(); database.merchantRules().clear(); database.pendingTransactions().clear()
-            database.importHistory().clear(); database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
+            database.importHistory().clear(); database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.settlementAllocations().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
             database.accounts().insertAll(array("accounts").objects { o ->
                 val isCard = o.getBoolean("card")
                 val minBalance = if (isCard) 0L else o.optLong("minimumBalancePaise", 0L).coerceAtLeast(0L)
@@ -114,7 +134,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     isLoanRepayment = o.optBoolean("isLoanRepayment", o.optString("description").startsWith("Loan Repayment:")),
                     splitDetails = o.optString("splitDetails", ""),
                     recordAsIncome = o.optBoolean("recordAsIncome", true),
-                    keepInAccountBalance = o.optBoolean("keepInAccountBalance", false)
+                    keepInAccountBalance = o.optBoolean("keepInAccountBalance", false),
+                    isStatementVerified = o.optBoolean("isStatementVerified", false)
                 )
             })
             database.budgets().insertAll(array("budgets").objects { o ->
@@ -176,7 +197,27 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             database.cardPayments().insertAll(array("cardPayments").objects { o ->
                 val amount = o.getLong("amount")
                 require(amount > 0L) { "Invalid card payment amount" }
-                CardPaymentEntity(o.getLong("id"), o.getLong("card"), o.getLong("source"), amount, o.getLong("date"))
+                CardPaymentEntity(
+                    o.getLong("id"),
+                    o.getLong("card"),
+                    o.getLong("source"),
+                    amount,
+                    o.getLong("date"),
+                    transactionId = o.longOrNull("transactionId")
+                )
+            })
+            database.settlementAllocations().insertAll(array("settlementAllocations").objects { o ->
+                val direction = runCatching { OwedDirection.valueOf(o.getString("direction")) }.getOrDefault(OwedDirection.OWED_TO_ME)
+                SettlementAllocationEntity(
+                    id = o.getLong("id"),
+                    settlementTransactionId = o.getLong("settlementTransactionId"),
+                    owedId = o.getLong("owedId"),
+                    appliedPaise = o.getLong("appliedPaise").coerceAtLeast(0L),
+                    personName = o.optString("personName", ""),
+                    direction = direction,
+                    dateEpochDay = o.getLong("dateEpochDay"),
+                    affectedAccountBalance = o.optBoolean("affectedAccountBalance", true)
+                )
             })
             database.fixedDeposits().insertAll(array("fixedDeposits").objects { o ->
                 val freq = runCatching { CompoundingFrequency.valueOf(o.optString("compoundingFrequency", "QUARTERLY")) }.getOrDefault(CompoundingFrequency.QUARTERLY)
@@ -313,10 +354,116 @@ class BackupRepository(private val database: SpendTrackDatabase) {
     }
 
     private fun <T> JSONArray.objects(map: (JSONObject) -> T): List<T> = List(length()) { map(getJSONObject(it)) }
-    private fun JSONObject.longOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
-    private fun JSONObject.intOrNull(key: String): Int? = if (isNull(key)) null else getInt(key)
+    private fun JSONObject.longOrNull(key: String): Long? = if (!has(key) || isNull(key)) null else getLong(key)
+    private fun JSONObject.intOrNull(key: String): Int? = if (!has(key) || isNull(key)) null else getInt(key)
 
     companion object {
         const val MAX_BACKUP_BYTES = 25L * 1024 * 1024
+
+        /**
+         * Validates and prepares a serialized JSON backup into UTF-8 bytes, verifying round-trip JSON syntax
+         * and zero trailing data after the closing root brace.
+         */
+        fun prepareValidatedUtf8Bytes(text: String): ByteArray {
+            val inspection = inspectBackupText(text)
+            require(!inspection.hadTrailingGarbage) {
+                "Refusing to write backup with ${inspection.trailingByteCount} trailing bytes"
+            }
+            val bytes = inspection.sanitizedJsonText.toByteArray(Charsets.UTF_8)
+            val roundTrip = JSONObject(String(bytes, Charsets.UTF_8))
+            require(roundTrip.optString("format") == "spendtrack-backup" && roundTrip.optInt("version") == 1) {
+                "Backup serialization validation failed"
+            }
+            return bytes
+        }
+
+        /**
+         * Writes validated UTF-8 bytes to a SAF [Uri] using truncating `"wt"` mode (plus explicit channel truncate
+         * where supported) and verifies the resulting file size to prevent stale trailing bytes.
+         */
+        fun writeSafBackupTruncated(contentResolver: ContentResolver, uri: Uri, text: String): Int {
+            val bytes = prepareValidatedUtf8Bytes(text)
+            val pfd = contentResolver.openFileDescriptor(uri, "wt")
+            if (pfd != null) {
+                pfd.use { descriptor ->
+                    FileOutputStream(descriptor.fileDescriptor).use { out ->
+                        runCatching { out.channel.truncate(0L) }
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { descriptor.fileDescriptor.sync() }
+                    }
+                    val actualSize = descriptor.statSize
+                    if (actualSize >= 0L && actualSize != bytes.size.toLong()) {
+                        error("SAF write size mismatch: expected ${bytes.size} bytes, got $actualSize bytes")
+                    }
+                }
+                return bytes.size
+            }
+            val stream = contentResolver.openOutputStream(uri, "wt")
+                ?: error("Unable to write backup file")
+            stream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            return bytes.size
+        }
+
+        /**
+         * Scans a raw JSON backup string for the root `{...}` object boundary, detects trailing non-whitespace bytes
+         * caused by non-truncating SAF overwrites, and validates the recovered prefix.
+         */
+        fun inspectBackupText(text: String): BackupInspectionResult {
+            val trimmedStart = text.indexOf('{')
+            require(trimmedStart >= 0 && text.substring(0, trimmedStart).trimStart('\uFEFF').isBlank()) {
+                "Invalid JSON backup: expected root '{' object"
+            }
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var rootEndIndex = -1
+            for (i in trimmedStart until text.length) {
+                val c = text[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (inString) {
+                    when (c) {
+                        '\\' -> escaped = true
+                        '"' -> inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            rootEndIndex = i
+                            break
+                        }
+                    }
+                }
+            }
+            require(rootEndIndex >= trimmedStart) {
+                "Invalid JSON backup: unterminated root object"
+            }
+            val prefix = text.substring(trimmedStart, rootEndIndex + 1)
+            val root = JSONObject(prefix)
+            require(root.optString("format") == "spendtrack-backup" && root.optInt("version") == 1) {
+                "Unsupported backup file"
+            }
+            val tail = text.substring(rootEndIndex + 1)
+            val nonWhitespaceTail = tail.trim()
+            val trailingBytes = if (nonWhitespaceTail.isEmpty()) 0 else tail.toByteArray(Charsets.UTF_8).size
+            return BackupInspectionResult(
+                sanitizedJsonText = prefix,
+                hadTrailingGarbage = nonWhitespaceTail.isNotEmpty(),
+                trailingByteCount = trailingBytes,
+                validEndIndex = rootEndIndex + 1,
+                trailingPreview = nonWhitespaceTail.take(48),
+            )
+        }
     }
 }

@@ -186,15 +186,28 @@ class MerchantCategoryMatcher(
                         learnedType = TransactionType.TRANSFER
                     )
                 }
-                val category = categories.firstOrNull {
-                    it.id == learnedRule.categoryId && !it.isDisabled
+                val isIncome = type == TransactionType.INCOME
+                val directCat = categories.firstOrNull {
+                    it.id == learnedRule.categoryId &&
+                        !it.isDisabled &&
+                        it.isIncomeCategory == isIncome
                 }
-                if (category != null) {
+                val resolvedSameDirection = directCat ?: run {
+                    val learnedCat = categories.firstOrNull { it.id == learnedRule.categoryId }
+                    if (learnedCat != null) {
+                        categories.firstOrNull {
+                            !it.isDisabled &&
+                                it.isIncomeCategory == isIncome &&
+                                it.name.equals(learnedCat.name, ignoreCase = true)
+                        }
+                    } else null
+                }
+                if (resolvedSameDirection != null) {
                     return CategorySuggestion(
-                        categoryId = category.id,
-                        categoryName = category.name,
+                        categoryId = resolvedSameDirection.id,
+                        categoryName = resolvedSameDirection.name,
                         source = CategoryMatchSource.LEARNED_RULE,
-                        learnedType = learnedRule.defaultType
+                        learnedType = if (learnedRule.defaultType == type) learnedRule.defaultType else type
                     )
                 }
             }

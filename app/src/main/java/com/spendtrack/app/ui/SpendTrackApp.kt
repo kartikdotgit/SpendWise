@@ -159,8 +159,12 @@ import com.spendtrack.app.ui.components.expressiveSegmentShape
 import com.spendtrack.app.ui.screens.AboutScreen
 import com.spendtrack.app.ui.screens.AppearanceScreen
 import com.spendtrack.app.ui.screens.BiometricLockScreen
+import com.spendtrack.app.ui.screens.DataHealthAuditScreen
 import com.spendtrack.app.ui.screens.DataScreen
 import com.spendtrack.app.ui.screens.RemindersScreen
+import androidx.compose.material.icons.outlined.HealthAndSafety
+import com.spendtrack.app.data.repository.InterestBackfillPreview
+import com.spendtrack.app.data.repository.InterestBackfillResult
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -173,7 +177,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 
-private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
+private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, CATEGORIES, BUDGETS, DATA, DATA_HEALTH_AUDIT, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
 
 @Composable
 fun SpendTrackApp(
@@ -371,6 +375,7 @@ fun SpendTrackApp(
     val transactions by viewModel.transactions.collectAsState()
     val loans by viewModel.loans.collectAsState()
     val owed by viewModel.owed.collectAsState()
+    val settlementAllocations by viewModel.settlementAllocations.collectAsState()
     val budgets by viewModel.budgets.collectAsState()
     val fixedDeposits by viewModel.fixedDeposits.collectAsState()
     val recurringTransactions by viewModel.recurringTransactions.collectAsState()
@@ -451,6 +456,10 @@ fun SpendTrackApp(
                         val linkedSettlement = remember(owed, transaction.id) {
                             owed.firstOrNull { it.linkedTransactionId == transaction.id }
                         }
+                        val linkedAllocations = remember(settlementAllocations, transaction.id) {
+                            settlementAllocations.filter { it.settlementTransactionId == transaction.id }
+                        }
+                        val hasExistingLink = linkedSettlement != null || linkedAllocations.isNotEmpty()
                         AddTransactionScreen(
                             accounts = accounts,
                             categories = categories,
@@ -464,9 +473,10 @@ fun SpendTrackApp(
                             people = people,
                             owedEntries = owed,
                             linkedSettlement = linkedSettlement,
+                            linkedSettlementAllocations = linkedAllocations,
                             onUnlinkSettlement = { txId -> viewModel.unlinkTransactionFromSettlement(txId) },
                             onSavedWithSettlementLink = { updatedTx, targetPersonId ->
-                                if (targetPersonId != null && linkedSettlement == null) {
+                                if (targetPersonId != null && !hasExistingLink) {
                                     viewModel.updateTransactionAndLinkSettlement(updatedTx, targetPersonId)
                                 } else {
                                     viewModel.updateTransaction(updatedTx)
@@ -483,11 +493,27 @@ fun SpendTrackApp(
                         onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal -> viewModel.addAccount(name, card, opening, lastFour, limit, cycle, due, minBal) },
                         onUpdate = viewModel::updateAccount,
                         onDelete = viewModel::deleteAccount,
-                        onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT }
+                        onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT },
+                        onPreviewBackfillInterest = viewModel::previewMissingDailyInterest,
+                        onApplyBackfillInterest = viewModel::recalculateAndBackfillInterest,
                     )
                     Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc, rec -> viewModel.addCategory(name, inc, recordAsIncome = rec) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
                     Overlay.BUDGETS -> BudgetsScreen(budgets, categories, transactions, onBack = { overlay = Overlay.NONE }, onSave = viewModel::saveBudget, onDelete = viewModel::deleteBudget, ensureMonth = viewModel::ensureBudgetMonth)
-                    Overlay.DATA -> DataScreen(viewModel, restoreBackupUri, onRestoreBackupUriConsumed, onPickRestoreBackup, onCreateBackup, onBack = { overlay = Overlay.NONE }, onImportStatement = { overlay = Overlay.IMPORT_STATEMENT })
+                    Overlay.DATA -> DataScreen(
+                        viewModel = viewModel,
+                        restoreBackupUri = restoreBackupUri,
+                        onRestoreBackupUriConsumed = onRestoreBackupUriConsumed,
+                        onPickRestoreBackup = onPickRestoreBackup,
+                        onCreateBackup = onCreateBackup,
+                        onBack = { overlay = Overlay.NONE },
+                        onImportStatement = { overlay = Overlay.IMPORT_STATEMENT },
+                        onOpenDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
+                    )
+                    Overlay.DATA_HEALTH_AUDIT -> DataHealthAuditScreen(
+                        viewModel = viewModel,
+                        onCreateBackup = onCreateBackup,
+                        onBack = { overlay = Overlay.NONE },
+                    )
                     Overlay.REMINDERS -> RemindersScreen(onBack = { overlay = Overlay.NONE })
                     Overlay.APPEARANCE -> AppearanceScreen(
                         themeMode = themeMode,
@@ -584,8 +610,8 @@ fun SpendTrackApp(
                         onDelete = viewModel::deletePerson
                     )
                     Overlay.PERSON_LEDGER_DETAIL -> {
-                        val personSummary = remember(owed, selectedLedgerPersonKey) {
-                            PersonalLedgerCalculator.consolidateByPerson(owed)
+                        val personSummary = remember(owed, settlementAllocations, selectedLedgerPersonKey) {
+                            PersonalLedgerCalculator.consolidateByPerson(owed, settlementAllocations)
                                 .firstOrNull { it.normalizedName == selectedLedgerPersonKey }
                         }
                         val personEntity = remember(people, selectedLedgerPersonKey) {
@@ -598,6 +624,7 @@ fun SpendTrackApp(
                                 summary = personSummary,
                                 personId = personEntity?.id,
                                 owedEntries = owed,
+                                settlementAllocations = settlementAllocations,
                                 transactions = transactions,
                                 accounts = accounts,
                                 bottomContentPadding = 0.dp,
@@ -911,6 +938,7 @@ fun SpendTrackApp(
                                             else -> LoansOwed(
                                                 loans = loans,
                                                 owed = owed,
+                                                settlementAllocations = settlementAllocations,
                                                 accounts = accounts,
                                                 transactions = transactions,
                                                 bottomContentPadding = bottomContentPadding,
@@ -945,6 +973,8 @@ fun SpendTrackApp(
                                     onUpdate = viewModel::updateAccount,
                                     onDelete = viewModel::deleteAccount,
                                     onPayCard = { card -> selectedCardPaymentCardId = card.id; overlay = Overlay.CARD_PAYMENT },
+                                    onPreviewBackfillInterest = viewModel::previewMissingDailyInterest,
+                                    onApplyBackfillInterest = viewModel::recalculateAndBackfillInterest,
                                     onSettings = {
                                         previousRoute = route
                                         overlay = Overlay.NONE
@@ -971,6 +1001,7 @@ fun SpendTrackApp(
                                         onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
                                         onBudgets = { overlay = Overlay.BUDGETS },
                                         onData = { overlay = Overlay.DATA },
+                                        onDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
                                         onImportStatement = { overlay = Overlay.IMPORT_STATEMENT },
                                         onReminders = { overlay = Overlay.REMINDERS },
                                         onAppearance = { overlay = Overlay.APPEARANCE },
@@ -2481,6 +2512,7 @@ fun TransactionCard(
 @Composable private fun LoansOwed(
     loans: List<LoanEntity>,
     owed: List<OwedEntity>,
+    settlementAllocations: List<com.spendtrack.app.data.local.SettlementAllocationEntity> = emptyList(),
     accounts: List<AccountEntity> = emptyList(),
     transactions: List<TransactionEntity> = emptyList(),
     bottomContentPadding: Dp,
@@ -2495,7 +2527,9 @@ fun TransactionCard(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
-    val personSummaries = remember(owed) { PersonalLedgerCalculator.consolidateByPerson(owed) }
+    val personSummaries = remember(owed, settlementAllocations) {
+        PersonalLedgerCalculator.consolidateByPerson(owed, settlementAllocations)
+    }
     val visiblePersonSummaries = remember(personSummaries) { PersonalLedgerCalculator.filterActive(personSummaries) }
     val (owedToMe, iOwe) = remember(personSummaries) { PersonalLedgerCalculator.calculateTotals(personSummaries) }
     var managingLoan by remember { mutableStateOf<LoanEntity?>(null) }
@@ -2740,6 +2774,7 @@ private fun PersonLedgerDetailScreen(
     summary: PersonLedgerSummary,
     personId: Long?,
     owedEntries: List<OwedEntity>,
+    settlementAllocations: List<com.spendtrack.app.data.local.SettlementAllocationEntity> = emptyList(),
     transactions: List<TransactionEntity>,
     accounts: List<AccountEntity>,
     bottomContentPadding: Dp,
@@ -2756,8 +2791,13 @@ private fun PersonLedgerDetailScreen(
     val haptics = rememberSpendTrackHaptics()
     val txMap = remember(transactions) { transactions.associateBy { it.id } }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
-    val linkedTransactionIds = remember(owedEntries) {
-        owedEntries.mapNotNullTo(HashSet()) { it.linkedTransactionId }
+    val linkedTransactionIds = remember(owedEntries, settlementAllocations) {
+        val ids = owedEntries.mapNotNullTo(HashSet()) { it.linkedTransactionId }
+        settlementAllocations.forEach { ids += it.settlementTransactionId }
+        ids
+    }
+    val allocationsByOwedId = remember(settlementAllocations) {
+        settlementAllocations.groupBy { it.owedId }
     }
     var managingOwed by remember { mutableStateOf<OwedEntity?>(null) }
     var settlingOwed by remember { mutableStateOf<OwedEntity?>(null) }
@@ -3032,6 +3072,49 @@ private fun PersonLedgerDetailScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        val entryAllocations = allocationsByOwedId[entry.id].orEmpty()
+                        entryAllocations.forEach { alloc ->
+                            val allocTx = txMap[alloc.settlementTransactionId]
+                            val allocLabel = allocTx?.description?.ifBlank { "Linked transaction" } ?: "Linked settlement"
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Linked: $allocLabel",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${formatDdMmmYyyy(alloc.dateEpochDay)} · Applied ${money(alloc.appliedPaise)}",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (allocTx != null) {
+                                            TextButton(
+                                                onClick = { haptics.click(); onNavigateToOriginalTransaction(allocTx.id) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) { Text("View") }
+                                        }
+                                        TextButton(
+                                            onClick = { haptics.selection(); onUnlinkSettlement(alloc.settlementTransactionId) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) { Text("Unlink") }
+                                    }
+                                }
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -3703,6 +3786,7 @@ private fun SettingsUtilityTile(
     onRecurring: () -> Unit,
     onBudgets: () -> Unit,
     onData: () -> Unit,
+    onDataHealthAudit: () -> Unit = onData,
     onImportStatement: () -> Unit = onData,
     onReminders: () -> Unit,
     onAppearance: () -> Unit,
@@ -3912,6 +3996,7 @@ private fun SettingsUtilityTile(
     ).filter { matches(it.title, it.sub) }
 
     val showDataCard = matches("Data", "Statement import, backup & restore Import Statement Backup and Restore")
+    val showDataHealthCard = matches("Data Health & Balance Audit", "Ledger balance daily interest category direction orphan repair")
     val showAboutCard = matches("About", "App version, links & release info")
 
     val hasMoneyContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.MONEY) &&
@@ -3919,7 +4004,7 @@ private fun SettingsUtilityTile(
     val hasPreferencesContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.PREFERENCES) &&
         preferenceItems.isNotEmpty()
     val hasAdvancedContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.DATA) &&
-        (showDataCard || showAboutCard)
+        (showDataCard || showDataHealthCard || showAboutCard)
 
     val reducedMotion = rememberReducedMotionEnabled()
     LazyColumn(
@@ -4311,6 +4396,20 @@ private fun SettingsUtilityTile(
                         }
                     }
                 }
+                if (showDataHealthCard) {
+                    item {
+                        SettingsRow(
+                            title = "Data Health & Balance Audit",
+                            sub = "Verify balances, interest gaps, categories & orphans",
+                            icon = Icons.Outlined.HealthAndSafety,
+                            iconContainerColor = colors.tertiaryContainer,
+                            iconTintColor = colors.onTertiaryContainer,
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = colors.surfaceContainerLow,
+                            onClick = { haptics.click(); onDataHealthAudit() }
+                        )
+                    }
+                }
                 if (showAboutCard) {
                     item {
                         SettingsRow(
@@ -4645,6 +4744,8 @@ data class MetricTrend(
     onUpdate: (AccountEntity) -> Unit,
     onDelete: (AccountEntity) -> Unit,
     onPayCard: (AccountEntity) -> Unit,
+    onPreviewBackfillInterest: (suspend (Long) -> Result<InterestBackfillPreview>)? = null,
+    onApplyBackfillInterest: ((Long, (Result<InterestBackfillResult>) -> Unit) -> Unit)? = null,
     onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -4787,7 +4888,9 @@ data class MetricTrend(
             onDismiss = { managing = null },
             onSave = { onUpdate(it); managing = null },
             onDelete = { onDelete(managed); managing = null },
-            onPayCard = { card -> managing = null; onPayCard(card) }
+            onPayCard = { card -> managing = null; onPayCard(card) },
+            onPreviewBackfillInterest = onPreviewBackfillInterest,
+            onApplyBackfillInterest = onApplyBackfillInterest,
         )
     }
 }
@@ -5186,8 +5289,14 @@ data class MetricTrend(
     onSave: (AccountEntity) -> Unit,
     onDelete: () -> Unit,
     onPayCard: (AccountEntity) -> Unit,
+    onPreviewBackfillInterest: (suspend (Long) -> Result<InterestBackfillPreview>)? = null,
+    onApplyBackfillInterest: ((Long, (Result<InterestBackfillResult>) -> Unit) -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val scope = rememberCoroutineScope()
+    var backfillPreview by remember(account.id) { mutableStateOf<InterestBackfillPreview?>(null) }
+    var backfillBusy by remember(account.id) { mutableStateOf(false) }
+    var backfillStatus by remember(account.id) { mutableStateOf<String?>(null) }
     var name by remember(account.id) { mutableStateOf(account.name) }
     var makeDefault by remember(account.id, isDefaultAccount) { mutableStateOf(isDefaultAccount) }
     var balance by remember(account.id) { mutableStateOf("%.2f".format(Locale.US, account.balancePaise / 100.0)) }
@@ -5253,6 +5362,40 @@ data class MetricTrend(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+                if ((interestFreq == InterestCreditFrequency.DAILY || SavingsInterestCalculator.isSliceSfbAccount(account)) &&
+                    onPreviewBackfillInterest != null && onApplyBackfillInterest != null
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            backfillBusy = true
+                            backfillStatus = null
+                            scope.launch {
+                                onPreviewBackfillInterest(account.id)
+                                    .onSuccess { preview ->
+                                        backfillBusy = false
+                                        backfillPreview = preview
+                                    }
+                                    .onFailure { err ->
+                                        backfillBusy = false
+                                        backfillStatus = err.localizedMessage ?: "Unable to preview missing interest"
+                                    }
+                            }
+                        },
+                        enabled = !backfillBusy,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (backfillBusy) "Scanning daily ledger…" else "Recalculate & Backfill Missing Interest")
+                    }
+                    backfillStatus?.let { statusMsg ->
+                        Text(
+                            statusMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
             if (account.isCreditCard) { OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true); OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true); Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true); OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true) } }
@@ -5349,6 +5492,107 @@ data class MetricTrend(
         },
         dismissButton = null,
     )
+    val previewDateFmt = remember { DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH) }
+    backfillPreview?.let { preview ->
+        val hasWork = preview.missingDays.isNotEmpty() || preview.dateShiftedRows.isNotEmpty()
+        AlertDialog(
+            onDismissRequest = { if (!backfillBusy) backfillPreview = null },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Daily Interest Backfill", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        preview.account.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (!hasWork) {
+                        Text(
+                            "All daily interest postings through yesterday are present and date-aligned.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        if (preview.missingDays.isNotEmpty()) {
+                            val firstDate = preview.missingDays.first().accrualDate.format(previewDateFmt)
+                            val lastDate = preview.missingDays.last().accrualDate.format(previewDateFmt)
+                            Text(
+                                "Missing days: ${preview.missingDays.size} ($firstDate to $lastDate)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                "Missing interest: +${money(preview.totalMissingInterestPaise)}",
+                                style = MaterialTheme.typography.bodyMedium.tabular(),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            preview.missingDays.take(6).forEach { day ->
+                                Text(
+                                    "${day.accrualDate.format(previewDateFmt)} · EOD ${money(day.eodBalancePaise)} -> +${money(day.amountPaise)}",
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (preview.missingDays.size > 6) {
+                                Text(
+                                    "… and ${preview.missingDays.size - 6} more missing days",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (preview.dateShiftedRows.isNotEmpty()) {
+                            Text(
+                                "Date-shifted interest entries to align (accrual + 1): ${preview.dateShiftedRows.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        Text(
+                            "Balance: ${money(preview.currentBalancePaise)} -> ${money(preview.projectedBalancePaise)}",
+                            style = MaterialTheme.typography.labelLarge.tabular(),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (hasWork && onApplyBackfillInterest != null) {
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            backfillBusy = true
+                            onApplyBackfillInterest(account.id) { result ->
+                                backfillBusy = false
+                                backfillPreview = null
+                                result.onSuccess { res ->
+                                    balance = "%.2f".format(Locale.US, res.newBalancePaise / 100.0)
+                                    backfillStatus = "Added ${res.postedCount} missing days (+${money(res.addedInterestPaise)})" +
+                                        if (res.fixedDateCount > 0) " and aligned ${res.fixedDateCount} shifted dates." else "."
+                                }.onFailure { err ->
+                                    backfillStatus = err.localizedMessage ?: "Backfill failed"
+                                }
+                            }
+                        },
+                        enabled = !backfillBusy,
+                        shapes = ButtonDefaults.shapes()
+                    ) { Text(if (backfillBusy) "Applying…" else "Apply Backfill") }
+                } else {
+                    TextButton(onClick = { backfillPreview = null }, shapes = ButtonDefaults.shapes()) { Text("Close") }
+                }
+            },
+            dismissButton = {
+                if (hasWork) {
+                    TextButton(
+                        onClick = { if (!backfillBusy) backfillPreview = null },
+                        enabled = !backfillBusy,
+                        shapes = ButtonDefaults.shapes()
+                    ) { Text("Cancel") }
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

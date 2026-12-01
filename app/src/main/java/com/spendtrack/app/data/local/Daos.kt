@@ -108,6 +108,28 @@ interface OwedDao {
 }
 
 @Dao
+interface SettlementAllocationDao {
+    @Query("SELECT * FROM settlement_allocations ORDER BY dateEpochDay DESC, id DESC")
+    fun observeAll(): Flow<List<SettlementAllocationEntity>>
+    @Query("SELECT * FROM settlement_allocations ORDER BY dateEpochDay DESC, id DESC")
+    suspend fun getAll(): List<SettlementAllocationEntity>
+    @Query("SELECT * FROM settlement_allocations WHERE settlementTransactionId = :transactionId ORDER BY id ASC")
+    suspend fun getByTransactionId(transactionId: Long): List<SettlementAllocationEntity>
+    @Query("SELECT * FROM settlement_allocations WHERE owedId = :owedId ORDER BY id ASC")
+    suspend fun getByOwedId(owedId: Long): List<SettlementAllocationEntity>
+    @Query("SELECT DISTINCT settlementTransactionId FROM settlement_allocations")
+    suspend fun getAllLinkedTransactionIds(): List<Long>
+    @Insert suspend fun insert(entity: SettlementAllocationEntity): Long
+    @Insert suspend fun insertAll(entities: List<SettlementAllocationEntity>)
+    @Query("DELETE FROM settlement_allocations WHERE settlementTransactionId = :transactionId")
+    suspend fun deleteByTransactionId(transactionId: Long)
+    @Query("DELETE FROM settlement_allocations WHERE owedId = :owedId")
+    suspend fun deleteByOwedId(owedId: Long)
+    @Query("DELETE FROM settlement_allocations")
+    suspend fun clear()
+}
+
+@Dao
 interface PersonDao {
     @Query("SELECT * FROM people ORDER BY isActive DESC, name COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<PersonEntity>>
@@ -129,6 +151,11 @@ interface CardPaymentDao {
     fun observeAll(): Flow<List<CardPaymentEntity>>
     @Insert suspend fun insert(entity: CardPaymentEntity): Long
     @Insert suspend fun insertAll(entities: List<CardPaymentEntity>)
+    @Update suspend fun update(entity: CardPaymentEntity)
+    @Query("SELECT * FROM card_payments WHERE transactionId = :transactionId LIMIT 1")
+    suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity?
+    @Query("DELETE FROM card_payments WHERE transactionId = :transactionId")
+    suspend fun deleteByTransactionId(transactionId: Long)
     @Query("DELETE FROM card_payments WHERE cardAccountId = :cardId AND sourceAccountId = :sourceId AND amountPaise = :amountPaise AND dateEpochDay = :dateEpochDay")
     suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long)
     @Query("DELETE FROM card_payments") suspend fun clear()
@@ -182,6 +209,10 @@ interface RecurringOccurrenceDao {
     suspend fun forSchedule(scheduleId: Long): List<RecurringOccurrenceEntity>
     @Query("SELECT * FROM recurring_occurrences")
     suspend fun getAll(): List<RecurringOccurrenceEntity>
+    @Query("SELECT * FROM recurring_occurrences WHERE transactionId = :transactionId")
+    suspend fun getByTransactionId(transactionId: Long): List<RecurringOccurrenceEntity>
+    @Query("DELETE FROM recurring_occurrences WHERE transactionId = :transactionId")
+    suspend fun deleteByTransactionId(transactionId: Long)
     @Query("DELETE FROM recurring_occurrences WHERE scheduleId = :scheduleId")
     suspend fun deleteForSchedule(scheduleId: Long)
     @Query("DELETE FROM recurring_occurrences")

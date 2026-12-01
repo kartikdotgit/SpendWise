@@ -75,6 +75,7 @@ fun AddTransactionScreen(
     people: List<PersonEntity> = emptyList(),
     owedEntries: List<OwedEntity> = emptyList(),
     linkedSettlement: OwedEntity? = null,
+    linkedSettlementAllocations: List<com.spendtrack.app.data.local.SettlementAllocationEntity> = emptyList(),
     initialLinkPersonId: Long? = null,
     hasExplicitInitialLinkChoice: Boolean = false,
     onUnlinkSettlement: ((Long) -> Unit)? = null,
@@ -218,12 +219,14 @@ fun AddTransactionScreen(
     val isEditExisting = initial != null && initial.id > 0L && draftId == null
     val isDraftReview = draftId != null
 
-    val dbLinkedPerson = remember(linkedSettlement, people) {
-        linkedSettlement?.let { settlement ->
-            val key = PersonalLedgerCalculator.normalizePersonKey(settlement.personName)
+    val dbLinkedPerson = remember(linkedSettlement, linkedSettlementAllocations, people) {
+        val personName = linkedSettlementAllocations.firstOrNull()?.personName ?: linkedSettlement?.personName
+        personName?.let { name ->
+            val key = PersonalLedgerCalculator.normalizePersonKey(name)
             people.firstOrNull { it.normalizedName == key }
         }
     }
+    val hasActiveDbLink = linkedSettlementAllocations.isNotEmpty() || linkedSettlement != null
     var stagedLinkPersonId by rememberSaveable(initial?.id, draftId, initialLinkPersonId) {
         mutableStateOf(initialLinkPersonId)
     }
@@ -547,6 +550,9 @@ fun AddTransactionScreen(
                     paise = paise,
                     linkedPerson = activeLinkedPerson,
                     linkedSummary = activeLinkedSummary,
+                    linkedAllocatedPaise = if (hasActiveDbLink && stagedLinkPersonId == null && !unlinkedInSession) {
+                        linkedSettlementAllocations.sumOf { it.appliedPaise }
+                    } else 0L,
                     strongMatch = strongPersonMatch,
                     onApplyMatch = { personId ->
                         haptics.confirm()
@@ -562,7 +568,7 @@ fun AddTransactionScreen(
                     onUnlink = {
                         haptics.selection()
                         val existingTxId = initial?.id ?: 0L
-                        if (linkedSettlement != null && existingTxId > 0L && stagedLinkPersonId == null) {
+                        if (hasActiveDbLink && existingTxId > 0L && stagedLinkPersonId == null) {
                             onUnlinkSettlement?.invoke(existingTxId)
                         }
                         stagedLinkPersonId = null
@@ -790,7 +796,11 @@ fun AddTransactionScreen(
         Button({
             haptics.confirm()
 
-            val resolvedRecordAsIncome = if (isIncome) (category?.recordAsIncome ?: initial?.recordAsIncome ?: true) else true
+            val resolvedRecordAsIncome = when {
+                !isIncome -> true
+                isSettlementLinked -> false
+                else -> category?.recordAsIncome ?: initial?.recordAsIncome ?: true
+            }
 
             val finalSplitDetails = if (shared && !isIncome && !isTransfer) {
                 val sharesPaise = if (splitMethod == SplitMethod.EQUAL) {
@@ -1060,6 +1070,7 @@ private fun PersonalLedgerSettlementCard(
     paise: Long,
     linkedPerson: PersonEntity?,
     linkedSummary: com.spendtrack.app.ui.ledger.PersonLedgerSummary?,
+    linkedAllocatedPaise: Long = 0L,
     strongMatch: EligibleSettlementPerson?,
     onApplyMatch: (Long) -> Unit,
     onOpenPicker: () -> Unit,
@@ -1146,7 +1157,7 @@ private fun PersonalLedgerSettlementCard(
                     Text("Choose person...")
                 }
             } else {
-                val owedBeforeThisTx = linkedSummary?.netAmountPaise ?: 0L
+                val owedBeforeThisTx = (linkedSummary?.netAmountPaise ?: 0L) + linkedAllocatedPaise
                 val remaining = owedBeforeThisTx - paise
                 val isOverSettled = paise > 0L && owedBeforeThisTx > 0L && remaining < 0L
                 val statusText = when {
@@ -1403,6 +1414,14 @@ internal fun resolveCategoryIndex(
     categories: List<CategoryEntity>,
     isIncome: Boolean,
     initialCategoryId: Long?,
-): Int = filterSelectableCategories(categories, isIncome, initialCategoryId)
-    .indexOfFirst { it.id == initialCategoryId }
-    .coerceAtLeast(0)
+): Int {
+    val selectable = filterSelectableCategories(categories, isIncome, initialCategoryId)
+    val directIdx = selectable.indexOfFirst { it.id == initialCategoryId }
+    if (directIdx >= 0) return directIdx
+    val rawName = initialCategoryId?.let { id -> categories.firstOrNull { it.id == id }?.name }
+    if (!rawName.isNullOrBlank()) {
+        val sameNameIdx = selectable.indexOfFirst { it.name.equals(rawName, ignoreCase = true) }
+        if (sameNameIdx >= 0) return sameNameIdx
+    }
+    return 0
+}

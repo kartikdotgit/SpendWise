@@ -81,7 +81,12 @@ class SettlementLinkingFeatureTest {
 
         val linkedTx = db.transactions().getById(txId)!!
         assertTrue(linkedTx.isExcludedFromCalculations)
-        assertTrue(linkedTx.keepInAccountBalance)
+        assertFalse(linkedTx.keepInAccountBalance)
+        assertFalse(linkedTx.recordAsIncome)
+        val yashOwed = db.owed().observeAll().first().single { it.personName == "Yash M." }
+        assertEquals(0L, yashOwed.amountPaise)
+        assertEquals(9_000L, yashOwed.repaidAmountPaise)
+        assertEquals(1, db.settlementAllocations().getByTransactionId(txId).size)
 
         // Yash M. balance is now ₹0.00 (Fully Settled)
         val summary = PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single()
@@ -159,7 +164,8 @@ class SettlementLinkingFeatureTest {
 
         val acc1 = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 100_000L))
         val acc2 = db.accounts().insert(AccountEntity(name = "Slice", balancePaise = 50_000L))
-        val catId = db.categories().insert(CategoryEntity(name = "General"))
+        val catId = db.categories().insert(CategoryEntity(name = "General", isIncomeCategory = false))
+        val incomeCatId = db.categories().insert(CategoryEntity(name = "Other income", isIncomeCategory = true))
 
         val yashId = repo.createPerson("Yash M.")
         val sanketId = repo.createPerson("Sanket K.")
@@ -168,7 +174,7 @@ class SettlementLinkingFeatureTest {
         repo.addOwed(OwedEntity(personName = "Yash M.", amountPaise = 10_000L, direction = OwedDirection.OWED_TO_ME, originalAmountPaise = 10_000L))
         repo.addOwed(OwedEntity(personName = "Sanket K.", amountPaise = 10_000L, direction = OwedDirection.I_OWE, originalAmountPaise = 10_000L))
 
-        val incomeTxId = repo.addTransaction(TransactionEntity(dateEpochDay = today, description = "Credit", amountPaise = 10_000L, categoryId = catId, accountId = acc1, type = TransactionType.INCOME))
+        val incomeTxId = repo.addTransaction(TransactionEntity(dateEpochDay = today, description = "Credit", amountPaise = 10_000L, categoryId = incomeCatId, accountId = acc1, type = TransactionType.INCOME))
         val expenseTxId = repo.addTransaction(TransactionEntity(dateEpochDay = today, description = "Debit", amountPaise = 10_000L, categoryId = catId, accountId = acc1, type = TransactionType.EXPENSE))
         val transferTxId = repo.addTransaction(TransactionEntity(dateEpochDay = today, description = "Self", amountPaise = 10_000L, categoryId = 0L, accountId = acc1, destinationAccountId = acc2, type = TransactionType.TRANSFER))
 
@@ -209,6 +215,7 @@ class SettlementLinkingFeatureTest {
 
         val sliceId = db.accounts().insert(AccountEntity(name = "Slice SFB", balancePaise = 100_000L))
         val catId = db.categories().insert(CategoryEntity(name = "Other income", isIncomeCategory = true))
+        val expenseCatId = db.categories().insert(CategoryEntity(name = "Food", isIncomeCategory = false))
         val yashId = repo.createPerson("Yash M.")
 
         repo.addOwed(OwedEntity(personName = "Yash M.", amountPaise = 17_000L, direction = OwedDirection.OWED_TO_ME, note = "Dinner", originalAmountPaise = 17_000L))
@@ -249,6 +256,7 @@ class SettlementLinkingFeatureTest {
 
         val sliceId = db.accounts().insert(AccountEntity(name = "Slice SFB", balancePaise = 100_000L))
         val catId = db.categories().insert(CategoryEntity(name = "Other income", isIncomeCategory = true))
+        val expenseCatId = db.categories().insert(CategoryEntity(name = "Food", isIncomeCategory = false))
         val yashId = repo.createPerson("Yash M.")
 
         repo.addOwed(OwedEntity(personName = "Yash M.", amountPaise = 17_000L, direction = OwedDirection.OWED_TO_ME, originalAmountPaise = 17_000L))
@@ -273,7 +281,10 @@ class SettlementLinkingFeatureTest {
         // Owed balance restored to ₹170.00; transaction & account balance untouched
         val summaryAfterUnlink = PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single()
         assertEquals(17_000L, summaryAfterUnlink.netAmountPaise)
-        assertEquals(txBeforeUnlink, db.transactions().getById(txId))
+        val txAfterUnlink = db.transactions().getById(txId)!!
+        assertEquals(txBeforeUnlink.amountPaise, txAfterUnlink.amountPaise)
+        assertEquals(txBeforeUnlink.dateEpochDay, txAfterUnlink.dateEpochDay)
+        assertTrue(txAfterUnlink.isExcludedFromCalculations)
         assertEquals(109_000L, db.accounts().getById(sliceId)!!.balancePaise)
 
         // Unchecking Exclude from calculations manually afterwards must NOT double-add +₹90.00!
@@ -293,6 +304,7 @@ class SettlementLinkingFeatureTest {
 
         val sliceId = db.accounts().insert(AccountEntity(name = "Slice SFB", balancePaise = 100_000L))
         val catId = db.categories().insert(CategoryEntity(name = "Other income", isIncomeCategory = true))
+        val expenseCatId = db.categories().insert(CategoryEntity(name = "Food", isIncomeCategory = false))
         val yashId = repo.createPerson("Yash M.")
 
         repo.addOwed(OwedEntity(personName = "Yash M.", amountPaise = 17_000L, direction = OwedDirection.OWED_TO_ME, originalAmountPaise = 17_000L))
@@ -312,9 +324,10 @@ class SettlementLinkingFeatureTest {
         val linkedTx = db.transactions().getById(txId)!!
         repo.updateTransaction(linkedTx.copy(amountPaise = 12_000L, dateEpochDay = day2))
 
-        val pairedSettlement = db.owed().getByLinkedTransactionId(txId)!!
-        assertEquals(12_000L, pairedSettlement.amountPaise)
-        assertEquals(day2, pairedSettlement.dateEpochDay)
+        val pairedAllocations = db.settlementAllocations().getByTransactionId(txId)
+        assertEquals(1, pairedAllocations.size)
+        assertEquals(12_000L, pairedAllocations.single().appliedPaise)
+        assertEquals(day2, pairedAllocations.single().dateEpochDay)
         // Bank balance adjusts cleanly by +₹30 delta (109,000 + 3,000 = 112,000)
         assertEquals(112_000L, db.accounts().getById(sliceId)!!.balancePaise)
         // Remaining owed: 170 - 120 = ₹50.00
@@ -329,10 +342,10 @@ class SettlementLinkingFeatureTest {
         assertTrue(runCatching { repo.updateTransaction(currentTx.copy(type = TransactionType.TRANSFER)) }.isFailure)
         assertTrue(runCatching { repo.updateTransaction(currentTx.copy(type = TransactionType.EXPENSE)) }.isFailure)
 
-        // Deleting linked transaction atomically deletes paired settlement, restores ₹170 owed, and reverses ₹120 from bank
+        // Deleting linked transaction atomically deletes paired allocation, restores ₹170 owed, and reverses ₹120 from bank
         repo.deleteTransaction(txId)
         assertNull(db.transactions().getById(txId))
-        assertNull(db.owed().getByLinkedTransactionId(txId))
+        assertTrue(db.settlementAllocations().getByTransactionId(txId).isEmpty())
         assertEquals(17_000L, PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single().netAmountPaise)
         assertEquals(100_000L, db.accounts().getById(sliceId)!!.balancePaise)
     }
@@ -348,6 +361,7 @@ class SettlementLinkingFeatureTest {
 
         val sliceId = db.accounts().insert(AccountEntity(name = "Slice SFB", balancePaise = 100_000L))
         val catId = db.categories().insert(CategoryEntity(name = "Other income", isIncomeCategory = true))
+        val expenseCatId = db.categories().insert(CategoryEntity(name = "Food", isIncomeCategory = false))
         val yashId = repo.createPerson("Yash M.")
         repo.createPerson("Rohan K.")
 
@@ -425,7 +439,7 @@ class SettlementLinkingFeatureTest {
                 dateEpochDay = today.toEpochDay(),
                 description = "Yash Sunil Mhaske",
                 amountPaise = 9_000L,
-                categoryId = catId,
+                categoryId = expenseCatId,
                 accountId = sliceId,
                 type = TransactionType.EXPENSE
             )
@@ -506,7 +520,8 @@ class SettlementLinkingFeatureTest {
         assertEquals(1, db.transactions().observeAll().first().size)
         val savedTx = db.transactions().getById(txId)!!
         assertTrue(savedTx.isExcludedFromCalculations)
-        assertTrue(savedTx.keepInAccountBalance)
+        assertFalse(savedTx.keepInAccountBalance)
+        assertFalse(savedTx.recordAsIncome)
         assertEquals(0L, PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single().netAmountPaise)
     }
 
@@ -519,10 +534,12 @@ class SettlementLinkingFeatureTest {
             File("src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
             File("app/src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt")
         ).first { it.exists() }.readText()
-        assertTrue("SpendTrackDatabase must declare version = 20", dbSource.contains("version = 20"))
+        assertTrue("SpendTrackDatabase must declare version = 21", dbSource.contains("version = 21"))
 
         assertEquals(19, DatabaseProvider.MIGRATION_19_20.startVersion)
         assertEquals(20, DatabaseProvider.MIGRATION_19_20.endVersion)
+        assertEquals(20, DatabaseProvider.MIGRATION_20_21.startVersion)
+        assertEquals(21, DatabaseProvider.MIGRATION_20_21.endVersion)
         val executedSql = mutableListOf<String>()
         val fakeSqlite = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
@@ -541,7 +558,7 @@ class SettlementLinkingFeatureTest {
         assertTrue(executedSql.any { it.contains("ALTER TABLE `owed` ADD COLUMN `dateEpochDay` INTEGER") })
         assertTrue(executedSql.any { it.contains("CREATE UNIQUE INDEX IF NOT EXISTS `index_owed_linkedTransactionId` ON `owed` (`linkedTransactionId`)") })
 
-        // Backup export & restore preserves linkedTransactionId, isSettlement, dateEpochDay, keepInAccountBalance
+        // Backup export & restore preserves FIFO allocations, dateEpochDay, recordAsIncome, keepInAccountBalance
         val sourceDb = SettlementTestDatabase()
         val repo = FinanceRepository(sourceDb)
         val accId = sourceDb.accounts().insert(AccountEntity(name = "Slice SFB", balancePaise = 100_000L))
@@ -555,10 +572,12 @@ class SettlementLinkingFeatureTest {
         val destDb = SettlementTestDatabase()
         BackupRepository(destDb).restore(backupJson)
 
-        val restoredSettlement = destDb.owed().getByLinkedTransactionId(txId)!!
-        assertTrue(restoredSettlement.isSettlement)
-        assertEquals(20_100L, restoredSettlement.dateEpochDay)
-        assertTrue(destDb.transactions().getById(txId)!!.keepInAccountBalance)
+        val restoredAllocations = destDb.settlementAllocations().getByTransactionId(txId)
+        assertEquals(1, restoredAllocations.size)
+        assertEquals(20_100L, restoredAllocations.single().dateEpochDay)
+        val restoredTx = destDb.transactions().getById(txId)!!
+        assertFalse(restoredTx.keepInAccountBalance)
+        assertFalse(restoredTx.recordAsIncome)
         assertEquals(0L, PersonalLedgerCalculator.consolidateByPerson(destDb.owed().observeAll().first()).single().netAmountPaise)
     }
 
@@ -571,6 +590,7 @@ class SettlementLinkingFeatureTest {
         val categoriesList = mutableListOf<CategoryEntity>()
         val transactionsList = mutableListOf<TransactionEntity>()
         val owedList = mutableListOf<OwedEntity>()
+        val settlementAllocationsList = mutableListOf<SettlementAllocationEntity>()
         val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
         val merchantRulesList = mutableListOf<MerchantRuleEntity>()
         val mutedRulesList = mutableListOf<MutedSenderRuleEntity>()
@@ -775,12 +795,36 @@ class SettlementLinkingFeatureTest {
             override suspend fun clear() { mutedRulesList.clear() }
         }
 
+        private val _settlementAllocationsDao = object : SettlementAllocationDao {
+            override fun observeAll(): Flow<List<SettlementAllocationEntity>> = flowOf(settlementAllocationsList.toList())
+            override suspend fun getAll(): List<SettlementAllocationEntity> = settlementAllocationsList.toList()
+            override suspend fun getByTransactionId(transactionId: Long): List<SettlementAllocationEntity> =
+                settlementAllocationsList.filter { it.settlementTransactionId == transactionId }
+            override suspend fun getByOwedId(owedId: Long): List<SettlementAllocationEntity> =
+                settlementAllocationsList.filter { it.owedId == owedId }
+            override suspend fun getAllLinkedTransactionIds(): List<Long> =
+                settlementAllocationsList.map { it.settlementTransactionId }.distinct()
+            override suspend fun insert(entity: SettlementAllocationEntity): Long {
+                val id = if (entity.id == 0L) (settlementAllocationsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                settlementAllocationsList.add(entity.copy(id = id))
+                return id
+            }
+            override suspend fun insertAll(entities: List<SettlementAllocationEntity>) { entities.forEach { insert(it) } }
+            override suspend fun deleteByTransactionId(transactionId: Long) {
+                settlementAllocationsList.removeAll { it.settlementTransactionId == transactionId }
+            }
+            override suspend fun deleteByOwedId(owedId: Long) {
+                settlementAllocationsList.removeAll { it.owedId == owedId }
+            }
+            override suspend fun clear() { settlementAllocationsList.clear() }
+        }
+
         @Suppress("UNCHECKED_CAST")
         private inline fun <reified DAO : Any> emptyDao(): DAO =
             Proxy.newProxyInstance(DAO::class.java.classLoader, arrayOf(DAO::class.java)) { _, method, _ ->
                 when (method.name) {
                     "observeAll", "observeRecent" -> flowOf(emptyList<Any>())
-                    "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule" -> emptyList<Any>()
+                    "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule", "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
                     "count", "transactionCount", "budgetCount", "recurringCount", "activeCountForAccount", "activeCount" -> 0
                     "hasOccurrence" -> false
                     else -> null
@@ -793,6 +837,7 @@ class SettlementLinkingFeatureTest {
         override fun budgets(): BudgetDao = emptyDao()
         override fun loans(): LoanDao = emptyDao()
         override fun owed(): OwedDao = _owedDao
+        override fun settlementAllocations(): SettlementAllocationDao = _settlementAllocationsDao
         override fun cardPayments(): CardPaymentDao = emptyDao()
         override fun fixedDeposits(): FixedDepositDao = emptyDao()
         override fun recurringTransactions(): RecurringTransactionDao = emptyDao()

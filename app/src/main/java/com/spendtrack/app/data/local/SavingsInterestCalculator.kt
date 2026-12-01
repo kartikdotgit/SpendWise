@@ -113,6 +113,7 @@ object SavingsInterestCalculator {
                 val bps = parts[1].trim().toIntOrNull() ?: return@mapNotNull null
                 val epochDay = datePart.toLongOrNull()
                     ?: runCatching { LocalDate.parse(datePart).toEpochDay() }.getOrNull()
+                    ?: runCatching { LocalDate.parse(datePart, interestDateFormatter).toEpochDay() }.getOrNull()
                     ?: return@mapNotNull null
                 EffectiveInterestRate(epochDay, bps.coerceAtLeast(0))
             }
@@ -162,9 +163,15 @@ object SavingsInterestCalculator {
         val parsed = parseRateSchedule(account.interestRateSchedule)
         if (parsed.isNotEmpty()) {
             val epochDay = date.toEpochDay()
-            return parsed.lastOrNull { it.effectiveFromEpochDay <= epochDay }?.annualRateBps
-                ?: if (isSliceSfbAccount(account)) parsed.first().annualRateBps
-                else account.interestRateBps.coerceAtLeast(0)
+            val active = parsed.lastOrNull { it.effectiveFromEpochDay <= epochDay }
+            if (active != null) return active.annualRateBps
+            return if (isSliceSfbAccount(account) && date.isBefore(SLICE_OCT_2026_EFFECTIVE_DATE)) {
+                SLICE_PRE_OCT_2026_RATE_BPS
+            } else if (isSliceSfbAccount(account)) {
+                parsed.first().annualRateBps
+            } else {
+                account.interestRateBps.coerceAtLeast(0)
+            }
         }
         if (isSliceSfbAccount(account)) {
             if (account.interestRateBps <= 0) return 0
@@ -181,6 +188,31 @@ object SavingsInterestCalculator {
 
     fun effectiveRatePercentForDate(account: AccountEntity, date: LocalDate): BigDecimal =
         BigDecimal.valueOf(effectiveRateBpsForDate(account, date).toLong(), 2)
+
+    fun extractAccrualDate(
+        tx: TransactionEntity,
+        frequency: InterestCreditFrequency = InterestCreditFrequency.DAILY,
+    ): LocalDate? {
+        if (tx.type != TransactionType.INCOME) return null
+        val fromDesc = parseInterestDate(tx.description)
+        if (fromDesc != null) return fromDesc
+        if (frequency == InterestCreditFrequency.DAILY &&
+            tx.description.contains("interest", ignoreCase = true)
+        ) {
+            return LocalDate.ofEpochDay(tx.dateEpochDay).minusDays(1)
+        }
+        return null
+    }
+
+    fun expectedPostingEpochDay(
+        accrualDate: LocalDate,
+        frequency: InterestCreditFrequency,
+        today: LocalDate = LocalDate.now(),
+    ): Long = when (frequency) {
+        InterestCreditFrequency.DAILY -> accrualDate.plusDays(1).toEpochDay()
+        InterestCreditFrequency.MONTHLY,
+        InterestCreditFrequency.QUARTERLY -> today.toEpochDay()
+    }
 
     /**
      * Extracts and parses the date for which interest was earned from transaction descriptions
