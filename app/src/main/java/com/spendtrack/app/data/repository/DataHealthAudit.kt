@@ -3,6 +3,8 @@ package com.spendtrack.app.data.repository
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CardPaymentEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.FixedDepositEntity
+import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.InterestCreditFrequency
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.RecurringOccurrenceEntity
@@ -11,6 +13,7 @@ import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.affectsAccountBalance
 import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
 import java.time.LocalDate
 import kotlin.math.abs
@@ -112,12 +115,16 @@ object DataHealthAuditor {
         recurringTransactions: List<RecurringTransactionEntity>,
         recurringOccurrences: List<RecurringOccurrenceEntity>,
         today: LocalDate = LocalDate.now(),
+        fixedDeposits: List<FixedDepositEntity> = emptyList(),
     ): DataHealthReport {
         val accountMap = accounts.associateBy { it.id }
         val categoriesById = categories.associateBy { it.id }
         val txMap = transactions.associateBy { it.id }
         val scheduleIds = recurringTransactions.mapTo(HashSet()) { it.id }
-        val settlementTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        val allSettlementTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        val settlementTxIds = settlementAllocations
+            .filter { it.affectedAccountBalance }
+            .mapTo(HashSet()) { it.settlementTransactionId }
 
         // Check 2: Daily interest continuity across DAILY accounts
         val interestIssues = mutableListOf<InterestContinuityAuditItem>()
@@ -187,6 +194,8 @@ object DataHealthAuditor {
         val transferTxs = transactions.filter { it.type == TransactionType.TRANSFER }
         val unpairedCardPaymentDeltaByAccount = mutableMapOf<Long, Long>()
         val unpairedCardPayments = cardPayments.mapNotNull { cp ->
+            // Standalone CC statement imports set sourceAccountId = 0L (or legacy == cardAccountId) without a source bank account
+            if (cp.sourceAccountId <= 0L || cp.sourceAccountId == cp.cardAccountId) return@mapNotNull null
             val linkedByFk = cp.transactionId?.let { txMap[it] }?.takeIf { it.type == TransactionType.TRANSFER }
             if (linkedByFk != null) return@mapNotNull null
 
@@ -221,7 +230,7 @@ object DataHealthAuditor {
                     MalformedOwedItem(entry, "Duplicate same-direction settlement row leaving open debt unsettled")
                 entry.linkedTransactionId != null && entry.linkedTransactionId !in txMap ->
                     MalformedOwedItem(entry, "References deleted linked transaction #${entry.linkedTransactionId}")
-                entry.linkedTransactionId != null && entry.linkedTransactionId !in settlementTxIds &&
+                entry.linkedTransactionId != null && entry.linkedTransactionId !in allSettlementTxIds &&
                     (key to entry.direction) in openKeysAndDirections ->
                     MalformedOwedItem(entry, "Linked settlement #${entry.linkedTransactionId} not allocated against open debt")
                 entry.sourceTransactionId != null && entry.sourceTransactionId !in txMap ->
@@ -232,16 +241,11 @@ object DataHealthAuditor {
             }
         }
 
-        // Check 1: Account balance vs transaction ledger sum
+        // Check 1: Account balance vs transaction ledger sum (accounting for unlogged FD principal locks & matured existing FDs)
         val balanceAudits = accounts.map { acc ->
             var ledgerNet = 0L
             for (tx in transactions) {
-                val affectsBal = !tx.isExcludedFromCalculations ||
-                    tx.isLoanRepayment ||
-                    tx.keepInAccountBalance ||
-                    tx.id in settlementTxIds ||
-                    (tx.originalExpenseId != null && !tx.isLoanRepayment)
-                if (!affectsBal) continue
+                if (!affectsAccountBalance(tx, settlementTxIds)) continue
 
                 when (tx.type) {
                     TransactionType.INCOME -> if (tx.accountId == acc.id) {
@@ -260,7 +264,21 @@ object DataHealthAuditor {
                     }
                 }
             }
-            val impliedOpening = acc.balancePaise - ledgerNet
+            val fdPrincipalOutflow = if (acc.isCreditCard) {
+                0L
+            } else {
+                fixedDeposits.sumOf { fd ->
+                    if (fd.linkedAccountId != acc.id) 0L
+                    else when {
+                        // Non-existing ACTIVE FD debits bank balance on creation without a TransactionEntity
+                        fd.status == FixedDepositStatus.ACTIVE && !fd.isExisting -> fd.principalPaise
+                        // Existing MATURED FD credits full maturityAmountPaise while only interestPaise is in transactions
+                        fd.status == FixedDepositStatus.MATURED && fd.isExisting -> -fd.principalPaise
+                        else -> 0L
+                    }
+                }
+            }
+            val impliedOpening = acc.balancePaise - ledgerNet + fdPrincipalOutflow
             val missingInterest = missingInterestByAccountId[acc.id] ?: 0L
             val unpairedCardDelta = unpairedCardPaymentDeltaByAccount[acc.id] ?: 0L
             val hasNegativeBankOpening = !acc.isCreditCard && impliedOpening < 0L

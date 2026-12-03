@@ -77,6 +77,21 @@ data class TransactionEntity(
 
 enum class TransactionType { EXPENSE, INCOME, TRANSFER }
 
+/**
+ * Shared predicate determining whether [tx] affects its account's stored balance.
+ * Includes non-excluded entries, loan repayments, kept-balance settlements ([TransactionEntity.keepInAccountBalance]),
+ * FIFO settlement links whose ID appears in [settlementTxIds], and shared-expense recoveries (`originalExpenseId != null`).
+ */
+fun affectsAccountBalance(
+    tx: TransactionEntity,
+    settlementTxIds: Set<Long> = emptySet(),
+): Boolean =
+    !tx.isExcludedFromCalculations ||
+        tx.isLoanRepayment ||
+        tx.keepInAccountBalance ||
+        tx.id in settlementTxIds ||
+        (tx.originalExpenseId != null && !tx.isLoanRepayment)
+
 @Entity(tableName = "budgets")
 data class BudgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

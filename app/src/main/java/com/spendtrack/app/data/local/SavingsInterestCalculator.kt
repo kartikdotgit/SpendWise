@@ -319,6 +319,72 @@ object SavingsInterestCalculator {
     }
 
     /**
+     * Recomputes the bounded `[-0.5, 0.5]` sub-paisa carryover remaining after an already-posted
+     * non-Slice daily interest credit so subsequent days accrue without truncation drift.
+     */
+    fun calculateSubPaisaRemainderAfterExistingCredit(
+        balancePaise: Long,
+        account: AccountEntity,
+        accrualDate: LocalDate,
+        existingAmountPaise: Long,
+    ): Double {
+        if (balancePaise <= 0L) return 0.0
+        val annualRateBps = effectiveRateBpsForDate(account, accrualDate)
+        if (annualRateBps <= 0) return 0.0
+        val rate = BigDecimal(annualRateBps).divide(BigDecimal(10000), 12, RoundingMode.HALF_UP)
+        val accrual = BigDecimal(balancePaise)
+            .multiply(rate)
+            .divide(BigDecimal(accrualDate.lengthOfYear()), 12, RoundingMode.HALF_UP)
+            .toDouble()
+        return (accrual - existingAmountPaise).coerceIn(-0.5, 0.5)
+    }
+
+    /**
+     * Computes the daily interest payout (in paise) and updated sub-paisa carryover for [accrualDate],
+     * choosing Slice nominal rounding or standard fractional carryover uniformly across preview and posting.
+     */
+    fun calculateDailyAccrualPaiseForAccount(
+        account: AccountEntity,
+        balancePaise: Long,
+        accrualDate: LocalDate,
+        isSliceAccount: Boolean,
+        subPaisaRemainder: Double = 0.0,
+    ): Pair<Long, Double> {
+        val rateBps = effectiveRateBpsForDate(account, accrualDate)
+        return if (isSliceAccount) {
+            calculateNominalDailyInterestPaise(
+                eodBalancePaise = balancePaise,
+                annualRateBps = rateBps,
+                date = accrualDate,
+            ) to subPaisaRemainder
+        } else {
+            calculateDailyInterestPaise(
+                balancePaise = balancePaise,
+                interestRateBps = rateBps,
+                daysInYear = accrualDate.lengthOfYear(),
+                subPaisaRemainder = subPaisaRemainder,
+            )
+        }
+    }
+
+    /**
+     * Propagates credited daily interest into subsequent reconstructed EOD balances from
+     * [postDateEpochDay] through [throughEpochDay] so sequential compounding matches batch catch-up.
+     */
+    fun propagateCreditedInterest(
+        dailyBalances: MutableMap<Long, Long>,
+        postDateEpochDay: Long,
+        throughEpochDay: Long,
+        interestPaise: Long,
+    ) {
+        for (d in postDateEpochDay..throughEpochDay) {
+            dailyBalances[d]?.let { existingBal ->
+                dailyBalances[d] = existingBal + interestPaise
+            }
+        }
+    }
+
+    /**
      * Calculates daily interest using month-to-date cumulative sub-paisa carryover:
      * Payout_t = round(sum_{k=1}^t Accrued_k) - sum_{k=1}^{t-1} Payout_k
      */

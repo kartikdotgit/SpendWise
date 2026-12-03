@@ -11,6 +11,7 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.FinanceRepository
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
@@ -70,6 +72,8 @@ interface DashboardDataSource {
     val fixedDeposits: Flow<List<FixedDepositEntity>>
     val loans: Flow<List<LoanEntity>>
     val owed: Flow<List<OwedEntity>>
+    val settlementAllocations: Flow<List<SettlementAllocationEntity>>
+        get() = flowOf(emptyList())
     val pendingDraftCount: Flow<Int>
 }
 
@@ -84,6 +88,7 @@ class RepositoryDashboardDataSource(
     override val fixedDeposits: Flow<List<FixedDepositEntity>> get() = financeRepository.fixedDeposits
     override val loans: Flow<List<LoanEntity>> get() = financeRepository.loans
     override val owed: Flow<List<OwedEntity>> get() = financeRepository.owed
+    override val settlementAllocations: Flow<List<SettlementAllocationEntity>> get() = financeRepository.settlementAllocations
     override val pendingDraftCount: Flow<Int> get() = draftRepository.pendingCount
 }
 
@@ -98,6 +103,7 @@ private data class DashboardExtrasSnapshot(
     val fixedDeposits: List<FixedDepositEntity>,
     val loans: List<LoanEntity>,
     val owed: List<OwedEntity>,
+    val settlementAllocations: List<SettlementAllocationEntity>,
     val pendingDraftCount: Int,
 )
 
@@ -123,6 +129,7 @@ class DashboardViewModel(
         dataSource.fixedDeposits,
         dataSource.loans,
         dataSource.owed,
+        dataSource.settlementAllocations,
         dataSource.pendingDraftCount,
         ::DashboardExtrasSnapshot,
     )
@@ -187,6 +194,8 @@ class DashboardViewModel(
             accounts = accounts,
             transactions = transactions,
             compareCutoffEpoch = comparisonDate.toEpochDay(),
+            settlementAllocations = extras.settlementAllocations,
+            fixedDeposits = extras.fixedDeposits,
         )
         val netWorthBreakdown = NetWorthCalculator.calculate(
             accounts = accounts,
@@ -197,6 +206,7 @@ class DashboardViewModel(
             selectedMonth = selectedMonth,
             todayDate = todayDate,
             historicalAccountsOverride = historicalAccounts,
+            settlementAllocations = extras.settlementAllocations,
         )
 
         val compareCutoffEpoch = comparisonDate.toEpochDay()

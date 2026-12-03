@@ -175,7 +175,11 @@ class IssueFixesRegressionTest {
 
     @Test
     fun testSpendTrackAppIssueFixesUiAndLabels() {
-        val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val appSource = listOf(
+            "ui/SpendTrackApp.kt",
+            "ui/screens/SpendingScreen.kt",
+            "ui/screens/LedgerAndLoansScreens.kt",
+        ).joinToString("\n", transform = ::readMainSource)
 
         // Issue 4 + queued request: Excluded & Not counted labels removed from transaction log
         assertFalse(appSource.contains("\"Excluded from calculations\""))

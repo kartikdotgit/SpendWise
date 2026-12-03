@@ -8,7 +8,9 @@ import com.spendtrack.app.data.local.BudgetEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.LoanEntity
+import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +63,9 @@ class DashboardViewModelTest {
         val fixedDepositsFlow = MutableSharedFlow<List<FixedDepositEntity>>(replay = 1)
         val loansFlow = MutableSharedFlow<List<LoanEntity>>(replay = 1)
         val owedFlow = MutableSharedFlow<List<OwedEntity>>(replay = 1)
+        val settlementAllocationsFlow = MutableSharedFlow<List<SettlementAllocationEntity>>(replay = 1).apply {
+            tryEmit(emptyList())
+        }
         val pendingDraftCountFlow = MutableSharedFlow<Int>(replay = 1)
 
         override val accounts: Flow<List<AccountEntity>> = accountsFlow
@@ -70,6 +75,7 @@ class DashboardViewModelTest {
         override val fixedDeposits: Flow<List<FixedDepositEntity>> = fixedDepositsFlow
         override val loans: Flow<List<LoanEntity>> = loansFlow
         override val owed: Flow<List<OwedEntity>> = owedFlow
+        override val settlementAllocations: Flow<List<SettlementAllocationEntity>> = settlementAllocationsFlow
         override val pendingDraftCount: Flow<Int> = pendingDraftCountFlow
     }
 
@@ -410,5 +416,59 @@ class DashboardViewModelTest {
         assertTrue(dashboardSkeletonSource.contains("surfaceContainer"))
         assertTrue(dashboardSkeletonSource.contains("rememberReducedMotionEnabled"))
         assertFalse(dashboardSkeletonSource.contains("Color(0x"))
+    }
+
+    @Test
+    fun readyReconstructsSavingsTrendUsingSettlementAllocations() = runTest(testDispatcher) {
+        val dataSource = FakeDashboardDataSource()
+        val viewModel = createViewModel(dataSource)
+        val emitted = mutableListOf<DashboardUiState>()
+        val job = viewModel.uiState.onEach { emitted.add(it) }.launchIn(this)
+        runCurrent()
+
+        // Today is 2026-11-30 -> comparison cutoff is 2026-10-30.
+        // Bank starts at ₹1,000, receives +₹1,000 FIFO settlement on Nov 10 -> current ₹2,000 -> historical ₹1,000 (+100% savings trend).
+        val bank = AccountEntity(id = 1L, name = "Bank", balancePaise = 2_000_00L)
+        val settlementTx = TransactionEntity(
+            id = 55L,
+            dateEpochDay = LocalDate.of(2026, 11, 10).toEpochDay(),
+            description = "Yash M.",
+            amountPaise = 1_000_00L,
+            categoryId = 10L,
+            accountId = 1L,
+            type = TransactionType.INCOME,
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = false,
+        )
+        val alloc = SettlementAllocationEntity(
+            id = 1L,
+            settlementTransactionId = 55L,
+            owedId = 1L,
+            appliedPaise = 1_000_00L,
+            personName = "Yash M.",
+            direction = OwedDirection.OWED_TO_ME,
+            dateEpochDay = LocalDate.of(2026, 11, 10).toEpochDay(),
+            affectedAccountBalance = true,
+        )
+
+        dataSource.accountsFlow.emit(listOf(bank))
+        dataSource.categoriesFlow.emit(emptyList())
+        dataSource.transactionsFlow.emit(listOf(settlementTx))
+        dataSource.budgetsFlow.emit(emptyList())
+        dataSource.fixedDepositsFlow.emit(emptyList())
+        dataSource.loansFlow.emit(emptyList())
+        dataSource.owedFlow.emit(emptyList())
+        dataSource.settlementAllocationsFlow.emit(listOf(alloc))
+        dataSource.pendingDraftCountFlow.emit(0)
+        advanceUntilIdle()
+
+        val ready = emitted.last() as DashboardUiState.Ready
+        assertEquals(1_000_00L, ready.netWorthBreakdown.previousNetWorthPaise)
+        assertTrue(ready.savingsTrend.isUp)
+        assertEquals(100, ready.savingsTrend.percentage)
+
+        job.cancel()
+        viewModelStore.clear()
+        advanceUntilIdle()
     }
 }

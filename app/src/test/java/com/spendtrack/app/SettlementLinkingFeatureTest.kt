@@ -744,7 +744,6 @@ class SettlementLinkingFeatureTest {
             override fun observePendingCount(): Flow<Int> = flow.map { list -> list.count { it.status == PendingTransactionStatus.PENDING } }
             override suspend fun getById(id: Long): PendingTransactionEntity? = pendingTransactionsList.firstOrNull { it.id == id }
             override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? = null
-            override suspend fun findDuplicateInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long, utrOrRef: String?): PendingTransactionEntity? = null
             override suspend fun findCandidatesInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> = emptyList()
             override suspend fun findOppositeLegTransferCandidates(amountPaise: Long, oppositeType: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> = emptyList()
             override suspend fun findExactSnapshots(sourcePackage: String, postedAt: Long): List<PendingTransactionEntity> = emptyList()
@@ -824,7 +823,8 @@ class SettlementLinkingFeatureTest {
             Proxy.newProxyInstance(DAO::class.java.classLoader, arrayOf(DAO::class.java)) { _, method, _ ->
                 when (method.name) {
                     "observeAll", "observeRecent" -> flowOf(emptyList<Any>())
-                    "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule", "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
+                    "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
+                    "getByTransactionId" -> if (method.returnType == List::class.java) emptyList<Any>() else null
                     "count", "transactionCount", "budgetCount", "recurringCount", "activeCountForAccount", "activeCount" -> 0
                     "hasOccurrence" -> false
                     else -> null

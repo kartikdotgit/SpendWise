@@ -623,15 +623,24 @@ class AuditRemediationRegressionTest {
         assertTrue(initialAudit.malformedOwedRows.isNotEmpty())
         assertTrue(initialAudit.flaggedBalanceAudits.isNotEmpty())
 
-        // Run One-Tap Repair
+        // Run One-Tap Repair (must NOT auto-backfill truly unmatched cardPayment id:2)
         val repairSummary = repo.repairDataHealth(today)
         assertEquals(4, repairSummary.categoryMismatchesFixed)
         assertTrue(repairSummary.malformedOwedFixed >= 1)
         assertEquals(1, repairSummary.orphanedOccurrencesRemoved)
-        assertEquals(1, repairSummary.cardPaymentsPaired)
+        assertEquals(0, repairSummary.cardPaymentsPaired)
         assertEquals(25, repairSummary.interestDaysBackfilled)
 
-        // Post-repair audit is 100% healthy
+        // Post-repair audit has only the unresolved unmatched card payment remaining
+        val midAudit = repo.auditDataHealth(today)
+        assertEquals(1, midAudit.unpairedCardPayments.size)
+        assertEquals(2L, midAudit.unpairedCardPayments.single().cardPayment.id)
+
+        // Explicitly backfill the unmatched card payment via per-item action
+        val backfilledTxId = repo.backfillUnpairedCardPayment(2L)
+        assertNotNull(backfilledTxId)
+
+        // Post-backfill audit is 100% healthy
         val postAudit = repo.auditDataHealth(today)
         assertTrue("Expected zero remaining audit issues after repair", postAudit.isHealthy)
 
@@ -650,7 +659,7 @@ class AuditRemediationRegressionTest {
         assertFalse(repairedTx194.keepInAccountBalance)
         assertTrue(db.recurringOccurrencesList.isEmpty())
         val repairedCp = db.cardPaymentsList.single()
-        assertNotNull(repairedCp.transactionId)
+        assertEquals(backfilledTxId, repairedCp.transactionId)
         val pairedTransfer = db.transactions().getById(repairedCp.transactionId!!)!!
         assertEquals(TransactionType.TRANSFER, pairedTransfer.type)
         assertEquals(697_680L, pairedTransfer.amountPaise)
@@ -786,6 +795,152 @@ class AuditRemediationRegressionTest {
         val importedNov05 = interestRowsAfterImport.single { it.description == "Interest for 05-Nov-2026" }
         assertTrue(importedNov05.isStatementVerified)
         assertEquals(196L, importedNov05.amountPaise)
+    }
+
+    @Test
+    fun deleteStaleCardPaymentAndSilentFkHealAndEditSyncWorkCleanly() = runBlocking {
+        val db = AuditTestDatabase().apply {
+            accountsList.add(AccountEntity(id = 1L, name = "HDFC Bank", balancePaise = 500_000L))
+            accountsList.add(AccountEntity(id = 2L, name = "Slice Bank", balancePaise = 200_000L))
+            accountsList.add(AccountEntity(id = 3L, name = "Slice CC", balancePaise = 100_000L, isCreditCard = true))
+            categoriesList.add(CategoryEntity(id = 1L, name = "Food", isIncomeCategory = false))
+        }
+        val repo = FinanceRepository(db)
+        val today = LocalDate.of(2026, 12, 2)
+        val day1 = LocalDate.of(2026, 11, 20).toEpochDay()
+        val day2 = LocalDate.of(2026, 11, 21).toEpochDay()
+
+        // 1. Matched card_payment with null FK + stale unmatched card_payment + self-referential card_payment
+        val matchedTxId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = day1,
+                description = "Bill Payment: Slice CC",
+                amountPaise = 10_000L,
+                categoryId = 0L,
+                accountId = 2L,
+                destinationAccountId = 3L,
+                type = TransactionType.TRANSFER,
+            )
+        )
+        val matchedCpId = db.cardPayments().insert(
+            CardPaymentEntity(cardAccountId = 3L, sourceAccountId = 2L, amountPaise = 10_000L, dateEpochDay = day1, transactionId = null)
+        )
+        val staleCpId = db.cardPayments().insert(
+            CardPaymentEntity(cardAccountId = 3L, sourceAccountId = 1L, amountPaise = 50_000L, dateEpochDay = day2, transactionId = null)
+        )
+        val selfCpId = db.cardPayments().insert(
+            CardPaymentEntity(cardAccountId = 3L, sourceAccountId = 3L, amountPaise = 5_000L, dateEpochDay = day2, transactionId = null)
+        )
+
+        val txCountBefore = db.transactionsList.size
+        val hdfcBefore = db.accounts().getById(1L)!!.balancePaise
+        val sliceCcBefore = db.accounts().getById(3L)!!.balancePaise
+
+        // repairDataHealth() silently heals matchedCpId FK, skips staleCpId, and ignores selfCpId
+        val repairSummary = repo.repairDataHealth(today)
+        assertEquals(1, repairSummary.cardPaymentsPaired)
+        assertEquals(matchedTxId, db.cardPayments().getById(matchedCpId)!!.transactionId)
+        assertNull(db.cardPayments().getById(staleCpId)!!.transactionId)
+        assertEquals(txCountBefore, db.transactionsList.size)
+
+        // backfillUnpairedCardPayment rejects self-referential card payment
+        val selfBackfill = runCatching { repo.backfillUnpairedCardPayment(selfCpId) }
+        assertTrue(selfBackfill.isFailure)
+
+        // Deleting staleCpId removes anomaly without changing account balances or inserting a TRANSFER
+        val deleted = repo.deleteUnpairedCardPayment(staleCpId)
+        assertTrue(deleted)
+        assertNull(db.cardPayments().getById(staleCpId))
+        assertEquals(txCountBefore, db.transactionsList.size)
+        assertEquals(hdfcBefore, db.accounts().getById(1L)!!.balancePaise)
+        assertEquals(sliceCcBefore, db.accounts().getById(3L)!!.balancePaise)
+        val auditAfterDelete = repo.auditDataHealth(today)
+        assertTrue(auditAfterDelete.unpairedCardPayments.isEmpty())
+
+        // 2. Editing a credit-card TRANSFER updates its CardPaymentEntity; changing to non-card deletes it
+        val matchedTx = db.transactions().getById(matchedTxId)!!
+        repo.updateTransaction(
+            matchedTx.copy(
+                accountId = 1L,
+                amountPaise = 15_000L,
+                dateEpochDay = day2,
+            )
+        )
+        val syncedCp = db.cardPayments().getByTransactionId(matchedTxId)!!
+        assertEquals(1L, syncedCp.sourceAccountId)
+        assertEquals(3L, syncedCp.cardAccountId)
+        assertEquals(15_000L, syncedCp.amountPaise)
+        assertEquals(day2, syncedCp.dateEpochDay)
+
+        // Change destination to non-card account -> CardPaymentEntity must be deleted
+        repo.updateTransaction(
+            db.transactions().getById(matchedTxId)!!.copy(
+                destinationAccountId = 2L,
+            )
+        )
+        assertNull(db.cardPayments().getByTransactionId(matchedTxId))
+    }
+
+    @Test
+    fun backupRepositoryRoundTripsSettlementAllocationsAndRestoresLegacyBackups() = runBlocking {
+        val db = AuditTestDatabase().apply {
+            accountsList.add(AccountEntity(id = 1L, name = "Slice Bank", balancePaise = 100_000L))
+            categoriesList.add(CategoryEntity(id = 1L, name = "Food", isIncomeCategory = false))
+            transactionsList.add(
+                TransactionEntity(
+                    id = 10L,
+                    dateEpochDay = 20780L,
+                    description = "Net Settlement from Alice",
+                    amountPaise = 25_000L,
+                    categoryId = 0L,
+                    accountId = 1L,
+                    type = TransactionType.INCOME,
+                    isExcludedFromCalculations = true,
+                )
+            )
+            owedList.add(
+                OwedEntity(
+                    id = 20L,
+                    personName = "Alice",
+                    amountPaise = 0L,
+                    direction = OwedDirection.OWED_TO_ME,
+                    originalAmountPaise = 25_000L,
+                    repaidAmountPaise = 25_000L,
+                )
+            )
+            settlementAllocationsList.add(
+                SettlementAllocationEntity(
+                    id = 1L,
+                    settlementTransactionId = 10L,
+                    owedId = 20L,
+                    appliedPaise = 25_000L,
+                    personName = "Alice",
+                    direction = OwedDirection.OWED_TO_ME,
+                    dateEpochDay = 20780L,
+                    affectedAccountBalance = true,
+                )
+            )
+        }
+        val backupRepo = BackupRepository(db)
+        val exportedJson = backupRepo.export()
+        assertTrue(exportedJson.contains("\"settlementAllocations\""))
+
+        val restoredDb = AuditTestDatabase()
+        BackupRepository(restoredDb).restore(exportedJson)
+        assertEquals(1, restoredDb.settlementAllocationsList.size)
+        val restoredAlloc = restoredDb.settlementAllocationsList.single()
+        assertEquals(10L, restoredAlloc.settlementTransactionId)
+        assertEquals(20L, restoredAlloc.owedId)
+        assertEquals(25_000L, restoredAlloc.appliedPaise)
+        assertTrue(restoredAlloc.affectedAccountBalance)
+
+        // Legacy backup without settlementAllocations key restores cleanly as empty list
+        val legacyJson = org.json.JSONObject(exportedJson).apply { remove("settlementAllocations") }.toString()
+        val legacyRestoredDb = AuditTestDatabase()
+        BackupRepository(legacyRestoredDb).restore(legacyJson)
+        assertTrue(legacyRestoredDb.settlementAllocationsList.isEmpty())
+        assertEquals(1, legacyRestoredDb.accountsList.size)
+        assertEquals(1, legacyRestoredDb.transactionsList.size)
     }
 
     // -------------------------------------------------------------------------
@@ -975,8 +1130,12 @@ class AuditRemediationRegressionTest {
                 val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) cardPaymentsList[idx] = entity
             }
+            override suspend fun getById(id: Long): CardPaymentEntity? =
+                cardPaymentsList.firstOrNull { it.id == id }
             override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
                 cardPaymentsList.firstOrNull { it.transactionId == transactionId }
+            override suspend fun deleteById(id: Long): Int =
+                if (cardPaymentsList.removeAll { it.id == id }) 1 else 0
             override suspend fun deleteByTransactionId(transactionId: Long) {
                 cardPaymentsList.removeAll { it.transactionId == transactionId }
             }
@@ -1030,7 +1189,6 @@ class AuditRemediationRegressionTest {
             override suspend fun getById(id: Long): PendingTransactionEntity? = pendingTransactionsList.firstOrNull { it.id == id }
             override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? =
                 pendingTransactionsList.firstOrNull { it.utrOrRef?.equals(utrOrRef, ignoreCase = true) == true && (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) }
-            override suspend fun findDuplicateInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long, utrOrRef: String?): PendingTransactionEntity? = null
             override suspend fun findCandidatesInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> =
                 pendingTransactionsList.filter { (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) && it.amountPaise == amountPaise && it.type == type && it.postedAt in minPostedAt..maxPostedAt }
             override suspend fun findOppositeLegTransferCandidates(amountPaise: Long, oppositeType: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> =

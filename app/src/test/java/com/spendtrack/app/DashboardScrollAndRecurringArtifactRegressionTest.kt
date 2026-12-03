@@ -209,11 +209,11 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testProportionateNumberTypography() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt")
         )
         val sourceFile = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
+        assertNotNull("DashboardScreen.kt source file must exist", sourceFile)
         val content = sourceFile!!.readText()
 
         // 1. SummaryCard must use headlineSmall for Net Worth instead of headlineLarge
@@ -243,14 +243,14 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testSettingsMaterial3ExpressiveDesign() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/SettingsHomeScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/SettingsHomeScreen.kt")
         )
         val sourceFile = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt source file must exist", sourceFile)
-        val mainDir = sourceFile!!.parentFile!!
-        val subScreensFile = File(mainDir, "screens/SettingsSubScreens.kt")
-        val expressiveSettingsFile = File(mainDir, "components/ExpressiveSettings.kt")
+        assertNotNull("SettingsHomeScreen.kt source file must exist", sourceFile)
+        val uiDir = sourceFile!!.parentFile!!.parentFile!!
+        val subScreensFile = File(uiDir, "screens/SettingsSubScreens.kt")
+        val expressiveSettingsFile = File(uiDir, "components/ExpressiveSettings.kt")
         val content = sourceFile.readText()
         val combinedContent = listOfNotNull(
             sourceFile,
@@ -258,14 +258,14 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             expressiveSettingsFile.takeIf { it.exists() },
         ).joinToString("\n") { it.readText() }
 
-        // Must define and use SettingsGroupCard / ExpressiveSettingsGroupCard for Material 3 Expressive grouped containers
+        // Must define and use ExpressiveSettingsGroupCard for Material 3 Expressive grouped containers
         assertTrue(
-            "Settings must utilize SettingsGroupCard with Material 3 Expressive containers",
-            content.contains("private fun SettingsGroupCard(")
+            "Settings must utilize ExpressiveSettingsGroupCard with Material 3 Expressive containers",
+            content.contains("ExpressiveSettingsGroupCard {")
         )
         val groupCardCount = Regex("(?:Expressive)?SettingsGroupCard\\s*\\{").findAll(combinedContent).count()
         assertTrue(
-            "Settings and sub-screens must use SettingsGroupCard for grouped settings",
+            "Settings and sub-screens must use ExpressiveSettingsGroupCard for grouped settings",
             groupCardCount >= 4
         )
         assertTrue(
@@ -478,11 +478,11 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testSmallMetricLabelsUseTitleMediumNormalFontSize() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("DashboardScreen.kt must exist", file)
         val content = file!!.readText()
 
         // In SmallMetric, the label (title) must use titleMedium, matching transaction description style
@@ -496,11 +496,11 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testDashboardDateBadgeHasNoCalendarIcon() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("DashboardScreen.kt must exist", file)
         val content = file!!.readText()
 
         // Verify that the calendar icon (Icons.Default.DateRange) is not present beside the date text
@@ -513,20 +513,20 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testSmallMetricArrowOnlyOnRightSideOfNumbersWithoutTextSummary() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("DashboardScreen.kt must exist", file)
         val content = file!!.readText()
 
         // 1. Verify text summary like "vs last mo" is no longer generated or displayed in SmallMetric
         assertFalse("Must not have 'vs last mo' text summary", content.contains("vs last mo"))
 
-        // 2. Verify arrow icon is inside a Row with the AnimatedContent value (right beside the number)
-        val rowRegex = Regex("Row\\s*\\([\\s\\S]*?AnimatedContent[\\s\\S]*?if \\(trend != null\\)[\\s\\S]*?Icon\\(")
+        // 2. Verify trend arrow pill is inside a Row with the AnimatedContent value (right beside the number)
+        val rowRegex = Regex("Row\\s*\\([\\s\\S]*?AnimatedContent[\\s\\S]*?if \\(trend != null\\)[\\s\\S]*?MetricTrendPill\\(")
         assertTrue(
-            "Arrow icon must be placed directly to the right side of the numbers inside the same Row",
+            "Trend pill with arrow indicator must be placed directly to the right side of the numbers inside the same Row",
             rowRegex.containsMatchIn(content)
         )
     }
@@ -580,13 +580,13 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         val allDisplayed = filterDisplayed(weeksBack, loadAll)
         assertEquals("Clicking Load All loads all transactions", visible.size, allDisplayed.size)
 
-        // 6. Verify SpendTrackApp.kt implements this exact UI logic
+        // 6. Verify SpendingScreen.kt implements this exact UI logic
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/SpendingScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/SpendingScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("SpendingScreen.kt must exist", file)
         val content = file!!.readText()
 
         assertTrue("Must check weeksBack >= 3 for showing Load All button", content.contains("weeksBack >= 3"))
@@ -597,11 +597,11 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testChromeStyleSettingsUi() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/SettingsHomeScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/SettingsHomeScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("SettingsHomeScreen.kt must exist", file)
         val content = file!!.readText()
 
         // 1. Top bar has HelpOutline icon and Settings title with clean subtitle
@@ -623,8 +623,15 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         // 4. Hero card must be removed from settings
         assertFalse("Oversized hero card must be removed from Settings", content.contains("// SpendTrack App Overview Hero Card"))
 
-        // 5. SettingsRow defaults to trailing = null (no chevron)
-        assertTrue("SettingsRow must have trailing default null", content.contains("trailing: @Composable (() -> Unit)? = null"))
+        // 5. ExpressiveSettingsRow defaults to trailing = null (no chevron)
+        val expressiveSettingsSource = listOf(
+            File("src/main/java/com/spendtrack/app/ui/components/ExpressiveSettings.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/components/ExpressiveSettings.kt")
+        ).first { it.exists() }.readText()
+        assertTrue(
+            "ExpressiveSettingsRow must have trailing default null",
+            expressiveSettingsSource.contains("trailing: @Composable (() -> Unit)? = null")
+        )
     }
 
     @Test
@@ -703,13 +710,13 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         val defaultCat = com.spendtrack.app.data.local.CategoryEntity(id = 2, name = "Salary", isIncomeCategory = true)
         assertTrue("Default CategoryEntity recordAsIncome is true", defaultCat.recordAsIncome)
 
-        // 2. SpendTrackApp.kt has recordAsIncome setting in category screens
+        // 2. AccountsCategoriesBudgetsScreens.kt has recordAsIncome setting in category screens
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/AccountsCategoriesBudgetsScreens.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/AccountsCategoriesBudgetsScreens.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("AccountsCategoriesBudgetsScreens.kt must exist", file)
         val content = file!!.readText()
 
         assertTrue(
@@ -749,13 +756,17 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
 
     @Test
     fun testTriangleArrowsAndPercentageChange() {
-        val candidates = listOf(
+        val appFile = listOf(
             File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
             File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
-        )
-        val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
-        val content = file!!.readText()
+        ).firstOrNull { it.exists() }
+        val dashboardFile = listOf(
+            File("src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/DashboardScreen.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("SpendTrackApp.kt must exist", appFile)
+        assertNotNull("DashboardScreen.kt must exist", dashboardFile)
+        val content = appFile!!.readText() + "\n" + dashboardFile!!.readText()
 
         // 1. MetricTrend includes isUp and percentage
         assertTrue("MetricTrend must include isUp boolean", content.contains("val isUp: Boolean"))
@@ -802,11 +813,11 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testBudgetsExcludesExcludedTransactions() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/AccountsCategoriesBudgetsScreens.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/AccountsCategoriesBudgetsScreens.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("AccountsCategoriesBudgetsScreens.kt must exist", file)
         val content = file!!.readText()
 
         assertTrue(
@@ -818,11 +829,11 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
     @Test
     fun testSpendingScreenShowsAllDatesWhenNotAllDatesFilter() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/SpendingScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/SpendingScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("SpendingScreen.kt must exist", file)
         val content = file!!.readText()
 
         assertTrue(

@@ -372,7 +372,17 @@ private fun ReminderConfigDialog(title: String, initial: ReminderLeadTimes, onDi
                 if (!isValid) Text("Use two different positive day values.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { Button({ onSave(ReminderLeadTimes(firstDays!!, secondDays!!)) }, enabled = isValid, shapes = ButtonDefaults.shapes()) { Text("Save") } },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val first = firstDays ?: return@Button
+                    val second = secondDays ?: return@Button
+                    onSave(ReminderLeadTimes(first, second))
+                },
+                enabled = isValid,
+                shapes = ButtonDefaults.shapes()
+            ) { Text("Save") }
+        },
         dismissButton = { TextButton(onDismiss, shapes = ButtonDefaults.shapes()) { Text("Cancel") } },
     )
 }
@@ -448,7 +458,7 @@ internal fun DataScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Data Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Nightly backups saved privately inside app storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Nightly backups saved to Documents/SpendWise Backups", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -543,7 +553,7 @@ internal fun DataScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (hasTrailing && inspection != null) {
+                    if (inspection != null && inspection.hadTrailingGarbage) {
                         Text(
                             "Detected ${inspection.trailingByteCount} trailing garbage bytes after the valid JSON end (likely caused by an earlier non-truncating file overwrite).",
                             color = MaterialTheme.colorScheme.error,

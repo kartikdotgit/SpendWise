@@ -54,13 +54,16 @@ class IciciSavingsParser : StatementParser {
                                 fullNarration.contains("/Self", ignoreCase = true)
                         val isSalary = fullNarration.contains("Salary", ignoreCase = true)
 
-                        if (lastBalanceInferred != null) {
-                            if (parsedBal == lastBalanceInferred!! + parsedAmt) {
-                                direction = Direction.CREDIT
-                            } else if (parsedBal == lastBalanceInferred!! - parsedAmt) {
-                                direction = Direction.DEBIT
-                            } else {
-                                direction = if (parsedBal > lastBalanceInferred!!) Direction.CREDIT else Direction.DEBIT
+                        val prevBalance = lastBalanceInferred
+                        if (prevBalance != null) {
+                            direction = when {
+                                parsedBal == prevBalance + parsedAmt -> Direction.CREDIT
+                                parsedBal == prevBalance - parsedAmt -> Direction.DEBIT
+                                parsedBal > prevBalance -> Direction.CREDIT
+                                parsedBal < prevBalance -> Direction.DEBIT
+                                isSalary || fullNarration.contains("Deposit", ignoreCase = true) ||
+                                    fullNarration.contains("CR", ignoreCase = true) -> Direction.CREDIT
+                                else -> Direction.DEBIT
                             }
                         } else {
                             // First transaction

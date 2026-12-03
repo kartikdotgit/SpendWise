@@ -6,23 +6,29 @@ import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.ui.parsePaise
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 
 class IciciCreditCardParser : StatementParser {
     override val identifier = "ICICI_CC_V1"
 
+    private val dateRegex = Regex("""^\s*(\d{2}/\d{2}/\d{4})\s+""")
+    private val whitespaceRegex = Regex("""\s+""")
+    private val dateFormatter = DateTimeFormatter.ofPattern("dd/MM/uuuu")
+        .withResolverStyle(ResolverStyle.STRICT)
+
     override fun parse(rawText: String, sourceFilename: String): List<NormalizedTransaction> {
         val lines = rawText.lines()
         val transactions = mutableListOf<NormalizedTransaction>()
-        
-        val dateRegex = Regex("""^\s*(\d{2}/\d{2}/\d{4})\s+""")
-        
+
         for (line in lines) {
             val dateMatch = dateRegex.find(line)
             if (dateMatch != null) {
                 val dateStr = dateMatch.groupValues[1]
-                val dateEpochDay = LocalDate.parse(dateStr, DateTimeFormatter.ofPattern("dd/MM/yyyy")).toEpochDay()
-                
-                val parts = line.trim().split(" ")
+                val dateEpochDay = runCatching {
+                    LocalDate.parse(dateStr, dateFormatter).toEpochDay()
+                }.getOrNull() ?: continue
+
+                val parts = line.trim().split(whitespaceRegex)
                 if (parts.size >= 5) {
                     val isCr = parts.last() == "CR"
                     val amountStr = if (isCr) parts[parts.size - 2] else parts.last()

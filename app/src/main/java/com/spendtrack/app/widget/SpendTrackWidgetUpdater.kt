@@ -5,12 +5,10 @@ import androidx.glance.appwidget.updateAll
 
 object SpendTrackWidgetUpdater {
     suspend fun updateAll(context: Context) {
-        runCatching {
-            SpendTrackWidget().updateAll(context)
-            SpendTrackQuickActionWidget().updateAll(context)
-            SpendTrackGeminiActionWidget().updateAll(context)
-            SpendTrackAllCardsGaugeWidget().updateAll(context)
-            SpendTrackCardGaugeWidget().updateAll(context)
-        }
+        runCatching { SpendTrackWidget().updateAll(context) }
+        runCatching { SpendTrackQuickActionWidget().updateAll(context) }
+        runCatching { SpendTrackGeminiActionWidget().updateAll(context) }
+        runCatching { SpendTrackAllCardsGaugeWidget().updateAll(context) }
+        runCatching { SpendTrackCardGaugeWidget().updateAll(context) }
     }
 }

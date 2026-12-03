@@ -3,8 +3,11 @@ package com.spendtrack.app
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.ui.dashboard.SavingsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
+import com.spendtrack.app.ui.filterSpendingCategoryOptions
+import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
 import com.spendtrack.app.ui.spending.DateFilterType
 import com.spendtrack.app.ui.spending.TransactionDateFilter
+import com.spendtrack.app.ui.spending.TransactionKindFilter
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
@@ -386,6 +389,49 @@ class SpendingDateFilterAndDashboardMonthTest {
         // Must use full cash (50000_00L), not available savings (40000_00L)
         val netWorth = cash + activeFdPrincipal + owed - cards - loans
         assertEquals(65000_00L, netWorth)
+    }
+
+    @Test
+    fun testSmartSpendingCategoryDropdown_andLinkedSettlementBadgeLookup() {
+        val food = CategoryEntity(id = 1L, name = "Food", isIncomeCategory = false)
+        val salary = CategoryEntity(id = 2L, name = "Salary", isIncomeCategory = true)
+        val interest = CategoryEntity(id = 3L, name = "Interest", isIncomeCategory = true)
+        val fdInterest = CategoryEntity(id = 4L, name = "FD Interest", isIncomeCategory = true)
+        val categories = listOf(food, salary, interest, fdInterest)
+
+        val underAll = filterSpendingCategoryOptions(categories, TransactionKindFilter.ALL)
+        assertEquals(listOf(1L, 2L, 3L, 4L), underAll.map { it.id })
+
+        val underIncome = filterSpendingCategoryOptions(categories, TransactionKindFilter.INCOME)
+        assertEquals(listOf(2L, 3L, 4L), underIncome.map { it.id })
+
+        val underExpense = filterSpendingCategoryOptions(categories, TransactionKindFilter.EXPENSE)
+        assertEquals(listOf(1L), underExpense.map { it.id })
+
+        val allocations = listOf(
+            SettlementAllocationEntity(
+                id = 10L,
+                settlementTransactionId = 501L,
+                owedId = 1L,
+                appliedPaise = 9_000L,
+                personName = "Yash M.",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = 20_750L,
+            )
+        )
+        val legacyOwed = listOf(
+            OwedEntity(
+                id = 2L,
+                personName = "Nilesh A.",
+                amountPaise = 5_000L,
+                direction = OwedDirection.I_OWE,
+                linkedTransactionId = 502L,
+                isSettlement = true,
+            )
+        )
+        val badgeMap = resolveLinkedSettlementPersonByTxId(legacyOwed, allocations)
+        assertEquals("Yash M.", badgeMap[501L])
+        assertEquals("Nilesh A.", badgeMap[502L])
     }
 }
 

@@ -1995,26 +1995,6 @@ class NotificationAutoDraftSystemTest {
                     }
                     .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
                     .firstOrNull()
-            override suspend fun findDuplicateInWindow(
-                amountPaise: Long,
-                type: TransactionType,
-                minPostedAt: Long,
-                maxPostedAt: Long,
-                utrOrRef: String?
-            ): PendingTransactionEntity? =
-                pendingTransactionsList
-                    .filter {
-                        (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) &&
-                            it.amountPaise == amountPaise &&
-                            it.type == type &&
-                            it.postedAt in minPostedAt..maxPostedAt &&
-                            (
-                                (utrOrRef.isNullOrBlank() && it.utrOrRef.isNullOrBlank()) ||
-                                    (!utrOrRef.isNullOrBlank() && !it.utrOrRef.isNullOrBlank() && it.utrOrRef.equals(utrOrRef, ignoreCase = true))
-                                )
-                    }
-                    .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
-                    .firstOrNull()
             override suspend fun findCandidatesInWindow(
                 amountPaise: Long,
                 type: TransactionType,

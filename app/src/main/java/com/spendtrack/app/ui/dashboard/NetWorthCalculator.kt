@@ -6,9 +6,11 @@ import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.affectsAccountBalance
 import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.ui.ledger.PersonLedgerSummary
 import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
@@ -59,19 +61,27 @@ object NetWorthCalculator {
     }
 
     /**
-     * Rolls current [accounts] back through transactions strictly after [compareCutoffEpoch]
-     * to estimate account balances at the end of that day.
+     * Rolls current [accounts] back through transactions and FD principal locks/maturities strictly
+     * after [compareCutoffEpoch] to estimate account balances at the end of that day.
      */
     fun reconstructHistoricalAccounts(
         accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>,
         compareCutoffEpoch: Long,
+        settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+        fixedDeposits: List<FixedDepositEntity> = emptyList(),
     ): List<AccountEntity> {
+        val settlementTxIds = settlementAllocations
+            .filter { it.affectedAccountBalance }
+            .mapTo(HashSet()) { it.settlementTransactionId }
         val postComparisonTxns = transactions.filter {
-            it.dateEpochDay > compareCutoffEpoch &&
-                (!it.isExcludedFromCalculations || it.isLoanRepayment || it.keepInAccountBalance)
+            it.dateEpochDay > compareCutoffEpoch && affectsAccountBalance(it, settlementTxIds)
         }
-        if (postComparisonTxns.isEmpty()) return accounts
+        val hasPostComparisonFds = fixedDeposits.any {
+            (!it.isExisting && it.startDateEpochDay > compareCutoffEpoch) ||
+                (it.status == FixedDepositStatus.MATURED && it.maturityDateEpochDay > compareCutoffEpoch)
+        }
+        if (postComparisonTxns.isEmpty() && !hasPostComparisonFds) return accounts
 
         return accounts.map { acc ->
             var historicalBalance = acc.balancePaise
@@ -100,6 +110,17 @@ object NetWorthCalculator {
                     }
                 }
             }
+            if (!acc.isCreditCard) {
+                for (fd in fixedDeposits) {
+                    if (fd.linkedAccountId != acc.id) continue
+                    if (!fd.isExisting && fd.startDateEpochDay > compareCutoffEpoch) {
+                        historicalBalance += fd.principalPaise
+                    }
+                    if (fd.status == FixedDepositStatus.MATURED && fd.maturityDateEpochDay > compareCutoffEpoch) {
+                        historicalBalance -= fd.principalPaise
+                    }
+                }
+            }
             acc.copy(balancePaise = historicalBalance)
         }
     }
@@ -113,6 +134,7 @@ object NetWorthCalculator {
         selectedMonth: YearMonth,
         todayDate: LocalDate = LocalDate.now(),
         historicalAccountsOverride: List<AccountEntity>? = null,
+        settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
     ): NetWorthBreakdown {
         val cashAccounts = accounts
             .filterNot { it.isCreditCard }
@@ -151,7 +173,13 @@ object NetWorthCalculator {
         val comparisonDate = resolveComparisonDate(selectedMonth, todayDate)
         val compareCutoffEpoch = comparisonDate.toEpochDay()
         val historicalAccounts = historicalAccountsOverride
-            ?: reconstructHistoricalAccounts(accounts, transactions, compareCutoffEpoch)
+            ?: reconstructHistoricalAccounts(
+                accounts = accounts,
+                transactions = transactions,
+                compareCutoffEpoch = compareCutoffEpoch,
+                settlementAllocations = settlementAllocations,
+                fixedDeposits = fixedDeposits,
+            )
 
         val prevCashPaise = historicalAccounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
         val prevCardDuesPaise = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
@@ -184,9 +212,18 @@ object NetWorthCalculator {
         }
         val prevOwedPaise = netOwedPaise - sharedOwedCreatedAfterCutoff
 
-        // Non-existing FD creation and matured FD principal payout cancel 1:1 between cash and active FD principal,
-        // while matured FD interest INCOME transactions are already reversed inside historicalAccounts.
-        val prevNetWorthPaise = prevCashPaise + activeFdPrincipalPaise + prevOwedPaise - prevCardDuesPaise - prevLoansPaise
+        // Reverse FD principal moves between cash and active FD holdings across the cutoff boundary
+        val newActiveFdPrincipalAfterCutoff = activeFds.sumOf { fd ->
+            if (!fd.isExisting && fd.startDateEpochDay > compareCutoffEpoch) fd.principalPaise else 0L
+        }
+        val maturedFdPrincipalActiveAtCutoff = fixedDeposits.sumOf { fd ->
+            if (fd.status == FixedDepositStatus.MATURED &&
+                fd.startDateEpochDay <= compareCutoffEpoch &&
+                fd.maturityDateEpochDay > compareCutoffEpoch
+            ) fd.principalPaise else 0L
+        }
+        val prevFdPrincipalPaise = (activeFdPrincipalPaise - newActiveFdPrincipalAfterCutoff + maturedFdPrincipalActiveAtCutoff).coerceAtLeast(0L)
+        val prevNetWorthPaise = prevCashPaise + prevFdPrincipalPaise + prevOwedPaise - prevCardDuesPaise - prevLoansPaise
         val netWorthDeltaPaise = netWorthPaise - prevNetWorthPaise
 
         val trendPct = if (prevNetWorthPaise == 0L) {

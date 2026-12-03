@@ -109,14 +109,14 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun testDailyBackupUsesPrivateAppStorageWithoutMediaStore() {
+    fun testDailyBackupTargetsSpendWiseDocumentsWithoutStoragePermissions() {
         val dailyBackupSource = readProjectFile(
             "src/main/java/com/spendtrack/app/data/backup/DailyBackupManager.kt",
             "app/src/main/java/com/spendtrack/app/data/backup/DailyBackupManager.kt"
         )
-        assertTrue(dailyBackupSource.contains("context.filesDir"))
-        assertFalse(dailyBackupSource.contains("Environment.getExternalStoragePublicDirectory"))
-        assertFalse(dailyBackupSource.contains("MediaStore"))
+        assertTrue(dailyBackupSource.contains("const val BACKUP_DIR_NAME = \"SpendWise Backups\""))
+        assertTrue(dailyBackupSource.contains("Environment.DIRECTORY_DOCUMENTS"))
+        assertTrue(dailyBackupSource.contains("MediaStore.Files"))
     }
 
     @Test

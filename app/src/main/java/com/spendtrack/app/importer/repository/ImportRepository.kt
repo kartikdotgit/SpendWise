@@ -87,8 +87,12 @@ class ImportRepository(private val db: SpendTrackDatabase) {
 
                     when {
                         isCardPayment -> {
-                            val cardAccountId = tx.destinationAccountId ?: tx.sourceAccountId
-                            val sourceAccountId = tx.sourceAccountId
+                            val cardAccountId = tx.destinationAccountId ?: if (account?.isCreditCard == true) tx.sourceAccountId else 0L
+                            val sourceAccountId = when {
+                                tx.destinationAccountId != null && tx.destinationAccountId != tx.sourceAccountId -> tx.sourceAccountId
+                                account?.isCreditCard == true -> 0L
+                                else -> tx.sourceAccountId
+                            }
 
                             val dupCardIdx = preExistingCardPayments.indexOfFirst {
                                 it.cardAccountId == cardAccountId &&
@@ -101,8 +105,12 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 continue
                             }
 
-                            val card = db.accounts().getById(cardAccountId)
-                            val cardTxId = if (tx.destinationAccountId != null && tx.destinationAccountId != tx.sourceAccountId) {
+                            val card = if (cardAccountId > 0L) db.accounts().getById(cardAccountId) else null
+                            val cardTxId = if (tx.destinationAccountId != null &&
+                                sourceAccountId > 0L &&
+                                cardAccountId > 0L &&
+                                sourceAccountId != cardAccountId
+                            ) {
                                 val cardTx = TransactionEntity(
                                     dateEpochDay = tx.dateEpochDay,
                                     description = if (tx.normalizedMerchant.isNotBlank()) tx.normalizedMerchant else "Bill Payment: ${card?.name ?: "Credit Card"}",
@@ -125,18 +133,20 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             )
                             db.cardPayments().insert(cardPayment)
 
-                            // Update balances: card dues decrease, source balance decreases (if distinct bank account)
-                            if (card != null) {
-                                db.accounts().update(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
-                            }
-                            if (sourceAccountId != cardAccountId) {
-                                val source = db.accounts().getById(sourceAccountId)
-                                if (source != null && !source.isCreditCard) {
-                                    db.accounts().update(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
+                            // Update balances only when included in calculations: card dues decrease, source balance decreases (if distinct bank account)
+                            if (!tx.isExcludedFromCalculations) {
+                                if (card != null) {
+                                    db.accounts().update(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
+                                }
+                                if (sourceAccountId > 0L && sourceAccountId != cardAccountId) {
+                                    val source = db.accounts().getById(sourceAccountId)
+                                    if (source != null && !source.isCreditCard) {
+                                        db.accounts().update(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
+                                    }
                                 }
                             }
-                            trackAffected(tx.sourceAccountId, tx.dateEpochDay)
-                            trackAffected(tx.destinationAccountId, tx.dateEpochDay)
+                            trackAffected(cardAccountId.takeIf { it > 0L }, tx.dateEpochDay)
+                            trackAffected(sourceAccountId.takeIf { it > 0L }, tx.dateEpochDay)
                             recordInserted(tx.sourceFilename)
                         }
                         tx.transactionType == ImporterTransactionType.TRANSFER -> {

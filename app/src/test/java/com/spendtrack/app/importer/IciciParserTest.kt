@@ -98,4 +98,56 @@ class IciciParserTest {
         org.junit.Assert.assertEquals(100_00L, txs[0].amountPaise)
         assertTrue(txs[0].rawNarration.contains("UPI/MERCHANT"))
     }
+
+    @Test
+    fun testIciciSavingsHandlesMalformedRowsAndUnchangedBalanceSafely() {
+        val rawText = """
+            Statement of Transactions in Saving Account
+            1   05.09.2026   SALARY AUG 26             1000.00   1000.00
+            2   06.09.2026   MALFORMED ROW WITHOUT NUMBERS
+            3   07.09.2026   ZERO AMOUNT ROW             0.00    1000.00
+            4   08.09.2026   ONLY ONE NUMBER           250.00
+            5   09.09.2026   UNCHANGED BAL CR           50.00    1000.00
+            6   10.09.2026   UNCHANGED BAL DEBIT        25.00    1000.00
+            7   11.09.2026   MISMATCHED CREDIT         100.00    1250.00
+            8   12.09.2026   MISMATCHED DEBIT          100.00    1100.00
+        """.trimIndent()
+
+        val txs = IciciSavingsParser().parse(rawText, "ICICI_MALFORMED.pdf")
+        org.junit.Assert.assertEquals(5, txs.size)
+
+        org.junit.Assert.assertEquals(Direction.CREDIT, txs[0].direction)
+        org.junit.Assert.assertEquals(Direction.CREDIT, txs[1].direction)
+        org.junit.Assert.assertEquals(Direction.DEBIT, txs[2].direction)
+        org.junit.Assert.assertEquals(Direction.CREDIT, txs[3].direction)
+        org.junit.Assert.assertEquals(Direction.DEBIT, txs[4].direction)
+    }
+
+    @Test
+    fun testIciciCreditCardSkipsInvalidDatesAndHandlesMultiSpaceColumns() {
+        val rawText = """
+            STATEMENT OVERVIEW
+            31/02/2026   11111111111   IMPOSSIBLE FEBRARY DATE   10   500.00
+            00/00/0000   22222222222   ZERO PLACEHOLDER DATE     5    250.00
+            15/05/2026   13416647898   UPI-120033722580-SWIGGY   IN   3   166.00
+            24/04/2026   13292419188   BBPS   Payment   received   0   25.00 CR
+        """.trimIndent()
+
+        val txs = IciciCreditCardParser().parse(rawText, "ICICI_CC.pdf")
+        org.junit.Assert.assertEquals(2, txs.size)
+
+        val spend = txs[0]
+        org.junit.Assert.assertEquals("13416647898", spend.referenceNumber)
+        org.junit.Assert.assertEquals("UPI-120033722580-SWIGGY IN", spend.rawNarration)
+        org.junit.Assert.assertEquals(166_00L, spend.amountPaise)
+        org.junit.Assert.assertEquals(Direction.DEBIT, spend.direction)
+        org.junit.Assert.assertEquals(com.spendtrack.app.importer.model.ImporterTransactionType.EXPENSE, spend.transactionType)
+
+        val repayment = txs[1]
+        org.junit.Assert.assertEquals("13292419188", repayment.referenceNumber)
+        org.junit.Assert.assertEquals("BBPS Payment received", repayment.rawNarration)
+        org.junit.Assert.assertEquals(25_00L, repayment.amountPaise)
+        org.junit.Assert.assertEquals(Direction.CREDIT, repayment.direction)
+        org.junit.Assert.assertEquals(com.spendtrack.app.importer.model.ImporterTransactionType.CARD_PAYMENT, repayment.transactionType)
+    }
 }

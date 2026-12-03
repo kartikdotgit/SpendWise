@@ -6,6 +6,7 @@ import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.data.repository.DataHealthAuditor
 import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.importer.model.*
 import com.spendtrack.app.importer.repository.ImportRepository
@@ -387,6 +388,88 @@ class ImportedTransactionMutationTest {
         assertNull(fakeDb.transactions().getById(9999L))
     }
 
+    @Test
+    fun testCardPaymentImport_guardsExcludedBalancesAndRejectsSelfTransfersInRepair() = runBlocking {
+        val payDate = LocalDate.of(2026, 11, 10).toEpochDay()
+        val bankBefore = fakeDb.accounts().getById(1L)!!.balancePaise // 100,000
+        val cardBefore = fakeDb.accounts().getById(3L)!!.balancePaise // 50,000
+
+        // 1. Standalone CC statement import (destinationAccountId = null, sourceAccountId = card 3L):
+        //    must NOT set CardPaymentEntity.sourceAccountId = 3L and must NOT emit self-transfers in audit/repair
+        val standaloneCardPay = NormalizedTransaction(
+            dateEpochDay = payDate,
+            amountPaise = 10_000L,
+            direction = Direction.CREDIT,
+            rawNarration = "BBPS Payment received",
+            normalizedMerchant = "BBPS Payment received",
+            referenceNumber = "13292419188",
+            transactionType = ImporterTransactionType.CARD_PAYMENT,
+            sourceAccountId = 3L,
+            destinationAccountId = null,
+            sourceFilename = "card.pdf",
+            parserIdentifier = "ICICI_CC_V1",
+            duplicateFingerprint = "cc_pay_1",
+            reviewStatus = ReviewStatus.ACCEPTED,
+        )
+        // 2. Excluded CARD_PAYMENT (from bank 1L -> card 3L, isExcludedFromCalculations = true):
+        //    must NOT mutate bank 1L or card 3L balances
+        val excludedLinkedCardPay = NormalizedTransaction(
+            dateEpochDay = payDate + 1,
+            amountPaise = 20_000L,
+            direction = Direction.DEBIT,
+            rawNarration = "Excluded Card Pay",
+            normalizedMerchant = "Excluded Card Pay",
+            referenceNumber = null,
+            transactionType = ImporterTransactionType.CARD_PAYMENT,
+            sourceAccountId = 1L,
+            destinationAccountId = 3L,
+            sourceFilename = "bank.pdf",
+            parserIdentifier = "ICICI_V1",
+            duplicateFingerprint = "bank_pay_2",
+            isExcludedFromCalculations = true,
+            reviewStatus = ReviewStatus.ACCEPTED,
+        )
+
+        val batch = ImportBatch(
+            files = listOf(
+                StatementFileEntry(null, "card.pdf", com.spendtrack.app.importer.detector.StatementFormat.ICICI_CREDIT_CARD, "h_card"),
+                StatementFileEntry(null, "bank.pdf", com.spendtrack.app.importer.detector.StatementFormat.ICICI_SAVINGS, "h_bank"),
+            ),
+            accountMappings = mapOf("card.pdf" to 3L, "bank.pdf" to 1L),
+            transactions = listOf(standaloneCardPay, excludedLinkedCardPay),
+        )
+        val res = importRepo.commitAcceptedBatch(batch, listOf(standaloneCardPay, excludedLinkedCardPay))
+        assertTrue(res.isSuccess)
+
+        // Standalone credit card payment updated card by -10,000 ONLY (excluded payment touched neither account)
+        assertEquals(bankBefore, fakeDb.accounts().getById(1L)!!.balancePaise)
+        assertEquals(cardBefore - 10_000L, fakeDb.accounts().getById(3L)!!.balancePaise)
+        val standaloneCp = fakeDb.cardPaymentsList.first { it.amountPaise == 10_000L }
+        assertEquals(3L, standaloneCp.cardAccountId)
+        assertEquals(0L, standaloneCp.sourceAccountId)
+
+        // Add legacy corrupted self-referential CardPaymentEntity and verify DataHealthAuditor/repairDataHealth reject it
+        fakeDb.cardPayments().insert(
+            CardPaymentEntity(cardAccountId = 3L, sourceAccountId = 3L, amountPaise = 5_000L, dateEpochDay = payDate + 2)
+        )
+        val audit = DataHealthAuditor.analyze(
+            accounts = fakeDb.accountsList,
+            categories = fakeDb.categoriesList,
+            transactions = fakeDb.transactionsList,
+            owed = fakeDb.owedList,
+            settlementAllocations = emptyList(),
+            cardPayments = fakeDb.cardPaymentsList,
+            recurringTransactions = emptyList(),
+            recurringOccurrences = emptyList(),
+            fixedDeposits = emptyList(),
+        )
+        assertTrue("Standalone and self-referential card payments must not ask to synthesize self-transfers", audit.unpairedCardPayments.isEmpty())
+
+        val repairSummary = financeRepo.repairDataHealth(LocalDate.of(2026, 11, 20))
+        assertEquals(0, repairSummary.cardPaymentsPaired)
+        assertTrue(fakeDb.transactionsList.none { it.type == TransactionType.TRANSFER && it.accountId == it.destinationAccountId })
+    }
+
     // -------------------------------------------------------------------------
     // In-Memory Test Database
     // -------------------------------------------------------------------------
@@ -501,8 +584,12 @@ class ImportedTransactionMutationTest {
                 val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) cardPaymentsList[idx] = entity
             }
+            override suspend fun getById(id: Long): CardPaymentEntity? =
+                cardPaymentsList.firstOrNull { it.id == id }
             override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
                 cardPaymentsList.firstOrNull { it.transactionId == transactionId }
+            override suspend fun deleteById(id: Long): Int =
+                if (cardPaymentsList.removeAll { it.id == id }) 1 else 0
             override suspend fun deleteByTransactionId(transactionId: Long) {
                 cardPaymentsList.removeAll { it.transactionId == transactionId }
             }

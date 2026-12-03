@@ -314,8 +314,8 @@ class SpendingChartsCalculatorTest {
     @Test
     fun testSpendingScreenUsesExpressiveAnalyticsCardWithEmilMotion() {
         val appCandidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
+            File("src/main/java/com/spendtrack/app/ui/screens/SpendingScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/SpendingScreen.kt"),
         )
         val cardCandidates = listOf(
             File("src/main/java/com/spendtrack/app/ui/charts/SpendingAnalyticsCard.kt"),

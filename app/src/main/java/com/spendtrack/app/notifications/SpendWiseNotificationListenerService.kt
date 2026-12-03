@@ -291,7 +291,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
             ingestMutex.withLock {
                 val active = runCatching { activeNotifications }
                     .onFailure { err ->
-                        Log.e(TAG, "Failed to read activeNotifications on listener connect", err)
+                        Log.e(TAG, "Failed to read activeNotifications on listener connect (${err::class.java.simpleName})")
                     }
                     .getOrNull()
                     ?: return@withLock
@@ -300,7 +300,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                 val customAllowlisted = NotificationAutoDraftPreferences.getCustomAllowlistedPackages(appContext)
                 val db = runCatching { DatabaseProvider.get(appContext) }
                     .onFailure { err ->
-                        Log.e(TAG, "Failed to initialize Room database during active-shade backfill", err)
+                        Log.e(TAG, "Failed to initialize Room database during active-shade backfill (${err::class.java.simpleName})")
                     }
                     .getOrNull()
                     ?: return@withLock
@@ -355,7 +355,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
         runCatching {
             requestRebind(ComponentName(this, SpendWiseNotificationListenerService::class.java))
         }.onFailure { err ->
-            Log.e(TAG, "Failed to request notification listener rebind on disconnect", err)
+            Log.e(TAG, "Failed to request notification listener rebind on disconnect (${err::class.java.simpleName})")
         }
     }
 
@@ -394,7 +394,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
             ingestMutex.withLock {
                 val db = runCatching { DatabaseProvider.get(appContext) }
                     .onFailure { err ->
-                        Log.e(TAG, "Failed to initialize Room database in notification listener", err)
+                        Log.e(TAG, "Failed to initialize Room database in notification listener (${err::class.java.simpleName})")
                     }
                     .getOrNull()
                     ?: return@withLock
@@ -419,7 +419,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                     runCatching {
                         repo.recordListenerEvent(
                             packageName = pkg,
-                            outcomeReason = "Error: ${err.message?.take(60) ?: err::class.java.simpleName}",
+                            outcomeReason = "Error: ${err::class.java.simpleName}",
                             timestamp = postedAt
                         )
                     }
@@ -479,7 +479,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                 requestRebind(ComponentName(appContext, SpendWiseNotificationListenerService::class.java))
                 true
             }.onFailure { err ->
-                Log.e(TAG, "Failed to request notification listener rebind", err)
+                Log.e(TAG, "Failed to request notification listener rebind (${err::class.java.simpleName})")
             }.getOrDefault(false)
         }
 

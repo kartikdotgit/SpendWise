@@ -152,8 +152,12 @@ interface CardPaymentDao {
     @Insert suspend fun insert(entity: CardPaymentEntity): Long
     @Insert suspend fun insertAll(entities: List<CardPaymentEntity>)
     @Update suspend fun update(entity: CardPaymentEntity)
+    @Query("SELECT * FROM card_payments WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): CardPaymentEntity?
     @Query("SELECT * FROM card_payments WHERE transactionId = :transactionId LIMIT 1")
     suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity?
+    @Query("DELETE FROM card_payments WHERE id = :id")
+    suspend fun deleteById(id: Long): Int
     @Query("DELETE FROM card_payments WHERE transactionId = :transactionId")
     suspend fun deleteByTransactionId(transactionId: Long)
     @Query("DELETE FROM card_payments WHERE cardAccountId = :cardId AND sourceAccountId = :sourceId AND amountPaise = :amountPaise AND dateEpochDay = :dateEpochDay")

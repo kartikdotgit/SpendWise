@@ -344,7 +344,7 @@ class SculptedDonutChartTest {
     @Test
     fun testOption1TightSquircleArcsUiAndCleanModeContracts() {
         val cardSource = readMainSource("ui/charts/SpendingAnalyticsCard.kt")
-        val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val appSource = readMainSource("ui/screens/SpendingScreen.kt")
 
         // Option 1 + Expressive polish: Tight Squircle-Corner Arcs (24.dp thickness, 2.5.dp chord gap, 5.dp squircle corner, sculpted well + radial halo)
         assertFalse(cardSource.contains("StrokeCap.Round"))

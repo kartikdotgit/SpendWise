@@ -656,12 +656,13 @@ fun FixedDepositFormScreen(
         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         Button(
             onClick = {
+                val linkedAccount = selectedAccount ?: return@Button
                 haptics.confirm()
                 onSave(
                     FixedDepositEntity(
                         id = initial?.id ?: 0L,
                         name = name.trim(),
-                        linkedAccountId = selectedAccount!!.id,
+                        linkedAccountId = linkedAccount.id,
                         principalPaise = principalPaise,
                         interestRateBps = rateBps,
                         startDateEpochDay = startDateEpochDay,

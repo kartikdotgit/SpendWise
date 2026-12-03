@@ -929,7 +929,7 @@ private fun EditTransactionDialog(
     var amountInput by rememberSaveable(transaction.id) { mutableStateOf(initialRupees) }
     var selectedType by rememberSaveable(transaction.id) { mutableStateOf(transaction.transactionType) }
     var selectedCategoryId by rememberSaveable(transaction.id) { mutableStateOf(transaction.categoryId) }
-    var selectedSourceAccountId by rememberSaveable(transaction.id) { mutableStateOf(transaction.sourceAccountId) }
+    var selectedSourceAccountId by rememberSaveable(transaction.id) { mutableLongStateOf(transaction.sourceAccountId) }
     var selectedDestAccountId by rememberSaveable(transaction.id) { mutableStateOf(transaction.destinationAccountId) }
     var selectedDateEpochDay by rememberSaveable(transaction.id) { mutableLongStateOf(transaction.dateEpochDay) }
     var isExcludedFromCalculations by rememberSaveable(transaction.id) { mutableStateOf(transaction.isExcludedFromCalculations) }

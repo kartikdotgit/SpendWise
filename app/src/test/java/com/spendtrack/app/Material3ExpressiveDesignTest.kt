@@ -51,7 +51,15 @@ class Material3ExpressiveDesignTest {
 
     @Test
     fun testAllPrimaryScreensUseExpressiveComponents() {
-        val app = readMainSource("ui/SpendTrackApp.kt")
+        val app = listOf(
+            "ui/SpendTrackApp.kt",
+            "ui/screens/DashboardScreen.kt",
+            "ui/screens/SpendingScreen.kt",
+            "ui/screens/LedgerAndLoansScreens.kt",
+            "ui/screens/AccountsCategoriesBudgetsScreens.kt",
+            "ui/screens/SettingsHomeScreen.kt",
+            "ui/screens/CardPaymentScreen.kt",
+        ).joinToString("\n", transform = ::readMainSource)
         val dashboardCards = readMainSource("ui/dashboard/DashboardComponents.kt")
         val addTx = readMainSource("ui/transactions/AddTransactionScreen.kt")
         val fd = readMainSource("ui/fd/FixedDepositsScreen.kt")
@@ -90,16 +98,16 @@ class Material3ExpressiveDesignTest {
     @Test
     fun testDesignEngineeringMotionAndSettingsAesthetics() {
         val motion = readMainSource("ui/animation/SpendTrackMotion.kt")
-        val app = readMainSource("ui/SpendTrackApp.kt")
+        val app = readMainSource("ui/screens/SettingsHomeScreen.kt")
 
         assertTrue(motion.contains("graphicsLayer"))
         assertTrue(motion.contains("ScaleRow"))
         assertTrue(motion.contains("ScaleButton"))
         assertTrue(motion.contains("ScaleIcon"))
 
-        assertTrue(app.contains("private fun settingsSegmentShape("))
-        assertTrue(app.contains("private fun SettingsCountPill("))
-        assertTrue(app.contains("SettingsRow(") && app.contains("icon = Icons.Outlined.Palette"))
+        assertTrue(app.contains("expressiveSegmentShape("))
+        assertTrue(app.contains("ExpressiveCountBadge("))
+        assertTrue(app.contains("ExpressiveSettingsRow(") && app.contains("icon = Icons.Outlined.Palette"))
     }
 
     @Test

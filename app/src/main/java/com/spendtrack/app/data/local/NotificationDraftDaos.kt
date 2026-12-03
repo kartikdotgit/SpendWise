@@ -41,29 +41,6 @@ interface PendingTransactionDao {
           AND amount = :amountPaise
           AND type = :type
           AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
-          AND (
-              (:utrOrRef IS NULL AND (utrOrRef IS NULL OR TRIM(utrOrRef) = ''))
-              OR (:utrOrRef IS NOT NULL AND utrOrRef IS NOT NULL AND LOWER(utrOrRef) = LOWER(:utrOrRef))
-          )
-        ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, postedAt DESC
-        LIMIT 1
-        """
-    )
-    suspend fun findDuplicateInWindow(
-        amountPaise: Long,
-        type: TransactionType,
-        minPostedAt: Long,
-        maxPostedAt: Long,
-        utrOrRef: String? = null
-    ): PendingTransactionEntity?
-
-    @Query(
-        """
-        SELECT * FROM pending_transactions
-        WHERE status IN ('PENDING', 'APPROVED')
-          AND amount = :amountPaise
-          AND type = :type
-          AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
         ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, postedAt DESC
         """
     )

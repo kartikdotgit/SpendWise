@@ -1292,7 +1292,7 @@ class ComprehensiveFeatureHardeningTest {
         assertTrue(result.isSuccess)
         val backupFile = result.getOrThrow()
         assertTrue(backupFile.exists())
-        assertEquals("spendtrack-backup-2026-11-21.json", backupFile.name)
+        assertEquals("SpendWise_Backup_21-Nov-2026.json", backupFile.name)
 
         // Verify expired file (>30 days) was pruned, recent file (<=30 days) was kept
         assertFalse("Backup older than 30 days must be pruned", expiredFile.exists())
@@ -1815,6 +1815,130 @@ class ComprehensiveFeatureHardeningTest {
     }
 
     @Test
+    fun testEditCardPaymentSyncsAndDeletesCardPaymentRecord() = runBlocking {
+        val env = createTestEnvironment()
+        val hdfcId = env.accountsDao.insert(AccountEntity(name = "HDFC Savings", balancePaise = 50_000_00L, isCreditCard = false))
+        val sbiId = env.accountsDao.insert(AccountEntity(name = "SBI Savings", balancePaise = 40_000_00L, isCreditCard = false))
+        val coralCardId = env.accountsDao.insert(AccountEntity(name = "Coral Card", balancePaise = 12_000_00L, isCreditCard = true))
+        val day1 = LocalDate.of(2026, 11, 10).toEpochDay()
+        val day2 = LocalDate.of(2026, 11, 12).toEpochDay()
+
+        env.repository.payCard(cardId = coralCardId, sourceId = hdfcId, amountPaise = 5_000_00L, dateEpochDay = day1)
+        val initialTx = env.transactionsDao.observeAll().first().single()
+        val initialCp = env.cardPaymentsDao.getByTransactionId(initialTx.id)!!
+        assertEquals(5_000_00L, initialCp.amountPaise)
+
+        // Edit amount, date, and source bank -> CardPaymentEntity must stay synced
+        env.repository.updateTransaction(
+            initialTx.copy(amountPaise = 7_500_00L, dateEpochDay = day2, accountId = sbiId)
+        )
+        val syncedCp = env.cardPaymentsDao.getByTransactionId(initialTx.id)!!
+        assertEquals(7_500_00L, syncedCp.amountPaise)
+        assertEquals(day2, syncedCp.dateEpochDay)
+        assertEquals(sbiId, syncedCp.sourceAccountId)
+        assertEquals(coralCardId, syncedCp.cardAccountId)
+        assertEquals(50_000_00L, env.accountsDao.getById(hdfcId)!!.balancePaise)
+        assertEquals(32_500_00L, env.accountsDao.getById(sbiId)!!.balancePaise)
+        assertEquals(4_500_00L, env.accountsDao.getById(coralCardId)!!.balancePaise)
+
+        // Retarget transfer to non-card destination (HDFC Savings) -> obsolete CardPaymentEntity deleted
+        val editedTransfer = env.transactionsDao.getById(initialTx.id)!!
+        env.repository.updateTransaction(editedTransfer.copy(destinationAccountId = hdfcId))
+        assertNull(env.cardPaymentsDao.getByTransactionId(initialTx.id))
+        assertTrue(env.cardPaymentsDao.observeAll().first().isEmpty())
+    }
+
+    @Test
+    fun testSettlePersonNetKeepsBalanceLinkAndValidCarryOverAuditInvariant() = runBlocking {
+        val env = createTestEnvironment()
+        val today = LocalDate.of(2026, 11, 28)
+        val bankId = env.accountsDao.insert(AccountEntity(name = "HDFC", balancePaise = 50_000_00L))
+        // Open OwedEntity: Riya owes ₹100; plus an unlinked settlement row making net = ₹150 to trigger carry-over insertion
+        env.owedDao.insert(
+            OwedEntity(id = 1L, personName = "Riya", amountPaise = 10_000L, originalAmountPaise = 10_000L, direction = OwedDirection.OWED_TO_ME)
+        )
+        env.owedDao.insert(
+            OwedEntity(id = 2L, personName = "Riya", amountPaise = 5_000L, originalAmountPaise = 5_000L, repaidAmountPaise = 0L, direction = OwedDirection.I_OWE, isSettlement = true)
+        )
+
+        val settlementTxId = env.repository.settlePersonNet("riya", 15_000L, bankId, today.toEpochDay())
+        val settlementTx = env.transactionsDao.getById(settlementTxId)!!
+        assertTrue(settlementTx.isExcludedFromCalculations)
+        assertTrue(settlementTx.keepInAccountBalance)
+        assertEquals(50_150_00L, env.accountsDao.getById(bankId)!!.balancePaise)
+
+        // Carry-over OwedEntity row must obey amount + repaid == original with amountPaise == 0L
+        val carryOverRow = env.owedDao.observeAll().first().first { it.isSettlement && it.direction == OwedDirection.OWED_TO_ME }
+        assertEquals(0L, carryOverRow.amountPaise)
+        assertEquals(5_000L, carryOverRow.repaidAmountPaise)
+        assertEquals(5_000L, carryOverRow.originalAmountPaise)
+
+        // Editing settlement amount updates balance cleanly and auditDataHealth stays healthy
+        env.repository.updateTransaction(settlementTx.copy(amountPaise = 20_000L))
+        assertEquals(50_200_00L, env.accountsDao.getById(bankId)!!.balancePaise)
+        val healthAfterEdit = env.repository.auditDataHealth(today)
+        assertTrue("Data health must stay healthy after settlePersonNet edit: $healthAfterEdit", healthAfterEdit.isHealthy)
+
+        // Deleting settlement reverts bank balance cleanly back to initial ₹50,000
+        env.repository.deleteTransaction(settlementTxId)
+        assertEquals(50_000_00L, env.accountsDao.getById(bankId)!!.balancePaise)
+    }
+
+    @Test
+    fun testFixedDepositPrincipalReconcilesInDataHealthWithoutSyntheticTransactions() = runBlocking {
+        val env = createTestEnvironment()
+        val today = LocalDate.of(2026, 11, 28)
+        val salaryCat = env.categoriesDao.insert(CategoryEntity(name = "Salary", isIncomeCategory = true, recordAsIncome = true))
+        val bankId = env.accountsDao.insert(AccountEntity(name = "HDFC Bank", balancePaise = 10_000_00L)) // True opening = ₹10,000
+
+        // Salary +₹60,000 -> bank becomes ₹70,000
+        env.repository.addTransaction(
+            TransactionEntity(
+                dateEpochDay = today.minusDays(5).toEpochDay(),
+                description = "Salary",
+                amountPaise = 60_000_00L,
+                categoryId = salaryCat,
+                accountId = bankId,
+                type = TransactionType.INCOME,
+            )
+        )
+        // Open ₹50,000 non-existing FD -> bank drops to ₹20,000 (< ledgerNet ₹60,000) without creating a tx
+        env.repository.addFixedDeposit(
+            name = "Tax Saver FD",
+            linkedAccountId = bankId,
+            principalPaise = 50_000_00L,
+            interestRateBps = 700,
+            startDateEpochDay = today.minusDays(2).toEpochDay(),
+            maturityDateEpochDay = today.plusDays(365).toEpochDay(),
+            maturityAmountPaise = 53_500_00L,
+            isExisting = false,
+        )
+        assertEquals(1, env.transactionsDao.observeAll().first().size)
+        assertEquals(20_000_00L, env.accountsDao.getById(bankId)!!.balancePaise)
+
+        val auditWithActiveFd = env.repository.auditDataHealth(today)
+        assertTrue("Active FD must not trigger false negative-opening anomaly", auditWithActiveFd.isHealthy)
+        assertEquals(10_000_00L, auditWithActiveFd.balanceAudits.single().impliedOpeningPaise)
+
+        // Existing FD maturing credits ₹10,000 principal + ₹700 interest -> impliedOpening still equals ₹10,000
+        val existingFdId = env.repository.addFixedDeposit(
+            name = "Old Existing FD",
+            linkedAccountId = bankId,
+            principalPaise = 10_000_00L,
+            interestRateBps = 700,
+            startDateEpochDay = today.minusDays(365).toEpochDay(),
+            maturityDateEpochDay = today.toEpochDay(),
+            maturityAmountPaise = 10_700_00L,
+            isExisting = true,
+        )
+        env.repository.matureFixedDeposit(existingFdId, today.toEpochDay())
+
+        val auditAfterMaturedExisting = env.repository.auditDataHealth(today)
+        assertTrue(auditAfterMaturedExisting.isHealthy)
+        assertEquals(10_000_00L, auditAfterMaturedExisting.balanceAudits.single().impliedOpeningPaise)
+    }
+
+    @Test
     fun testProcessDueSavingsInterest_quarterlyCatchUpMatchesSequentialPeriods() = runBlocking {
         val lastPosting = LocalDate.of(2025, 12, 31).toEpochDay()
         val depositDay = LocalDate.of(2026, 2, 15).toEpochDay()
@@ -2051,8 +2175,12 @@ class ComprehensiveFeatureHardeningTest {
             val idx = list.indexOfFirst { it.id == entity.id }
             if (idx >= 0) list[idx] = entity
         }
+        override suspend fun getById(id: Long): CardPaymentEntity? =
+            list.firstOrNull { it.id == id }
         override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
             list.firstOrNull { it.transactionId == transactionId }
+        override suspend fun deleteById(id: Long): Int =
+            if (list.removeAll { it.id == id }) 1 else 0
         override suspend fun deleteByTransactionId(transactionId: Long) {
             list.removeAll { it.transactionId == transactionId }
         }

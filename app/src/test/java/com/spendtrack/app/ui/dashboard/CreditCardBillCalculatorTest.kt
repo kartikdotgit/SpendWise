@@ -147,11 +147,11 @@ class CreditCardBillCalculatorTest {
     @Test
     fun testCardPaymentScreenHasNavPaddingAndStatementDefault() {
         val candidates = listOf(
-            File("src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt"),
-            File("app/src/main/java/com/spendtrack/app/ui/SpendTrackApp.kt")
+            File("src/main/java/com/spendtrack/app/ui/screens/CardPaymentScreen.kt"),
+            File("app/src/main/java/com/spendtrack/app/ui/screens/CardPaymentScreen.kt")
         )
         val file = candidates.firstOrNull { it.exists() }
-        assertNotNull("SpendTrackApp.kt must exist", file)
+        assertNotNull("CardPaymentScreen.kt must exist", file)
         val content = file!!.readText()
 
         // 1. Navigation bars padding & IME padding present in CardPaymentScreen

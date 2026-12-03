@@ -5,6 +5,7 @@ import androidx.room.InvalidationTracker
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.work.ListenableWorker
 import com.spendtrack.app.data.backup.DailyBackupManager
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.BackupRepository
@@ -534,14 +535,77 @@ class Phase1CorrectnessHardeningTest {
     fun testParsePercentBps_andIndianCurrencyHelpers() {
         assertEquals(115, parsePercentBps("1.15"))
         assertEquals(415, parsePercentBps("4.15%"))
+        assertEquals(550, parsePercentBps("5.5%"))
         assertEquals(775, parsePercentBps(" 7.75% "))
+        assertEquals(1235, parsePercentBps("12.345%"))
         assertEquals(0, parsePercentBps("-2.5"))
         assertEquals(0, parsePercentBps(""))
+        assertEquals(Int.MAX_VALUE, parsePercentBps("99999999999999"))
+        assertEquals(0, parsePercentBps("9999999999999999999999999"))
+
+        val appCandidates = listOf(
+            java.io.File("src/main/java/com/spendtrack/app/ui/screens/AccountsCategoriesBudgetsScreens.kt"),
+            java.io.File("app/src/main/java/com/spendtrack/app/ui/screens/AccountsCategoriesBudgetsScreens.kt"),
+        )
+        val appSource = appCandidates.first { it.exists() }.readText()
+        assertTrue(appSource.contains("parsePercentBps(interestRate)"))
+        assertFalse(appSource.contains("parsePaise(interestRate).toInt()"))
 
         assertEquals("₹1,00,000", formatIndianWholeRupees(100000_00L))
         assertEquals("₹101", formatIndianWholeRupees(100_60L, rounded = true))
         assertEquals("₹1,00,000", formatIndianTrimmedMoney(100000_00L))
         assertEquals("₹1,00,000.50", formatIndianTrimmedMoney(100000_50L))
+    }
+
+    @Test
+    fun testReminderWorker_runDailyTasksIsolatesFailuresAndRunsBackupAndReminders() = runBlocking {
+        val fakeDb = TestSpendTrackDatabase()
+        fakeDb.accountsList.add(AccountEntity(id = 1L, name = "Slice SFB", balancePaise = 250_000L))
+        val tempDir = Files.createTempDirectory("worker_isolation_test").toFile()
+        try {
+            val today = LocalDate.of(2026, 12, 2)
+            var recurringRan = false
+            var interestRan = false
+            var widgetsRan = false
+            var remindersRan = false
+
+            val resultWhenFirstStepFails = ReminderWorker.runDailyTasks(
+                onMatureDeposits = { error("Simulated FD maturity failure") },
+                onRecurringTransactions = { recurringRan = true },
+                onSavingsInterest = { interestRan = true },
+                onDailyBackup = {
+                    DailyBackupManager.performDailyBackup(
+                        context = null,
+                        database = fakeDb,
+                        today = today,
+                        customBackupDir = tempDir,
+                    ).getOrThrow()
+                },
+                onUpdateWidgets = { widgetsRan = true },
+                onSendReminders = { remindersRan = true },
+            )
+
+            assertEquals(ListenableWorker.Result.retry(), resultWhenFirstStepFails)
+            assertTrue("Recurring step must still run when FD step fails", recurringRan)
+            assertTrue("Interest step must still run when FD step fails", interestRan)
+            assertTrue("Widget refresh must still run when FD step fails", widgetsRan)
+            assertTrue("Due reminders must still run when FD step fails", remindersRan)
+            val backupFile = java.io.File(tempDir, DailyBackupManager.backupFileName(today))
+            assertTrue("Nightly backup must be written despite earlier step failure", backupFile.exists())
+            assertTrue(backupFile.readText().contains("Slice SFB"))
+
+            val resultWhenOnlyUiStepsFail = ReminderWorker.runDailyTasks(
+                onMatureDeposits = {},
+                onRecurringTransactions = {},
+                onSavingsInterest = {},
+                onDailyBackup = {},
+                onUpdateWidgets = { error("Glance error") },
+                onSendReminders = { error("Permission missing") },
+            )
+            assertEquals(ListenableWorker.Result.success(), resultWhenOnlyUiStepsFail)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test

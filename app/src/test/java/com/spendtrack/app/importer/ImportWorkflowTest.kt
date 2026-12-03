@@ -959,8 +959,12 @@ class ImportWorkflowTest {
                 val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) cardPaymentsList[idx] = entity
             }
+            override suspend fun getById(id: Long): CardPaymentEntity? =
+                cardPaymentsList.firstOrNull { it.id == id }
             override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
                 cardPaymentsList.firstOrNull { it.transactionId == transactionId }
+            override suspend fun deleteById(id: Long): Int =
+                if (cardPaymentsList.removeAll { it.id == id }) 1 else 0
             override suspend fun deleteByTransactionId(transactionId: Long) {
                 cardPaymentsList.removeAll { it.transactionId == transactionId }
             }

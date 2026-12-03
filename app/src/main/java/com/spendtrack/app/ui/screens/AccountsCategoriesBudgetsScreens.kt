@@ -1,0 +1,1177 @@
+package com.spendtrack.app.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.BudgetEntity
+import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.InterestCalculationMethod
+import com.spendtrack.app.data.local.InterestCreditFrequency
+import com.spendtrack.app.data.local.SavingsInterestCalculator
+import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.InterestBackfillPreview
+import com.spendtrack.app.data.repository.InterestBackfillResult
+import com.spendtrack.app.ui.ActionIcon
+import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveSelectionField
+import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
+import com.spendtrack.app.ui.components.tabular
+import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
+import com.spendtrack.app.ui.displayMonth
+import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.money
+import com.spendtrack.app.ui.parsePaise
+import com.spendtrack.app.ui.parsePercentBps
+import kotlinx.coroutines.launch
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun AccountsScreen(
+    accounts: List<AccountEntity>,
+    bottomContentPadding: Dp = 0.dp,
+    defaultAccountId: Long? = null,
+    onSetDefaultAccount: (Long?) -> Unit = {},
+    onBack: () -> Unit,
+    onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long) -> Unit,
+    onUpdate: (AccountEntity) -> Unit,
+    onDelete: (AccountEntity) -> Unit,
+    onPayCard: (AccountEntity) -> Unit,
+    onPreviewBackfillInterest: (suspend (Long) -> Result<InterestBackfillPreview>)? = null,
+    onApplyBackfillInterest: ((Long, (Result<InterestBackfillResult>) -> Unit) -> Unit)? = null,
+    onSettings: (() -> Unit)? = null,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    var adding by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var opening by remember { mutableStateOf("") }
+    var minBalance by remember { mutableStateOf("0") }
+    var card by remember { mutableStateOf(false) }
+    var lastFour by remember { mutableStateOf("") }
+    var limit by remember { mutableStateOf("") }
+    var cycle by remember { mutableStateOf("") }
+    var due by remember { mutableStateOf("") }
+    var managing by remember { mutableStateOf<AccountEntity?>(null) }
+    LazyColumn(
+        Modifier.fillMaxSize().then(if (onSettings == null) Modifier.statusBarsPadding() else Modifier).padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ExpressiveScreenHeader(
+                title = "Accounts",
+                subtitle = "${accounts.size} total accounts",
+                onBack = if (onSettings == null) onBack else null,
+                trailingContent = if (onSettings != null) {
+                    {
+                        FilledTonalIconButton(
+                            onClick = { haptics.selection(); onSettings() },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
+                    }
+                } else null
+            )
+        }
+        if (adding) item {
+            val reducedMotion = rememberReducedMotionEnabled()
+            Card(
+                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Add account", style = MaterialTheme.typography.titleLarge)
+                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                    }
+                    ExpressiveConnectedButtonGroup(
+                        options = listOf(false, true),
+                        selected = card,
+                        onSelect = { card = it },
+                        label = { if (it) "Credit Card" else "Bank / Wallet" },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Card name" else "Account name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                    OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    if (!card) {
+                        OutlinedTextField(
+                            lastFour,
+                            { lastFour = it.filter(Char::isDigit).take(4) },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Account last 4 digits (optional)") },
+                            placeholder = { Text("e.g. 7164") },
+                            supportingText = { Text("Used to match bank SMS alerts like XX7164") },
+                            shape = MaterialTheme.shapes.medium,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            minBalance,
+                            { minBalance = it },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Minimum balance (AMB) (₹)") },
+                            placeholder = { Text("0") },
+                            supportingText = { Text("0 if account has no minimum balance requirement") },
+                            shape = MaterialTheme.shapes.medium,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true
+                        )
+                    }
+                    if (card) {
+                        OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                        OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                            OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
+                            onAdd(name.trim(), card, parsePaise(opening), lastFour, parsePaise(limit).takeIf { card && it > 0 }, cycle.toIntOrNull()?.takeIf { card && it in 1..31 }, due.toIntOrNull()?.takeIf { card && it in 1..31 }, parsedMin)
+                            name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
+                        },
+                        enabled = name.isNotBlank(),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Save") }
+                }
+            }
+        } else item {
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = { haptics.click(); adding = true },
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add account or card")
+            }
+        }
+        items(accounts, key = { it.id }) { account ->
+            if (account.isCreditCard) {
+                CreditCardAccountCard(
+                    account = account,
+                    isDefault = defaultAccountId == account.id,
+                    onManage = { managing = account }
+                )
+            } else {
+                val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
+                val ambText = if (account.minimumBalancePaise > 0L) "Min: ${money(account.minimumBalancePaise)}" else "Zero AMB"
+                val baseSubtitle = listOfNotNull("Savings", rateText, ambText).joinToString(" · ")
+                val subtitle = if (defaultAccountId == account.id) "Default · $baseSubtitle" else baseSubtitle
+                ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
+            }
+        }
+    }
+    managing?.let { managed ->
+        AccountManageDialog(
+            account = managed,
+            isDefaultAccount = defaultAccountId == managed.id,
+            onSetDefaultAccount = { shouldBeDefault ->
+                if (shouldBeDefault) {
+                    onSetDefaultAccount(managed.id)
+                } else if (defaultAccountId == managed.id) {
+                    onSetDefaultAccount(null)
+                }
+            },
+            onDismiss = { managing = null },
+            onSave = { onUpdate(it); managing = null },
+            onDelete = { onDelete(managed); managing = null },
+            onPayCard = { cardAccount -> managing = null; onPayCard(cardAccount) },
+            onPreviewBackfillInterest = onPreviewBackfillInterest,
+            onApplyBackfillInterest = onApplyBackfillInterest,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun CategoriesScreen(
+    categories: List<CategoryEntity>,
+    onBack: () -> Unit,
+    onAdd: (String, Boolean, Boolean) -> Unit,
+    onUpdate: (CategoryEntity) -> Unit,
+    onDelete: (CategoryEntity) -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    var adding by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var income by remember { mutableStateOf(false) }
+    var recordAsIncome by remember { mutableStateOf(true) }
+    var showIncomeTab by remember { mutableStateOf(false) }
+    var managing by remember { mutableStateOf<CategoryEntity?>(null) }
+    val incomeCategories = categories.filter { it.isIncomeCategory }
+    val expenseCategories = categories.filterNot { it.isIncomeCategory }
+    val visibleCategories = if (showIncomeTab) incomeCategories else expenseCategories
+    LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ExpressiveScreenHeader(
+                title = "Categories",
+                subtitle = "${categories.size} configured",
+                onBack = onBack
+            )
+        }
+        if (adding) item {
+            val reducedMotion = rememberReducedMotionEnabled()
+            Card(
+                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Add category", style = MaterialTheme.typography.titleLarge)
+                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                    }
+                    ExpressiveConnectedButtonGroup(
+                        options = listOf(false, true),
+                        selected = income,
+                        onSelect = {
+                            income = it
+                            showIncomeTab = it
+                        },
+                        label = { if (it) "Income" else "Expense" },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                    AnimatedVisibility(visible = income) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Count towards monthly income (turn off for returns or refunds)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            val createdAsIncome = income
+                            onAdd(name.trim(), createdAsIncome, recordAsIncome)
+                            showIncomeTab = createdAsIncome
+                            name = ""
+                            income = false
+                            recordAsIncome = true
+                            adding = false
+                        },
+                        enabled = name.isNotBlank(),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Save category") }
+                }
+            }
+        } else item {
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = {
+                    haptics.click()
+                    income = showIncomeTab
+                    adding = true
+                },
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add category")
+            }
+        }
+        item {
+            ExpressiveConnectedButtonGroup(
+                options = listOf(false, true),
+                selected = showIncomeTab,
+                onSelect = {
+                    showIncomeTab = it
+                    if (adding) income = it
+                },
+                label = { isIncome ->
+                    if (isIncome) "Income (${incomeCategories.size})"
+                    else "Expense (${expenseCategories.size})"
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (visibleCategories.isEmpty()) {
+            item {
+                Text(
+                    text = if (showIncomeTab) "No income categories" else "No expense categories",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        items(visibleCategories, key = { it.id }) { category ->
+            val subtitle = if (category.isDisabled) "Disabled" else ""
+            ManageableCard(category.name, "", subtitle) { haptics.click(); managing = category }
+        }
+    }
+    managing?.let { CategoryManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }) }
+}
+
+@Composable
+private fun ManageableCard(title: String, value: String, subtitle: String, onManage: () -> Unit) {
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(cardInteraction, targetScale = 0.985f)
+            .clickable(interactionSource = cardInteraction, indication = null) {
+                haptics.click()
+                onManage()
+            },
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
+                if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
+        }
+    }
+}
+
+@Composable
+private fun CreditCardAccountCard(
+    account: AccountEntity,
+    isDefault: Boolean,
+    onManage: () -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
+    val summary = remember(account.balancePaise, account.creditLimitPaise) {
+        CreditCardUsageCalculator.calculateForCard(account)
+    }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val statusColor = when {
+        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.primary
+        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.error
+        summary.isOverRecommended -> if (isDark) Color(0xFFFFB74D) else Color(0xFFB45309)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val badgeBg = when {
+        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.surfaceContainerHighest
+        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.errorContainer
+        summary.isOverRecommended -> if (isDark) Color(0xFF4A2E00) else Color(0xFFFEF3C7)
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val badgeFg = when {
+        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.onSurfaceVariant
+        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.onErrorContainer
+        summary.isOverRecommended -> if (isDark) Color(0xFFFFD180) else Color(0xFF92400E)
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val safeZoneTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val stopColor = MaterialTheme.colorScheme.onSurface
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(cardInteraction, targetScale = 0.985f)
+            .clickable(interactionSource = cardInteraction, indication = null) {
+                haptics.click()
+                onManage()
+            },
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = cardBg)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            account.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isDefault) {
+                            Surface(
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    "Default",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            money(summary.usedPaise),
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (summary.hasConfiguredLimit) {
+                            Text(
+                                "used of ${money(summary.limitPaise)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        } else {
+                            Text(
+                                if (account.maskedNumber.isNotBlank()) "••${account.maskedNumber} · No limit set" else "Credit card · No limit set",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        }
+                    }
+                }
+                ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
+            }
+
+            if (summary.hasConfiguredLimit) {
+                Canvas(
+                    modifier = Modifier.fillMaxWidth().height(20.dp)
+                ) {
+                    val barHeight = 10.dp.toPx()
+                    val barTop = (size.height - barHeight) / 2f
+                    val radius = CornerRadius(barHeight / 2f, barHeight / 2f)
+
+                    // Base track (0%..100%)
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(0f, barTop),
+                        size = Size(size.width, barHeight),
+                        cornerRadius = radius
+                    )
+                    // Subtle 0%..30% safe zone tint
+                    val stopX = size.width * CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
+                    drawRoundRect(
+                        color = safeZoneTint,
+                        topLeft = Offset(0f, barTop),
+                        size = Size(stopX, barHeight),
+                        cornerRadius = radius
+                    )
+                    // Actual usage bar
+                    if (summary.usedPaise > 0L && summary.progress > 0f) {
+                        val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
+                        drawRoundRect(
+                            color = statusColor,
+                            topLeft = Offset(0f, barTop),
+                            size = Size(fillWidth.coerceAtMost(size.width), barHeight),
+                            cornerRadius = radius
+                        )
+                    }
+                    // 30% recommended stop marker with contrast halo
+                    drawLine(
+                        color = cardBg,
+                        start = Offset(stopX, barTop - 4.dp.toPx()),
+                        end = Offset(stopX, barTop + barHeight + 4.dp.toPx()),
+                        strokeWidth = 4.5.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = stopColor,
+                        start = Offset(stopX, barTop - 3.dp.toPx()),
+                        end = Offset(stopX, barTop + barHeight + 3.dp.toPx()),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            "${summary.utilizationPercentRounded}% used",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        "30% rec. stop · ${money(summary.recommendedLimitPaise)}",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AccountManageDialog(
+    account: AccountEntity,
+    isDefaultAccount: Boolean = false,
+    onSetDefaultAccount: (Boolean) -> Unit = {},
+    onDismiss: () -> Unit,
+    onSave: (AccountEntity) -> Unit,
+    onDelete: () -> Unit,
+    onPayCard: (AccountEntity) -> Unit,
+    onPreviewBackfillInterest: (suspend (Long) -> Result<InterestBackfillPreview>)? = null,
+    onApplyBackfillInterest: ((Long, (Result<InterestBackfillResult>) -> Unit) -> Unit)? = null,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val scope = rememberCoroutineScope()
+    var backfillPreview by remember(account.id) { mutableStateOf<InterestBackfillPreview?>(null) }
+    var backfillBusy by remember(account.id) { mutableStateOf(false) }
+    var backfillStatus by remember(account.id) { mutableStateOf<String?>(null) }
+    var name by remember(account.id) { mutableStateOf(account.name) }
+    var makeDefault by remember(account.id, isDefaultAccount) { mutableStateOf(isDefaultAccount) }
+    var balance by remember(account.id) { mutableStateOf("%.2f".format(Locale.US, account.balancePaise / 100.0)) }
+    var minBalance by remember(account.id) {
+        mutableStateOf(
+            if (account.minimumBalancePaise > 0) {
+                if (account.minimumBalancePaise % 100L == 0L) (account.minimumBalancePaise / 100).toString()
+                else "%.2f".format(Locale.US, account.minimumBalancePaise / 100.0)
+            } else "0"
+        )
+    }
+    var interestRate by remember(account.id) {
+        mutableStateOf(if (account.interestRateBps > 0) "%.2f".format(Locale.US, account.interestRateBps / 100.0) else "")
+    }
+    var interestFreq by remember(account.id) {
+        mutableStateOf(runCatching { InterestCreditFrequency.valueOf(account.interestCreditFrequency) }.getOrDefault(InterestCreditFrequency.QUARTERLY))
+    }
+    var lastFour by remember(account.id) { mutableStateOf(account.maskedNumber) }
+    var limit by remember(account.id) { mutableStateOf(account.creditLimitPaise?.let { "%.2f".format(Locale.US, it / 100.0) }.orEmpty()) }
+    var cycle by remember(account.id) { mutableStateOf(account.statementCycleDay?.toString().orEmpty()) }
+    var due by remember(account.id) { mutableStateOf(account.dueDay?.toString().orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Manage account", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                if (!account.isCreditCard) {
+                    OutlinedTextField(
+                        lastFour,
+                        { lastFour = it.filter(Char::isDigit).take(4) },
+                        Modifier.fillMaxWidth(),
+                        label = { Text("Account last 4 digits (optional)") },
+                        placeholder = { Text("e.g. 7164") },
+                        supportingText = { Text("Used to match bank SMS alerts like XX7164") },
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        minBalance,
+                        { minBalance = it },
+                        Modifier.fillMaxWidth(),
+                        label = { Text("Minimum balance (AMB) (₹)") },
+                        placeholder = { Text("0") },
+                        supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                    OutlinedTextField(interestRate, { interestRate = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (% p.a.)") }, placeholder = { Text("e.g. 3.5") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    Text("Interest posting frequency", style = MaterialTheme.typography.labelLarge)
+                    ExpressiveConnectedButtonGroup(
+                        options = InterestCreditFrequency.entries.toList(),
+                        selected = interestFreq,
+                        onSelect = { interestFreq = it },
+                        label = { it.displayName },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Calculated from daily closing balances and credited ${interestFreq.displayName.lowercase()}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (SavingsInterestCalculator.isSliceSfbAccount(account)) {
+                        Text(
+                            "Slice SFB tracks 100% RBI Repo Rate: 5.25% p.a. (< 7 Oct 2026) and 5.50% p.a. (from 7 Oct 2026).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if ((interestFreq == InterestCreditFrequency.DAILY || SavingsInterestCalculator.isSliceSfbAccount(account)) &&
+                        onPreviewBackfillInterest != null && onApplyBackfillInterest != null
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                backfillBusy = true
+                                backfillStatus = null
+                                scope.launch {
+                                    onPreviewBackfillInterest(account.id)
+                                        .onSuccess { preview ->
+                                            backfillBusy = false
+                                            backfillPreview = preview
+                                        }
+                                        .onFailure { err ->
+                                            backfillBusy = false
+                                            backfillStatus = err.localizedMessage ?: "Unable to preview missing interest"
+                                        }
+                                }
+                            },
+                            enabled = !backfillBusy,
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (backfillBusy) "Scanning daily ledger…" else "Recalculate & Backfill Missing Interest")
+                        }
+                        backfillStatus?.let { statusMsg ->
+                            Text(
+                                statusMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                if (account.isCreditCard) {
+                    OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                        OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { haptics.selection(); makeDefault = !makeDefault }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Default account", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Pre-selected for new Expense, Income & From in Transfer",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = makeDefault,
+                        onCheckedChange = { haptics.selection(); makeDefault = it }
+                    )
+                }
+                Text("Accounts with transactions cannot be deleted.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (account.isCreditCard) {
+                    Button(
+                        onClick = { haptics.click(); onPayCard(account) },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text("Pay bill")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = { haptics.reject(); onDelete() },
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Delete")
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                onSetDefaultAccount(makeDefault)
+                                val parsedMin = if (!account.isCreditCard) parsePaise(minBalance).coerceAtLeast(0L) else 0L
+                                val parsedRateBps = parsePercentBps(interestRate)
+                                onSave(
+                                    account.copy(
+                                        name = name.trim(),
+                                        balancePaise = parsePaise(balance),
+                                        maskedNumber = lastFour,
+                                        creditLimitPaise = parsePaise(limit).takeIf { account.isCreditCard && it > 0 },
+                                        statementCycleDay = cycle.toIntOrNull()?.takeIf { account.isCreditCard && it in 1..31 },
+                                        dueDay = due.toIntOrNull()?.takeIf { account.isCreditCard && it in 1..31 },
+                                        minimumBalancePaise = parsedMin,
+                                        interestRateBps = parsedRateBps,
+                                        interestCalculationMethod = InterestCalculationMethod.DAILY.name,
+                                        interestCreditFrequency = interestFreq.name
+                                    )
+                                )
+                            },
+                            enabled = name.isNotBlank(),
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = null,
+    )
+    val previewDateFmt = remember { DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH) }
+    backfillPreview?.let { preview ->
+        val hasWork = preview.missingDays.isNotEmpty() || preview.dateShiftedRows.isNotEmpty()
+        AlertDialog(
+            onDismissRequest = { if (!backfillBusy) backfillPreview = null },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Daily Interest Backfill", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        preview.account.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (!hasWork) {
+                        Text(
+                            "All daily interest postings through yesterday are present and date-aligned.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        if (preview.missingDays.isNotEmpty()) {
+                            val firstDate = preview.missingDays.first().accrualDate.format(previewDateFmt)
+                            val lastDate = preview.missingDays.last().accrualDate.format(previewDateFmt)
+                            Text(
+                                "Missing days: ${preview.missingDays.size} ($firstDate to $lastDate)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                "Missing interest: +${money(preview.totalMissingInterestPaise)}",
+                                style = MaterialTheme.typography.bodyMedium.tabular(),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            preview.missingDays.take(6).forEach { day ->
+                                Text(
+                                    "${day.accrualDate.format(previewDateFmt)} · EOD ${money(day.eodBalancePaise)} -> +${money(day.amountPaise)}",
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (preview.missingDays.size > 6) {
+                                Text(
+                                    "… and ${preview.missingDays.size - 6} more missing days",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (preview.dateShiftedRows.isNotEmpty()) {
+                            Text(
+                                "Date-shifted interest entries to align (accrual + 1): ${preview.dateShiftedRows.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        Text(
+                            "Balance: ${money(preview.currentBalancePaise)} -> ${money(preview.projectedBalancePaise)}",
+                            style = MaterialTheme.typography.labelLarge.tabular(),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (hasWork && onApplyBackfillInterest != null) {
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            backfillBusy = true
+                            onApplyBackfillInterest(account.id) { result ->
+                                backfillBusy = false
+                                backfillPreview = null
+                                result.onSuccess { res ->
+                                    balance = "%.2f".format(Locale.US, res.newBalancePaise / 100.0)
+                                    backfillStatus = "Added ${res.postedCount} missing days (+${money(res.addedInterestPaise)})" +
+                                        if (res.fixedDateCount > 0) " and aligned ${res.fixedDateCount} shifted dates." else "."
+                                }.onFailure { err ->
+                                    backfillStatus = err.localizedMessage ?: "Backfill failed"
+                                }
+                            }
+                        },
+                        enabled = !backfillBusy,
+                        shapes = ButtonDefaults.shapes()
+                    ) { Text(if (backfillBusy) "Applying…" else "Apply Backfill") }
+                } else {
+                    TextButton(onClick = { backfillPreview = null }, shapes = ButtonDefaults.shapes()) { Text("Close") }
+                }
+            },
+            dismissButton = {
+                if (hasWork) {
+                    TextButton(
+                        onClick = { if (!backfillBusy) backfillPreview = null },
+                        enabled = !backfillBusy,
+                        shapes = ButtonDefaults.shapes()
+                    ) { Text("Cancel") }
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit, onSave: (CategoryEntity) -> Unit, onDelete: () -> Unit) {
+    val haptics = rememberSpendTrackHaptics()
+    var name by remember(category.id) { mutableStateOf(category.name) }
+    var income by remember(category.id) { mutableStateOf(category.isIncomeCategory) }
+    var recordAsIncome by remember(category.id) { mutableStateOf(category.recordAsIncome) }
+    var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Manage category", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
+                AnimatedVisibility(visible = income) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Count towards monthly income (turn off for returns or refunds)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(disabled, { haptics.selection(); disabled = it }); Text("Disable category (hide from new transactions)") }
+                Text("Default categories and categories used by transactions or budgets cannot be deleted.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { Button({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("Save") } },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!category.isSystemFallback) {
+                    TextButton(
+                        onClick = { haptics.reject(); onDelete() },
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Delete")
+                    }
+                }
+                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
+                    Text("Cancel")
+                }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun BudgetsScreen(
+    budgets: List<BudgetEntity>,
+    categories: List<CategoryEntity>,
+    transactions: List<TransactionEntity>,
+    onBack: () -> Unit,
+    onSave: (Long, String, Long) -> Unit,
+    onDelete: (BudgetEntity) -> Unit,
+    ensureMonth: (String) -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val month = YearMonth.now().toString()
+    LaunchedEffect(month) { ensureMonth(month) }
+    val expenseCategories = categories.filterNot { it.isIncomeCategory }
+    var adding by remember { mutableStateOf(false) }
+    var categoryIndex by remember { mutableIntStateOf(0) }
+    var categoryMenu by remember { mutableStateOf(false) }
+    var limit by remember { mutableStateOf("") }
+    val current = remember(budgets, month) { budgets.filter { it.monthKey == month } }
+    val categoryMap = remember(categories) { categories.associateBy { it.id } }
+    val monthlyCategorySpending = remember(transactions, month) {
+        val parsedYm = runCatching { YearMonth.parse(month) }.getOrElse { YearMonth.now() }
+        val startEpoch = parsedYm.atDay(1).toEpochDay()
+        val endEpoch = parsedYm.atEndOfMonth().toEpochDay()
+        val map = HashMap<Long, Long>()
+        for (t in transactions) {
+            if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in startEpoch..endEpoch) {
+                map[t.categoryId] = (map[t.categoryId] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
+            }
+        }
+        map
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ExpressiveScreenHeader(
+                title = "Budget",
+                onBack = onBack,
+                trailingContent = {
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            displayMonth(month),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            )
+        }
+        if (adding) item {
+            val reducedMotion = rememberReducedMotionEnabled()
+            Card(
+                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("New category budget", style = MaterialTheme.typography.titleLarge)
+                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                    }
+                    Box(Modifier.fillMaxWidth()) {
+                        ExpressiveSelectionField(
+                            label = "Category",
+                            value = expenseCategories.getOrNull(categoryIndex)?.name ?: "Choose",
+                            expanded = categoryMenu,
+                            onClick = { if (expenseCategories.isNotEmpty()) categoryMenu = true }
+                        )
+                        DropdownMenu(categoryMenu, { categoryMenu = false }) { expenseCategories.forEachIndexed { index, category -> DropdownMenuItem({ Text(category.name) }, { haptics.selection(); categoryIndex = index; categoryMenu = false }) } }
+                    }
+                    OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Monthly limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    Button(
+                        onClick = { haptics.confirm(); expenseCategories.getOrNull(categoryIndex)?.let { onSave(it.id, month, parsePaise(limit)); limit = ""; adding = false } },
+                        enabled = parsePaise(limit) > 0 && expenseCategories.isNotEmpty(),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Save budget") }
+                }
+            }
+        } else item {
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = { haptics.click(); adding = true },
+                shapes = ButtonDefaults.shapes(),
+                interactionSource = addInteraction,
+                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add budget")
+            }
+        }
+        if (current.isEmpty()) item {
+            ExpressiveEmptyStateCard(
+                title = "No Budgets",
+                message = "Set monthly spending caps per category to keep tabs on spending.",
+                icon = Icons.Outlined.PieChart
+            )
+        }
+        items(current, key = { it.id }) { budget ->
+            val category = categoryMap[budget.categoryId]?.name ?: "Category"
+            val used = monthlyCategorySpending[budget.categoryId] ?: 0L
+            val progress = if (budget.limitPaise > 0) (used.toFloat() / budget.limitPaise.toFloat()).coerceIn(0f, 1f) else 0f
+            val pct = if (budget.limitPaise > 0) ((used * 100.0) / budget.limitPaise).roundToInt() else 0
+            val overBudget = used > budget.limitPaise
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    category,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(100),
+                                    color = if (overBudget) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        "$pct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                                        color = if (overBudget) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
+                        }
+                        ActionIcon(Icons.Default.Delete, "Delete budget", MaterialTheme.colorScheme.error) { haptics.reject(); onDelete(budget) }
+                    }
+                    ExpressiveWavyProgressBar(
+                        progress = progress,
+                        color = if (overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                }
+            }
+        }
+    }
+}

@@ -72,7 +72,11 @@ class DefaultAccountAndPolishTest {
 
     @Test
     fun testDefaultAccountRemovedFromSettingsPreferencesButKeptInManageAccountAndAddTx() {
-        val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val appSource = listOf(
+            "ui/SpendTrackApp.kt",
+            "ui/screens/AccountsCategoriesBudgetsScreens.kt",
+            "ui/screens/SettingsHomeScreen.kt",
+        ).joinToString("\n", transform = ::readMainSource)
         val addTxSource = readMainSource("ui/transactions/AddTransactionScreen.kt")
 
         assertTrue(addTxSource.contains("defaultAccountId: Long? = null"))
@@ -144,7 +148,10 @@ class DefaultAccountAndPolishTest {
         val cardSource = readMainSource("ui/charts/SpendingAnalyticsCard.kt")
         val lineSupport = readMainSource("ui/charts/LineAreaChartSupport.kt")
         val financeCharts = readMainSource("ui/FinanceCharts.kt")
-        val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val appSource = listOf(
+            "ui/screens/LedgerAndLoansScreens.kt",
+            "ui/screens/AccountsCategoriesBudgetsScreens.kt",
+        ).joinToString("\n", transform = ::readMainSource)
 
         assertTrue(cardSource.contains("if (mode == SpendingChartMode.CATEGORIES)"))
         assertFalse(cardSource.contains("ProportionalSplitTrack"))
@@ -254,7 +261,7 @@ class DefaultAccountAndPolishTest {
         assertEquals(15_000_00L, history[0].transaction.amountPaise)
         assertEquals("Oct EMI", history[1].note)
 
-        val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val appSource = readMainSource("ui/screens/LedgerAndLoansScreens.kt")
         assertTrue(appSource.contains("LoanHistoryDialog("))
         assertTrue(appSource.contains("onShowHistory ="))
     }
@@ -265,7 +272,7 @@ class DefaultAccountAndPolishTest {
         val quickWidget = readMainSource("widget/SpendTrackQuickActionWidget.kt")
         val cardWidget = readMainSource("widget/SpendTrackCardGaugeWidget.kt")
         val configActivity = readMainSource("widget/CardWidgetConfigActivity.kt")
-        val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val appSource = readMainSource("ui/screens/SettingsHomeScreen.kt")
 
         // Centered Quick Action / Gemini widget pills
         assertTrue(geminiWidget.contains("contentAlignment = Alignment.Center"))

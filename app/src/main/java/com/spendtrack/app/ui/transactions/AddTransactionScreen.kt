@@ -835,11 +835,26 @@ fun AddTransactionScreen(
             } else null
 
             if (isRecurring && onSaveRecurring != null) {
+                val recurringAccountId = if (isTransfer) {
+                    fromAccount?.id ?: initial?.accountId
+                } else {
+                    account?.id ?: initial?.accountId
+                } ?: return@Button
+                val recurringCategoryId = if (isTransfer) {
+                    0L
+                } else {
+                    category?.id ?: initial?.categoryId ?: return@Button
+                }
+                val recurringDestinationAccountId = if (isTransfer) {
+                    toAccount?.id ?: initial?.destinationAccountId ?: return@Button
+                } else {
+                    null
+                }
                 val recurring = RecurringTransactionEntity(
                     description = description.trim(),
                     amountPaise = paise,
-                    categoryId = if (isTransfer) 0 else category!!.id,
-                    accountId = if (isTransfer) fromAccount!!.id else account!!.id,
+                    categoryId = recurringCategoryId,
+                    accountId = recurringAccountId,
                     type = transactionType,
                     frequency = frequency,
                     startDateEpochDay = dateEpochDay,
@@ -849,7 +864,7 @@ fun AddTransactionScreen(
                     isShared = shared && !isIncome && !isTransfer,
                     mySharePaise = myShareFinal,
                     sharedWith = finalSharedWith,
-                    destinationAccountId = if (isTransfer) toAccount!!.id else null,
+                    destinationAccountId = recurringDestinationAccountId,
                 )
                 onSaveRecurring(recurring)
                 if (initial != null) {
@@ -1250,7 +1265,10 @@ private fun LinkPersonBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val haptics = rememberSpendTrackHaptics()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,

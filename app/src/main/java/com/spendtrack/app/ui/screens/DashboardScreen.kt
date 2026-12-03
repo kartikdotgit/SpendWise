@@ -1,0 +1,777 @@
+package com.spendtrack.app.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.spendtrack.app.ui.DailyTransactionBarChart
+import com.spendtrack.app.ui.MetricTrend
+import com.spendtrack.app.ui.MetricTrendPill
+import com.spendtrack.app.ui.TransactionCard
+import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveSectionTitle
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.tabular
+import com.spendtrack.app.ui.dashboard.DashboardSkeleton
+import com.spendtrack.app.ui.dashboard.DashboardUiState
+import com.spendtrack.app.ui.dashboard.PendingBill
+import com.spendtrack.app.ui.dashboard.TopBudgetCategoriesEmptyCard
+import com.spendtrack.app.ui.dashboard.TopBudgetCategoryCard
+import com.spendtrack.app.ui.displayMonth
+import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.money
+import com.spendtrack.app.ui.notifications.PendingDraftsBanner
+import com.spendtrack.app.ui.spending.MonthSelectorDialog
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlin.math.abs
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CreditCardBillAlertSection(
+    pendingBills: List<PendingBill>,
+    onPayCard: (PendingBill) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val pagerState = rememberPagerState(pageCount = { pendingBills.size })
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth(),
+            pageSpacing = 12.dp
+        ) { page ->
+            val bill = pendingBills[page]
+            val card = bill.card
+            val payInteraction = remember { MutableInteractionSource() }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ExpressiveTonalIconBadge(
+                                icon = Icons.Default.Payments,
+                                contentDescription = null,
+                                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                                contentColor = MaterialTheme.colorScheme.error,
+                                polygon = MaterialShapes.Cookie9Sided,
+                                size = 42.dp,
+                                iconSize = 20.dp
+                            )
+                            Column {
+                                Text(
+                                    text = card.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                                val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
+                                val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
+                                val cycleInfo = "$startLabel - $endLabel"
+                                Text(
+                                    text = listOfNotNull(masked, cycleInfo).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (pendingBills.size > 1) {
+                            Surface(
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "${page + 1}/${pendingBills.size}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "Next bill",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column {
+                            Text(
+                                text = "Pending Bill Amount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = money(bill.statementAmountPaise),
+                                style = MaterialTheme.typography.titleLarge.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                haptics.click()
+                                onPayCard(bill)
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            interactionSource = payInteraction,
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            modifier = Modifier.pressScale(payInteraction)
+                        ) {
+                            Text(
+                                text = "Pay Now",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pendingBills.size > 1) {
+            val reducedMotion = rememberReducedMotionEnabled()
+            val dotCount = pendingBills.size
+            val activeDotColor = MaterialTheme.colorScheme.error
+            val inactiveDotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            val totalWidthDp = ((dotCount - 1) * 13 + 22).dp
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(
+                    modifier = Modifier.width(totalWidthDp).height(7.dp),
+                ) {
+                    val activeW = 22.dp.toPx()
+                    val inactiveW = 7.dp.toPx()
+                    val gapPx = 6.dp.toPx()
+                    val cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                    val pagePos = if (reducedMotion) {
+                        pagerState.currentPage.toFloat()
+                    } else {
+                        (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                            .coerceIn(0f, (dotCount - 1).toFloat())
+                    }
+                    var cursorX = 0f
+                    for (index in 0 until dotCount) {
+                        val activeFactor = (1f - abs(pagePos - index)).coerceIn(0f, 1f)
+                        val dotW = inactiveW + (activeW - inactiveW) * activeFactor
+                        drawRoundRect(
+                            color = lerp(inactiveDotColor, activeDotColor, activeFactor),
+                            topLeft = Offset(cursorX, 0f),
+                            size = Size(dotW, size.height),
+                            cornerRadius = cornerRadius,
+                        )
+                        cursorX += dotW + gapPx
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Dashboard(
+    uiState: DashboardUiState,
+    bottomContentPadding: Dp,
+    listState: LazyListState = rememberLazyListState(),
+    onMonthSelected: (YearMonth) -> Unit,
+    onOpenNetWorthBreakdown: () -> Unit,
+    onPayCard: (PendingBill) -> Unit,
+    onSettings: () -> Unit,
+    onOpenDrafts: () -> Unit = {},
+    onModalVisibilityChange: (Boolean) -> Unit = {}
+) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val isReady = uiState is DashboardUiState.Ready
+    Crossfade(
+        targetState = isReady,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationNormal,
+            easing = SpendTrackMotion.EaseOut
+        ),
+        label = "DashboardHydrationCrossfade",
+        modifier = Modifier.fillMaxSize()
+    ) { ready ->
+        if (!ready) {
+            DashboardSkeleton(
+                bottomContentPadding = bottomContentPadding,
+                onSettings = onSettings,
+                reducedMotion = reducedMotion
+            )
+        } else {
+            val readyState = uiState as? DashboardUiState.Ready ?: return@Crossfade
+            DashboardContent(
+                state = readyState,
+                bottomContentPadding = bottomContentPadding,
+                listState = listState,
+                onMonthSelected = onMonthSelected,
+                onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
+                onPayCard = onPayCard,
+                onSettings = onSettings,
+                onOpenDrafts = onOpenDrafts,
+                onModalVisibilityChange = onModalVisibilityChange,
+                reducedMotion = reducedMotion
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardContent(
+    state: DashboardUiState.Ready,
+    bottomContentPadding: Dp,
+    listState: LazyListState = rememberLazyListState(),
+    onMonthSelected: (YearMonth) -> Unit,
+    onOpenNetWorthBreakdown: () -> Unit,
+    onPayCard: (PendingBill) -> Unit,
+    onSettings: () -> Unit,
+    onOpenDrafts: () -> Unit = {},
+    onModalVisibilityChange: (Boolean) -> Unit = {},
+    reducedMotion: Boolean = rememberReducedMotionEnabled()
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val coroutineScope = rememberCoroutineScope()
+    var showMonthPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showMonthPicker) {
+        onModalVisibilityChange(showMonthPicker)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onModalVisibilityChange(false) }
+    }
+
+    val selectedMonth = state.selectedMonth
+    val isCurrentMonth = state.isCurrentMonth
+
+    if (showMonthPicker) {
+        MonthSelectorDialog(
+            selectedMonth = selectedMonth,
+            onDismiss = { showMonthPicker = false },
+            onSelectMonth = { newMonth ->
+                onMonthSelected(newMonth)
+                showMonthPicker = false
+            }
+        )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Dashboard",
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    val today = remember { LocalDate.now() }
+                    val isCurrentMonthBadge = selectedMonth == YearMonth.from(today)
+                    val monthChipInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = {
+                            haptics.selection()
+                            showMonthPicker = true
+                        },
+                        interactionSource = monthChipInteraction,
+                        shape = RoundedCornerShape(100),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.pressScale(monthChipInteraction)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            val dayOfWeek = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                            val dateText = if (isCurrentMonthBadge) {
+                                "$dayOfWeek, ${today.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))}"
+                            } else {
+                                val shortDay = today.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
+                                "${displayMonth(selectedMonth)} ($shortDay, ${today.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))})"
+                            }
+                            Text(
+                                text = dateText,
+                                style = MaterialTheme.typography.labelLarge.tabular(),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Select Month",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+                val settingsInteraction = remember { MutableInteractionSource() }
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                FilledTonalIconButton(
+                    onClick = { haptics.selection(); onSettings() },
+                    shapes = IconButtonDefaults.shapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    interactionSource = settingsInteraction,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .pressScale(settingsInteraction)
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                }
+            }
+        }
+        item {
+            SummaryCard(
+                title = "Net Worth",
+                value = money(state.netWorthBreakdown.netWorthPaise),
+                sub = "",
+                trend = state.netWorthBreakdown.trend,
+                onClick = onOpenNetWorthBreakdown
+            )
+        }
+        if (state.pendingDraftCount > 0) {
+            item {
+                PendingDraftsBanner(
+                    pendingCount = state.pendingDraftCount,
+                    onClick = onOpenDrafts
+                )
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(state.monthSpendingPaise), Modifier.weight(1f).fillMaxHeight(), state.spendingTrend)
+                SmallMetric("Income", money(state.monthIncomePaise), Modifier.weight(1f).fillMaxHeight(), state.incomeTrend)
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallMetric("Savings", money(state.availableSavingsPaise), Modifier.weight(1f).fillMaxHeight(), state.savingsTrend)
+                SmallMetric("Card Dues", money(state.cardDuesPaise), Modifier.weight(1f).fillMaxHeight(), state.cardDuesTrend)
+            }
+        }
+        if (state.pendingBills.isNotEmpty()) {
+            item {
+                CreditCardBillAlertSection(
+                    pendingBills = state.pendingBills,
+                    onPayCard = onPayCard
+                )
+            }
+        }
+        item {
+            DailyTransactionBarChart(
+                transactions = state.allTransactions,
+                selectedMonth = selectedMonth,
+                precomputedSeries = state.dailySpendingSeries,
+                reducedMotion = reducedMotion
+            )
+        }
+        item {
+            ExpressiveSectionTitle(
+                title = "Top Budgets",
+                badgeText = if (state.topBudgets.isNotEmpty()) "${state.topBudgets.size}" else null
+            )
+        }
+        if (state.topBudgets.isEmpty()) {
+            item { TopBudgetCategoriesEmptyCard() }
+        } else {
+            items(state.topBudgets, key = { "top_budget_${it.categoryId}" }) { item ->
+                TopBudgetCategoryCard(item)
+            }
+        }
+        item {
+            ExpressiveSectionTitle(
+                title = "Recent Activity",
+                badgeText = if (state.totalTransactionCount > 0) "${minOf(state.totalTransactionCount, 5)}" else null
+            )
+        }
+        if (state.recentTransactions.isEmpty()) {
+            item {
+                ExpressiveEmptyStateCard(
+                    title = "No Transactions Yet",
+                    message = "Tap + to record your first transaction",
+                    icon = Icons.Outlined.AccountBalanceWallet
+                )
+            }
+        } else {
+            items(state.recentTransactions, key = { "recent_tx_${it.id}" }) { t ->
+                TransactionCard(
+                    transaction = t,
+                    accounts = state.accounts,
+                    categories = state.categories,
+                    accountMap = state.accountMap,
+                    categoryMap = state.categoryMap
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SummaryCard(
+    title: String,
+    value: String,
+    sub: String,
+    trend: MetricTrend? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val isNetWorth = title == "Net Worth"
+    val haptics = rememberSpendTrackHaptics()
+    val cardInteraction = remember { MutableInteractionSource() }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val valueStyle = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge
+    val pillArrowStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val pillExtraPx = with(density) { 14.dp.roundToPx() }
+    val fullValuePx = remember(value, valueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val pillPx = remember(trend, pillArrowStyle, pillPctStyle, pillExtraPx, textMeasurer, density) {
+        if (trend == null) 0 else {
+            val arrow = if (trend.isUp) "▲" else "▼"
+            textMeasurer.measure(arrow, style = pillArrowStyle, maxLines = 1, softWrap = false).size.width +
+                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
+                pillExtraPx
+        }
+    }
+    val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .pressScale(cardInteraction, targetScale = 0.985f)
+                        .clickable(interactionSource = cardInteraction, indication = null) {
+                            haptics.click()
+                            onClick()
+                        }
+                } else {
+                    Modifier
+                }
+            ),
+        shape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isNetWorth) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (isNetWorth) 22.dp else 18.dp,
+                    vertical = if (isNetWorth) 20.dp else 16.dp
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .onSizeChanged { innerWidthPx = it.width },
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val reducedMotion = rememberReducedMotionEnabled()
+                    AnimatedContent(
+                        targetState = value,
+                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
+                        label = "SummaryCardValue",
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) { targetVal ->
+                        Text(
+                            targetVal,
+                            style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (trend != null && !stackTrendBelow) {
+                        MetricTrendPill(trend, onTintedContainer = isNetWorth)
+                    }
+                }
+                if (trend != null && stackTrendBelow) {
+                    MetricTrendPill(trend, onTintedContainer = isNetWorth)
+                }
+                if (sub.isNotBlank()) {
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (onClick != null) {
+                Spacer(Modifier.width(12.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = if (isNetWorth) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "View $title breakdown",
+                            tint = if (isNetWorth) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SmallMetric(
+    title: String,
+    value: String,
+    modifier: Modifier,
+    trend: MetricTrend? = null
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val baseValueStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabular()
+    val compactValueStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold).tabular()
+    val pillArrowStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+
+    val gapFullPx = with(density) { 6.dp.roundToPx() }
+    val gapCompactPx = with(density) { 4.dp.roundToPx() }
+    val pillExtraPx = with(density) { 14.dp.roundToPx() } // 5dp*2 pad + 2dp spacing + safety
+
+    val fullValuePx = remember(value, baseValueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = baseValueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val compactValuePx = remember(value, compactValueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = compactValueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val pillTextPx = remember(trend, pillArrowStyle, pillPctStyle, pillExtraPx, textMeasurer, density) {
+        if (trend == null) 0 else {
+            val arrow = if (trend.isUp) "▲" else "▼"
+            textMeasurer.measure(arrow, style = pillArrowStyle, maxLines = 1, softWrap = false).size.width +
+                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
+                pillExtraPx
+        }
+    }
+
+    val fitsFullInline = trend == null || innerWidthPx == 0 || (fullValuePx + gapFullPx + pillTextPx) <= innerWidthPx
+    val fitsCompactInline = !fitsFullInline && (compactValuePx + gapCompactPx + pillTextPx) <= innerWidthPx
+    val stackTrendBelow = !fitsFullInline && !fitsCompactInline
+
+    Card(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { innerWidthPx = it.width },
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (fitsCompactInline) 4.dp else 6.dp)
+                ) {
+                    val reducedMotion = rememberReducedMotionEnabled()
+                    AnimatedContent(
+                        targetState = value,
+                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
+                        label = "SmallMetricValue",
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) { targetVal ->
+                        Text(
+                            targetVal,
+                            style = if (fitsCompactInline) {
+                                MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp).tabular()
+                            } else {
+                                MaterialTheme.typography.titleMedium.tabular()
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (trend != null) {
+                        if (!stackTrendBelow) {
+                            MetricTrendPill(trend)
+                        }
+                    }
+                }
+                if (trend != null) {
+                    if (stackTrendBelow) {
+                        MetricTrendPill(trend)
+                    }
+                }
+            }
+        }
+    }
+}

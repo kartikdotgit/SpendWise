@@ -6,6 +6,7 @@ import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.dashboard.NetWorthCalculator
@@ -206,12 +207,13 @@ class NetWorthCalculatorTest {
     @Test
     fun testNetWorthCardUiRemovesWalletBadgeAndAddsBreakdownAndTrend() {
         val appSource = readMainSource("ui/SpendTrackApp.kt")
+        val dashboardSource = readMainSource("ui/screens/DashboardScreen.kt")
 
         // SummaryCard no longer renders the decorative wallet badge on Net Worth
-        val summaryCardStart = appSource.indexOf("@Composable private fun SummaryCard(")
-        val summaryCardEnd = appSource.indexOf("data class MetricTrend(")
+        val summaryCardStart = dashboardSource.indexOf("private fun SummaryCard(")
+        val summaryCardEnd = dashboardSource.indexOf("internal fun SmallMetric(")
         assertTrue(summaryCardStart >= 0 && summaryCardEnd > summaryCardStart)
-        val summaryCardSource = appSource.substring(summaryCardStart, summaryCardEnd)
+        val summaryCardSource = dashboardSource.substring(summaryCardStart, summaryCardEnd)
 
         assertFalse(
             "Net Worth SummaryCard must remove AccountBalanceWallet badge",
@@ -236,5 +238,130 @@ class NetWorthCalculatorTest {
         assertFalse(breakdownScreen.contains("ExpressiveSectionTitle(\n                    title = \"Credit Card Dues\""))
         assertFalse(breakdownScreen.contains("ExpressiveSectionTitle(\n                    title = \"Loans\""))
         assertFalse(breakdownScreen.contains("ExpressiveSectionTitle(\n                    title = \"Owed to You\""))
+    }
+
+    @Test
+    fun testHistoricalAccountsReverseFifoSettlementsSharedRecoveriesAndFdPrincipalMoves() {
+        val today = LocalDate.of(2026, 11, 26)
+        val cutoff = LocalDate.of(2026, 10, 26).toEpochDay()
+        val bank = AccountEntity(id = 1L, name = "Bank", balancePaise = 100_000_00L)
+
+        // Post-cutoff transactions:
+        // 1. FIFO linked settlement (+9,000p, isExcluded = true, keepInAccountBalance = false, in settlementAllocations with affectedAccountBalance = true)
+        // 2. Excluded-before-linking tx (+3,000p, affectedAccountBalance = false -> MUST NOT reverse)
+        // 3. Shared recovery from settleOwed (+5,000p, isExcluded = true, originalExpenseId = 10L, isLoanRepayment = false)
+        val txs = listOf(
+            TransactionEntity(
+                id = 101L,
+                dateEpochDay = cutoff + 2,
+                description = "Yash M.",
+                amountPaise = 9_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.INCOME,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = false,
+            ),
+            TransactionEntity(
+                id = 102L,
+                dateEpochDay = cutoff + 3,
+                description = "Excluded Linked",
+                amountPaise = 3_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.INCOME,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = false,
+            ),
+            TransactionEntity(
+                id = 103L,
+                dateEpochDay = cutoff + 4,
+                description = "Settlement from Riya",
+                amountPaise = 5_000L,
+                categoryId = 0L,
+                accountId = 1L,
+                type = TransactionType.INCOME,
+                isExcludedFromCalculations = true,
+                originalExpenseId = 10L,
+                isLoanRepayment = false,
+            ),
+        )
+        val allocations = listOf(
+            SettlementAllocationEntity(
+                id = 1L,
+                settlementTransactionId = 101L,
+                owedId = 1L,
+                appliedPaise = 9_000L,
+                personName = "Yash M.",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = cutoff + 2,
+                affectedAccountBalance = true,
+            ),
+            SettlementAllocationEntity(
+                id = 2L,
+                settlementTransactionId = 102L,
+                owedId = 2L,
+                appliedPaise = 3_000L,
+                personName = "Sanket K.",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = cutoff + 3,
+                affectedAccountBalance = false,
+            ),
+        )
+        val fds = listOf(
+            // New active FD created after cutoff (-20,000_00L out of bank without tx)
+            FixedDepositEntity(
+                id = 1L,
+                name = "New FD",
+                linkedAccountId = 1L,
+                principalPaise = 20_000_00L,
+                interestRateBps = 700,
+                startDateEpochDay = cutoff + 5,
+                maturityDateEpochDay = cutoff + 400,
+                maturityAmountPaise = 21_400_00L,
+                status = FixedDepositStatus.ACTIVE,
+                isExisting = false,
+            ),
+            // Existing FD opened before cutoff that matured after cutoff (+15,000_00L principal back to bank)
+            FixedDepositEntity(
+                id = 2L,
+                name = "Matured Existing FD",
+                linkedAccountId = 1L,
+                principalPaise = 15_000_00L,
+                interestRateBps = 700,
+                startDateEpochDay = cutoff - 100,
+                maturityDateEpochDay = cutoff + 6,
+                maturityAmountPaise = 16_000_00L,
+                status = FixedDepositStatus.MATURED,
+                isExisting = true,
+            ),
+        )
+
+        val historical = NetWorthCalculator.reconstructHistoricalAccounts(
+            accounts = listOf(bank),
+            transactions = txs,
+            compareCutoffEpoch = cutoff,
+            settlementAllocations = allocations,
+            fixedDeposits = fds,
+        ).single()
+
+        // 100,000_00 - 90_00 (FIFO) - 50_00 (shared recovery) + 20,000_00 (new FD lock reversed) - 15,000_00 (matured FD principal reversed) = 104,860_00L
+        assertEquals(104_860_00L, historical.balancePaise)
+
+        // Verify previousNetWorthPaise also tracks historical FD principal (active 20k - 20k + 15k matured = 15k active at cutoff)
+        val breakdown = NetWorthCalculator.calculate(
+            accounts = listOf(bank),
+            transactions = txs,
+            fixedDeposits = fds,
+            loans = emptyList(),
+            owed = emptyList(),
+            selectedMonth = YearMonth.from(today),
+            todayDate = today,
+            settlementAllocations = allocations,
+        )
+        // Current net worth = 100,000_00 + 20,000_00 = 120,000_00
+        assertEquals(120_000_00L, breakdown.netWorthPaise)
+        // Previous net worth = 104,860_00 + 15,000_00 = 119,860_00 (₹140 settlement/recovery net cash difference)
+        assertEquals(119_860_00L, breakdown.previousNetWorthPaise)
     }
 }

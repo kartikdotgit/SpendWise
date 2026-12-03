@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.spendtrack.app.data.backup.DailyBackupManager
 import com.spendtrack.app.data.repository.BackupRepository
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.SpendWiseNotificationListenerService
@@ -192,7 +193,7 @@ class MainActivity : FragmentActivity() {
     private fun saveBackup(text: String) {
         pendingBackupText = text
         try {
-            createBackupLauncher.launch("spendtrack-backup.json")
+            createBackupLauncher.launch(DailyBackupManager.backupFileName(java.time.LocalDate.now()))
         } catch (error: Exception) {
             pendingBackupText = null
             Toast.makeText(this, error.localizedMessage ?: "Unable to open save dialog", Toast.LENGTH_LONG).show()

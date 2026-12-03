@@ -238,6 +238,26 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         onComplete(result)
         notifyWidgets()
     }
+    fun deleteUnpairedCardPayment(
+        cardPaymentId: Long,
+        onComplete: (Result<Boolean>) -> Unit = {},
+    ) = viewModelScope.launch {
+        val result = runCatching {
+            withContext(Dispatchers.IO) { repository.deleteUnpairedCardPayment(cardPaymentId) }
+        }
+        onComplete(result)
+        notifyWidgets()
+    }
+    fun backfillUnpairedCardPayment(
+        cardPaymentId: Long,
+        onComplete: (Result<Long?>) -> Unit = {},
+    ) = viewModelScope.launch {
+        val result = runCatching {
+            withContext(Dispatchers.IO) { repository.backfillUnpairedCardPayment(cardPaymentId) }
+        }
+        onComplete(result)
+        notifyWidgets()
+    }
     fun payCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = launchAction { repository.payCard(cardId, sourceId, amountPaise, dateEpochDay); notifyWidgets() }
     fun addRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.addRecurringTransaction(schedule); notifyWidgets() }
     fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.updateRecurringTransaction(schedule); notifyWidgets() }

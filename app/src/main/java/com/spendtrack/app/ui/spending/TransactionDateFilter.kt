@@ -64,10 +64,13 @@ data class TransactionDateFilter(
             DateFilterType.CUSTOM_RANGE -> {
                 val start = customStartDateEpochDay
                 val end = customEndDateEpochDay
-                if (start == null && end == null) true
-                else if (start != null && end == null) dateEpochDay >= start
-                else if (start == null && end != null) dateEpochDay <= end
-                else dateEpochDay in start!!..end!!
+                when {
+                    start == null && end == null -> true
+                    start != null && end == null -> dateEpochDay >= start
+                    start == null && end != null -> dateEpochDay <= end
+                    start != null && end != null -> dateEpochDay in start..end
+                    else -> true
+                }
             }
             else -> true
         }

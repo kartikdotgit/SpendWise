@@ -1,5 +1,4 @@
 <resources>
-    <string name="app_name">SpendWise</string>
     <string name="widget_spendtrack_name">SpendWise Overview</string>
     <string name="widget_spendtrack_description">Glanceable spending, net worth, and quick transaction capture in Material 3 Expressive style.</string>
     <string name="widget_quick_actions_name">SpendWise Quick Actions</string>

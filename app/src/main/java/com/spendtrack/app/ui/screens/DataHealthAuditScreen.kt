@@ -33,6 +33,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -414,12 +415,90 @@ internal fun DataHealthAuditScreen(
                             )
                         }
                         currentReport.unpairedCardPayments.forEach { unpaired ->
-                            val payDate = LocalDate.ofEpochDay(unpaired.cardPayment.dateEpochDay).format(dateFmt)
-                            Text(
-                                text = "Unpaired card payment #${unpaired.cardPayment.id}: ${unpaired.sourceAccountName} -> ${unpaired.cardAccountName} · ${money(unpaired.cardPayment.amountPaise)} on $payDate",
-                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = MaterialTheme.colorScheme.error,
-                            )
+                            val cp = unpaired.cardPayment
+                            val payDate = LocalDate.ofEpochDay(cp.dateEpochDay).format(dateFmt)
+                            val canBackfill = cp.sourceAccountId > 0L && cp.sourceAccountId != cp.cardAccountId
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "${unpaired.sourceAccountName} -> ${unpaired.cardAccountName}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "$payDate · ${money(cp.amountPaise)} · No matching transfer in ledger",
+                                        style = MaterialTheme.typography.bodySmall.tabular(),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptics.confirm()
+                                                isRepairing = true
+                                                statusMessage = null
+                                                viewModel.deleteUnpairedCardPayment(cp.id) { res ->
+                                                    isRepairing = false
+                                                    res.onSuccess { deleted ->
+                                                        statusMessage = if (deleted) {
+                                                            "Deleted stale card payment #${cp.id} (${money(cp.amountPaise)} on $payDate)."
+                                                        } else {
+                                                            "Card payment #${cp.id} was already removed."
+                                                        }
+                                                        refreshAudit()
+                                                    }.onFailure { err ->
+                                                        statusMessage = "Delete failed: ${err.localizedMessage ?: "Unknown error"}"
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isRepairing && !isScanning,
+                                            shapes = ButtonDefaults.shapes(),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error,
+                                            ),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Delete stale record")
+                                        }
+                                        if (canBackfill) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    haptics.confirm()
+                                                    isRepairing = true
+                                                    statusMessage = null
+                                                    viewModel.backfillUnpairedCardPayment(cp.id) { res ->
+                                                        isRepairing = false
+                                                        res.onSuccess { txId ->
+                                                            statusMessage = if (txId != null) {
+                                                                "Backfilled transfer #$txId for ${money(cp.amountPaise)} on $payDate."
+                                                            } else {
+                                                                "Card payment #${cp.id} was not found."
+                                                            }
+                                                            refreshAudit()
+                                                        }.onFailure { err ->
+                                                            statusMessage = "Backfill failed: ${err.localizedMessage ?: "Unknown error"}"
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !isRepairing && !isScanning,
+                                                shapes = ButtonDefaults.shapes(),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("Backfill transfer")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         currentReport.malformedOwedRows.forEach { malformed ->
                             Text(

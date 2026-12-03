@@ -19,7 +19,7 @@ object CardWidgetPreferences {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putLong("$KEY_PREFIX$appWidgetId", accountId)
-            .commit()
+            .apply()
     }
 
     fun removeWidget(context: Context, appWidgetId: Int) {
@@ -27,6 +27,6 @@ object CardWidgetPreferences {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove("$KEY_PREFIX$appWidgetId")
-            .commit()
+            .apply()
     }
 }
