@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.ui.DefaultAccountPreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -218,6 +219,7 @@ fun AddTransactionScreen(
     val isIncome = transactionType == TransactionType.INCOME
     val isEditExisting = initial != null && initial.id > 0L && draftId == null
     val isDraftReview = draftId != null
+    val isRoundOffTx = initial?.isSettlementRoundoff == true
 
     val dbLinkedPerson = remember(linkedSettlement, linkedSettlementAllocations, people) {
         val personName = linkedSettlementAllocations.firstOrNull()?.personName ?: linkedSettlement?.personName
@@ -311,7 +313,9 @@ fun AddTransactionScreen(
         )
     )
 
-    val canSave = if (isTransfer) {
+    val canSave = if (isRoundOffTx) {
+        paise > 0L
+    } else if (isTransfer) {
         paise > 0 && fromAccount != null && toAccount != null && fromAccount.id != toAccount.id && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
     } else {
         paise > 0 && account != null && category != null && isSplitValid && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
@@ -416,7 +420,12 @@ fun AddTransactionScreen(
         ExpressiveConnectedButtonGroup(
             options = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER),
             selected = transactionType,
+            enabled = !isRoundOffTx,
             onSelect = { selectedType ->
+                if (isRoundOffTx) {
+                    haptics.reject()
+                    return@ExpressiveConnectedButtonGroup
+                }
                 if (isSettlementLinked && selectedType != transactionType) {
                     haptics.reject()
                     typeBlockedWarning = true
@@ -457,8 +466,9 @@ fun AddTransactionScreen(
         }
         OutlinedTextField(
             value = amount,
-            onValueChange = { amount = it },
+            onValueChange = { if (!isRoundOffTx) amount = it },
             modifier = Modifier.fillMaxWidth(),
+            enabled = !isRoundOffTx,
             label = { Text("Amount (₹)") },
             shape = MaterialTheme.shapes.medium,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -498,6 +508,26 @@ fun AddTransactionScreen(
             ) { toAccountIndex = it }
             if (fromAccount != null && toAccount != null && fromAccount.id == toAccount.id) {
                 Text("Source and destination must be different accounts.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        } else if (isRoundOffTx) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Non-cash Settlement Round-off",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                    Text(
+                        text = "Category: Net Settlement Round-off · Does not affect any Bank, UPI, or Cash wallet balance. Amount, type, category, and account are locked; only description and date can be edited.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f)
+                    )
+                }
             }
         } else {
             // Standard Income/Expense fields
@@ -577,7 +607,7 @@ fun AddTransactionScreen(
                     }
                 )
             }
-            if (!isIncome) {
+            if (!isIncome && !isRoundOffTx) {
                 Column(Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -695,34 +725,16 @@ fun AddTransactionScreen(
             }
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { haptics.selection(); isExcludedFromCalculations = !isExcludedFromCalculations }
-                .padding(vertical = 4.dp)
-        ) {
-            Checkbox(
+        if (!isRoundOffTx) {
+            ExcludeFromCalculationsSection(
                 checked = isExcludedFromCalculations,
-                onCheckedChange = { haptics.selection(); isExcludedFromCalculations = it }
-            )
-            Spacer(Modifier.width(8.dp))
-            Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
-        }
-        if (isSettlementLinked && isExcludedFromCalculations) {
-            Text(
-                text = if (isIncome) {
-                    "Auto-enabled for linked settlements so Income isn't inflated"
-                } else {
-                    "Auto-enabled for linked settlements so Spending isn't inflated"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 48.dp)
+                isSettlementLinked = isSettlementLinked,
+                isIncome = isIncome,
+                onToggle = { isExcludedFromCalculations = it }
             )
         }
 
-        if (onSaveRecurring != null) {
+        if (onSaveRecurring != null && !isRoundOffTx) {
             TransactionToggleCard(
                 title = "Make Recurring",
                 description = if (isSettlementLinked) {
@@ -925,6 +937,15 @@ fun AddTransactionScreen(
                         keepInAccountBalance = initial?.keepInAccountBalance ?: false
                     )
                 )
+            } else if (isRoundOffTx) {
+                val previous = initial
+                onSaved(
+                    SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
+                        previous = previous,
+                        editedDescription = description,
+                        editedDateEpochDay = dateEpochDay,
+                    )
+                )
             } else {
                 val accId = account?.id ?: initial?.accountId ?: 0L
                 val catId = category?.id ?: initial?.categoryId ?: 0L
@@ -944,7 +965,12 @@ fun AddTransactionScreen(
                     isLoanRepayment = initial?.isLoanRepayment ?: false,
                     splitDetails = finalSplitDetails,
                     recordAsIncome = resolvedRecordAsIncome,
-                    keepInAccountBalance = initial?.keepInAccountBalance ?: false
+                    keepInAccountBalance = initial?.keepInAccountBalance ?: false,
+                    settlementGroupId = initial?.settlementGroupId,
+                    isSettlementRoundoff = initial?.isSettlementRoundoff ?: false,
+                    affectsWalletBalance = initial?.affectsWalletBalance ?: true,
+                    originalPendingPaise = initial?.originalPendingPaise,
+                    actualSettledPaise = initial?.actualSettledPaise,
                 )
                 if (onSavedWithSettlementLink != null) {
                     onSavedWithSettlementLink(txToSave, activeLinkedPersonId)
@@ -1416,6 +1442,44 @@ private fun LinkPersonBottomSheet(
             options.forEachIndexed { index, option ->
                 DropdownMenuItem(text = { Text(option) }, onClick = { haptics.selection(); select(index); setExpanded(false) })
             }
+        }
+    }
+}
+
+@Composable
+private fun ExcludeFromCalculationsSection(
+    checked: Boolean,
+    isSettlementLinked: Boolean,
+    isIncome: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { haptics.selection(); onToggle(!checked) }
+                .padding(vertical = 4.dp)
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { haptics.selection(); onToggle(it) }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
+        }
+        if (isSettlementLinked && checked) {
+            Text(
+                text = if (isIncome) {
+                    "Auto-enabled for linked settlements so Income isn't inflated"
+                } else {
+                    "Auto-enabled for linked settlements so Spending isn't inflated"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 48.dp)
+            )
         }
     }
 }

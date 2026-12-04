@@ -534,12 +534,14 @@ class SettlementLinkingFeatureTest {
             File("src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
             File("app/src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt")
         ).first { it.exists() }.readText()
-        assertTrue("SpendTrackDatabase must declare version = 21", dbSource.contains("version = 21"))
+        assertTrue("SpendTrackDatabase must declare version = 22", dbSource.contains("version = 22"))
 
         assertEquals(19, DatabaseProvider.MIGRATION_19_20.startVersion)
         assertEquals(20, DatabaseProvider.MIGRATION_19_20.endVersion)
         assertEquals(20, DatabaseProvider.MIGRATION_20_21.startVersion)
         assertEquals(21, DatabaseProvider.MIGRATION_20_21.endVersion)
+        assertEquals(21, DatabaseProvider.MIGRATION_21_22.startVersion)
+        assertEquals(22, DatabaseProvider.MIGRATION_21_22.endVersion)
         val executedSql = mutableListOf<String>()
         val fakeSqlite = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,

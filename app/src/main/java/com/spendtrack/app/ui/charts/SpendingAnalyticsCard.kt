@@ -48,6 +48,8 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.FilledTonalToggleButtonDefaults
@@ -175,6 +177,9 @@ fun SpendingAnalyticsCard(
         mutableStateOf<Long?>(null)
     }
     var splitSideName by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
+    var includeRoundOffs by rememberSaveable { mutableStateOf(true) }
+    val hasRoundOffs = remember(transactions) { transactions.any { it.isSettlementRoundoff } }
+    val effectiveIncludeRoundOffs = if (hasRoundOffs) includeRoundOffs else true
 
     val mode = runCatching { SpendingChartMode.valueOf(modeName) }.getOrDefault(SpendingChartMode.EXPENSES)
     val expensePeriod = runCatching { SpendingChartPeriod.valueOf(expensePeriodName) }.getOrDefault(SpendingChartPeriod.WEEK)
@@ -185,22 +190,24 @@ fun SpendingAnalyticsCard(
     val activeOffset = if (mode == SpendingChartMode.CATEGORIES) categoryOffset else expenseOffset
 
     val today = remember { LocalDate.now() }
-    val expenseAnalytics = remember(transactions, categories, expensePeriod, expenseOffset, today) {
+    val expenseAnalytics = remember(transactions, categories, expensePeriod, expenseOffset, today, effectiveIncludeRoundOffs) {
         SpendingChartsCalculator.computeAnalytics(
             transactions = transactions,
             categories = categories,
             period = expensePeriod,
             offset = expenseOffset,
             today = today,
+            includeRoundOffs = effectiveIncludeRoundOffs,
         )
     }
-    val categoryAnalytics = remember(transactions, categories, categoryPeriod, categoryOffset, today) {
+    val categoryAnalytics = remember(transactions, categories, categoryPeriod, categoryOffset, today, effectiveIncludeRoundOffs) {
         SpendingChartsCalculator.computeCategoryDonutData(
             transactions = transactions,
             categories = categories,
             period = categoryPeriod,
             offset = categoryOffset,
             today = today,
+            includeRoundOffs = effectiveIncludeRoundOffs,
         )
     }
 
@@ -347,6 +354,31 @@ fun SpendingAnalyticsCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (hasRoundOffs) {
+                        FilterChip(
+                            selected = !includeRoundOffs,
+                            onClick = {
+                                haptics.selection()
+                                includeRoundOffs = !includeRoundOffs
+                            },
+                            shape = CircleShape,
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = pillUnselectedBg,
+                                labelColor = pillUnselectedText,
+                                selectedContainerColor = pillCheckedBg,
+                                selectedLabelColor = pillCheckedText,
+                            ),
+                            border = null,
+                            label = {
+                                Text(
+                                    text = if (includeRoundOffs) "Incl. round-offs" else "Excl. round-offs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                        )
+                    }
                     val prevInteraction = remember { MutableInteractionSource() }
                     FilledTonalIconButton(
                         onClick = {

@@ -1,5 +1,7 @@
 package com.spendtrack.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -68,6 +70,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -102,8 +105,13 @@ import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.SettlementLedgerManager
+import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.ui.ActionIcon
+import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -116,6 +124,8 @@ import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatDate
 import com.spendtrack.app.ui.formatDdMmmYyyy
 import com.spendtrack.app.ui.formatEpochDate
+import com.spendtrack.app.ui.formatIndianTrimmedMoney
+import com.spendtrack.app.ui.formatPaiseInput
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.ledger.LoanRepaymentHistoryCalculator
 import com.spendtrack.app.ui.ledger.LoanRepaymentRecord
@@ -411,7 +421,9 @@ internal fun PersonLedgerDetailScreen(
     onUpdateOwed: (OwedEntity) -> Unit,
     onDeleteOwed: (OwedEntity) -> Unit,
     onSettleOwed: (Long, Long, Long) -> Unit,
+    onSettleOwedWithRoundOff: (Long, Long, Long?) -> Unit = { _, _, _ -> },
     onSettlePersonNet: (String, Long, Long) -> Unit,
+    onSettlePersonWithRoundOff: (String, Long, Long?) -> Unit = { _, _, _ -> },
     onLinkExistingTransaction: (Long, Long) -> Unit,
     onUnlinkSettlement: (Long) -> Unit,
     onSquareOffPerson: (String) -> Unit,
@@ -425,13 +437,61 @@ internal fun PersonLedgerDetailScreen(
         settlementAllocations.forEach { ids += it.settlementTransactionId }
         ids
     }
+    val personOwedIds = remember(summary.entries) {
+        summary.entries.map { it.id }.toSet()
+    }
+    val personLinkedTxIds = remember(summary.entries, settlementAllocations, personOwedIds) {
+        val ids = summary.entries.mapNotNullTo(HashSet()) { it.linkedTransactionId }
+        settlementAllocations.forEach { alloc ->
+            if (alloc.owedId in personOwedIds) ids += alloc.settlementTransactionId
+        }
+        ids
+    }
     val allocationsByOwedId = remember(settlementAllocations) {
         settlementAllocations.groupBy { it.owedId }
+    }
+    val groupRoundOffsByGroupId = remember(transactions) {
+        transactions
+            .filter { it.isSettlementRoundoff && !it.settlementGroupId.isNullOrBlank() }
+            .associateBy { it.settlementGroupId!! }
+    }
+    val personGroupRoundOffs = remember(personOwedIds, personLinkedTxIds, settlementAllocations, transactions) {
+        SettlementRoundOffPolicy.resolvePersonGroupRoundOffTransactions(
+            personOwedIds = personOwedIds,
+            personLinkedTxIds = personLinkedTxIds,
+            allocations = settlementAllocations,
+            transactions = transactions,
+        )
+    }
+    val inlineRenderedGroupRoundOffIds = remember(summary.entries, allocationsByOwedId, txMap, groupRoundOffsByGroupId) {
+        val ids = HashSet<Long>()
+        summary.entries.forEach { entry ->
+            val isLinkedSettlement = entry.isSettlement || entry.linkedTransactionId != null
+            if (isLinkedSettlement) {
+                val linkedTx = entry.linkedTransactionId?.let { txMap[it] }
+                linkedTx?.settlementGroupId?.let { groupId ->
+                    groupRoundOffsByGroupId[groupId]?.let { ids += it.id }
+                }
+            } else {
+                allocationsByOwedId[entry.id].orEmpty().forEach { alloc ->
+                    ids += alloc.settlementTransactionId
+                    val allocTx = txMap[alloc.settlementTransactionId]
+                    allocTx?.settlementGroupId?.let { groupId ->
+                        groupRoundOffsByGroupId[groupId]?.let { ids += it.id }
+                    }
+                }
+            }
+        }
+        ids
+    }
+    val unattachedGroupRoundOffs = remember(personGroupRoundOffs, inlineRenderedGroupRoundOffIds) {
+        personGroupRoundOffs.filter { it.id !in inlineRenderedGroupRoundOffIds }
     }
     var managingOwed by remember { mutableStateOf<OwedEntity?>(null) }
     var settlingOwed by remember { mutableStateOf<OwedEntity?>(null) }
     var settlingNet by remember { mutableStateOf(false) }
     var confirmingSquareOff by remember { mutableStateOf(false) }
+    var confirmingQuickClose by remember { mutableStateOf(false) }
 
     val netTitle = when {
         summary.canSquareOff -> "Ready to Square Off"
@@ -501,14 +561,32 @@ internal fun PersonLedgerDetailScreen(
                             Text("Square Off Balances")
                         }
                     } else if (summary.netAmountPaise > 0L) {
-                        Button(
-                            onClick = { haptics.click(); settlingNet = true },
-                            shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Settle Up (${money(summary.netAmountPaise)})")
+                            Button(
+                                onClick = { haptics.click(); settlingNet = true },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Settle Up (${money(summary.netAmountPaise)})")
+                            }
+                            if (summary.netAmountPaise in 1L..SettlementLedgerManager.QUICK_CLOSE_MAX_PAISE) {
+                                FilledTonalButton(
+                                    onClick = { haptics.click(); confirmingQuickClose = true },
+                                    shapes = ButtonDefaults.shapes(),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Round off & Close")
+                                }
+                            }
                         }
                     }
                 }
@@ -517,7 +595,7 @@ internal fun PersonLedgerDetailScreen(
         item {
             ExpressiveSectionTitle(
                 title = "Settlement Records",
-                badgeText = "${summary.entries.size}"
+                badgeText = "${summary.entries.size + unattachedGroupRoundOffs.size}"
             )
         }
         items(summary.entries, key = { "detail_owed_${it.id}" }) { entry ->
@@ -580,6 +658,20 @@ internal fun PersonLedgerDetailScreen(
                                 text = metaParts.joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        val pairedGroupRoundOff = linkedTx?.settlementGroupId?.let { groupRoundOffsByGroupId[it] }
+                            ?.takeIf { it.id != linkedTx.id }
+                        if (pairedGroupRoundOff != null) {
+                            SettlementAllocationRecordRow(
+                                tx = pairedGroupRoundOff,
+                                dateEpochDay = pairedGroupRoundOff.dateEpochDay,
+                                appliedPaise = pairedGroupRoundOff.amountPaise,
+                                onViewTransaction = {
+                                    haptics.click()
+                                    onNavigateToOriginalTransaction(pairedGroupRoundOff.id)
+                                },
+                                onUnlink = null,
                             )
                         }
                         Row(
@@ -703,46 +795,31 @@ internal fun PersonLedgerDetailScreen(
                             )
                         }
                         val entryAllocations = allocationsByOwedId[entry.id].orEmpty()
+                        val renderedTxIds = HashSet<Long>()
                         entryAllocations.forEach { alloc ->
                             val allocTx = txMap[alloc.settlementTransactionId]
-                            val allocLabel = allocTx?.description?.ifBlank { "Linked transaction" } ?: "Linked settlement"
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                        Text(
-                                            text = "Linked: $allocLabel",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${formatDdMmmYyyy(alloc.dateEpochDay)} · Applied ${money(alloc.appliedPaise)}",
-                                            style = MaterialTheme.typography.labelSmall.tabular(),
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (allocTx != null) {
-                                            TextButton(
-                                                onClick = { haptics.click(); onNavigateToOriginalTransaction(allocTx.id) },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                            ) { Text("View") }
-                                        }
-                                        TextButton(
-                                            onClick = { haptics.selection(); onUnlinkSettlement(alloc.settlementTransactionId) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) { Text("Unlink") }
-                                    }
-                                }
+                            renderedTxIds += alloc.settlementTransactionId
+                            SettlementAllocationRecordRow(
+                                tx = allocTx,
+                                dateEpochDay = alloc.dateEpochDay,
+                                appliedPaise = alloc.appliedPaise,
+                                onViewTransaction = allocTx?.let { tx ->
+                                    { haptics.click(); onNavigateToOriginalTransaction(tx.id) }
+                                },
+                                onUnlink = if (allocTx == null || (!allocTx.isSettlementRoundoff && allocTx.settlementGroupId.isNullOrBlank())) {
+                                    { haptics.selection(); onUnlinkSettlement(alloc.settlementTransactionId) }
+                                } else null,
+                            )
+                            val pairedRoundOff = allocTx?.settlementGroupId?.let { groupRoundOffsByGroupId[it] }
+                            if (pairedRoundOff != null && pairedRoundOff.id !in renderedTxIds) {
+                                renderedTxIds += pairedRoundOff.id
+                                SettlementAllocationRecordRow(
+                                    tx = pairedRoundOff,
+                                    dateEpochDay = pairedRoundOff.dateEpochDay,
+                                    appliedPaise = pairedRoundOff.amountPaise,
+                                    onViewTransaction = { haptics.click(); onNavigateToOriginalTransaction(pairedRoundOff.id) },
+                                    onUnlink = null,
+                                )
                             }
                         }
                         Row(
@@ -782,6 +859,72 @@ internal fun PersonLedgerDetailScreen(
                 }
             }
         }
+        items(unattachedGroupRoundOffs, key = { "detail_group_roundoff_${it.id}" }) { roundOffTx ->
+            val kindLabel = if (roundOffTx.type == TransactionType.EXPENSE) "Expense" else "Income"
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(100),
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Text(
+                                    text = "Round-off · $kindLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Text(
+                                text = roundOffTx.description.ifBlank { SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME },
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = money(roundOffTx.amountPaise),
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    Text(
+                        text = "Non-cash · ${formatDdMmmYyyy(roundOffTx.dateEpochDay)}",
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            onNavigateToOriginalTransaction(roundOffTx.id)
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("View Transaction", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
     }
 
     managingOwed?.let { entry ->
@@ -810,6 +953,11 @@ internal fun PersonLedgerDetailScreen(
             onSettle = { amount, accountId ->
                 haptics.confirm()
                 onSettleOwed(entry.id, amount, accountId)
+                settlingOwed = null
+            },
+            onSettleWithRoundOff = { actualAmount, accountId ->
+                haptics.confirm()
+                onSettleOwedWithRoundOff(entry.id, actualAmount, accountId)
                 settlingOwed = null
             },
             onLinkExisting = if (resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L) {
@@ -842,6 +990,11 @@ internal fun PersonLedgerDetailScreen(
                 onSettlePersonNet(summary.normalizedName, amount, accountId)
                 settlingNet = false
             },
+            onSettleWithRoundOff = { actualAmount, accountId ->
+                haptics.confirm()
+                onSettlePersonWithRoundOff(summary.normalizedName, actualAmount, accountId)
+                settlingNet = false
+            },
             onLinkExisting = personId?.let { targetPersonId ->
                 { txId ->
                     haptics.confirm()
@@ -863,6 +1016,179 @@ internal fun PersonLedgerDetailScreen(
             }
         )
     }
+    if (confirmingQuickClose && summary.netDirection != null && summary.netAmountPaise in 1L..SettlementLedgerManager.QUICK_CLOSE_MAX_PAISE) {
+        QuickCloseConfirmDialog(
+            displayName = summary.displayName,
+            amountPaise = summary.netAmountPaise,
+            isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
+            onDismiss = { confirmingQuickClose = false },
+            onConfirm = {
+                haptics.confirm()
+                onSettlePersonWithRoundOff(summary.normalizedName, 0L, null)
+                confirmingQuickClose = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettlementAllocationRecordRow(
+    tx: TransactionEntity?,
+    dateEpochDay: Long,
+    appliedPaise: Long,
+    onViewTransaction: (() -> Unit)?,
+    onUnlink: (() -> Unit)?,
+) {
+    val isRoundOff = tx?.isSettlementRoundoff == true
+    val containerColor = if (isRoundOff) {
+        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    }
+    val contentColor = if (isRoundOff) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (isRoundOff) {
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "Round-off",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = tx.description.ifBlank { "Settlement round-off" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val kindLabel = if (tx.type == TransactionType.EXPENSE) "Expense" else "Income"
+                    Text(
+                        text = "${formatDdMmmYyyy(dateEpochDay)} · $kindLabel ${money(appliedPaise)} · Non-cash",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = contentColor.copy(alpha = 0.85f)
+                    )
+                } else {
+                    val allocLabel = tx?.description?.ifBlank { "Linked transaction" } ?: "Linked settlement"
+                    Text(
+                        text = "Linked: $allocLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${formatDdMmmYyyy(dateEpochDay)} · Applied ${money(appliedPaise)}",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = contentColor.copy(alpha = 0.85f)
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onViewTransaction != null) {
+                    TextButton(
+                        onClick = onViewTransaction,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("View") }
+                }
+                if (onUnlink != null) {
+                    TextButton(
+                        onClick = onUnlink,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("Unlink") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun QuickCloseConfirmDialog(
+    displayName: String,
+    amountPaise: Long,
+    isIncoming: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val entryTypeLabel = if (isIncoming) "Expense" else "Income"
+    val previewNote = SettlementLedgerManager.buildZeroCashWriteOffNote(amountPaise, displayName)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Round off & close balance?", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isIncoming) {
+                        "$displayName owes you ${money(amountPaise)}. Closing with ₹0 received will log:"
+                    } else {
+                        "You owe $displayName ${money(amountPaise)}. Closing with ₹0 paid will log:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "$entryTypeLabel ${money(amountPaise)} · ${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}",
+                            style = MaterialTheme.typography.titleSmall.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = previewNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = "No bank, UPI, or cash wallet balance will change. $displayName's pending balance becomes ₹0.00.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, shapes = ButtonDefaults.shapes()) {
+                Text("Round off & Close")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -1534,6 +1860,7 @@ private fun SettleOwedDialog(
     linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
     onSettle: (Long, Long) -> Unit,
+    onSettleWithRoundOff: (Long, Long) -> Unit = onSettle,
     onLinkExisting: ((Long) -> Unit)? = null,
 ) {
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
@@ -1553,6 +1880,7 @@ private fun SettleOwedDialog(
         linkedTransactionIds = linkedTransactionIds,
         onDismiss = onDismiss,
         onSettle = onSettle,
+        onSettleWithRoundOff = onSettleWithRoundOff,
         onLinkExisting = onLinkExisting,
     )
 }
@@ -1571,9 +1899,11 @@ private fun SettleBalanceBottomSheet(
     linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
     onSettle: (Long, Long) -> Unit,
+    onSettleWithRoundOff: (Long, Long) -> Unit = onSettle,
     onLinkExisting: ((Long) -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -1588,13 +1918,24 @@ private fun SettleBalanceBottomSheet(
     var accountMenuExpanded by remember { mutableStateOf(false) }
     val selectedAccount = eligibleAccounts.getOrNull(selectedAccountIndex)
 
-    var isFullSettlement by remember(itemKey) { mutableStateOf(true) }
-    var customAmountText by remember(itemKey) { mutableStateOf("") }
-    val effectivePaise = if (isFullSettlement) {
-        maxAmountPaise
-    } else {
-        parsePaise(customAmountText).coerceAtMost(maxAmountPaise)
-    }
+    var amountText by remember(itemKey) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
+    var roundOffEnabled by remember(itemKey) { mutableStateOf(false) }
+    val enteredPaise = parsePaise(amountText)
+    val roundOffUi = SettlementRoundOffPolicy.computeSettleUpUiState(
+        pendingPaise = maxAmountPaise,
+        enteredPaise = enteredPaise,
+        userToggleEnabled = roundOffEnabled,
+        isIncoming = isIncoming,
+    )
+    val diffPaise = roundOffUi.diffPaise
+    val differsFromPending = roundOffUi.differsFromPending
+    val isOverpayment = roundOffUi.isOverpayment
+    val effectiveRoundOff = roundOffUi.effectiveToggleEnabled
+    val isToggleLocked = roundOffUi.isToggleLocked
+    val isSmallDiffSuggestion = roundOffUi.isSmallDiffSuggested
+    val isLargeGapWarning = roundOffUi.showLargeGapWarning
+    val isRoundOffExpense = roundOffUi.isRoundOffExpense
+    val canConfirmRecordNew = enteredPaise > 0L && selectedAccount != null
 
     var searchQuery by remember(itemKey) { mutableStateOf("") }
     var selectedTxId by remember(itemKey) { mutableStateOf<Long?>(null) }
@@ -1676,29 +2017,166 @@ private fun SettleBalanceBottomSheet(
             }
 
             if (activeTab == SettleUpTab.RECORD_NEW || !canLinkExisting) {
-                ExpressiveConnectedButtonGroup(
-                    options = listOf(true, false),
-                    selected = isFullSettlement,
-                    onSelect = { full ->
-                        isFullSettlement = full
-                        if (full) customAmountText = ""
-                    },
-                    label = { full -> if (full) "Full (${money(maxAmountPaise)})" else "Custom" },
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Start),
+                    label = { Text(if (isIncoming) "Amount received (₹)" else "Amount paid (₹)") },
+                    supportingText = { Text("Exact pending balance: ${money(maxAmountPaise)}") },
+                    trailingIcon = if (enteredPaise != maxAmountPaise) {
+                        {
+                            TextButton(
+                                onClick = {
+                                    haptics.selection()
+                                    amountText = formatPaiseInput(maxAmountPaise)
+                                    roundOffEnabled = false
+                                }
+                            ) {
+                                Text("Exact")
+                            }
+                        }
+                    } else null,
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true
                 )
 
-                if (!isFullSettlement) {
-                    OutlinedTextField(
-                        value = customAmountText,
-                        onValueChange = { customAmountText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Start),
-                        label = { Text("Custom amount (₹)") },
-                        placeholder = { Text("Max: ${money(maxAmountPaise)}") },
-                        shape = MaterialTheme.shapes.medium,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
+                AnimatedVisibility(
+                    visible = differsFromPending,
+                    enter = SpendTrackMotion.expandEnter(reducedMotion),
+                    exit = SpendTrackMotion.expandExit(reducedMotion),
+                ) {
+                    val toggleCardBg = when {
+                        isSmallDiffSuggestion -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerLow
+                    }
+                    val toggleBorder = if (isSmallDiffSuggestion) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    } else null
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = toggleCardBg),
+                        border = toggleBorder
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isToggleLocked) {
+                                        haptics.selection()
+                                        roundOffEnabled = !roundOffEnabled
+                                    },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isToggleLocked) {
+                                        Surface(
+                                            shape = RoundedCornerShape(100),
+                                            color = MaterialTheme.colorScheme.tertiaryContainer
+                                        ) {
+                                            Text(
+                                                text = "Auto-enabled · Overpayment",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (isSmallDiffSuggestion) {
+                                        Surface(
+                                            shape = RoundedCornerShape(100),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "Suggested · Small difference",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Mark as fully settled (round off ${money(diffPaise)})",
+                                        style = MaterialTheme.typography.titleSmall.tabular(),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Switch(
+                                    checked = effectiveRoundOff,
+                                    enabled = !isToggleLocked,
+                                    onCheckedChange = {
+                                        if (!isToggleLocked) {
+                                            haptics.selection()
+                                            roundOffEnabled = it
+                                        }
+                                    }
+                                )
+                            }
+
+                            if (effectiveRoundOff) {
+                                val roundOffKind = if (isRoundOffExpense) "Expense" else "Income"
+                                val accountLabel = selectedAccount?.name ?: "Account"
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Logs ${formatIndianTrimmedMoney(enteredPaise)} to $accountLabel + ${formatIndianTrimmedMoney(diffPaise)} $roundOffKind (${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}). Balance becomes ₹0.",
+                                        style = MaterialTheme.typography.bodySmall.tabular(),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                                if (isLargeGapWarning) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.medium,
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.WarningAmber,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Large difference (${money(diffPaise)}): verify you intend to write off this full balance rather than record a partial settlement.",
+                                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (eligibleAccounts.isNotEmpty()) {
@@ -1729,16 +2207,28 @@ private fun SettleBalanceBottomSheet(
 
                 Button(
                     onClick = {
-                        if (effectivePaise > 0 && selectedAccount != null) {
+                        val account = selectedAccount
+                        if (enteredPaise > 0L && account != null) {
                             haptics.confirm()
-                            onSettle(effectivePaise, selectedAccount.id)
+                            if (differsFromPending && effectiveRoundOff) {
+                                onSettleWithRoundOff(enteredPaise, account.id)
+                            } else {
+                                onSettle(enteredPaise, account.id)
+                            }
                         }
                     },
-                    enabled = effectivePaise > 0 && selectedAccount != null,
+                    enabled = canConfirmRecordNew,
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
-                    Text("Confirm (${money(effectivePaise)})")
+                    Text(
+                        if (differsFromPending && effectiveRoundOff) {
+                            "Confirm & Round off (${money(enteredPaise)})"
+                        } else {
+                            "Confirm (${money(enteredPaise)})"
+                        }
+                    )
+                }
                 }
             } else {
                 OutlinedTextField(

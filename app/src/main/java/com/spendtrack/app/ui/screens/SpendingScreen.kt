@@ -74,6 +74,9 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.repository.SettlementDeleteMode
+import com.spendtrack.app.data.repository.SettlementDeletePolicy
+import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.ui.TransactionCard
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -106,7 +109,7 @@ internal fun Spending(
     accounts: List<AccountEntity>,
     owed: List<OwedEntity> = emptyList(),
     settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
-    remove: (Long) -> Unit,
+    remove: (Long, Boolean) -> Unit,
     bottomContentPadding: Dp,
     listState: LazyListState,
     query: String,
@@ -136,7 +139,7 @@ internal fun Spending(
     var accountExpanded by remember { mutableStateOf(false) }
     var showCustomDateRangeDialog by remember { mutableStateOf(false) }
     var showAmountRangeDialog by remember { mutableStateOf(false) }
-    var deletingLinkedTx by remember { mutableStateOf<Pair<TransactionEntity, String>?>(null) }
+    var deletingLinkedTx by remember { mutableStateOf<Triple<TransactionEntity, String?, SettlementDeletePolicy>?>(null) }
 
     val hasModalOpen = categoryExpanded || dateExpanded || accountExpanded || showCustomDateRangeDialog || showAmountRangeDialog || deletingLinkedTx != null
     LaunchedEffect(hasModalOpen) {
@@ -149,8 +152,8 @@ internal fun Spending(
     var maximumAmountText by rememberSaveable(amountRange.maximumPaise) { mutableStateOf(amountRange.maximumPaise?.let(::formatPaiseInput).orEmpty()) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
-    val linkedSettlementByTxId = remember(owed, settlementAllocations) {
-        resolveLinkedSettlementPersonByTxId(owed, settlementAllocations)
+    val linkedSettlementByTxId = remember(owed, settlementAllocations, transactions) {
+        resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions)
     }
 
     val visible = remember(transactions, query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter, categories, accounts) {
@@ -303,16 +306,49 @@ internal fun Spending(
             dismissButton = {}
         )
     }
-    deletingLinkedTx?.let { (tx, linkedPersonName) ->
+    deletingLinkedTx?.let { (tx, linkedPersonName, deletePolicy) ->
+        val pairedSibling = deletePolicy.pairedSibling
+        val hasPairedGroup = pairedSibling != null
+        val allowSingleDelete = deletePolicy.mode == SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED
+        val targetPerson = linkedPersonName ?: "this person"
         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         AlertDialog(
             onDismissRequest = { deletingLinkedTx = null },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Delete Linked Transaction?", style = MaterialTheme.typography.titleLarge) },
-            text = {
+            title = {
                 Text(
-                    text = "Deleting \"${tx.description.ifBlank { "this transaction" }}\" (${money(tx.amountPaise)}) will also remove its linked Personal Ledger settlement for $linkedPersonName and restore their owed balance.",
+                    text = when (deletePolicy.mode) {
+                        SettlementDeleteMode.PAIR_ATOMIC_ONLY -> "Delete Overpayment Settlement Pair?"
+                        SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED -> "Delete Settlement & Round-off?"
+                        SettlementDeleteMode.LINKED_SINGLE -> {
+                            if (tx.isSettlementRoundoff) "Delete Round-off Entry?" else "Delete Linked Transaction?"
+                        }
+                        SettlementDeleteMode.STANDARD -> "Delete Transaction?"
+                    },
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                val msg = when (deletePolicy.mode) {
+                    SettlementDeleteMode.PAIR_ATOMIC_ONLY -> {
+                        val siblingDesc = pairedSibling!!.description.ifBlank { "Paired entry" }
+                        val originalNote = tx.originalPendingPaise?.let { " Restores original ${money(it)} pending balance for $targetPerson." }.orEmpty()
+                        "This overpayment settlement and its round-off entry are locked together so cash never becomes untracked in P&L:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(pairedSibling.amountPaise)})\n\nDeleting will atomically remove both entries and restore the ledger.$originalNote"
+                    }
+                    SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED -> {
+                        val siblingDesc = pairedSibling!!.description.ifBlank { "Paired entry" }
+                        val originalNote = tx.originalPendingPaise?.let { " Restores original ${money(it)} pending balance for $targetPerson." }.orEmpty()
+                        "This entry is paired via settlement round-off:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(pairedSibling.amountPaise)})\n\nDelete both linked entries together (recommended to avoid orphaned round-offs), or delete only the selected entry?$originalNote"
+                    }
+                    else -> if (tx.isSettlementRoundoff) {
+                        "Deleting \"${tx.description.ifBlank { "this round-off" }}\" (${money(tx.amountPaise)}) will undo the write-off and restore $targetPerson's pending balance. No wallet balance will change."
+                    } else {
+                        "Deleting \"${tx.description.ifBlank { "this transaction" }}\" (${money(tx.amountPaise)}) will also remove its linked Personal Ledger settlement for $targetPerson and restore their owed balance."
+                    }
+                }
+                Text(
+                    text = msg,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -321,7 +357,7 @@ internal fun Spending(
                 Button(
                     onClick = {
                         haptics.reject()
-                        remove(tx.id)
+                        remove(tx.id, hasPairedGroup)
                         deletingLinkedTx = null
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -330,15 +366,32 @@ internal fun Spending(
                     ),
                     shapes = ButtonDefaults.shapes()
                 ) {
-                    Text("Delete Both")
+                    Text(if (hasPairedGroup) "Delete Both" else "Delete & Restore")
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = { haptics.click(); deletingLinkedTx = null },
-                    shapes = ButtonDefaults.shapes()
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Cancel")
+                    if (allowSingleDelete) {
+                        TextButton(
+                            onClick = {
+                                haptics.reject()
+                                remove(tx.id, false)
+                                deletingLinkedTx = null
+                            },
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text("Only Selected")
+                        }
+                    }
+                    TextButton(
+                        onClick = { haptics.click(); deletingLinkedTx = null },
+                        shapes = ButtonDefaults.shapes()
+                    ) {
+                        Text("Cancel")
+                    }
                 }
             }
         )
@@ -687,10 +740,11 @@ internal fun Spending(
                 categoryMap = categoryMap,
                 onEdit = onEdit,
                 onDelete = { txId ->
-                    if (linkedPersonName != null) {
-                        deletingLinkedTx = t to linkedPersonName
+                    val policy = SettlementRoundOffPolicy.resolveDeletePolicy(t, transactions, linkedPersonName)
+                    if (policy.mode != SettlementDeleteMode.STANDARD) {
+                        deletingLinkedTx = Triple(t, linkedPersonName, policy)
                     } else {
-                        remove(txId)
+                        remove(txId, false)
                     }
                 },
                 isHighlighted = t.id == focusedTransactionId,

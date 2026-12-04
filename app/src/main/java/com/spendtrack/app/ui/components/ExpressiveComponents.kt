@@ -157,6 +157,7 @@ fun <T> ExpressiveConnectedButtonGroup(
     height: Dp = 42.dp,
     textStyle: TextStyle = MaterialTheme.typography.labelLarge,
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+    enabled: Boolean = true,
 ) {
     val haptics = rememberSpendTrackHaptics()
     Row(
@@ -177,11 +178,12 @@ fun <T> ExpressiveConnectedButtonGroup(
             FilledTonalToggleButton(
                 checked = checked,
                 onCheckedChange = {
-                    if (!checked) {
+                    if (enabled && !checked) {
                         haptics.selection()
                         onSelect(item)
                     }
                 },
+                enabled = enabled,
                 shapes = shapes,
                 colors = FilledTonalToggleButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,

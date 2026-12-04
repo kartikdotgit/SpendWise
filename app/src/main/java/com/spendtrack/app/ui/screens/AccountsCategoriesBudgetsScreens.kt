@@ -405,7 +405,10 @@ internal fun CategoriesScreen(
             }
         }
         items(visibleCategories, key = { it.id }) { category ->
-            val subtitle = if (category.isDisabled) "Disabled" else ""
+            val subtitle = listOfNotNull(
+                if (category.isSystemCategory) "System · Non-deletable" else null,
+                if (category.isDisabled) "Disabled" else null,
+            ).joinToString(" · ")
             ManageableCard(category.name, "", subtitle) { haptics.click(); managing = category }
         }
     }
@@ -965,6 +968,7 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
     var income by remember(category.id) { mutableStateOf(category.isIncomeCategory) }
     var recordAsIncome by remember(category.id) { mutableStateOf(category.recordAsIncome) }
     var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
+    val isSystemProtected = category.isSystemCategory
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = MaterialTheme.shapes.extraLarge,
@@ -972,17 +976,28 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
         title = { Text("Manage category", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(income, { haptics.selection(); income = it }); Text("Income category") }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (!isSystemProtected) name = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !isSystemProtected,
+                    label = { Text("Category name") },
+                    shape = MaterialTheme.shapes.medium,
+                    singleLine = true
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(income, { if (!isSystemProtected) { haptics.selection(); income = it } }, enabled = !isSystemProtected)
+                    Text("Income category")
+                }
                 AnimatedVisibility(visible = income) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                            .clickable(enabled = !isSystemProtected) { haptics.selection(); recordAsIncome = !recordAsIncome }
                             .padding(vertical = 4.dp)
                     ) {
-                        Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                        Checkbox(recordAsIncome, { if (!isSystemProtected) { haptics.selection(); recordAsIncome = it } }, enabled = !isSystemProtected)
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text("Record as income", style = MaterialTheme.typography.bodyMedium)
@@ -994,24 +1009,40 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(disabled, { haptics.selection(); disabled = it }); Text("Disable category (hide from new transactions)") }
-                Text("Default categories and categories used by transactions or budgets cannot be deleted.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(disabled, { if (!isSystemProtected) { haptics.selection(); disabled = it } }, enabled = !isSystemProtected)
+                    Text("Disable category (hide from new transactions)")
+                }
+                Text(
+                    if (isSystemProtected) "System category used automatically for settlement round-offs and cannot be deleted."
+                    else "Default categories and categories used by transactions or budgets cannot be deleted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
-        confirmButton = { Button({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("Save") } },
+        confirmButton = {
+            if (!isSystemProtected) {
+                Button({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("Save") }
+            } else {
+                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) { Text("Done") }
+            }
+        },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!category.isSystemFallback) {
-                    TextButton(
-                        onClick = { haptics.reject(); onDelete() },
-                        shapes = ButtonDefaults.shapes(),
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) {
-                        Text("Delete")
+            if (!isSystemProtected) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!category.isSystemFallback) {
+                        TextButton(
+                            onClick = { haptics.reject(); onDelete() },
+                            shapes = ButtonDefaults.shapes(),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) {
+                            Text("Delete")
+                        }
                     }
-                }
-                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
-                    Text("Cancel")
+                    TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
+                        Text("Cancel")
+                    }
                 }
             }
         },

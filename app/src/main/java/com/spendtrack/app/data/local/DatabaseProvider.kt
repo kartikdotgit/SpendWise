@@ -14,7 +14,7 @@ object DatabaseProvider {
                 context.applicationContext,
                 SpendTrackDatabase::class.java,
                 "spendtrack.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
                 .build()
                 .also { instance = it }
         }
@@ -208,6 +208,44 @@ object DatabaseProvider {
                       WHERE c.id = `transactions`.`categoryId`
                         AND c.isIncomeCategory != (CASE WHEN `transactions`.`type` = 'INCOME' THEN 1 ELSE 0 END)
                   )
+                """.trimIndent()
+            )
+        }
+    }
+    internal val MIGRATION_21_22 = object : Migration(21, 22) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `settlementGroupId` TEXT")
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `isSettlementRoundoff` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `affectsWalletBalance` INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `originalPendingPaise` INTEGER")
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `actualSettledPaise` INTEGER")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_settlementGroupId` ON `transactions` (`settlementGroupId`)")
+            db.execSQL("ALTER TABLE `categories` ADD COLUMN `isSystemCategory` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                """
+                UPDATE `categories`
+                SET `isSystemCategory` = 1, `isDisabled` = 0
+                WHERE LOWER(TRIM(`name`)) = 'net settlement round-off'
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO `categories` (`name`, `isIncomeCategory`, `isSystemFallback`, `isSystemCategory`, `isDisabled`, `recordAsIncome`)
+                SELECT 'Net Settlement Round-off', 0, 0, 1, 0, 1
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM `categories`
+                    WHERE LOWER(TRIM(`name`)) = 'net settlement round-off' AND `isIncomeCategory` = 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO `categories` (`name`, `isIncomeCategory`, `isSystemFallback`, `isSystemCategory`, `isDisabled`, `recordAsIncome`)
+                SELECT 'Net Settlement Round-off', 1, 0, 1, 0, 1
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM `categories`
+                    WHERE LOWER(TRIM(`name`)) = 'net settlement round-off' AND `isIncomeCategory` = 1
+                )
                 """.trimIndent()
             )
         }

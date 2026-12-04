@@ -126,8 +126,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.addTransaction(value)
         notifyWidgets()
     }
-    fun deleteTransaction(id: Long) = launchAction {
-        repository.deleteTransaction(id)
+    fun deleteTransaction(id: Long, deleteLinkedSettlementGroup: Boolean = false) = launchAction {
+        repository.deleteTransaction(id, deleteLinkedSettlementGroup)
         notifyWidgets()
     }
     fun updateTransaction(value: TransactionEntity) = launchAction {
@@ -197,8 +197,28 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.settleOwed(owedId, amountPaise, accountId, dateEpochDay, settlementNote)
         notifyWidgets()
     }
+    fun settleOwedWithRoundOff(
+        owedId: Long,
+        actualAmountPaise: Long,
+        accountId: Long?,
+        dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
+        settlementNote: String = "",
+    ) = launchAction {
+        repository.settleOwedWithRoundOff(owedId, actualAmountPaise, accountId, dateEpochDay, settlementNote)
+        notifyWidgets()
+    }
     fun settlePersonNet(normalizedPersonName: String, amountPaise: Long, accountId: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), settlementNote: String = "") = launchAction {
         repository.settlePersonNet(normalizedPersonName, amountPaise, accountId, dateEpochDay, settlementNote)
+        notifyWidgets()
+    }
+    fun settlePersonWithRoundOff(
+        normalizedPersonName: String,
+        actualAmountPaise: Long,
+        accountId: Long?,
+        dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
+        settlementNote: String = "",
+    ) = launchAction {
+        repository.settlePersonWithRoundOff(normalizedPersonName, actualAmountPaise, accountId, dateEpochDay, settlementNote)
         notifyWidgets()
     }
     fun squareOffPerson(normalizedPersonName: String) = launchAction {

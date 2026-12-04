@@ -267,6 +267,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             settlementTxIds: Set<Long>,
         ): List<TransactionEntity> = allTransactions.asSequence()
             .filter { tx ->
+                if (!tx.affectsWalletBalance || tx.isSettlementRoundoff) return@filter false
                 val touchesAccount = tx.accountId == account.id || tx.destinationAccountId == account.id
                 if (!touchesAccount) return@filter false
                 if (isSliceAccount) {
@@ -305,7 +306,10 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 .mapNotNull { SavingsInterestCalculator.extractAccrualDate(it, frequency)?.toEpochDay() }
                 .minOrNull()
             val earliestTx = allTransactions.asSequence()
-                .filter { it.accountId == account.id || it.destinationAccountId == account.id }
+                .filter {
+                    it.affectsWalletBalance && !it.isSettlementRoundoff &&
+                        (it.accountId == account.id || it.destinationAccountId == account.id)
+                }
                 .minOfOrNull { it.dateEpochDay }
             val startEpoch = listOfNotNull(earliestInterest, earliestTx).minOrNull()
                 ?: account.lastInterestPostingEpochDay?.let { it + 1L }

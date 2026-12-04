@@ -149,14 +149,16 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun ensureStarterData() = database.withTransaction {
-        if (database.categories().count() > 0) return@withTransaction
-        listOf("Food", "Transport", "Shopping", "Bills", "Other").forEach {
-            database.categories().insert(CategoryEntity(name = it, isSystemFallback = it == "Other"))
+        if (database.categories().count() == 0) {
+            listOf("Food", "Transport", "Shopping", "Bills", "Other").forEach {
+                database.categories().insert(CategoryEntity(name = it, isSystemFallback = it == "Other"))
+            }
+            listOf("Salary", "Freelance Income", "Interest", "Refunds", "Other income").forEach {
+                database.categories().insert(CategoryEntity(name = it, isIncomeCategory = true))
+            }
+            database.accounts().insert(AccountEntity(name = "Cash", bank = "Wallet"))
         }
-        listOf("Salary", "Freelance Income", "Interest", "Refunds", "Other income").forEach {
-            database.categories().insert(CategoryEntity(name = it, isIncomeCategory = true))
-        }
-        database.accounts().insert(AccountEntity(name = "Cash", bank = "Wallet"))
+        settlementManager.ensureSystemRoundOffCategories()
     }
 
     private suspend fun validateAndPrepareCategoryForWrite(
@@ -190,6 +192,16 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         split?.participants?.forEach { ensurePerson(it) }
         split?.shares?.keys?.forEach { ensurePerson(it) }
         preparedTx.sharedWith.split(",").forEach { ensurePerson(it) }
+        val isNonCashRoundOff = preparedTx.isSettlementRoundoff || !preparedTx.affectsWalletBalance
+        if (isNonCashRoundOff) {
+            val normalizedTx = preparedTx.copy(
+                affectsWalletBalance = false,
+                keepInAccountBalance = false,
+            )
+            val id = database.transactions().insert(normalizedTx)
+            recordSharedRecovery(normalizedTx.copy(id = id))
+            return@withTransaction id
+        }
         val account = database.accounts().getById(preparedTx.accountId) ?: error("Choose a valid account")
         if (preparedTx.type == TransactionType.TRANSFER) {
             val destAccount = preparedTx.destinationAccountId?.let { database.accounts().getById(it) }
@@ -224,9 +236,37 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         }
     }
 
-    suspend fun deleteTransaction(id: Long) = database.withTransaction {
-        val transaction = database.transactions().getById(id) ?: return@withTransaction
-        val account = database.accounts().getById(transaction.accountId)
+    suspend fun deleteTransaction(id: Long, deleteLinkedSettlementGroup: Boolean = false) = database.withTransaction {
+        val target = database.transactions().getById(id) ?: return@withTransaction
+        val groupId = target.settlementGroupId?.takeIf { it.isNotBlank() }
+        val groupTransactions = if (groupId != null) {
+            database.transactions().observeAll().first().filter { it.settlementGroupId == groupId }
+        } else {
+            emptyList()
+        }
+        val pairedSibling = groupTransactions.firstOrNull { it.id != target.id }
+        val isOverpaymentPair = SettlementRoundOffPolicy.isOverpaymentSettlementPair(target, pairedSibling)
+        if (!deleteLinkedSettlementGroup && isOverpaymentPair) {
+            throw IllegalStateException("Overpayment settlement and round-off entry must be deleted together")
+        }
+        if (deleteLinkedSettlementGroup && groupId != null) {
+            for (groupTx in groupTransactions) {
+                deleteSingleTransactionInternal(groupTx)
+            }
+        } else {
+            deleteSingleTransactionInternal(target)
+            if (groupId != null) {
+                for (sibling in groupTransactions) {
+                    if (sibling.id != target.id) {
+                        database.transactions().update(sibling.copy(settlementGroupId = null))
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun deleteSingleTransactionInternal(transaction: TransactionEntity) {
+        val account = if (transaction.accountId > 0L) database.accounts().getById(transaction.accountId) else null
         val isAutomatedInterest = transaction.type == TransactionType.INCOME &&
             SavingsInterestCalculator.isAutomatedInterestDescription(transaction.description)
 
@@ -290,7 +330,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     )
                 }
             }
-            if (!isAutomatedInterest) {
+            if (!isAutomatedInterest && revertAccountBalance && transaction.accountId > 0L) {
                 recalculateSliceAccountInterestIfNeeded(transaction.accountId, transaction.dateEpochDay)
             }
         }
@@ -328,7 +368,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val legacyLinkedOwed = database.owed().getByLinkedTransactionId(previous.id)
         val linkedPersonName = existingAllocations.firstOrNull()?.personName ?: legacyLinkedOwed?.personName
         val isLinkedSettlement = existingAllocations.isNotEmpty() || legacyLinkedOwed != null
-        if (linkedPersonName != null) {
+        if (!previous.isSettlementRoundoff && linkedPersonName != null) {
             require(transaction.type == previous.type) {
                 "Unlink this transaction from $linkedPersonName's settlement before changing its type"
             }
@@ -336,10 +376,20 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 "Linked settlement amount must be positive"
             }
         }
-        val validatedTx = validateAndPrepareCategoryForWrite(transaction, previous)
+        val candidateTx = if (previous.isSettlementRoundoff) {
+            SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
+                previous = previous,
+                editedDescription = transaction.description,
+                editedDateEpochDay = transaction.dateEpochDay,
+            )
+        } else {
+            transaction
+        }
+        val validatedTx = validateAndPrepareCategoryForWrite(candidateTx, previous)
         val affectedSettlementTxIds = if (existingAllocations.any { it.affectedAccountBalance }) setOf(previous.id) else emptySet()
         val wasInBalanceBefore = affectsAccountBalance(previous, affectedSettlementTxIds)
         val updated = when {
+            previous.isSettlementRoundoff -> validatedTx
             previous.isLoanRepayment -> {
                 require(validatedTx.type == TransactionType.EXPENSE) { "A loan repayment must remain an expense" }
                 require(validatedTx.amountPaise > 0L) { "Repayment amount must be positive" }
@@ -360,8 +410,13 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             }
             isLinkedSettlement -> {
                 validatedTx.copy(
-                    keepInAccountBalance = false,
+                    keepInAccountBalance = previous.keepInAccountBalance && !previous.isSettlementRoundoff,
                     recordAsIncome = if (validatedTx.type == TransactionType.INCOME) false else validatedTx.recordAsIncome,
+                    settlementGroupId = previous.settlementGroupId,
+                    isSettlementRoundoff = previous.isSettlementRoundoff,
+                    affectsWalletBalance = previous.affectsWalletBalance,
+                    originalPendingPaise = previous.originalPendingPaise,
+                    actualSettledPaise = previous.actualSettledPaise,
                 )
             }
             else -> {
@@ -370,7 +425,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 } else {
                     false
                 }
-                validatedTx.copy(keepInAccountBalance = nextKeepInBalance)
+                validatedTx.copy(
+                    keepInAccountBalance = nextKeepInBalance,
+                    affectsWalletBalance = previous.affectsWalletBalance,
+                    settlementGroupId = previous.settlementGroupId,
+                    isSettlementRoundoff = previous.isSettlementRoundoff,
+                    originalPendingPaise = previous.originalPendingPaise,
+                    actualSettledPaise = previous.actualSettledPaise,
+                )
             }
         }
         val split = SharedExpenseHelper.deserialize(updated.splitDetails)
@@ -489,7 +551,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             }
         }
         reconcileSharedRecovery(previous.id, updated)
-        if (isLinkedSettlement && linkedPersonName != null &&
+        if (!previous.isSettlementRoundoff &&
+            isLinkedSettlement &&
+            linkedPersonName != null &&
             (previous.amountPaise != updated.amountPaise || previous.dateEpochDay != updated.dateEpochDay)
         ) {
             settlementManager.reverseSettlementAllocationsForTransaction(previous.id)
@@ -505,12 +569,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             }
         }
 
-        if (!(updated.type == TransactionType.INCOME && SavingsInterestCalculator.isAutomatedInterestDescription(updated.description))) {
+        if (!updated.isSettlementRoundoff && updated.affectsWalletBalance &&
+            !(updated.type == TransactionType.INCOME && SavingsInterestCalculator.isAutomatedInterestDescription(updated.description))
+        ) {
             val earliestEpochDay = minOf(previous.dateEpochDay, updated.dateEpochDay)
             setOfNotNull(
-                previous.accountId,
+                previous.accountId.takeIf { it > 0L },
                 previous.destinationAccountId,
-                updated.accountId,
+                updated.accountId.takeIf { it > 0L },
                 updated.destinationAccountId
             ).forEach { affectedId ->
                 recalculateSliceAccountInterestIfNeeded(affectedId, earliestEpochDay)
@@ -737,7 +803,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun deleteCategory(category: CategoryEntity): Boolean = database.withTransaction {
-        if (category.isSystemFallback) return@withTransaction false
+        if (category.isSystemFallback || category.isSystemCategory) return@withTransaction false
         val hasTransactions = database.categories().transactionCount(category.id) > 0
         val hasBudgets = database.categories().budgetCount(category.id) > 0
         val hasRecurring = database.categories().recurringCount(category.id) > 0
@@ -801,6 +867,34 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         dateEpochDay: Long = LocalDate.now().toEpochDay(),
         settlementNote: String = ""
     ): Long = settlementManager.settlePersonNet(normalizedPersonName, amountPaise, accountId, dateEpochDay, settlementNote)
+
+    suspend fun settlePersonWithRoundOff(
+        normalizedPersonName: String,
+        actualAmountPaise: Long,
+        accountId: Long?,
+        dateEpochDay: Long = LocalDate.now().toEpochDay(),
+        settlementNote: String = "",
+    ): SettlementRoundOffResult = settlementManager.settlePersonWithRoundOff(
+        normalizedPersonName = normalizedPersonName,
+        actualAmountPaise = actualAmountPaise,
+        accountId = accountId,
+        dateEpochDay = dateEpochDay,
+        settlementNote = settlementNote,
+    )
+
+    suspend fun settleOwedWithRoundOff(
+        owedId: Long,
+        actualAmountPaise: Long,
+        accountId: Long?,
+        dateEpochDay: Long = LocalDate.now().toEpochDay(),
+        settlementNote: String = "",
+    ): SettlementRoundOffResult = settlementManager.settleOwedWithRoundOff(
+        owedId = owedId,
+        actualAmountPaise = actualAmountPaise,
+        accountId = accountId,
+        dateEpochDay = dateEpochDay,
+        settlementNote = settlementNote,
+    )
 
     suspend fun squareOffPersonBalances(normalizedPersonName: String): Int =
         settlementManager.squareOffPersonBalances(normalizedPersonName)

@@ -150,6 +150,14 @@ data class TransactionDateFilter(
             // 5. Transaction type & metadata (exact match or prefix when 4+ characters)
             if (t.type.name.equals(q, ignoreCase = true) || (q.length >= 4 && t.type.name.startsWith(q, ignoreCase = true))) return true
             if (t.isShared && (q.equals("shared", ignoreCase = true) || (q.length >= 4 && "shared".startsWith(q, ignoreCase = true)))) return true
+            if (t.isSettlementRoundoff && (
+                    q.equals("round-off", ignoreCase = true) ||
+                        q.equals("roundoff", ignoreCase = true) ||
+                        q.equals("write-off", ignoreCase = true) ||
+                        q.equals("writeoff", ignoreCase = true) ||
+                        (q.length >= 4 && ("round-off".startsWith(q, ignoreCase = true) || "write-off".startsWith(q, ignoreCase = true)))
+                    )
+            ) return true
             if (t.isLoanRepayment && (q.equals("loan", ignoreCase = true) || q.equals("repayment", ignoreCase = true) ||
                     (q.length >= 4 && ("loan".startsWith(q, ignoreCase = true) || "repayment".startsWith(q, ignoreCase = true))))) return true
 
@@ -203,12 +211,14 @@ data class TransactionDateFilter(
             today: LocalDate = LocalDate.now(),
             accountFilter: Long? = null,
             kindFilter: TransactionKindFilter = TransactionKindFilter.ALL,
-            amountRange: TransactionAmountRange = TransactionAmountRange()
+            amountRange: TransactionAmountRange = TransactionAmountRange(),
+            includeRoundOffs: Boolean = true,
         ): List<TransactionEntity> {
             val range = dateFilter.dateRangeEpochDays(today)
             val isCustomRange = dateFilter.type == DateFilterType.CUSTOM_RANGE
             return transactions.filter { t ->
                 if (t.isExcludedFromCalculations) return@filter false
+                if (!includeRoundOffs && t.isSettlementRoundoff) return@filter false
                 val matchesCategory = categoryFilter == null || t.categoryId == categoryFilter
                 if (!matchesCategory) return@filter false
                 val matchesKind = when (kindFilter) {

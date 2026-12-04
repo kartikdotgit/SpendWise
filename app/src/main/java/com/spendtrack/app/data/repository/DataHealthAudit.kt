@@ -245,6 +245,9 @@ object DataHealthAuditor {
         val balanceAudits = accounts.map { acc ->
             var ledgerNet = 0L
             for (tx in transactions) {
+                // Non-cash round-off entries intentionally use accountId = 0L / affectsWalletBalance = false
+                // and must never affect account balance audits or trigger missing-account checks.
+                if (!tx.affectsWalletBalance || tx.isSettlementRoundoff) continue
                 if (!affectsAccountBalance(tx, settlementTxIds)) continue
 
                 when (tx.type) {

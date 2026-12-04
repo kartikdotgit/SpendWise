@@ -645,7 +645,13 @@ fun SpendTrackApp(
                                 onUpdateOwed = viewModel::updateOwed,
                                 onDeleteOwed = viewModel::deleteOwed,
                                 onSettleOwed = { owedId, amount, accId -> viewModel.settleOwed(owedId, amount, accId) },
+                                onSettleOwedWithRoundOff = { owedId, actualAmount, accId ->
+                                    viewModel.settleOwedWithRoundOff(owedId, actualAmount, accId)
+                                },
                                 onSettlePersonNet = { personKey, amount, accId -> viewModel.settlePersonNet(personKey, amount, accId) },
+                                onSettlePersonWithRoundOff = { personKey, actualAmount, accId ->
+                                    viewModel.settlePersonWithRoundOff(personKey, actualAmount, accId)
+                                },
                                 onLinkExistingTransaction = { txId, targetPersonId ->
                                     viewModel.linkTransactionToSettlement(txId, targetPersonId, excludeFromCalculations = true)
                                 },
@@ -918,7 +924,7 @@ fun SpendTrackApp(
                                                     accounts = accounts,
                                                     owed = owed,
                                                     settlementAllocations = settlementAllocations,
-                                                    remove = viewModel::deleteTransaction,
+                                                    remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
                                                     bottomContentPadding = bottomContentPadding,
                                                     listState = spendingListState,
                                                     query = spendingQuery,
@@ -1222,6 +1228,7 @@ fun SpendTrackApp(
 internal fun resolveLinkedSettlementPersonByTxId(
     owed: List<OwedEntity>,
     settlementAllocations: List<SettlementAllocationEntity>,
+    transactions: List<TransactionEntity> = emptyList(),
 ): Map<Long, String> = buildMap {
     settlementAllocations.forEach { alloc ->
         if (alloc.personName.isNotBlank()) {
@@ -1232,6 +1239,21 @@ internal fun resolveLinkedSettlementPersonByTxId(
         val txId = entry.linkedTransactionId ?: return@forEach
         if (entry.personName.isNotBlank()) {
             putIfAbsent(txId, entry.personName)
+        }
+    }
+    if (transactions.isNotEmpty()) {
+        val personByGroup = HashMap<String, String>()
+        transactions.forEach { tx ->
+            val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach
+            val resolvedPerson = this[tx.id]
+            if (!resolvedPerson.isNullOrBlank()) {
+                personByGroup.putIfAbsent(groupId, resolvedPerson)
+            }
+        }
+        transactions.forEach { tx ->
+            val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach
+            val groupPerson = personByGroup[groupId] ?: return@forEach
+            putIfAbsent(tx.id, groupPerson)
         }
     }
 }
@@ -1357,7 +1379,7 @@ fun TransactionCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
+                        maxLines = if (transaction.isSettlementRoundoff) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f, fill = false)
@@ -1408,8 +1430,12 @@ fun TransactionCard(
                 } else {
                     val cat = categoryMap?.get(transaction.categoryId)?.name
                         ?: categories.find { it.id == transaction.categoryId }?.name ?: "Other"
-                    val acc = accountMap?.get(transaction.accountId)?.name
-                        ?: accounts.find { it.id == transaction.accountId }?.name ?: "Account"
+                    val acc = if (transaction.isSettlementRoundoff || !transaction.affectsWalletBalance || transaction.accountId == 0L) {
+                        "Non-cash"
+                    } else {
+                        accountMap?.get(transaction.accountId)?.name
+                            ?: accounts.find { it.id == transaction.accountId }?.name ?: "Account"
+                    }
                     Text(
                         text = "$cat · $acc · $dateText",
                         style = MaterialTheme.typography.bodySmall,
@@ -1417,6 +1443,22 @@ fun TransactionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (transaction.isSettlementRoundoff) {
+                    Surface(
+                        shape = RoundedCornerShape(100),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Text(
+                            text = "Round-off",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
                 }
                 if (!transaction.sharedWith.isNullOrBlank()) {
                     Text(

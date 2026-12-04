@@ -23,8 +23,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
         JSONObject().apply {
             put("format", "spendtrack-backup"); put("version", 1)
             put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay); put("interestRateSchedule",e.interestRateSchedule) }) } })
-            put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled); put("recordAsIncome",e.recordAsIncome) }) } })
-            put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome); put("keepInAccountBalance",e.keepInAccountBalance); put("isStatementVerified",e.isStatementVerified) }) } })
+            put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("isSystemCategory",e.isSystemCategory); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled); put("recordAsIncome",e.recordAsIncome) }) } })
+            put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome); put("keepInAccountBalance",e.keepInAccountBalance); put("isStatementVerified",e.isStatementVerified); put("settlementGroupId",e.settlementGroupId); put("isSettlementRoundoff",e.isSettlementRoundoff); put("affectsWalletBalance",e.affectsWalletBalance); put("originalPendingPaise",e.originalPendingPaise); put("actualSettledPaise",e.actualSettledPaise) }) } })
             put("budgets", JSONArray().also { array -> database.budgets().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("category",e.categoryId); put("month",e.monthKey); put("limit",e.limitPaise) }) } })
             put("loans", JSONArray().also { array -> database.loans().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("principal",e.originalPrincipalPaise); put("outstanding",e.currentOutstandingPaise); put("rate",e.interestRateBps); put("emi",e.emiPaise); put("due",e.nextDueEpochDay); put("tenure",e.remainingTenureMonths); put("paidPrincipal",e.principalPaidPaise); put("paidInterest",e.interestPaidPaise); put("netWorth",e.includeInNetWorth) }) } })
             put("owed", JSONArray().also { array -> database.owed().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("person",e.personName); put("amount",e.amountPaise); put("direction",e.direction.name); put("note",e.note); put("source",e.sourceTransactionId); put("originalAmountPaise",e.originalAmountPaise); put("repaidAmountPaise",e.repaidAmountPaise); put("linkedTransactionId",e.linkedTransactionId); put("isSettlement",e.isSettlement); put("dateEpochDay",e.dateEpochDay) }) } })
@@ -107,6 +107,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     name = o.getString("name"),
                     isIncomeCategory = o.getBoolean("income"),
                     isSystemFallback = o.getBoolean("fallback"),
+                    isSystemCategory = o.optBoolean("isSystemCategory", false),
                     colorHex = o.optString("colorHex").takeIf { it.isNotBlank() },
                     iconName = o.optString("iconName").takeIf { it.isNotBlank() },
                     isDisabled = o.optBoolean("isDisabled", false),
@@ -117,6 +118,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 val type = runCatching { TransactionType.valueOf(o.getString("type")) }.getOrDefault(TransactionType.EXPENSE)
                 val amountPaise = o.getLong("amount")
                 require(amountPaise >= 0L) { "Invalid transaction amount" }
+                val isSettlementRoundoff = o.optBoolean("isSettlementRoundoff", false)
+                val affectsWalletBalance = o.optBoolean("affectsWalletBalance", !isSettlementRoundoff)
                 TransactionEntity(
                     id = o.getLong("id"),
                     dateEpochDay = o.getLong("date"),
@@ -135,7 +138,12 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     splitDetails = o.optString("splitDetails", ""),
                     recordAsIncome = o.optBoolean("recordAsIncome", true),
                     keepInAccountBalance = o.optBoolean("keepInAccountBalance", false),
-                    isStatementVerified = o.optBoolean("isStatementVerified", false)
+                    isStatementVerified = o.optBoolean("isStatementVerified", false),
+                    settlementGroupId = o.stringOrNull("settlementGroupId"),
+                    isSettlementRoundoff = isSettlementRoundoff,
+                    affectsWalletBalance = affectsWalletBalance,
+                    originalPendingPaise = o.longOrNull("originalPendingPaise")?.coerceAtLeast(0L),
+                    actualSettledPaise = o.longOrNull("actualSettledPaise")?.coerceAtLeast(0L),
                 )
             })
             database.budgets().insertAll(array("budgets").objects { o ->
@@ -356,6 +364,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
     private fun <T> JSONArray.objects(map: (JSONObject) -> T): List<T> = List(length()) { map(getJSONObject(it)) }
     private fun JSONObject.longOrNull(key: String): Long? = if (!has(key) || isNull(key)) null else getLong(key)
     private fun JSONObject.intOrNull(key: String): Int? = if (!has(key) || isNull(key)) null else getInt(key)
+    private fun JSONObject.stringOrNull(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
     companion object {
         const val MAX_BACKUP_BYTES = 25L * 1024 * 1024

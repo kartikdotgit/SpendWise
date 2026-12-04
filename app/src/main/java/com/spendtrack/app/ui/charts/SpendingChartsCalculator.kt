@@ -127,6 +127,7 @@ object SpendingChartsCalculator {
         offset: Int,
         today: LocalDate = LocalDate.now(),
         locale: Locale = Locale.getDefault(),
+        includeRoundOffs: Boolean = true,
     ): SpendingAnalyticsData {
         val categoryMap = categories.associateBy { it.id }
         val (headerTitle, windows) = buildWindows(period = period, offset = offset, today = today, locale = locale)
@@ -159,6 +160,7 @@ object SpendingChartsCalculator {
         // Filter once for the whole active period window, preserving SpendTrack accounting rules.
         val periodTxs = transactions.filter { tx ->
             !tx.isExcludedFromCalculations &&
+                (includeRoundOffs || !tx.isSettlementRoundoff) &&
                 tx.type != TransactionType.TRANSFER &&
                 tx.dateEpochDay in periodStart..periodEnd
         }
@@ -281,10 +283,12 @@ object SpendingChartsCalculator {
         endEpochDay: Long,
         isIncome: Boolean,
         colorAssignment: Map<Long, Int> = emptyMap(),
+        includeRoundOffs: Boolean = true,
     ): List<CategorySplitItem> {
         val categoryMap = categories.associateBy { it.id }
         val scoped = transactions.filter { tx ->
             !tx.isExcludedFromCalculations &&
+                (includeRoundOffs || !tx.isSettlementRoundoff) &&
                 tx.type != TransactionType.TRANSFER &&
                 tx.dateEpochDay in startEpochDay..endEpochDay
         }
@@ -306,6 +310,7 @@ object SpendingChartsCalculator {
         offset: Int,
         today: LocalDate = LocalDate.now(),
         locale: Locale = Locale.getDefault(),
+        includeRoundOffs: Boolean = true,
     ): CategoryDonutData {
         val (headerTitle, startDate, endDate) = when (period) {
             SpendingChartPeriod.WEEK -> {
@@ -343,6 +348,7 @@ object SpendingChartsCalculator {
         val categoryMap = categories.associateBy { it.id }
         val scoped = transactions.filter { tx ->
             !tx.isExcludedFromCalculations &&
+                (includeRoundOffs || !tx.isSettlementRoundoff) &&
                 tx.type != TransactionType.TRANSFER &&
                 tx.dateEpochDay in startEpoch..endEpoch
         }

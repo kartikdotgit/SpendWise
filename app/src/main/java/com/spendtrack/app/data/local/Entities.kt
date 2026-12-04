@@ -32,6 +32,7 @@ data class CategoryEntity(
     val name: String,
     val isIncomeCategory: Boolean = false,
     val isSystemFallback: Boolean = false,
+    val isSystemCategory: Boolean = false,
     val colorHex: String? = null,
     val iconName: String? = null,
     val isDisabled: Boolean = false,
@@ -46,7 +47,8 @@ data class CategoryEntity(
         Index(value = ["destinationAccountId"]),
         Index(value = ["categoryId"]),
         Index(value = ["type"]),
-        Index(value = ["originalExpenseId"])
+        Index(value = ["originalExpenseId"]),
+        Index(value = ["settlementGroupId"])
     ]
 )
 data class TransactionEntity(
@@ -70,6 +72,11 @@ data class TransactionEntity(
     val recordAsIncome: Boolean = true,
     val keepInAccountBalance: Boolean = false,
     val isStatementVerified: Boolean = false,
+    val settlementGroupId: String? = null,
+    val isSettlementRoundoff: Boolean = false,
+    val affectsWalletBalance: Boolean = true,
+    val originalPendingPaise: Long? = null,
+    val actualSettledPaise: Long? = null,
 ) {
     val isExcludedFromReports: Boolean
         get() = isExcludedFromCalculations
@@ -79,18 +86,23 @@ enum class TransactionType { EXPENSE, INCOME, TRANSFER }
 
 /**
  * Shared predicate determining whether [tx] affects its account's stored balance.
- * Includes non-excluded entries, loan repayments, kept-balance settlements ([TransactionEntity.keepInAccountBalance]),
+ * Non-cash settlement round-offs (`!affectsWalletBalance || isSettlementRoundoff`) never modify wallet balances.
+ * Otherwise includes non-excluded entries, loan repayments, kept-balance settlements ([TransactionEntity.keepInAccountBalance]),
  * FIFO settlement links whose ID appears in [settlementTxIds], and shared-expense recoveries (`originalExpenseId != null`).
  */
 fun affectsAccountBalance(
     tx: TransactionEntity,
     settlementTxIds: Set<Long> = emptySet(),
 ): Boolean =
-    !tx.isExcludedFromCalculations ||
-        tx.isLoanRepayment ||
-        tx.keepInAccountBalance ||
-        tx.id in settlementTxIds ||
-        (tx.originalExpenseId != null && !tx.isLoanRepayment)
+    tx.affectsWalletBalance &&
+        !tx.isSettlementRoundoff &&
+        (
+            !tx.isExcludedFromCalculations ||
+                tx.isLoanRepayment ||
+                tx.keepInAccountBalance ||
+                tx.id in settlementTxIds ||
+                (tx.originalExpenseId != null && !tx.isLoanRepayment)
+            )
 
 @Entity(tableName = "budgets")
 data class BudgetEntity(
