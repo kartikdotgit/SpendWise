@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/kartikdeshpande18/SpendWise/releases/latest">
-    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.1.1)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.2.0)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/100%25%20Offline-Local%20Room%20DB-black?style=for-the-badge" alt="100% Offline" />
@@ -107,7 +107,7 @@ Manage all your bank accounts, cash wallets, credit cards, and term deposits und
 The **Ledger** tab keeps both formal loans and informal IOUs organized in one place.
 
 - **Structured Loans:** Track car, home, personal, or education loans with remaining principal, interest rate, monthly EMI, next due date, paid progress, repayment history, and a toggle to include or exclude each loan from Net Worth.
-- **Personal Ledger & One-Tap Square Off:** All money owed to you and owed by you is consolidated cleanly per person. Record partial or full repayments directly into an account, and when you owe someone the exact same amount they owe you, tap **Square Off** to settle both sides at once.
+- **Personal Ledger, Square Off & Settlement Linking:** All money owed to you and owed by you is consolidated cleanly per person. Record partial or full repayments directly into an account, tap **Square Off** when balances cancel out, link settlements to specific shared transactions (with 14-day ranking and FIFO allocations), and track **Net Settlement Round-off** differences automatically.
 
 <p align="center">
   <img src="docs/screenshots/ledger_light.png" width="230" alt="Personal Ledger in Light mode" />
@@ -139,6 +139,15 @@ Skip manual typing at the end of the month. Under **Settings → Data → Import
 - **Supported Formats:** Auto-detects **HDFC Savings**, **ICICI Savings**, **ICICI Credit Card / Amazon Pay**, **SBI Savings**, **Kotak Savings**, **Slice Savings**, **Slice Credit Card**, and **Slice Atom**.
 - **Clean & Smart Parsing:** Normalizes messy UPI/POS narrations into readable merchant names, suggests categories automatically, flags duplicate transactions against your existing history, merges matching cross-account debits and credits into single transfers, and reconciles opening/closing balances.
 - **Review Before Saving:** Inspect every parsed line item, edit merchants, amounts, categories, or types (`Expense`, `Income`, `Transfer`), and commit only what you approve.
+
+---
+
+### Offline Notification Auto-Draft Capture
+
+Optionally capture transaction alerts directly on-device as drafts from allowlisted Indian banking, UPI, and SMS apps — with zero cloud processing:
+
+- **Smart Deduplication & Self-Transfer Pairing:** Detects duplicate alerts, pairs opposite-leg self-transfers across accounts, matches merchant categories automatically, and can pre-match strong settlement candidates.
+- **Shade Quick Actions & Review Queue:** Approve, edit, dismiss, or mute noisy senders directly from notification actions or the dedicated **Notification Auto-Draft** review screen.
 
 ---
 
@@ -176,9 +185,11 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendWise/releases/latest) page:
 
-1. Download **`SpendWise.v2.1.1.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v2.2.0.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
 3. Launch **SpendWise** — no sign-up or internet connection needed.
+
+See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 
 ---
 
@@ -188,7 +199,7 @@ Grab the latest ready-to-install APK directly from the [GitHub Releases](https:/
 |---|---|
 | **Language & UI** | Kotlin `2.4.10`, Jetpack Compose (`BOM 2026.08.00`), Material 3 Expressive (`1.5.0-alpha27`) |
 | **Widgets** | Jetpack Glance (`glance-appwidget` & `glance-material3` `1.1.1`) |
-| **Persistence** | Room `2.8.4` (SQLite, schema v18) with transactional accounting updates |
+| **Persistence** | Room `2.8.4` (SQLite, schema v22) with transactional accounting updates |
 | **Background Work** | WorkManager `2.11.0` for reminders, recurring schedules, interest posting & daily backups |
 | **PDF Parsing** | `pdfbox-android` `2.0.27.0` (100% local extraction) |
 | **Security** | AndroidX Biometric `1.1.0` + `FLAG_SECURE` |
@@ -202,23 +213,28 @@ app/src/main/java/com/spendtrack/app/
 ├── MainActivity.kt                  # Edge-to-edge host, biometric gate, SAF file pickers
 ├── data/
 │   ├── backup/                      # DailyBackupManager (private filesDir/SpendTrack Backups, 30-day retention)
-│   ├── local/                       # Room database, DAOs, entities, FD & savings interest engines, splits
-│   └── repository/                  # FinanceRepository & versioned JSON BackupRepository
+│   ├── local/                       # Room database (v22), DAOs, entities, interest calculators, splits
+│   └── repository/                  # FinanceRepository, BackupRepository, FD/interest/settlement/audit managers
 ├── importer/                        # PDF statement detection, bank/CC parsers, normalizer, reconciler & UI
+├── notifications/                   # Offline NotificationListenerService, parser, matcher & auto-draft repo
 ├── reminders/                       # Local WorkManager reminder scheduling & preferences
 ├── ui/
-│   ├── SpendTrackApp.kt             # Main navigation, Dashboard, Spending, Ledger, Settings & dialogs
+│   ├── SpendTrackApp.kt             # Main navigation shell & shared dialog/sheet orchestration
 │   ├── animation/                   # Expressive motion specs & tactile press physics
-│   ├── charts/                      # Custom Canvas line/area, bar & donut charts
+│   ├── charts/                      # Custom Canvas line/area & category donut charts
 │   ├── components/                  # Expressive headers, wavy progress bars, selection fields
-│   ├── dashboard/                   # Net worth calculator, pending card bills, card usage & top budgets
+│   ├── dashboard/                   # DashboardViewModel, skeleton screen, net worth, card bills & top budgets
 │   ├── fd/                          # Fixed Deposits management UI
-│   ├── ledger/                      # Personal ledger consolidation & loan repayment history
+│   ├── haptics/                     # Haptic feedback helpers
+│   ├── ledger/                      # Personal ledger consolidation, settlement matching & loan repayment history
+│   ├── notifications/               # Notification Auto-Draft queue & listener settings screens
 │   ├── recurring/                   # Recurring transaction schedules UI
+│   ├── screens/                     # Modular Dashboard, Spending, Ledger, Accounts, Settings & Audit screens
+│   ├── security/                    # BiometricPrompt lock helper & preferences
 │   ├── spending/                    # Date range, month & amount filtering
 │   ├── theme/                       # Material 3 Expressive light, dark & true black themes
 │   └── transactions/                # Add/Edit transaction & bill-splitting screen
-└── widget/                          # 5 Jetpack Glance home screen widgets & gauge renderer
+└── widget/                          # Jetpack Glance home screen widgets & card limit gauge renderer
 ```
 
 ---
