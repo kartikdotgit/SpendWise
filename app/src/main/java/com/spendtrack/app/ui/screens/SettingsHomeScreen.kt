@@ -90,6 +90,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
+import com.spendtrack.app.sync.ui.CloudSyncSettingsSection
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -581,6 +582,7 @@ internal fun Settings(
     ).filter { matches(it.title, it.sub) }
 
     val showDataCard = matches("Data", "Statement import, backup & restore Import Statement Backup and Restore")
+    val showCloudSyncCard = matches("Cloud Sync", "Optional Supabase backup account sign in sync")
     val showDataHealthCard = matches("Data Health & Balance Audit", "Ledger balance daily interest category direction orphan repair")
     val showAboutCard = matches("About", "App version, links & release info")
 
@@ -589,7 +591,7 @@ internal fun Settings(
     val hasPreferencesContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.PREFERENCES) &&
         preferenceItems.isNotEmpty()
     val hasAdvancedContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.DATA) &&
-        (showDataCard || showDataHealthCard || showAboutCard)
+        (showDataCard || showCloudSyncCard || showDataHealthCard || showAboutCard)
 
     LazyColumn(
         Modifier
@@ -865,6 +867,9 @@ internal fun Settings(
 
             if (hasAdvancedContent) {
                 item { ExpressiveSettingsSectionHeader("Advanced") }
+                if (showCloudSyncCard) {
+                    item { CloudSyncSettingsSection() }
+                }
                 if (showDataCard) {
                     item {
                         val cardInteraction = remember { MutableInteractionSource() }
