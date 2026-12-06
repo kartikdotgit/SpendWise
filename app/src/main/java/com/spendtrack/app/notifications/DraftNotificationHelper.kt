@@ -16,7 +16,13 @@ import com.spendtrack.app.MainActivity
 import com.spendtrack.app.R
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.PendingTransactionEntity
+import com.spendtrack.app.data.local.PendingTransactionStatus
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.notifications.island.DraftQueuePresentation
+import com.spendtrack.app.notifications.island.DraftQueuePresentationBuilder
+import com.spendtrack.app.notifications.island.IslandNotificationIds
+import com.spendtrack.app.notifications.island.IslandNotificationPreferences
+import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.flow.first
@@ -30,20 +36,32 @@ internal data class DraftNotificationPresentation(
 )
 
 /**
- * Posts and updates quiet Transaction Drafts notifications with Save, Edit, and Dismiss actions.
+ * Posts and updates Transaction Drafts notifications with Save, Edit, and Dismiss actions.
+ *
+ * When Island / Live Updates is enabled, all active drafts route through the unified single ID
+ * [IslandNotificationIds.ID_DRAFT_QUEUE_LIVE] (`700_001`) so there are never duplicate cards.
+ * When disabled, preserves the per-draft `600_000 + stableId` notifications.
  */
 object DraftNotificationHelper {
     const val CHANNEL_ID = "spendtrack_transaction_drafts"
     const val CHANNEL_NAME = "Transaction Drafts"
-    private const val NOTIFICATION_ID_OFFSET = 600_000
+    private const val NOTIFICATION_ID_OFFSET = IslandNotificationIds.LEGACY_DRAFT_OFFSET
 
     const val ACTION_OPEN_DRAFTS = "open_drafts"
     const val ACTION_EDIT_DRAFT = "edit_draft"
+    const val ACTION_PAY_CARD = "pay_card"
+    const val ACTION_OPEN_FIXED_DEPOSITS = "open_fixed_deposits"
+    const val ACTION_OPEN_RECURRING = "open_recurring"
     const val EXTRA_ACTION = "extra_action"
     const val EXTRA_DRAFT_ID = "extra_draft_id"
+    const val EXTRA_CARD_ID = "extra_card_id"
+    const val EXTRA_CARD_AMOUNT_PAISE = "extra_card_amount_paise"
+    const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
-    fun notificationIdForDraft(draftId: Long): Int =
-        NOTIFICATION_ID_OFFSET + (draftId % 100_000L).toInt().coerceAtLeast(1)
+    fun notificationIdForDraft(draftId: Long): Int {
+        val stableId = (draftId.toInt() and 0x03FF_FFFF).let { if (it == 0) 1 else it }
+        return NOTIFICATION_ID_OFFSET + stableId
+    }
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService<NotificationManager>() ?: return
@@ -52,7 +70,7 @@ object DraftNotificationHelper {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Quiet notifications for captured transaction drafts awaiting review."
                 setShowBadge(true)
@@ -112,7 +130,7 @@ object DraftNotificationHelper {
     suspend fun showOrUpdateDraftNotification(
         context: Context,
         draft: PendingTransactionEntity,
-        isMergedUpdate: Boolean = false
+        isMergedUpdate: Boolean = false,
     ) {
         if (!NotificationAutoDraftPreferences.shouldPostQuickActionNotification(context)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -121,6 +139,90 @@ object DraftNotificationHelper {
             return
         }
 
+        if (IslandNotificationPreferences.isEnabled(context)) {
+            cancelDraftNotification(context, draft.id)
+            syncUnifiedDraftQueue(context, allowReFloat = !isMergedUpdate)
+            return
+        }
+
+        LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.ID_DRAFT_QUEUE_LIVE)
+        postLegacyDraftNotification(context, draft, isMergedUpdate)
+    }
+
+    /**
+     * Synchronizes the unified `700_001` draft queue notification after any draft approval, edit,
+     * dismissal, or Island preference toggle. Never leaves stale legacy `600_000+` notifications behind.
+     */
+    suspend fun syncAfterDraftMutation(
+        context: Context,
+        mutatedDraftId: Long,
+    ) {
+        if (mutatedDraftId > 0L) {
+            cancelDraftNotification(context, mutatedDraftId)
+        }
+        syncUnifiedDraftQueue(context, allowReFloat = false)
+    }
+
+    suspend fun syncUnifiedDraftQueue(
+        context: Context,
+        allowReFloat: Boolean = false,
+    ) {
+        if (!IslandNotificationPreferences.isEnabled(context) ||
+            !NotificationAutoDraftPreferences.shouldPostQuickActionNotification(context) ||
+            !LiveUpdateNotificationHelper.hasPostNotificationPermission(context)
+        ) {
+            LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.ID_DRAFT_QUEUE_LIVE)
+            return
+        }
+
+        val db = runCatching { DatabaseProvider.get(context) }.getOrNull() ?: return
+        val pendingDrafts = runCatching {
+            db.pendingTransactions().observeByStatus(PendingTransactionStatus.PENDING).first()
+        }.getOrDefault(emptyList())
+
+        pendingDrafts.forEach { cancelDraftNotification(context, it.id) }
+
+        if (pendingDrafts.isEmpty()) {
+            LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.ID_DRAFT_QUEUE_LIVE)
+            return
+        }
+
+        val isLocked = BiometricPreferences.isEnabled(context)
+        val accountNames = if (isLocked) emptyMap() else {
+            runCatching { db.accounts().observeAll().first() }
+                .getOrDefault(emptyList())
+                .associate { it.id to it.name }
+        }
+        val categoryNames = if (isLocked) emptyMap() else {
+            runCatching { db.categories().observeAll().first() }
+                .getOrDefault(emptyList())
+                .associate { it.id to it.name }
+        }
+
+        when (
+            val presentation = DraftQueuePresentationBuilder.build(
+                pendingDrafts = pendingDrafts,
+                accountNamesById = accountNames,
+                categoryNamesById = categoryNames,
+                isLocked = isLocked,
+            )
+        ) {
+            DraftQueuePresentation.Empty ->
+                LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.ID_DRAFT_QUEUE_LIVE)
+            is DraftQueuePresentation.Active ->
+                LiveUpdateNotificationHelper.postUnifiedDraftQueue(
+                    context = context,
+                    presentation = presentation,
+                    allowReFloat = allowReFloat,
+                )
+        }
+    }
+
+    private suspend fun postLegacyDraftNotification(
+        context: Context,
+        draft: PendingTransactionEntity,
+        isMergedUpdate: Boolean,
+    ) {
         val manager = context.getSystemService<NotificationManager>() ?: return
         ensureChannel(context)
 
@@ -143,10 +245,20 @@ object DraftNotificationHelper {
             draft.suggestedCategoryId?.let { id -> categories.firstOrNull { it.id == id }?.name }
         }
 
-        val sourceLabel = AllowlistedApps.mergedSourceDisplayName(
+        val appLabel = AllowlistedApps.mergedSourceDisplayName(
             draft.sourcePackage,
-            draft.secondarySourcePackage
+            draft.secondarySourcePackage,
         )
+        val provenance = AllowlistedApps.sourceProvenanceLabel(
+            draft.sourceChannels,
+            draft.sourcePackage,
+            draft.secondarySourcePackage,
+        )
+        val sourceLabel = if (draft.sourceCount > 1 && provenance.isNotBlank()) {
+            "$appLabel ($provenance)"
+        } else {
+            appLabel
+        }
         val presentation = buildPresentation(
             draft = draft,
             accountName = formattedAccountLabel,
@@ -167,21 +279,25 @@ object DraftNotificationHelper {
             context,
             notificationId * 10,
             openDraftsIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_spendtrack_foreground)
+            .setSmallIcon(R.drawable.ic_notif_rupee)
             .setContentTitle(presentation.title)
             .setContentText(presentation.contentText)
             .setSubText(presentation.subText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(presentation.bigText))
             .setContentIntent(contentPendingIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (presentation.bigText.isNotBlank() &&
+            (presentation.bigText != presentation.contentText || presentation.bigText.contains('\n'))
+        ) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(presentation.bigText))
+        }
 
         if (presentation.showQuickActions) {
             val saveIntent = Intent(context, DraftActionReceiver::class.java).apply {
@@ -194,7 +310,7 @@ object DraftNotificationHelper {
                 context,
                 notificationId * 10 + 1,
                 saveIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
             val editIntent = Intent(context, MainActivity::class.java).apply {
@@ -207,7 +323,7 @@ object DraftNotificationHelper {
                 context,
                 notificationId * 10 + 2,
                 editIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
             val dismissIntent = Intent(context, DraftActionReceiver::class.java).apply {
@@ -220,7 +336,7 @@ object DraftNotificationHelper {
                 context,
                 notificationId * 10 + 3,
                 dismissIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
             builder

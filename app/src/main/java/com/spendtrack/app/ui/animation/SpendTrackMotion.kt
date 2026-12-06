@@ -28,6 +28,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntSize
+import com.spendtrack.app.ui.TOP_LEVEL_PAGER_ROUTE
+import com.spendtrack.app.ui.defaultNavBarDestinationRoutes
 
 object SpendTrackMotion {
     const val DurationInstant = 0
@@ -51,24 +53,41 @@ object SpendTrackMotion {
     val DecelEasing = EaseOut
     val StandardEasing = FastOutSlowInEasing
 
-    private val routeOrder = mapOf(
-        "home" to 0,
-        "spending" to 1,
-        "loans_owed" to 2,
-        "accounts" to 3,
-        "settings" to 4,
-    )
+    internal fun isForwardRouteNavigation(
+        from: String,
+        to: String,
+        orderedRoutes: List<String> = defaultNavBarDestinationRoutes,
+    ): Boolean {
+        if (from == to) return true
+        val fromPinnedIndex = orderedRoutes.indexOf(from)
+        val toPinnedIndex = orderedRoutes.indexOf(to)
+        if (fromPinnedIndex >= 0 && toPinnedIndex >= 0) {
+            return toPinnedIndex >= fromPinnedIndex
+        }
+        if (from == TOP_LEVEL_PAGER_ROUTE) return true
+        if (to == TOP_LEVEL_PAGER_ROUTE) return false
+        if (fromPinnedIndex >= 0 && toPinnedIndex < 0) return true
+        if (toPinnedIndex >= 0 && fromPinnedIndex < 0) return false
+        return true
+    }
 
     /** Gentle opacity-only transition used when system reduced-motion is active. */
     fun reducedFadeTransition(): ContentTransform =
         fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)) togetherWith
             fadeOut(animationSpec = tween(100, easing = EaseOut))
 
-    fun routeTransition(from: String, to: String, reducedMotion: Boolean = false): ContentTransform {
+    fun routeTransition(
+        from: String,
+        to: String,
+        reducedMotion: Boolean = false,
+        orderedRoutes: List<String> = defaultNavBarDestinationRoutes,
+    ): ContentTransform {
         if (reducedMotion) return reducedFadeTransition()
-        val fromIndex = routeOrder[from] ?: 0
-        val toIndex = routeOrder[to] ?: 0
-        val forward = toIndex >= fromIndex
+        val forward = isForwardRouteNavigation(
+            from = from,
+            to = to,
+            orderedRoutes = orderedRoutes,
+        )
 
         // Composite-only opacity + gentle GPU translation with asymmetric faster exit
         val enter = fadeIn(animationSpec = tween(170, easing = EaseOut)) +
@@ -84,23 +103,114 @@ object SpendTrackMotion {
         return enter togetherWith exit
     }
 
-    /**
-     * Overlay transition applying Emil's principle:
-     * Never animate from scale(0); start from scale(0.95f) with opacity on unified EaseOut curve.
-     * Exits are asymmetric and faster than entrances.
-     */
-    fun overlayTransition(reducedMotion: Boolean = false): ContentTransform {
-        if (reducedMotion) return reducedFadeTransition()
-        val enter = fadeIn(animationSpec = tween(DurationNormal, easing = EaseOut)) +
-            scaleIn(initialScale = 0.95f, animationSpec = tween(DurationNormal, easing = EaseOut)) +
-            slideInVertically(animationSpec = tween(DurationNormal, easing = EaseOut)) { it / 10 }
-
-        val exit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)) +
-            scaleOut(targetScale = 0.97f, animationSpec = tween(DurationFast, easing = EaseOut)) +
-            slideOutVertically(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 12 }
-
-        return enter togetherWith exit
+    enum class OverlayTransitionType {
+        OPEN,
+        DISMISS,
+        PUSH,
+        POP,
     }
+
+    private fun overlayDepth(overlayName: String): Int = when (overlayName) {
+        "NONE" -> 0
+        "TEST_PARSER_SANDBOX",
+        "EDIT_DRAFT",
+        "CARD_PAYMENT" -> 3
+        "NOTIFICATION_AUTO_DRAFT",
+        "DATA_HEALTH_AUDIT",
+        "IMPORT_STATEMENT",
+        "EDIT_ACCOUNT" -> 2
+        else -> 1
+    }
+
+    internal fun classifyOverlayTransition(
+        fromOverlayName: String,
+        toOverlayName: String,
+    ): OverlayTransitionType = when {
+        fromOverlayName == toOverlayName -> {
+            if (fromOverlayName == "NONE") OverlayTransitionType.DISMISS else OverlayTransitionType.OPEN
+        }
+        fromOverlayName == "NONE" && toOverlayName != "NONE" -> OverlayTransitionType.OPEN
+        fromOverlayName != "NONE" && toOverlayName == "NONE" -> OverlayTransitionType.DISMISS
+        fromOverlayName == "RECURRING_TRANSACTIONS" && toOverlayName == "TRANSACTION" -> OverlayTransitionType.PUSH
+        fromOverlayName == "TRANSACTION" && toOverlayName == "RECURRING_TRANSACTIONS" -> OverlayTransitionType.POP
+        overlayDepth(toOverlayName) >= overlayDepth(fromOverlayName) -> OverlayTransitionType.PUSH
+        else -> OverlayTransitionType.POP
+    }
+
+    /**
+     * Overlay transition distinguishing open (modal rises over anchored base),
+     * dismiss (modal exits off anchored base without scaling base from 0.95f),
+     * and horizontal push/pop between stacked overlays.
+     */
+    fun overlayTransition(
+        fromOverlayName: String = "NONE",
+        toOverlayName: String = "TRANSACTION",
+        reducedMotion: Boolean = false,
+    ): ContentTransform {
+        if (reducedMotion) return reducedFadeTransition()
+        return when (classifyOverlayTransition(fromOverlayName, toOverlayName)) {
+            OverlayTransitionType.OPEN -> ContentTransform(
+                targetContentEnter = fadeIn(animationSpec = tween(DurationNormal, easing = EaseOut)) +
+                    scaleIn(initialScale = 0.95f, animationSpec = tween(DurationNormal, easing = EaseOut)) +
+                    slideInVertically(animationSpec = tween(DurationNormal, easing = EaseOut)) { it / 10 },
+                initialContentExit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)),
+                targetContentZIndex = 1f,
+            )
+            OverlayTransitionType.DISMISS -> ContentTransform(
+                targetContentEnter = fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)),
+                initialContentExit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)) +
+                    scaleOut(targetScale = 0.97f, animationSpec = tween(DurationFast, easing = EaseOut)) +
+                    slideOutVertically(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 12 },
+                targetContentZIndex = -1f,
+            )
+            OverlayTransitionType.PUSH -> ContentTransform(
+                targetContentEnter = fadeIn(animationSpec = tween(180, easing = EaseOut)) +
+                    slideInHorizontally(animationSpec = tween(180, easing = EaseOut)) { it / 8 },
+                initialContentExit = fadeOut(animationSpec = tween(DurationExit, easing = EaseOut)) +
+                    slideOutHorizontally(animationSpec = tween(120, easing = EaseOut)) { -it / 12 },
+                targetContentZIndex = 1f,
+            )
+            OverlayTransitionType.POP -> ContentTransform(
+                targetContentEnter = fadeIn(animationSpec = tween(160, easing = EaseOut)) +
+                    slideInHorizontally(animationSpec = tween(160, easing = EaseOut)) { -it / 12 },
+                initialContentExit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)) +
+                    slideOutHorizontally(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 8 },
+                targetContentZIndex = -1f,
+            )
+        }
+    }
+
+    fun chromeEnter(reducedMotion: Boolean = false): EnterTransition =
+        if (reducedMotion) {
+            fadeIn(animationSpec = tween(DurationFast, easing = EaseOut))
+        } else {
+            fadeIn(animationSpec = tween(180, easing = EaseOut)) +
+                slideInVertically(animationSpec = tween(180, easing = EaseOut)) { it / 2 }
+        }
+
+    fun chromeExit(reducedMotion: Boolean = false): ExitTransition =
+        if (reducedMotion) {
+            fadeOut(animationSpec = tween(100, easing = EaseOut))
+        } else {
+            fadeOut(animationSpec = tween(120, easing = EaseOut)) +
+                slideOutVertically(animationSpec = tween(120, easing = EaseOut)) { it / 2 }
+        }
+
+    fun fabEnter(reducedMotion: Boolean = false): EnterTransition =
+        if (reducedMotion) {
+            fadeIn(animationSpec = tween(DurationFast, easing = EaseOut))
+        } else {
+            fadeIn(animationSpec = tween(160, easing = EaseOut)) +
+                scaleIn(initialScale = 0.92f, animationSpec = tween(160, easing = EaseOut))
+        }
+
+    fun fabExit(reducedMotion: Boolean = false): ExitTransition =
+        if (reducedMotion) {
+            fadeOut(animationSpec = tween(100, easing = EaseOut))
+        } else {
+            fadeOut(animationSpec = tween(100, easing = EaseOut)) +
+                scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = EaseOut))
+        }
 
     /** Asymmetric numeric counter transition: crisp 140ms enter paired with fast 80ms exit. */
     fun numberTransition(reducedMotion: Boolean = false): ContentTransform {

@@ -34,8 +34,8 @@ android {
         applicationId = "com.spendtrack.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "2.2.0"
+        versionCode = 7
+        versionName = "2.4.0"
     }
 
     buildFeatures {
@@ -94,6 +94,7 @@ dependencies {
 
     implementation("androidx.work:work-runtime-ktx:2.11.0")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("io.github.d4viddf:hyperisland_kit:0.4.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/kartikdeshpande18/SpendWise/releases/latest">
-    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.2.0)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.4.0)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/100%25%20Offline-Local%20Room%20DB-black?style=for-the-badge" alt="100% Offline" />
@@ -122,7 +122,7 @@ The **Ledger** tab keeps both formal loans and informal IOUs organized in one pl
 Set monthly caps for any expense category and keep tabs on your pace throughout the month. Budget limits automatically carry over when a new month starts while your spending progress resets to zero, and any category that crosses 100% highlights clearly without hiding the actual amount spent.
 
 - **Custom Categories (Expense & Income):** Create, edit, or safely disable categories without breaking past transactions. For income categories like *Refunds* or *Returns*, you can turn off **Record as income** so money coming back reduces net outflow instead of inflating monthly earnings.
-- **Local Due Reminders:** WorkManager checks upcoming credit card due dates and loan EMIs offline and sends reminders at your chosen lead times (such as 10 days and 5 days before the due date), staying quiet automatically once a bill is paid.
+- **Local Due Reminders:** WorkManager checks upcoming credit card due dates and loan EMIs offline and sends reminders at your chosen lead times (such as 10 days and 5 days before the due date), escalating urgent due dates to a Live Update / Hyper Island pill with **Pay Now** and **Dismiss** actions and cancelling automatically once settled.
 
 <p align="center">
   <img src="docs/screenshots/budgets_dark.png" width="230" alt="Monthly budgets screen" />
@@ -147,7 +147,7 @@ Skip manual typing at the end of the month. Under **Settings → Data → Import
 Optionally capture transaction alerts directly on-device as drafts from allowlisted Indian banking, UPI, and SMS apps — with zero cloud processing:
 
 - **Smart Deduplication & Self-Transfer Pairing:** Detects duplicate alerts, pairs opposite-leg self-transfers across accounts, matches merchant categories automatically, and can pre-match strong settlement candidates.
-- **Shade Quick Actions & Review Queue:** Approve, edit, dismiss, or mute noisy senders directly from notification actions or the dedicated **Notification Auto-Draft** review screen.
+- **Hyper Island & Android 16+ Live Updates:** Surfaces unified pending draft pills, multi-PDF import progress (`ProgressStyle`), and urgent due reminders natively on Xiaomi HyperOS Hyper Island and Android 16+ Live Updates (with full biometric lock redaction and standard fallback on all other devices).
 
 ---
 
@@ -171,6 +171,7 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 - **Biometric Lock:** Protect the app with fingerprint or face unlock (`BiometricPrompt`) and block system screenshots/recents previews (`FLAG_SECURE`) while locked.
 - **Light, Dark & True Black Themes:** Follow your system theme or pick **Light**, **Dark**, or **True Black** (`#000000` surfaces for AMOLED screens).
+- **Navigation Bar Customization:** In **Settings → Appearance**, switch between the compact **Floating pill** navigation bar and a docked **Material bar** (`NavigationBar` + `ExtendedFloatingActionButton`), and customize 3–5 pinned navigation shortcuts (with **Home** anchored first).
 - **Nightly & Manual JSON Backups:** SpendWise saves automatic nightly JSON backups inside private app storage (keeping the last 30 days), and lets you export or atomically restore a portable backup anytime through Android's native file picker.
 
 <p align="center">
@@ -185,7 +186,7 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendWise/releases/latest) page:
 
-1. Download **`SpendWise.v2.2.0.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v2.4.0.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
 3. Launch **SpendWise** — no sign-up or internet connection needed.
 
@@ -199,8 +200,9 @@ See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 |---|---|
 | **Language & UI** | Kotlin `2.4.10`, Jetpack Compose (`BOM 2026.08.00`), Material 3 Expressive (`1.5.0-alpha27`) |
 | **Widgets** | Jetpack Glance (`glance-appwidget` & `glance-material3` `1.1.1`) |
-| **Persistence** | Room `2.8.4` (SQLite, schema v22) with transactional accounting updates |
+| **Persistence** | Room `2.8.4` (SQLite, schema v25) with transactional accounting updates |
 | **Background Work** | WorkManager `2.11.0` for reminders, recurring schedules, interest posting & daily backups |
+| **Live Notifications** | Android 16+ Live Updates (`ProgressStyle` / Promoted Ongoing) & `hyperisland_kit:0.4.5` |
 | **PDF Parsing** | `pdfbox-android` `2.0.27.0` (100% local extraction) |
 | **Security** | AndroidX Biometric `1.1.0` + `FLAG_SECURE` |
 | **Android SDK** | Min SDK `26` · Target / Compile SDK `37` |
@@ -213,11 +215,11 @@ app/src/main/java/com/spendtrack/app/
 ├── MainActivity.kt                  # Edge-to-edge host, biometric gate, SAF file pickers
 ├── data/
 │   ├── backup/                      # DailyBackupManager (private filesDir/SpendTrack Backups, 30-day retention)
-│   ├── local/                       # Room database (v22), DAOs, entities, interest calculators, splits
+│   ├── local/                       # Room database (v25), DAOs, entities, interest calculators, splits
 │   └── repository/                  # FinanceRepository, BackupRepository, FD/interest/settlement/audit managers
 ├── importer/                        # PDF statement detection, bank/CC parsers, normalizer, reconciler & UI
-├── notifications/                   # Offline NotificationListenerService, parser, matcher & auto-draft repo
-├── reminders/                       # Local WorkManager reminder scheduling & preferences
+├── notifications/                   # Offline NotificationListenerService, parser, matcher, auto-draft & island/Live Updates
+├── reminders/                       # Local WorkManager reminder scheduling, urgent due pills & preferences
 ├── ui/
 │   ├── SpendTrackApp.kt             # Main navigation shell & shared dialog/sheet orchestration
 │   ├── animation/                   # Expressive motion specs & tactile press physics

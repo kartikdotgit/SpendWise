@@ -16,6 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,12 +28,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -85,10 +90,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,9 +108,57 @@ import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.LocalDate
+
+@Composable
+private fun PeriodStepperButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .then(
+                if (enabled) {
+                    Modifier.pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleIcon)
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.size(32.dp),
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = contentColor,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
 
 private val TabularStyle = TextStyle(fontFeatureSettings = "tnum")
 
@@ -149,6 +204,63 @@ private fun resolveCategoryColor(
         if (parsed != null) return parsed
     }
     return palette[colorIndex.coerceAtLeast(0) % palette.size]
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun AnalyticsScreen(
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    bottomContentPadding: androidx.compose.ui.unit.Dp,
+    applyStatusBarPadding: Boolean = false,
+    onSettings: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
+    onOpenCategoryInSpending: ((Long) -> Unit)? = null,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ExpressiveScreenHeader(
+                title = "Analytics",
+                subtitle = "Spending trends & category insights",
+                titleStyle = MaterialTheme.typography.headlineMedium,
+                onBack = onBack,
+                trailingContent = if (onSettings != null) {
+                    {
+                        val settingsInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = { haptics.selection(); onSettings() },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            interactionSource = settingsInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon),
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
+                    }
+                } else null,
+            )
+        }
+        item {
+            SpendingAnalyticsCard(
+                transactions = transactions,
+                categories = categories,
+                onApplyCategoryFilter = onOpenCategoryInSpending,
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -329,103 +441,85 @@ fun SpendingAnalyticsCard(
             }
 
             // 2. Period Navigation Header (< Month / FY / 5-FY Range >)
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                AnimatedContent(
-                    targetState = activeHeaderTitle,
-                    transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                    label = "SpendingPeriodHeaderTitle",
-                    modifier = Modifier.weight(1f, fill = false),
-                ) { titleText ->
-                    Text(
-                        text = titleText,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (hasRoundOffs) {
-                        FilterChip(
-                            selected = !includeRoundOffs,
-                            onClick = {
-                                haptics.selection()
-                                includeRoundOffs = !includeRoundOffs
-                            },
-                            shape = CircleShape,
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = pillUnselectedBg,
-                                labelColor = pillUnselectedText,
-                                selectedContainerColor = pillCheckedBg,
-                                selectedLabelColor = pillCheckedText,
-                            ),
-                            border = null,
-                            label = {
-                                Text(
-                                    text = if (includeRoundOffs) "Incl. round-offs" else "Excl. round-offs",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            },
+                    AnimatedContent(
+                        targetState = activeHeaderTitle,
+                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
+                        label = "SpendingPeriodHeaderTitle",
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    ) { titleText ->
+                        Text(
+                            text = titleText,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    val prevInteraction = remember { MutableInteractionSource() }
-                    FilledTonalIconButton(
-                        onClick = {
-                            haptics.click()
-                            if (mode == SpendingChartMode.CATEGORIES) categoryOffset-- else expenseOffset--
-                        },
-                        interactionSource = prevInteraction,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .pressScale(prevInteraction, targetScale = SpendTrackMotion.ScaleIcon),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PeriodStepperButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous",
+                            enabled = true,
                             containerColor = pillUnselectedBg,
                             contentColor = colors.onSurfaceVariant,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = "Previous",
-                            modifier = Modifier.size(18.dp),
+                            onClick = {
+                                haptics.click()
+                                if (mode == SpendingChartMode.CATEGORIES) categoryOffset-- else expenseOffset--
+                            },
                         )
-                    }
-                    val nextInteraction = remember { MutableInteractionSource() }
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (activeOffset < 0) {
+                        PeriodStepperButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next",
+                            enabled = activeOffset < 0,
+                            containerColor = if (activeOffset < 0) pillUnselectedBg else pillUnselectedBg.copy(alpha = 0.45f),
+                            contentColor = if (activeOffset < 0) colors.onSurfaceVariant else pillUnselectedText.copy(alpha = 0.35f),
+                            onClick = {
                                 haptics.click()
                                 if (mode == SpendingChartMode.CATEGORIES) categoryOffset++ else expenseOffset++
-                            }
-                        },
-                        enabled = activeOffset < 0,
-                        interactionSource = nextInteraction,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .pressScale(nextInteraction, targetScale = SpendTrackMotion.ScaleIcon),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = pillUnselectedBg,
-                            contentColor = colors.onSurfaceVariant,
-                            disabledContainerColor = pillUnselectedBg.copy(alpha = 0.45f),
-                            disabledContentColor = pillUnselectedText.copy(alpha = 0.35f),
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Next",
-                            modifier = Modifier.size(18.dp),
+                            },
                         )
                     }
+                }
+                if (hasRoundOffs) {
+                    FilterChip(
+                        selected = !includeRoundOffs,
+                        onClick = {
+                            haptics.selection()
+                            includeRoundOffs = !includeRoundOffs
+                        },
+                        shape = CircleShape,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = pillUnselectedBg,
+                            labelColor = pillUnselectedText,
+                            selectedContainerColor = pillCheckedBg,
+                            selectedLabelColor = pillCheckedText,
+                        ),
+                        border = null,
+                        label = {
+                            Text(
+                                text = if (includeRoundOffs) "Incl. round-offs" else "Excl. round-offs",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
+                    )
                 }
             }
 
@@ -532,7 +626,6 @@ fun SpendingAnalyticsCard(
                             SmoothLineAreaChart(
                                 values = values,
                                 xLabels = xLabels,
-                                averagePaise = expenseAnalytics.averageExpensePaise,
                                 maxValuePaise = expenseAnalytics.maxExpenseValue,
                                 selectedIndex = validIdx,
                                 anchorIndex = anchorIdx,

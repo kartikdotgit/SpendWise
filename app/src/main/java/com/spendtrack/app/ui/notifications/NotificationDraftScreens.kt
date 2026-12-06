@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -50,6 +52,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.notifications.*
+import com.spendtrack.app.notifications.island.*
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -89,7 +92,7 @@ fun PendingDraftsBanner(
             .fillMaxWidth()
             .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
             .clip(MaterialTheme.shapes.extraLarge)
-            .clickable(interactionSource = interactionSource, indication = null) {
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current) {
                 haptics.click()
                 onClick()
             },
@@ -162,6 +165,36 @@ fun PendingDraftsBanner(
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal fun draftRequiresEditorBeforeApproval(
+    draft: PendingTransactionEntity,
+    accounts: List<AccountEntity>,
+): Boolean {
+    val accountMap = accounts.associateBy { it.id }
+    return when (draft.type) {
+        TransactionType.TRANSFER -> {
+            val fromAcc = draft.matchedAccountId?.let { accountMap[it] }
+            val toAcc = draft.destinationAccountId?.let { accountMap[it] }
+            fromAcc == null ||
+                toAcc == null ||
+                fromAcc.id == toAcc.id ||
+                !SliceAccountPolicy.canReceiveTransaction(
+                    target = toAcc,
+                    type = TransactionType.TRANSFER,
+                    sourceAccount = fromAcc,
+                )
+        }
+        else -> {
+            val targetAcc = draft.matchedAccountId?.let { accountMap[it] }
+            targetAcc != null && !SliceAccountPolicy.canReceiveTransaction(
+                target = targetAcc,
+                type = draft.type,
+                isSystemInterest = false,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TransactionDraftsScreen(
     drafts: List<PendingTransactionEntity>,
@@ -176,31 +209,36 @@ fun TransactionDraftsScreen(
     onIgnoreSimilar: (Long, String, String?) -> Unit,
     people: List<PersonEntity> = emptyList(),
     owed: List<OwedEntity> = emptyList(),
+    bottomContentPadding: Dp = 0.dp,
+    applySystemBarPadding: Boolean = true,
+    showBackButton: Boolean = true,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val fallbackAccount = remember(accounts, defaultAccountId) {
-        defaultAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
-            ?: accounts.firstOrNull { !it.isCreditCard }
-            ?: accounts.firstOrNull()
+        defaultAccountId?.let { id -> accounts.firstOrNull { it.id == id && !it.isSliceAtom } }
+            ?: accounts.firstOrNull { !it.isCreditCard && !it.isSliceAtom }
+            ?: accounts.firstOrNull { !it.isSliceAtom }
     }
     var muteTargetDraft by remember { mutableStateOf<PendingTransactionEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(
+                if (applySystemBarPadding) Modifier.statusBarsPadding().navigationBarsPadding()
+                else Modifier
+            )
             .padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             ExpressiveScreenHeader(
                 title = "Transaction Drafts",
                 subtitle = if (drafts.isEmpty()) "All caught up" else "${drafts.size} awaiting review",
-                onBack = onBack,
+                onBack = if (showBackButton) onBack else null,
                 trailingContent = {
                     val settingsInt = remember { MutableInteractionSource() }
                     FilledTonalIconButton(
@@ -228,7 +266,7 @@ fun TransactionDraftsScreen(
             item {
                 ExpressiveEmptyStateCard(
                     title = "No Pending Drafts",
-                    message = "Captured bank SMS and UPI alerts appear here as drafts until you approve or dismiss them.",
+                    message = "Captured bank SMS, UPI, and email alerts appear here as drafts until you approve or dismiss them.",
                     icon = Icons.Outlined.NotificationsNone,
                     actionLabel = "Auto-Draft Settings",
                     onAction = onOpenSettings
@@ -310,8 +348,20 @@ private fun TransactionDraftCard(
     }
     val isTransfer = draft.type == TransactionType.TRANSFER
     val effectiveAccount = if (isTransfer) matchedAccount else (matchedAccount ?: fallbackAccount)
+    val transferTargetAllowed = destinationAccount == null || matchedAccount == null ||
+        SliceAccountPolicy.canReceiveTransaction(
+            target = destinationAccount,
+            type = TransactionType.TRANSFER,
+            sourceAccount = matchedAccount,
+        )
+    val nonTransferTargetAllowed = effectiveAccount != null &&
+        SliceAccountPolicy.canReceiveTransaction(
+            target = effectiveAccount,
+            type = draft.type,
+            isSystemInterest = false,
+        )
     val validTransferAccounts = !isTransfer ||
-        (matchedAccount != null && destinationAccount != null && matchedAccount.id != destinationAccount.id)
+        (matchedAccount != null && destinationAccount != null && matchedAccount.id != destinationAccount.id && transferTargetAllowed)
     val canTapApprove = isTransfer || effectiveAccount != null
 
     val typeLabel = when (draft.type) {
@@ -452,6 +502,8 @@ private fun TransactionDraftCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val accountLabel = when {
+                    isTransfer && matchedAccount != null && destinationAccount != null && matchedAccount.id != destinationAccount.id && !transferTargetAllowed ->
+                        "${matchedAccount.name} → Select valid destination"
                     isTransfer && matchedAccount != null && destinationAccount != null && matchedAccount.id != destinationAccount.id ->
                         "${matchedAccount.name} → ${destinationAccount.name}"
                     isTransfer && matchedAccount != null ->
@@ -460,13 +512,15 @@ private fun TransactionDraftCard(
                         "Select source → ${destinationAccount.name}"
                     isTransfer ->
                         "Select source → Select destination"
+                    matchedAccount != null && !nonTransferTargetAllowed ->
+                        "Invalid target: ${matchedAccount.name} (Select account)"
                     matchedAccount != null ->
                         if (matchedAccount.maskedNumber.isNotBlank()) "${matchedAccount.name} (•••• ${matchedAccount.maskedNumber.takeLast(4)})"
                         else matchedAccount.name
                     fallbackAccount != null -> "Default: ${fallbackAccount.name}"
                     else -> "Account Needed"
                 }
-                val hasResolvedAccounts = if (isTransfer) validTransferAccounts else matchedAccount != null
+                val hasResolvedAccounts = if (isTransfer) validTransferAccounts else (matchedAccount != null && nonTransferTargetAllowed)
                 DraftPill(
                     text = accountLabel,
                     containerColor = if (hasResolvedAccounts) colors.surfaceContainerHigh else colors.tertiaryContainer.copy(alpha = 0.65f),
@@ -487,6 +541,29 @@ private fun TransactionDraftCard(
                         text = "Ref: ${draft.utrOrRef}",
                         containerColor = colors.surfaceContainerHigh,
                         contentColor = colors.onSurfaceVariant
+                    )
+                }
+
+                val provenanceLabel = AllowlistedApps.sourceProvenanceLabel(
+                    sourceChannelsCsv = draft.sourceChannels,
+                    primaryPackage = draft.sourcePackage,
+                    secondaryPackage = draft.secondarySourcePackage
+                )
+                if (provenanceLabel.isNotBlank()) {
+                    val isMultiSourceOrEmail = draft.sourceCount > 1 ||
+                        provenanceLabel.contains("Email", ignoreCase = true)
+                    DraftPill(
+                        text = provenanceLabel,
+                        containerColor = if (isMultiSourceOrEmail) {
+                            colors.secondaryContainer.copy(alpha = 0.75f)
+                        } else {
+                            colors.surfaceContainerHigh
+                        },
+                        contentColor = if (isMultiSourceOrEmail) {
+                            colors.onSecondaryContainer
+                        } else {
+                            colors.onSurfaceVariant
+                        }
                     )
                 }
             }
@@ -748,12 +825,24 @@ fun NotificationAutoDraftSettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var autoDraftEnabled by remember { mutableStateOf(NotificationAutoDraftPreferences.isAutoDraftEnabled(context)) }
+    var emailNotificationsEnabled by remember { mutableStateOf(NotificationAutoDraftPreferences.isEmailNotificationsEnabled(context)) }
+    var emailPreviewMissingDetected by remember { mutableStateOf(NotificationAutoDraftPreferences.isEmailPreviewMissingDetected(context)) }
     var quickActionsEnabled by remember { mutableStateOf(NotificationAutoDraftPreferences.isQuickActionNotificationsEnabled(context)) }
     var selfTransferNamesInput by remember { mutableStateOf(NotificationAutoDraftPreferences.getSelfTransferNamesRaw(context)) }
     var hasNotificationAccess by remember { mutableStateOf(NotificationAutoDraftPreferences.isNotificationAccessGranted(context)) }
     var ignoringBatteryOpt by remember { mutableStateOf(NotificationAutoDraftPreferences.isIgnoringBatteryOptimizations(context)) }
     var hasPostNotifPermission by remember { mutableStateOf(checkPostNotificationsPermission(context)) }
+    var islandEnabled by remember { mutableStateOf(IslandNotificationPreferences.isEnabled(context)) }
+    var islandEngineMode by remember { mutableStateOf(IslandNotificationPreferences.getEngineMode(context)) }
+    var islandTimeoutMs by remember { mutableLongStateOf(IslandNotificationPreferences.getInstantPillTimeoutMs(context)) }
+    var urgentReminderDays by remember { mutableIntStateOf(IslandNotificationPreferences.getUrgentReminderDays(context)) }
+    var importProgressEnabled by remember { mutableStateOf(IslandNotificationPreferences.isImportProgressEnabled(context)) }
+    var islandStatus by remember { mutableStateOf<IslandCapabilityStatus?>(null) }
+    var lastPromotedDiagnostic by remember { mutableStateOf(IslandNotificationPreferences.getLastDiagnostic(context)) }
+    val testRunnerState by LiveUpdateNotificationHelper.testRunnerState.collectAsState()
+    var delayTestLaunch by remember { mutableStateOf(true) }
     var showAllSupportedApps by remember { mutableStateOf(false) }
+    var showAllEmailApps by remember { mutableStateOf(false) }
 
     val isListenerBound by SpendWiseNotificationListenerService.isListenerBound.collectAsState()
     val lastConnectedAtMs by SpendWiseNotificationListenerService.lastConnectedAtMs.collectAsState()
@@ -765,6 +854,13 @@ fun NotificationAutoDraftSettingsScreen(
 
     LaunchedEffect(context) {
         appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
+        islandStatus = withContext(Dispatchers.IO) { IslandCapabilities.detect(context) }
+    }
+
+    LaunchedEffect(testRunnerState.lastDiagnostics) {
+        if (testRunnerState.lastDiagnostics != null) {
+            lastPromotedDiagnostic = IslandNotificationPreferences.getLastDiagnostic(context)
+        }
     }
 
     LaunchedEffect(rebindRequested, isListenerBound, hasNotificationAccess) {
@@ -786,19 +882,35 @@ fun NotificationAutoDraftSettingsScreen(
                 hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
                 ignoringBatteryOpt = NotificationAutoDraftPreferences.isIgnoringBatteryOptimizations(context)
                 hasPostNotifPermission = checkPostNotificationsPermission(context)
+                emailNotificationsEnabled = NotificationAutoDraftPreferences.isEmailNotificationsEnabled(context)
+                emailPreviewMissingDetected = NotificationAutoDraftPreferences.isEmailPreviewMissingDetected(context)
                 SpendWiseNotificationListenerService.requestRebindIfGranted(context)
+                lastPromotedDiagnostic = IslandNotificationPreferences.getLastDiagnostic(context)
                 coroutineScope.launch {
                     appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
+                    islandStatus = withContext(Dispatchers.IO) { IslandCapabilities.detect(context) }
                 }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
-    val displayedApps = remember(appList, showAllSupportedApps) {
-        if (showAllSupportedApps) appList
-        else appList.filter { it.isInstalled || it.isCustom }
+    val emailApps = remember(appList) {
+        appList.filter { it.spec.category == AppCategory.EMAIL }
+    }
+    val displayedEmailApps = remember(emailApps, showAllEmailApps) {
+        if (showAllEmailApps) emailApps
+        else emailApps.filter { it.isInstalled || it.isCustom }
+    }
+    val nonEmailApps = remember(appList) {
+        appList.filter { it.spec.category != AppCategory.EMAIL }
+    }
+    val displayedApps = remember(nonEmailApps, showAllSupportedApps) {
+        if (showAllSupportedApps) nonEmailApps
+        else nonEmailApps.filter { it.isInstalled || it.isCustom }
     }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
 
@@ -869,7 +981,7 @@ fun NotificationAutoDraftSettingsScreen(
                         .fillMaxWidth()
                         .pressScale(accessRowInteraction, targetScale = SpendTrackMotion.ScaleRow)
                         .clip(accessSegmentShape)
-                        .clickable(interactionSource = accessRowInteraction, indication = null) {
+                        .clickable(interactionSource = accessRowInteraction, indication = LocalIndication.current) {
                             haptics.click()
                             openNotificationListenerSettings(context)
                         },
@@ -1208,6 +1320,475 @@ fun NotificationAutoDraftSettingsScreen(
             }
         }
 
+        // Hyper Island & Android 16+ Live Updates
+        item {
+            ExpressiveSettingsSectionHeader(
+                "Hyper Island & Live Updates",
+                Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
+            )
+        }
+        item {
+            val status = islandStatus
+            val resolvedPath = remember(islandEnabled, islandEngineMode, status) {
+                status?.let {
+                    IslandRoutingPolicy.resolvePath(
+                        isEnabled = islandEnabled,
+                        mode = islandEngineMode,
+                        status = it,
+                    )
+                } ?: ResolvedIslandPath.STANDARD_FALLBACK
+            }
+            val reducedMotion = rememberReducedMotionEnabled()
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            ExpressiveTonalIconBadge(
+                                icon = Icons.Outlined.DynamicFeed,
+                                contentDescription = null,
+                                containerColor = if (islandEnabled) colors.primaryContainer else colors.surfaceContainerHigh,
+                                contentColor = if (islandEnabled) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                polygon = MaterialShapes.Cookie9Sided,
+                                size = 40.dp,
+                                iconSize = 20.dp
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Hyper Island & Live Updates",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface
+                                )
+                                Text(
+                                    text = if (islandEnabled) {
+                                        "Active path: ${resolvedPath.label}"
+                                    } else {
+                                        "Disabled — using standard per-draft notifications"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = islandEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.selection()
+                                islandEnabled = enabled
+                                IslandNotificationPreferences.setEnabled(context, enabled)
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    DraftNotificationHelper.syncUnifiedDraftQueue(context, allowReFloat = false)
+                                }
+                            },
+                            thumbContent = {
+                                Icon(
+                                    imageVector = if (islandEnabled) Icons.Default.Check else Icons.Default.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    }
+
+                    // Live OS Diagnostics
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceContainer
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Live Device Diagnostics",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val promotedText = when {
+                                    status == null -> "Android 16 Live Updates: Checking…"
+                                    !status.supportsAndroidLiveUpdates -> "Android ${status.sdkInt}: Standard Mode"
+                                    status.canPostPromotedNotifications -> "Live Updates: Permitted"
+                                    else -> "Live Updates: Permission Off"
+                                }
+                                DraftPill(
+                                    text = promotedText,
+                                    containerColor = when {
+                                        status?.canPostPromotedNotifications == true -> colors.primaryContainer
+                                        status?.supportsAndroidLiveUpdates == true -> colors.errorContainer
+                                        else -> colors.surfaceContainerHigh
+                                    },
+                                    contentColor = when {
+                                        status?.canPostPromotedNotifications == true -> colors.onPrimaryContainer
+                                        status?.supportsAndroidLiveUpdates == true -> colors.onErrorContainer
+                                        else -> colors.onSurfaceVariant
+                                    }
+                                )
+
+                                val hyperOsText = when {
+                                    status == null -> "HyperOS: Checking…"
+                                    status.isHyperOs -> {
+                                        val osLabel = status.hyperOsIncremental ?: status.hyperOsVersionName ?: "HyperOS"
+                                        val focusState = if (status.hyperIslandKitSupported || status.hasHyperOsFocusPermission) {
+                                            "Focus Ready"
+                                        } else {
+                                            "Bridge/Fallback"
+                                        }
+                                        "$osLabel · $focusState"
+                                    }
+                                    else -> "HyperOS: Not Xiaomi"
+                                }
+                                DraftPill(
+                                    text = hyperOsText,
+                                    containerColor = if (status?.isHyperOs == true) colors.secondaryContainer else colors.surfaceContainerHigh,
+                                    contentColor = if (status?.isHyperOs == true) colors.onSecondaryContainer else colors.onSurfaceVariant
+                                )
+
+                                val lastPromotable = testRunnerState.lastDiagnostics?.hasPromotableCharacteristics
+                                    ?: lastPromotedDiagnostic?.hasPromotableCharacteristics
+                                val charText = when (lastPromotable) {
+                                    true -> "hasPromotableCharacteristics: true"
+                                    false -> "hasPromotableCharacteristics: false"
+                                    null -> "hasPromotableCharacteristics: untested"
+                                }
+                                DraftPill(
+                                    text = charText,
+                                    containerColor = when (lastPromotable) {
+                                        true -> colors.primaryContainer
+                                        false -> colors.errorContainer
+                                        null -> colors.surfaceContainerHigh
+                                    },
+                                    contentColor = when (lastPromotable) {
+                                        true -> colors.onPrimaryContainer
+                                        false -> colors.onErrorContainer
+                                        null -> colors.onSurfaceVariant
+                                    }
+                                )
+                            }
+
+                            val lastDiagDetail = testRunnerState.lastDiagnostics?.let { diag ->
+                                buildString {
+                                    append("Last test #${diag.notificationId} via ${diag.resolvedPath.label}")
+                                    if (diag.hyperOsParamAttached) {
+                                        append(" · miui.focus.param (${diag.hyperOsParamBytes} B)")
+                                    }
+                                }
+                            } ?: lastPromotedDiagnostic?.let { saved ->
+                                "Last posted: ${saved.label} (${saved.pathLabel})"
+                            }
+                            if (!lastDiagDetail.isNullOrBlank()) {
+                                Text(
+                                    text = lastDiagDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // Deep links to OS settings
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                IslandCapabilities.openPromotionSettings(context)
+                            },
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text("Promotion Settings")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.click()
+                                IslandCapabilities.openAppNotificationSettings(context)
+                            },
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text("Notification Channels")
+                        }
+                        if (status?.isXiaomiBrand == true || status?.isHyperOs == true) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.click()
+                                    openHyperOsAutostartSettings(context)
+                                },
+                                shapes = ButtonDefaults.shapes()
+                            ) {
+                                Text("HyperOS Autostart")
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = islandEnabled,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+
+                            // Engine Mode Selector
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Engine Mode",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    IslandEngineMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = islandEngineMode == mode,
+                                            onClick = {
+                                                haptics.selection()
+                                                islandEngineMode = mode
+                                                IslandNotificationPreferences.setEngineMode(context, mode)
+                                            },
+                                            label = { Text(mode.label) }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = islandEngineMode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+
+                            // Instant Pill Timeout & Urgent Due Window
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "HyperOS Instant Draft Pill Timeout",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(10_000L to "10s", 15_000L to "15s", 30_000L to "30s").forEach { (ms, label) ->
+                                        FilterChip(
+                                            selected = islandTimeoutMs == ms,
+                                            onClick = {
+                                                haptics.selection()
+                                                islandTimeoutMs = ms
+                                                IslandNotificationPreferences.setInstantPillTimeoutMs(context, ms)
+                                            },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Urgent Reminder Live Pill Window",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(-1 to "Off", 0 to "Due Today", 1 to "≤ 1 Day", 2 to "≤ 2 Days").forEach { (days, label) ->
+                                        FilterChip(
+                                            selected = urgentReminderDays == days,
+                                            onClick = {
+                                                haptics.selection()
+                                                urgentReminderDays = days
+                                                IslandNotificationPreferences.setUrgentReminderDays(context, days)
+                                            },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptics.selection()
+                                        val next = !importProgressEnabled
+                                        importProgressEnabled = next
+                                        IslandNotificationPreferences.setImportProgressEnabled(context, next)
+                                    }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "PDF Import Progress Pill",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface
+                                    )
+                                    Text(
+                                        text = "Show live ProgressStyle pill while parsing and importing statement batches",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = importProgressEnabled,
+                                    onCheckedChange = { enabled ->
+                                        haptics.selection()
+                                        importProgressEnabled = enabled
+                                        IslandNotificationPreferences.setImportProgressEnabled(context, enabled)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+
+                    // On-Device Verification Triggers
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "On-Device Verification",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface
+                        )
+                        FilterChip(
+                            selected = delayTestLaunch,
+                            onClick = {
+                                haptics.selection()
+                                delayTestLaunch = !delayTestLaunch
+                            },
+                            label = {
+                                Text(if (delayTestLaunch) "3s Delay: ON" else "3s Delay: OFF")
+                            }
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = testRunnerState.countdownSeconds > 0,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.primaryContainer
+                        ) {
+                            Text(
+                                text = "${testRunnerState.countdownSeconds}… Swipe Home now so SystemUI renders the Island pill",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val instantCountingDown =
+                            testRunnerState.activeKind == IslandTestKind.INSTANT_PILL &&
+                                testRunnerState.countdownSeconds > 0
+                        val progressActive = testRunnerState.activeKind == IslandTestKind.ONGOING_PROGRESS
+                        val delaySeconds = if (delayTestLaunch) 3 else 0
+
+                        Button(
+                            onClick = {
+                                haptics.click()
+                                if (instantCountingDown) {
+                                    LiveUpdateNotificationHelper.cancelActiveTest(context)
+                                } else {
+                                    LiveUpdateNotificationHelper.startTestInstantDraftPill(
+                                        context = context,
+                                        delaySeconds = delaySeconds,
+                                    )
+                                }
+                            },
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text(
+                                if (instantCountingDown) {
+                                    "${testRunnerState.countdownSeconds}… Swipe Home · Cancel"
+                                } else {
+                                    "Test Instant Draft Pill"
+                                }
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                if (progressActive) {
+                                    LiveUpdateNotificationHelper.cancelActiveTest(context)
+                                } else {
+                                    LiveUpdateNotificationHelper.startTestOngoingProgress(
+                                        context = context,
+                                        delaySeconds = delaySeconds,
+                                    )
+                                }
+                            },
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text(
+                                when {
+                                    progressActive && testRunnerState.countdownSeconds > 0 ->
+                                        "${testRunnerState.countdownSeconds}… Swipe Home · Cancel"
+                                    progressActive && testRunnerState.progressStep > 0 ->
+                                        "Cancel Progress (${testRunnerState.progressStep}/${testRunnerState.progressTotal})"
+                                    else -> "Test Ongoing Progress"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Background Reliability Card
         item { ExpressiveSettingsSectionHeader("Background Reliability", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
@@ -1327,6 +1908,171 @@ fun NotificationAutoDraftSettingsScreen(
             }
         }
 
+        // Email Notifications
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ExpressiveSettingsSectionHeader("Email Notifications", Modifier.padding(start = 16.dp, bottom = 4.dp))
+                TextButton(
+                    onClick = {
+                        haptics.selection()
+                        showAllEmailApps = !showAllEmailApps
+                    },
+                    shapes = ButtonDefaults.shapes()
+                ) {
+                    Text(if (showAllEmailApps) "Installed Only" else "Show All (${emailApps.size})")
+                }
+            }
+        }
+
+        item {
+            ExpressiveSettingsGroupCard {
+                ExpressiveSettingsRow(
+                    title = "Email Notifications",
+                    sub = when {
+                        !autoDraftEnabled -> "Enable Auto-Draft above to capture email alerts"
+                        emailNotificationsEnabled -> "Captures bank & UPI transaction email alerts 100% offline"
+                        else -> "Disabled — email client notifications are ignored"
+                    },
+                    icon = Icons.Outlined.MarkEmailRead,
+                    iconContainerColor = colors.secondaryContainer,
+                    iconTintColor = colors.onSecondaryContainer,
+                    shape = expressiveSegmentShape(0, displayedEmailApps.size + 1),
+                    iconBoxSize = 40.dp,
+                    iconSize = 21.dp,
+                    horizontalSpacing = 14.dp,
+                    trailing = {
+                        Switch(
+                            checked = emailNotificationsEnabled,
+                            enabled = autoDraftEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.selection()
+                                emailNotificationsEnabled = enabled
+                                NotificationAutoDraftPreferences.setEmailNotificationsEnabled(context, enabled)
+                            },
+                            thumbContent = {
+                                Icon(
+                                    imageVector = if (emailNotificationsEnabled) Icons.Default.Check else Icons.Default.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = {
+                        if (autoDraftEnabled) {
+                            haptics.selection()
+                            emailNotificationsEnabled = !emailNotificationsEnabled
+                            NotificationAutoDraftPreferences.setEmailNotificationsEnabled(context, emailNotificationsEnabled)
+                        }
+                    }
+                )
+                displayedEmailApps.forEachIndexed { index, item ->
+                    ExpressiveSettingsRow(
+                        title = item.spec.displayName,
+                        sub = if (item.isInstalled) "Monitored email client" else "Email client · Not installed",
+                        icon = Icons.Outlined.Email,
+                        iconContainerColor = colors.surfaceContainerHigh,
+                        iconTintColor = colors.primary,
+                        shape = expressiveSegmentShape(index + 1, displayedEmailApps.size + 1),
+                        iconBoxSize = 40.dp,
+                        iconSize = 21.dp,
+                        horizontalSpacing = 14.dp,
+                        trailing = {
+                            Switch(
+                                checked = item.isEnabled,
+                                enabled = autoDraftEnabled && emailNotificationsEnabled,
+                                onCheckedChange = { enabled ->
+                                    haptics.selection()
+                                    NotificationAutoDraftPreferences.setPackageEnabled(
+                                        context,
+                                        item.spec.packageName,
+                                        enabled
+                                    )
+                                    appList = appList.map {
+                                        if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = enabled) else it
+                                    }
+                                }
+                            )
+                        },
+                        onClick = {
+                            if (autoDraftEnabled && emailNotificationsEnabled) {
+                                haptics.selection()
+                                val next = !item.isEnabled
+                                NotificationAutoDraftPreferences.setPackageEnabled(
+                                    context,
+                                    item.spec.packageName,
+                                    next
+                                )
+                                appList = appList.map {
+                                    if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = next) else it
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        item {
+            val hintBg = if (emailPreviewMissingDetected) {
+                colors.tertiaryContainer.copy(alpha = 0.72f)
+            } else {
+                colors.surfaceContainer
+            }
+            val hintFg = if (emailPreviewMissingDetected) {
+                colors.onTertiaryContainer
+            } else {
+                colors.onSurfaceVariant
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = hintBg
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (emailPreviewMissingDetected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Email preview missing on recent bank alert",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = hintFg
+                            )
+                            TextButton(
+                                onClick = {
+                                    haptics.selection()
+                                    emailPreviewMissingDetected = false
+                                    NotificationAutoDraftPreferences.setEmailPreviewMissingDetected(context, false)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("Got it", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Gmail setup tip: Enable \"Notify for every message\" and \"Email preview\" in Gmail settings so sub-limit bank and UPI alerts include full transaction details.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = hintFg
+                    )
+                }
+            }
+        }
+
         // Allowed Apps
         item {
             Row(
@@ -1344,7 +2090,7 @@ fun NotificationAutoDraftSettingsScreen(
                     },
                     shapes = ButtonDefaults.shapes()
                 ) {
-                    Text(if (showAllSupportedApps) "Installed Only" else "Show All (${appList.size})")
+                    Text(if (showAllSupportedApps) "Installed Only" else "Show All (${nonEmailApps.size})")
                 }
             }
         }
@@ -1389,6 +2135,7 @@ fun NotificationAutoDraftSettingsScreen(
                                 AppCategory.SMS -> Icons.Outlined.Sms
                                 AppCategory.UPI -> Icons.Outlined.QrCode2
                                 AppCategory.BANK -> Icons.Outlined.AccountBalance
+                                AppCategory.EMAIL -> Icons.Outlined.Email
                             },
                             iconContainerColor = colors.surfaceContainerHigh,
                             iconTintColor = colors.primary,
@@ -1595,6 +2342,7 @@ fun TestParserSandboxScreen(
             "Slice SFB" to Triple("indwin.c3.shareapp", "Slice SFB", "Rs.250.00 debited from Slice SFB A/c XX7164 on 20-11-26 to SWIGGY INDIA. UPI Ref 612345678901. Avl Bal Rs.15,400.00"),
             "HDFC Card" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "Alert: INR 1,299.00 spent on HDFC Bank Credit Card XX9642 at AMAZON PAY INDIA on 20-11-26. Avl Lmt INR 88,701.00"),
             "GPay" to Triple("com.google.android.apps.nbu.paisa.user", "Swiggy", "Paid ₹340.00 to Zomato via UPI. Ref: 612345678902"),
+            "Email Alert" to Triple("com.google.android.gm", "HDFC Bank InstaAlerts", "Dear Customer, Rs. 150.00 has been debited from account **9642 to VPA chaipoint@okhdfcbank CHAI POINT on 05-12-26. Your UPI transaction reference number is 633912345678."),
             "Self Debit" to Triple("com.android.mms", "AD-HDFCBK", "Sent Rs.2.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE On 01-12-26 Ref 133602714152"),
             "Self Credit" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹2 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164. Avl. Bal. ₹335.45"),
             "Self Transfer" to Triple("com.google.android.apps.messaging", "HDFC Bank", "Paid ₹15,000.00 from HDFC XX7164 towards HDFC Credit Card XX9642 bill payment. Ref 699887766554"),

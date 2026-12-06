@@ -118,7 +118,6 @@ fun DailyTransactionBarChart(
     val isCurrentMonth = chartData.isCurrentMonth
     val isFutureMonth = chartData.isFutureMonth
     val totalSpend = chartData.totalPaise
-    val dailyAvg = chartData.dailyAveragePaise
 
     val labelFormatter = remember { DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()) }
     val monthName = remember(selectedMonth) {
@@ -264,7 +263,6 @@ fun DailyTransactionBarChart(
                 SmoothLineAreaChart(
                     values = values,
                     xLabels = dayInitials,
-                    averagePaise = dailyAvg,
                     maxValuePaise = maxValue,
                     selectedIndex = selectedIndex,
                     anchorIndex = values.lastIndex,

@@ -3,6 +3,7 @@ package com.spendtrack.app.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -244,7 +245,7 @@ fun ExpressiveSelectionField(
             .fillMaxWidth()
             .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
             .clip(MaterialTheme.shapes.large)
-            .clickable(interactionSource = interactionSource, indication = null) {
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current) {
                 haptics.click()
                 onClick()
             },

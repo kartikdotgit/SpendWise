@@ -1,6 +1,7 @@
 package com.spendtrack.app.notifications
 
 import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionType
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -13,6 +14,9 @@ data class CapturedNotificationInput(
     val text: String,
     val bigText: String = "",
     val subText: String = "",
+    val isGroupSummary: Boolean = false,
+    val hasExplicitBigText: Boolean = bigText.isNotBlank(),
+    val notificationKey: String? = null,
 ) {
     val preferredBody: String
         get() = bigText.trim().ifBlank { text.trim() }
@@ -27,6 +31,7 @@ enum class RejectionReason(val label: String) {
     PAYMENT_REQUEST_OR_MANDATE("Payment request or unexecuted mandate"),
     FAILED_OR_REVERSED("Failed or declined alert"),
     NOT_A_TRANSACTION("No valid transaction amount or cue"),
+    ALREADY_FINALIZED("Matches finalized transaction"),
 }
 
 data class ParsedNotificationTransaction(
@@ -46,7 +51,42 @@ data class ParsedNotificationTransaction(
     val isDebitLeg: Boolean = false,
     val isCreditLeg: Boolean = false,
     val hasSelfTransferCue: Boolean = false,
-)
+    val vpa: String? = null,
+    val isGenericMerchant: Boolean = false,
+    val isRawVpaMerchant: Boolean = false,
+    val confidenceScore: Int = 70,
+    val notificationKey: String? = null,
+) {
+    fun toSignal(): ParsedTransactionSignal {
+        val channel = AllowlistedApps.channelForPackage(sourcePackage)
+        val normalizedRef = SignalNormalization.normalizeUpiReference(utrOrRef)
+        return ParsedTransactionSignal(
+            channel = channel,
+            packageName = sourcePackage,
+            senderLabel = AllowlistedApps.compactDisplayName(sourcePackage),
+            amountPaise = amountPaise,
+            transactionType = type,
+            accountLast4 = extractedAccountSuffixes.firstOrNull(),
+            resolvedAccountId = matchedAccountId,
+            destinationAccountId = destinationAccountId,
+            merchantName = merchantName,
+            vpa = vpa,
+            upiReference = normalizedRef,
+            eventTimestampMs = postedAt,
+            confidenceScore = confidenceScore,
+            isGenericMerchant = isGenericMerchant,
+            rawTitle = rawTitle,
+            rawText = rawText,
+            matchedByLastFour = matchedByLastFour,
+            extractedAccountSuffixes = extractedAccountSuffixes,
+            isDebitLeg = isDebitLeg,
+            isCreditLeg = isCreditLeg,
+            hasSelfTransferCue = hasSelfTransferCue,
+            isRawVpaMerchant = isRawVpaMerchant,
+            notificationKey = notificationKey,
+        )
+    }
+}
 
 sealed class ParseOutcome {
     data class Parsed(val transaction: ParsedNotificationTransaction) : ParseOutcome()
@@ -142,11 +182,18 @@ object OfflineTransactionParser {
     // UTR / Ref Extraction
     private val utrPatterns = listOf(
         Regex(
+            """\b(?:upi\s+transaction\s+)?reference\s+(?:number|no\.?)\s+(?:is\s+)?([A-Z0-9]{6,24})\b""",
+            RegexOption.IGNORE_CASE
+        ),
+        Regex(
             """\b(?:utr|rrn|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?|\s*#)?|txn\s*(?:id|no\.?|ref)|reference(?:\s*no\.?)?)\s*[:#\-]?\s*([A-Z0-9]{6,24})\b""",
             RegexOption.IGNORE_CASE
         ),
         Regex("""\bUPI/(?:P2M|P2P/)?(\d{8,18})\b""", RegexOption.IGNORE_CASE)
     )
+
+    private val upiVpaExtractRegex = Regex("""\b([A-Za-z0-9._-]{2,}@[A-Za-z0-9.-]{2,})\b""")
+    private val standardEmailTldRegex = Regex("""\.(?:com|in|co\.in|org|net|edu|gov|io|me|info|biz|co|uk|us)$""", RegexOption.IGNORE_CASE)
 
     // Merchant Extraction
     private val dltSenderIdRegex = Regex("""^[A-Z]{2}-[A-Z0-9]{4,9}(?:-[A-Z])?$""")
@@ -163,6 +210,10 @@ object OfflineTransactionParser {
     )
     private val accountDestinationFollowingToRegex = Regex(
         """^(?:your\s+(?:a/?c|acct?|account|bank|card)|(?:a/?c|acct?|account)\s*(?:no|xx|\*|\d))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val namedBankAccountFollowingToRegex = Regex(
+        """^(?:your\s+)?(?:(?:[A-Za-z0-9]+\s+){0,2}(?:a/?c|acct?|account)\s*(?:no\.?|xx+|x|\*+|•+|\d)|your\s+(?:a/?c|acct?|account|bank|card))""",
         RegexOption.IGNORE_CASE
     )
     private val ignoredForByTargetRegex = Regex(
@@ -185,6 +236,10 @@ object OfflineTransactionParser {
         """[;,]\s*([^.;]+?)\s+(?:credited|debited)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val parenthesizedHandleRegex = Regex(
+        """\s*\([^)]*(?:@|\*{2,}|x{2,}|\d{4,})[^)]*\)""",
+        RegexOption.IGNORE_CASE
+    )
     private val vpaHandleRegex = Regex("""@[A-Za-z0-9._-]+""")
     private val prefixStripRegex = Regex(
         """^(?:UPI[-/:]?|IMPS[-/:]?|NEFT[-/:]?|VPA\s+|Mr\.?\s+|Mrs\.?\s+|Ms\.?\s+|Shri\s+|Smt\.?\s+)""",
@@ -195,6 +250,18 @@ object OfflineTransactionParser {
         RegexOption.IGNORE_CASE
     )
     private val bankHints = listOf("HDFC", "ICICI", "KOTAK", "SBI", "AXIS", "SLICE")
+    private val internalSliceTransferCueRegex = Regex(
+        """\b(?:self[\s-]?transfer|internal\s+transfer|transfer(?:red)?(?:\s+(?:to|from))?|moved\s+(?:to|from)|add(?:ed)?\s+money|auto[\s-]?save|transfer\s+to\s+savings)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val sliceAtomPhraseRegex = Regex(
+        """\b(?:slice\s+atom|atom\s+pocket|emergency\s+fund\s+atom)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val atomCorporateNoiseRegex = Regex(
+        """\batom\s+(?:technologies|tech|pay|payments|pvt|ltd|llp|inc|corp|services|solutions)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     internal fun normalizeText(text: String): String {
         if (text.isEmpty()) return text
@@ -209,19 +276,6 @@ object OfflineTransactionParser {
             .replace('\u202F', ' ')
     }
 
-    internal fun hasSingleTransactionSignal(input: CapturedNotificationInput): Boolean {
-        val rawTitle = normalizeText(input.title).trim()
-        val rawBody = normalizeText(input.preferredBody).trim()
-        val subText = normalizeText(input.subText).trim()
-        val combinedText = listOf(rawTitle, rawBody, subText)
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString("\n")
-        if (combinedText.isBlank()) return false
-        return anyTxCueRegex.containsMatchIn(combinedText) &&
-            (extractAmount(rawBody.ifBlank { rawTitle }) ?: extractAmount(combinedText)) != null
-    }
-
     fun parse(
         input: CapturedNotificationInput,
         accounts: List<AccountEntity>,
@@ -233,6 +287,12 @@ object OfflineTransactionParser {
             return ParseOutcome.Ignored(
                 RejectionReason.NON_ALLOWLISTED_PACKAGE,
                 "Package ${input.sourcePackage} is not on the allowlist"
+            )
+        }
+        if (input.isGroupSummary) {
+            return ParseOutcome.Ignored(
+                RejectionReason.NOT_A_TRANSACTION,
+                "Group summary notification ignored"
             )
         }
 
@@ -287,8 +347,14 @@ object OfflineTransactionParser {
         val cleanedMerchant = cleanMerchantName(rawMerchant)
             .ifBlank { fallbackMerchantFromTitle(rawTitle) }
             .ifBlank { "Transaction" }
+        val extractedVpa = extractUpiVpa(combinedText)
+        val isRawVpaOnly = rawMerchant.contains('@') &&
+            !rawMerchant.trim().contains(' ') &&
+            !extractedVpa.isNullOrBlank()
+        val genericMerchant = isGenericMerchantLabel(cleanedMerchant, input.sourcePackage)
 
-        // 5. Match accounts, detect self-transfers, & place single-leg accounts by leg direction
+        // 5. Match non-Atom accounts first, detect self-transfers, & resolve internal Slice Atom transfers explicitly
+        val externalAccounts = accounts.filterNot { it.isSliceAtom }
         val isCardSpendCue = Regex("""\b(?:spent|charged|purchase)\s+(?:on|using)\s+[^.]*card\b""", RegexOption.IGNORE_CASE)
             .containsMatchIn(combinedText)
         val prefersCardSource = isCardSpendCue && !explicitTransferRegex.containsMatchIn(combinedText)
@@ -298,8 +364,9 @@ object OfflineTransactionParser {
             merchantName = cleanedMerchant,
             sourcePackage = input.sourcePackage,
             suffixes = suffixes,
-            accounts = accounts,
-            prefersCardSource = prefersCardSource
+            accounts = externalAccounts,
+            prefersCardSource = prefersCardSource,
+            allowSliceAtom = false,
         )
 
         val isRefundCredit = refundCreditCueRegex.containsMatchIn(combinedText)
@@ -311,11 +378,11 @@ object OfflineTransactionParser {
         val isNonTransferIncome = nonTransferIncomeCueRegex.containsMatchIn(combinedText)
         val matchesSelfName = matchesSelfTransferName(cleanedMerchant, selfTransferNames)
         val ownCounterpartyMatch = if (!isNonTransferIncome) {
-            findOwnAccountInMerchantString(cleanedMerchant, accounts)
+            findOwnAccountInMerchantString(cleanedMerchant, externalAccounts, allowSliceAtom = false)
         } else {
             null
         }
-        val singleMatchedAccount = accountMatchResult.sourceAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val singleMatchedAccount = accountMatchResult.sourceAccountId?.let { id -> externalAccounts.firstOrNull { it.id == id } }
         val isCreditFromOwnAccount = isCreditLeg &&
             !isDebitLeg &&
             !isNonTransferIncome &&
@@ -325,44 +392,65 @@ object OfflineTransactionParser {
         val hasExplicitTransfer = explicitTransferRegex.containsMatchIn(combinedText) ||
             cleanedMerchant.equals("Self", ignoreCase = true) ||
             cleanedMerchant.equals("Self Transfer", ignoreCase = true)
+
+        val internalSliceTransfer = resolveInternalSliceSelfTransfer(
+            combinedText = combinedText,
+            cleanedMerchant = cleanedMerchant,
+            sourcePackage = input.sourcePackage,
+            accounts = accounts,
+            externalMatch = accountMatchResult,
+            hasExplicitTransfer = hasExplicitTransfer,
+            matchesSelfName = matchesSelfName,
+            isNonTransferIncome = isNonTransferIncome,
+            isRefundCredit = isRefundCredit,
+        )
+
         val hasSelfTransferCue = hasExplicitTransfer ||
             matchesSelfName ||
             ownCounterpartyMatch != null ||
-            isCreditFromOwnAccount
+            isCreditFromOwnAccount ||
+            internalSliceTransfer != null
 
-        val type = classifyType(
-            combinedText = combinedText,
-            cleanedMerchant = cleanedMerchant,
-            accounts = accounts,
-            sourceAccountId = accountMatchResult.sourceAccountId,
-            destinationAccountId = accountMatchResult.destinationAccountId,
-            selfTransferNames = selfTransferNames,
-            hasSelfTransferCue = hasSelfTransferCue,
-        )
+        val type = if (internalSliceTransfer != null) {
+            TransactionType.TRANSFER
+        } else {
+            classifyType(
+                combinedText = combinedText,
+                cleanedMerchant = cleanedMerchant,
+                accounts = externalAccounts,
+                sourceAccountId = accountMatchResult.sourceAccountId,
+                destinationAccountId = accountMatchResult.destinationAccountId,
+                selfTransferNames = selfTransferNames,
+                hasSelfTransferCue = hasSelfTransferCue,
+            )
+        }
 
         var finalMatchedAccountId: Long? = accountMatchResult.sourceAccountId
         var finalDestinationId: Long? = null
 
-        if (type == TransactionType.TRANSFER) {
+        if (internalSliceTransfer != null) {
+            finalMatchedAccountId = internalSliceTransfer.sourceAccountId
+            finalDestinationId = internalSliceTransfer.destinationAccountId
+        } else if (type == TransactionType.TRANSFER) {
             val resolvedDst = accountMatchResult.destinationAccountId ?: resolveTransferDestination(
                 combinedText = combinedText,
                 cleanedMerchant = cleanedMerchant,
                 sourceAccountId = accountMatchResult.sourceAccountId,
-                accounts = accounts
+                accounts = externalAccounts
             )
             if (accountMatchResult.sourceAccountId != null && resolvedDst != null && accountMatchResult.sourceAccountId != resolvedDst) {
                 finalMatchedAccountId = accountMatchResult.sourceAccountId
                 finalDestinationId = resolvedDst
             } else {
                 val singleAccountId = accountMatchResult.sourceAccountId ?: resolvedDst
-                val singleAccount = singleAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+                val singleAccount = singleAccountId?.let { id -> externalAccounts.firstOrNull { it.id == id } }
                 if (singleAccount != null && isCreditLeg && !isDebitLeg) {
                     if (isAccountPrecededByFrom(combinedText, singleAccount)) {
                         // e.g. "You've got ₹2.00 from HDFC Bank A/c XX9642" -> HDFC is source (From)
                         finalMatchedAccountId = singleAccount.id
                         finalDestinationId = resolveCreditDestinationFromPackage(
                             sourcePackage = input.sourcePackage,
-                            accounts = accounts,
+                            accounts = externalAccounts,
                             excludeAccountId = singleAccount.id
                         )
                     } else {
@@ -377,6 +465,16 @@ object OfflineTransactionParser {
                 }
             }
         }
+
+        val normalizedRef = SignalNormalization.normalizeUpiReference(utrOrRef)
+        val confidence = SignalNormalization.computeConfidenceScore(
+            amountPaise = amountPaise,
+            resolvedAccountId = finalMatchedAccountId,
+            accountLast4 = suffixes.firstOrNull(),
+            upiReference = normalizedRef,
+            isGenericMerchant = genericMerchant,
+            isRawVpaMerchant = isRawVpaOnly,
+        )
 
         return ParseOutcome.Parsed(
             ParsedNotificationTransaction(
@@ -396,6 +494,11 @@ object OfflineTransactionParser {
                 isDebitLeg = isDebitLeg,
                 isCreditLeg = isCreditLeg,
                 hasSelfTransferCue = hasSelfTransferCue,
+                vpa = extractedVpa,
+                isGenericMerchant = genericMerchant,
+                isRawVpaMerchant = isRawVpaOnly,
+                confidenceScore = confidence,
+                notificationKey = input.notificationKey,
             )
         )
     }
@@ -435,13 +538,43 @@ object OfflineTransactionParser {
         }
     }
 
-    private fun toExactPaise(amount: BigDecimal): Long? {
+    internal fun toExactPaise(amount: BigDecimal): Long? {
         return try {
             val scaled = amount.movePointRight(2).setScale(0, RoundingMode.HALF_UP)
             if (scaled <= BigDecimal.ZERO || scaled > MAX_PAISE_BD) null else scaled.longValueExact()
         } catch (_: ArithmeticException) {
             null
         }
+    }
+
+    internal fun extractUpiVpa(text: String, ignoredAddresses: Set<String> = emptySet()): String? {
+        for (match in upiVpaExtractRegex.findAll(text)) {
+            val candidate = match.groupValues[1].trim()
+            if (candidate.contains('@')) {
+                val lower = candidate.lowercase(Locale.ROOT)
+                if (lower in ignoredAddresses) continue
+                val domain = lower.substringAfter('@')
+                if (standardEmailTldRegex.containsMatchIn(domain)) continue
+                if (domain.contains('.') && !domain.endsWith(".upi")) continue
+                return candidate
+            }
+        }
+        return null
+    }
+
+    internal fun isGenericMerchantLabel(merchantName: String, sourcePackage: String? = null): Boolean {
+        val norm = merchantName.trim().lowercase(Locale.ROOT)
+        if (norm.isBlank()) return true
+        if (norm in setOf("transaction", "merchant", "payment", "upi", "upi payment", "transfer", "bank alert")) {
+            return true
+        }
+        if (norm in genericTitles) return true
+        if (!sourcePackage.isNullOrBlank()) {
+            val pkgDisplay = AllowlistedApps.displayName(sourcePackage).lowercase(Locale.ROOT)
+            val pkgCompact = AllowlistedApps.compactDisplayName(sourcePackage).lowercase(Locale.ROOT)
+            if (norm == pkgDisplay || norm == pkgCompact) return true
+        }
+        return false
     }
 
     internal fun extractUtrOrRef(text: String): String? {
@@ -471,24 +604,26 @@ object OfflineTransactionParser {
         return seen.toList()
     }
 
-    private data class AccountMatchResult(
+    internal data class AccountMatchResult(
         val sourceAccountId: Long?,
         val destinationAccountId: Long?,
         val matchedByLastFour: Boolean
     )
 
-    private fun matchAccounts(
+    internal fun matchAccounts(
         combinedText: String,
         merchantName: String,
         sourcePackage: String,
         suffixes: List<String>,
         accounts: List<AccountEntity>,
-        prefersCardSource: Boolean
+        prefersCardSource: Boolean,
+        allowSliceAtom: Boolean = false,
     ): AccountMatchResult {
-        if (accounts.isEmpty()) return AccountMatchResult(null, null, false)
+        val eligibleAccounts = if (allowSliceAtom) accounts else accounts.filterNot { it.isSliceAtom }
+        if (eligibleAccounts.isEmpty()) return AccountMatchResult(null, null, false)
 
         val matchedBySuffix = suffixes.mapNotNull { suffix ->
-            val candidates = accounts.filter { acc ->
+            val candidates = eligibleAccounts.filter { acc ->
                 val accDigits = acc.maskedNumber.filter(Char::isDigit).takeLast(4)
                 accDigits == suffix || Regex("""\b$suffix\b""").containsMatchIn(acc.name)
             }
@@ -509,10 +644,23 @@ object OfflineTransactionParser {
             listOfNotNull(AllowlistedApps.specFor(sourcePackage)?.bankHint)
         }
 
+        val mentionsCardWord = prefersCardSource ||
+            Regex("""\b(?:credit\s+card|debit\s+card|card)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedText)
+        val hasBankAccountCue = !mentionsCardWord &&
+            Regex("""\b(?:bank\s+a/?c|savings(?:\s+(?:a/?c|acct?|account))?|sfb(?:\s+(?:a/?c|acct?|account))?|a/?c|acct)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(combinedText)
+
         for (bankHint in detectedBanks) {
-            val candidates = accounts.filter { acc ->
-                acc.bank.contains(bankHint, ignoreCase = true) ||
+            val candidates = eligibleAccounts.filter { acc ->
+                val matchesBank = acc.bank.contains(bankHint, ignoreCase = true) ||
                     acc.name.contains(bankHint, ignoreCase = true)
+                if (!matchesBank) return@filter false
+                if (acc.isCreditCard && hasBankAccountCue) return@filter false
+                // If the alert explicitly extracted 4-digit account suffix(es), never fall back to an
+                // account whose configured 4-digit mask conflicts with every extracted suffix.
+                val accDigits = accountFourDigits(acc)
+                if (suffixes.isNotEmpty() && accDigits != null && accDigits !in suffixes) return@filter false
+                true
             }
             val chosen = pickBestAccountCandidate(candidates, combinedText, sourcePackage, prefersCardSource)
             if (chosen != null) {
@@ -521,12 +669,153 @@ object OfflineTransactionParser {
         }
 
         // If merchant itself names another own account (e.g. transfer without suffixes)
-        val selfDest = findOwnAccountMentioned(merchantName, accounts, excludeId = null)
+        val selfDest = findOwnAccountMentioned(merchantName, eligibleAccounts, excludeId = null)
         if (selfDest != null) {
             return AccountMatchResult(null, selfDest.id, matchedByLastFour = false)
         }
 
         return AccountMatchResult(null, null, matchedByLastFour = false)
+    }
+
+    internal data class InternalSliceTransferResolution(
+        val sourceAccountId: Long?,
+        val destinationAccountId: Long?,
+    )
+
+    internal fun resolveInternalSliceSelfTransfer(
+        combinedText: String,
+        cleanedMerchant: String,
+        sourcePackage: String,
+        accounts: List<AccountEntity>,
+        externalMatch: AccountMatchResult,
+        hasExplicitTransfer: Boolean,
+        matchesSelfName: Boolean,
+        isNonTransferIncome: Boolean,
+        isRefundCredit: Boolean,
+    ): InternalSliceTransferResolution? {
+        if (isNonTransferIncome || isRefundCredit) return null
+        val atomAccounts = accounts.filter { it.isSliceAtom && !it.isCreditCard }
+        if (atomAccounts.isEmpty()) return null
+
+        val extSrc = externalMatch.sourceAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val extDst = externalMatch.destinationAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        if (extSrc != null && !SliceAccountPolicy.isMainSliceSavingsAccount(extSrc)) return null
+        if (extDst != null && !SliceAccountPolicy.isMainSliceSavingsAccount(extDst)) return null
+
+        val mentionsOtherBank = bankHints.any { hint ->
+            !hint.equals("SLICE", ignoreCase = true) &&
+                Regex("""\b$hint\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedText)
+        }
+        if (mentionsOtherBank) return null
+
+        val pkgIsSlice = AllowlistedApps.specFor(sourcePackage)?.bankHint.equals("Slice", ignoreCase = true)
+        val textMentionsSlice = Regex("""\bslice\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedText)
+        val externalSliceAccount = extSrc ?: extDst
+        val hasSliceContext = pkgIsSlice || textMentionsSlice || externalSliceAccount != null
+        if (!hasSliceContext) return null
+
+        val matchedAtom = findExplicitSliceAtomAccount(
+            combinedText = combinedText,
+            cleanedMerchant = cleanedMerchant,
+            atomAccounts = atomAccounts,
+            preferredParentId = externalSliceAccount?.id,
+        ) ?: return null
+
+        val hasExternalFromSender = isExternalFromSenderBeforeSlice(
+            combinedText = combinedText,
+            externalSliceAccount = externalSliceAccount,
+            matchedAtom = matchedAtom,
+        )
+        val hasExplicitInternalCue = hasExplicitTransfer ||
+            matchesSelfName ||
+            internalSliceTransferCueRegex.containsMatchIn(combinedText) ||
+            (externalSliceAccount != null && !hasExternalFromSender)
+        if (!hasExplicitInternalCue || hasExternalFromSender) return null
+
+        val mainSliceAccount = externalSliceAccount
+            ?: matchedAtom.parentAccountId?.let { pid ->
+                accounts.firstOrNull { it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it) }
+            }
+            ?: SliceAccountPolicy.findPrimaryMainSliceAccount(accounts, excludeAccountId = matchedAtom.id)
+
+        val atomFromRegex = Regex(
+            """\bfrom\b(?:(?!\b(?:in|into|to)\b)[^\n.;]){0,45}\b${Regex.escape(matchedAtom.name.trim())}\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val isTransferFromAtom = atomFromRegex.containsMatchIn(combinedText) ||
+            Regex("""\btransfer\s+to\s+savings\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedText) ||
+            Regex("""\bfrom\b(?:(?!\b(?:in|into|to)\b)[^\n.;]){0,30}\bslice\s+atom\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(combinedText)
+
+        return if (isTransferFromAtom) {
+            InternalSliceTransferResolution(
+                sourceAccountId = matchedAtom.id,
+                destinationAccountId = mainSliceAccount?.id,
+            )
+        } else {
+            if (mainSliceAccount != null &&
+                !SliceAccountPolicy.canReceiveTransaction(
+                    target = matchedAtom,
+                    type = TransactionType.TRANSFER,
+                    sourceAccount = mainSliceAccount,
+                )
+            ) {
+                return null
+            }
+            InternalSliceTransferResolution(
+                sourceAccountId = mainSliceAccount?.id,
+                destinationAccountId = matchedAtom.id,
+            )
+        }
+    }
+
+    private fun findExplicitSliceAtomAccount(
+        combinedText: String,
+        cleanedMerchant: String,
+        atomAccounts: List<AccountEntity>,
+        preferredParentId: Long?,
+    ): AccountEntity? {
+        val sortedAtoms = atomAccounts.sortedBy {
+            if (preferredParentId != null && it.parentAccountId == preferredParentId) 0 else 1
+        }
+        val directByName = sortedAtoms.firstOrNull { acc ->
+            val cleanName = acc.name.trim()
+            if (cleanName.length < 3) return@firstOrNull false
+            if (cleanName.equals("atom", ignoreCase = true) && atomCorporateNoiseRegex.containsMatchIn(combinedText)) {
+                return@firstOrNull false
+            }
+            val boundary = Regex("""\b${Regex.escape(cleanName)}\b""", RegexOption.IGNORE_CASE)
+            boundary.containsMatchIn(cleanedMerchant) || boundary.containsMatchIn(combinedText)
+        }
+        if (directByName != null) return directByName
+
+        if (sliceAtomPhraseRegex.containsMatchIn(combinedText) ||
+            (!atomCorporateNoiseRegex.containsMatchIn(combinedText) &&
+                Regex("""\b(?:to|from|in|into)\s+(?:your\s+)?(?:slice\s+)?atom\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(combinedText))
+        ) {
+            return sortedAtoms.firstOrNull()
+        }
+        return null
+    }
+
+    private fun isExternalFromSenderBeforeSlice(
+        combinedText: String,
+        externalSliceAccount: AccountEntity?,
+        matchedAtom: AccountEntity,
+    ): Boolean {
+        val fromMatch = Regex(
+            """\bfrom\s+([^\r\n.;]+?)(?=\s+(?:in|into|to|on)\b|\s+ref\b|[.;|\n]|$)""",
+            RegexOption.IGNORE_CASE
+        ).find(combinedText) ?: return false
+        val fromSegment = fromMatch.groupValues[1].trim()
+        if (fromSegment.isBlank()) return false
+        if (Regex("""\b(?:slice|self|own|your)\b""", RegexOption.IGNORE_CASE).containsMatchIn(fromSegment)) return false
+        val atomName = matchedAtom.name.trim()
+        if (atomName.isNotBlank() && fromSegment.contains(atomName, ignoreCase = true)) return false
+        val extName = externalSliceAccount?.name?.trim().orEmpty()
+        if (extName.isNotBlank() && fromSegment.contains(extName, ignoreCase = true)) return false
+        return true
     }
 
     private fun pickBestAccountCandidate(
@@ -545,19 +834,20 @@ object OfflineTransactionParser {
         } else {
             candidates.filter { !it.isCreditCard }.ifEmpty { candidates }
         }
-        if (cardFiltered.size == 1) return cardFiltered.first()
+        val nonAtomPreferred = cardFiltered.filterNot { it.isSliceAtom }.ifEmpty { cardFiltered }
+        if (nonAtomPreferred.size == 1) return nonAtomPreferred.first()
 
         val bankMatches = bankHints.filter { hint ->
             Regex("""\b$hint\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedText)
         }.ifEmpty { listOfNotNull(AllowlistedApps.specFor(sourcePackage)?.bankHint) }
 
         for (hint in bankMatches) {
-            val narrow = cardFiltered.filter {
+            val narrow = nonAtomPreferred.filter {
                 it.bank.contains(hint, ignoreCase = true) || it.name.contains(hint, ignoreCase = true)
             }
             if (narrow.isNotEmpty()) return narrow.first()
         }
-        return cardFiltered.first()
+        return nonAtomPreferred.first()
     }
 
     private fun resolveTransferDestination(
@@ -693,13 +983,15 @@ object OfflineTransactionParser {
 
     internal fun findOwnAccountInMerchantString(
         merchantName: String,
-        accounts: List<AccountEntity>
+        accounts: List<AccountEntity>,
+        allowSliceAtom: Boolean = false,
     ): AccountEntity? {
-        if (merchantName.isBlank() || accounts.isEmpty()) return null
+        val eligibleAccounts = if (allowSliceAtom) accounts else accounts.filterNot { it.isSliceAtom }
+        if (merchantName.isBlank() || eligibleAccounts.isEmpty()) return null
         val normMerchant = merchantName.trim().lowercase(Locale.ROOT)
         if (normMerchant == "transaction" || normMerchant == "merchant") return null
 
-        findOwnAccountMentioned(merchantName, accounts, excludeId = null, hasExplicitTransfer = false)?.let {
+        findOwnAccountMentioned(merchantName, eligibleAccounts, excludeId = null, hasExplicitTransfer = false)?.let {
             return it
         }
 
@@ -711,7 +1003,7 @@ object OfflineTransactionParser {
             .containsMatchIn(merchantName)
         if (!hasAccountCue) return null
 
-        return accounts.firstOrNull { acc ->
+        return eligibleAccounts.firstOrNull { acc ->
             val accDigits = accountFourDigits(acc) ?: return@firstOrNull false
             if (accDigits !in suffixesInMerchant) return@firstOrNull false
             val bankToken = acc.bank.trim().lowercase(Locale.ROOT).takeIf { it.length >= 3 }
@@ -741,6 +1033,7 @@ object OfflineTransactionParser {
         val matches = accounts.filter {
             it.id != excludeAccountId &&
                 !it.isCreditCard &&
+                !it.isSliceAtom &&
                 (it.bank.contains(bankHint, ignoreCase = true) || it.name.contains(bankHint, ignoreCase = true))
         }
         return if (matches.size == 1) matches.first().id else null
@@ -831,7 +1124,11 @@ object OfflineTransactionParser {
                     if (tail.isEmpty()) continue
                     val markerText = match.value.trim().lowercase(Locale.ROOT)
                     if (markerText == "from" && sourceAccountFollowingFromRegex.containsMatchIn(tail)) continue
-                    if (markerText == "to" && accountDestinationFollowingToRegex.containsMatchIn(tail)) continue
+                    if (markerText == "to" && (
+                            accountDestinationFollowingToRegex.containsMatchIn(tail) ||
+                                (namedBankAccountFollowingToRegex.containsMatchIn(tail) && hasExternalFromInTail(tail))
+                            )
+                    ) continue
                     if ((markerText == "for" || markerText == "by") && ignoredForByTargetRegex.containsMatchIn(tail)) continue
 
                     val slice = sliceBeforeStopMarker(tail)
@@ -844,6 +1141,18 @@ object OfflineTransactionParser {
         }
         return ""
     }
+
+    private fun hasExternalFromInTail(tail: String): Boolean =
+        Regex("""\bfrom\s+([^\r\n.;]+)""", RegexOption.IGNORE_CASE).findAll(tail).any { match ->
+            val fromTail = match.groupValues[1].trimStart()
+            if (fromTail.isBlank() || sourceAccountFollowingFromRegex.containsMatchIn(fromTail)) {
+                false
+            } else {
+                val sliced = sliceBeforeStopMarker(fromTail)
+                val cleaned = cleanMerchantName(sliced)
+                cleaned.isNotBlank() && !isNoiseOnlyMerchant(cleaned)
+            }
+        }
 
     private fun sliceBeforeStopMarker(text: String): String {
         val stopMatch = merchantStopRegex.find(text)
@@ -883,6 +1192,9 @@ object OfflineTransactionParser {
             prev = text
             text = prefixStripRegex.replace(text, "").trim()
         } while (text != prev)
+
+        // Strip parenthesized VPAs / masked handles / masked digits (e.g., "(rahul@okaxis)", "(****1234)")
+        text = parenthesizedHandleRegex.replace(text, "").trim()
 
         // Remove VPA handles (@okaxis, @ybl, @slc, etc.)
         text = vpaHandleRegex.replace(text, "")

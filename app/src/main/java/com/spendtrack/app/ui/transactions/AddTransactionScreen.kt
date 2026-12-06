@@ -176,9 +176,29 @@ fun AddTransactionScreen(
     var endDateEpochDay by rememberSaveable(initial?.id, draftId) { mutableLongStateOf(LocalDate.now().plusMonths(6).toEpochDay()) }
     var showEndDatePicker by rememberSaveable { mutableStateOf(false) }
 
-    // Account selection for Income/Expense (pre-select default account when adding new transaction)
-    var accountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        mutableIntStateOf(DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId))
+    val isTransfer = transactionType == TransactionType.TRANSFER
+    val isIncome = transactionType == TransactionType.INCOME
+    val isEditExisting = initial != null && initial.id > 0L && draftId == null
+    val isDraftReview = draftId != null
+    val isRoundOffTx = initial?.isSettlementRoundoff == true
+
+    // Account selection for Income/Expense (excludes Slice Atom pockets; pre-selects default non-Atom account)
+    val selectableSingleAccounts = remember(accounts, isIncome, isEditExisting, initial?.id, initial?.accountId, initial?.description) {
+        if (isIncome) {
+            val allowInterestId = if (isEditExisting && initial.description.let { SavingsInterestCalculator.isAutomatedInterestDescription(it) }) {
+                initial.accountId
+            } else null
+            SliceAccountPolicy.filterIncomeAccounts(accounts, allowExistingInterestAccountId = allowInterestId)
+        } else {
+            val allowLegacyExpenseId = if (isEditExisting) initial.accountId else null
+            SliceAccountPolicy.filterExpenseAccounts(accounts, allowExistingAccountId = allowLegacyExpenseId)
+        }
+    }
+    var selectedAccountId by rememberSaveable(initial?.id, draftId, defaultAccountId) {
+        val resolved = selectableSingleAccounts.getOrNull(
+            DefaultAccountPreferences.resolveAccountIndex(selectableSingleAccounts, initial?.accountId, defaultAccountId)
+        )
+        mutableStateOf(resolved?.id)
     }
     // Category selection (only for Income/Expense)
     var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType) { mutableIntStateOf(
@@ -190,36 +210,41 @@ fun AddTransactionScreen(
         )
     ) }
     var accountMenuExpanded by remember { mutableStateOf(false) }; var categoryMenuExpanded by remember { mutableStateOf(false) }
-    // Transfer-specific: source and destination accounts (From defaults to default account for new transfers;
-    // when reviewing an incomplete Transfer draft, keep missing side unselected so user picks it explicitly)
-    var fromAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        mutableIntStateOf(
-            if (initial?.type == TransactionType.TRANSFER) {
-                if (initial.accountId > 0L) accounts.indexOfFirst { it.id == initial.accountId } else -1
-            } else {
-                DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId)
-            }
-        )
+    // Transfer-specific: source and destination accounts (From allows all accounts; To shows Slice Atom only when From is main Slice savings)
+    val transferFromAccounts = remember(accounts) {
+        SliceAccountPolicy.filterTransferSourceAccounts(accounts)
     }
-    var toAccountIndex by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        mutableIntStateOf(
-            if (initial?.type == TransactionType.TRANSFER) {
-                initial.destinationAccountId?.let { dstId ->
-                    accounts.indexOfFirst { it.id == dstId }
-                } ?: -1
-            } else if (accounts.size > 1) {
-                val srcIdx = DefaultAccountPreferences.resolveAccountIndex(accounts, initial?.accountId, defaultAccountId)
-                if (srcIdx == 0) 1 else 0
-            } else 0
-        )
+    var selectedFromAccountId by rememberSaveable(initial?.id, draftId, defaultAccountId) {
+        val initFromId = if (initial?.type == TransactionType.TRANSFER) {
+            initial.accountId.takeIf { id -> id > 0L && transferFromAccounts.any { it.id == id } }
+        } else {
+            transferFromAccounts.getOrNull(
+                DefaultAccountPreferences.resolveAccountIndex(transferFromAccounts, initial?.accountId, defaultAccountId)
+            )?.id
+        }
+        mutableStateOf(initFromId)
+    }
+    val fromAccount = remember(transferFromAccounts, selectedFromAccountId) {
+        transferFromAccounts.firstOrNull { it.id == selectedFromAccountId }
+    }
+    val transferToAccounts = remember(accounts, fromAccount) {
+        SliceAccountPolicy.filterTransferDestinationAccounts(accounts, fromAccount)
+    }
+    var selectedToAccountId by rememberSaveable(initial?.id, draftId, defaultAccountId) {
+        val initToId = if (initial?.type == TransactionType.TRANSFER) {
+            val initFrom = initial.accountId.takeIf { it > 0L }?.let { fid -> accounts.firstOrNull { it.id == fid } }
+            val eligible = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, initFrom)
+            initial.destinationAccountId?.takeIf { dstId -> eligible.any { it.id == dstId } }
+        } else {
+            val initFrom = transferFromAccounts.getOrNull(
+                DefaultAccountPreferences.resolveAccountIndex(transferFromAccounts, initial?.accountId, defaultAccountId)
+            )
+            val eligible = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, initFrom)
+            (eligible.firstOrNull { it.id != initFrom?.id } ?: eligible.firstOrNull())?.id
+        }
+        mutableStateOf(initToId)
     }
     var fromMenuExpanded by remember { mutableStateOf(false) }; var toMenuExpanded by remember { mutableStateOf(false) }
-
-    val isTransfer = transactionType == TransactionType.TRANSFER
-    val isIncome = transactionType == TransactionType.INCOME
-    val isEditExisting = initial != null && initial.id > 0L && draftId == null
-    val isDraftReview = draftId != null
-    val isRoundOffTx = initial?.isSettlementRoundoff == true
 
     val dbLinkedPerson = remember(linkedSettlement, linkedSettlementAllocations, people) {
         val personName = linkedSettlementAllocations.firstOrNull()?.personName ?: linkedSettlement?.personName
@@ -264,12 +289,18 @@ fun AddTransactionScreen(
     val filtered = remember(categories, isIncome, initial) {
         filterSelectableCategories(categories, isIncome, initial?.categoryId)
     }
-    val accountNames = remember(accounts) { accounts.map { it.name } }
+    val singleAccountNames = remember(selectableSingleAccounts) { selectableSingleAccounts.map { it.name } }
+    val fromAccountNames = remember(transferFromAccounts) { transferFromAccounts.map { it.name } }
+    val toAccountNames = remember(transferToAccounts) { transferToAccounts.map { it.name } }
     val categoryNames = remember(filtered) { filtered.map { it.name } }
-    val account = accounts.getOrNull(accountIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))
+    val account = remember(selectableSingleAccounts, selectedAccountId) {
+        selectableSingleAccounts.firstOrNull { it.id == selectedAccountId }
+            ?: selectableSingleAccounts.firstOrNull()
+    }
     val category = filtered.getOrNull(categoryIndex.coerceIn(0, (filtered.size - 1).coerceAtLeast(0)))
-    val fromAccount = accounts.getOrNull(fromAccountIndex)
-    val toAccount = accounts.getOrNull(toAccountIndex)
+    val toAccount = remember(transferToAccounts, selectedToAccountId) {
+        transferToAccounts.firstOrNull { it.id == selectedToAccountId }
+    }
     val paise = parsePaise(amount)
     val baseOwedEntries = remember(owedEntries, linkedSettlement) {
         if (linkedSettlement != null) owedEntries.filterNot { it.id == linkedSettlement.id }
@@ -316,9 +347,31 @@ fun AddTransactionScreen(
     val canSave = if (isRoundOffTx) {
         paise > 0L
     } else if (isTransfer) {
-        paise > 0 && fromAccount != null && toAccount != null && fromAccount.id != toAccount.id && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
+        paise > 0 &&
+            fromAccount != null &&
+            toAccount != null &&
+            fromAccount.id != toAccount.id &&
+            SliceAccountPolicy.canReceiveTransaction(
+                target = toAccount,
+                type = TransactionType.TRANSFER,
+                sourceAccount = fromAccount,
+            ) &&
+            (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
     } else {
-        paise > 0 && account != null && category != null && isSplitValid && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
+        val isSystemInterestEdit = isEditExisting && isIncome &&
+            SavingsInterestCalculator.isAutomatedInterestDescription(description)
+        val targetValid = account != null && (
+            if (isIncome) {
+                SliceAccountPolicy.canReceiveTransaction(
+                    target = account,
+                    type = TransactionType.INCOME,
+                    isSystemInterest = isSystemInterestEdit,
+                )
+            } else {
+                !account.isSliceAtom || (isEditExisting && account.id == initial.accountId)
+            }
+        )
+        paise > 0 && targetValid && category != null && isSplitValid && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
     }
 
     Column(
@@ -434,14 +487,31 @@ fun AddTransactionScreen(
                 typeBlockedWarning = false
                 transactionType = selectedType
                 if (selectedType == TransactionType.TRANSFER) {
-                    if (fromAccountIndex < 0 && accounts.isNotEmpty() && initial?.type != TransactionType.TRANSFER) {
-                        fromAccountIndex = accountIndex.coerceIn(0, accounts.lastIndex)
+                    if (selectedFromAccountId == null && transferFromAccounts.isNotEmpty() && initial?.type != TransactionType.TRANSFER) {
+                        selectedFromAccountId = (account ?: transferFromAccounts.firstOrNull())?.id
                     }
-                    if (toAccountIndex < 0 && accounts.size > 1 && initial?.type != TransactionType.TRANSFER) {
-                        toAccountIndex = if (fromAccountIndex == 0) 1 else 0
+                    val nextFrom = transferFromAccounts.firstOrNull { it.id == selectedFromAccountId }
+                    val nextEligibleTo = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, nextFrom)
+                    if (selectedToAccountId == null && nextEligibleTo.isNotEmpty() && initial?.type != TransactionType.TRANSFER) {
+                        selectedToAccountId = (nextEligibleTo.firstOrNull { it.id != nextFrom?.id } ?: nextEligibleTo.firstOrNull())?.id
+                    } else if (selectedToAccountId != null && nextEligibleTo.none { it.id == selectedToAccountId }) {
+                        selectedToAccountId = null
                     }
                 } else {
                     categoryIndex = 0
+                    val nextSingle = if (selectedType == TransactionType.INCOME) {
+                        val allowInterestId = if (isEditExisting && initial.description.let { SavingsInterestCalculator.isAutomatedInterestDescription(it) }) {
+                            initial.accountId
+                        } else null
+                        SliceAccountPolicy.filterIncomeAccounts(accounts, allowExistingInterestAccountId = allowInterestId)
+                    } else {
+                        SliceAccountPolicy.filterExpenseAccounts(accounts, allowExistingAccountId = if (isEditExisting) initial.accountId else null)
+                    }
+                    if (selectedAccountId == null || nextSingle.none { it.id == selectedAccountId }) {
+                        selectedAccountId = nextSingle.getOrNull(
+                            DefaultAccountPreferences.resolveAccountIndex(nextSingle, initial?.accountId, defaultAccountId)
+                        )?.id
+                    }
                 }
             },
             label = {
@@ -492,22 +562,40 @@ fun AddTransactionScreen(
             // From/To account pickers for transfers
             SelectionMenu(
                 "From account",
-                fromAccount?.name ?: if (accounts.isEmpty()) "No account" else "Select source account",
-                accountNames,
-                accountNames.isNotEmpty(),
+                fromAccount?.name ?: if (transferFromAccounts.isEmpty()) "No account" else "Select source account",
+                fromAccountNames,
+                fromAccountNames.isNotEmpty(),
                 fromMenuExpanded,
                 { fromMenuExpanded = it }
-            ) { fromAccountIndex = it }
+            ) { idx ->
+                val picked = transferFromAccounts.getOrNull(idx) ?: return@SelectionMenu
+                selectedFromAccountId = picked.id
+                val nextEligibleTo = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, picked)
+                if (selectedToAccountId != null && nextEligibleTo.none { it.id == selectedToAccountId }) {
+                    selectedToAccountId = null
+                }
+            }
             SelectionMenu(
                 "To account",
-                toAccount?.name ?: if (accounts.isEmpty()) "No account" else "Select destination account",
-                accountNames,
-                accountNames.isNotEmpty(),
+                toAccount?.name ?: if (transferToAccounts.isEmpty()) "No account" else "Select destination account",
+                toAccountNames,
+                toAccountNames.isNotEmpty(),
                 toMenuExpanded,
                 { toMenuExpanded = it }
-            ) { toAccountIndex = it }
+            ) { idx ->
+                selectedToAccountId = transferToAccounts.getOrNull(idx)?.id
+            }
             if (fromAccount != null && toAccount != null && fromAccount.id == toAccount.id) {
                 Text("Source and destination must be different accounts.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (fromAccount != null && toAccount != null &&
+                !SliceAccountPolicy.canReceiveTransaction(toAccount, TransactionType.TRANSFER, fromAccount)
+            ) {
+                Text(
+                    "Slice Atom pockets can only receive transfers from your main Slice savings account.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         } else if (isRoundOffTx) {
             Card(
@@ -531,7 +619,16 @@ fun AddTransactionScreen(
             }
         } else {
             // Standard Income/Expense fields
-            SelectionMenu("Account", account?.name ?: "No account", accountNames, accountNames.isNotEmpty(), accountMenuExpanded, { accountMenuExpanded = it }) { accountIndex = it }
+            SelectionMenu(
+                if (isIncome) "Credit to" else "Account",
+                account?.name ?: "No eligible account",
+                singleAccountNames,
+                singleAccountNames.isNotEmpty(),
+                accountMenuExpanded,
+                { accountMenuExpanded = it }
+            ) { idx ->
+                selectedAccountId = selectableSingleAccounts.getOrNull(idx)?.id
+            }
             SelectionMenu("Category", category?.name ?: "No matching category", categoryNames, categoryNames.isNotEmpty(), categoryMenuExpanded, { categoryMenuExpanded = it }) { categoryIndex = it }
             if (initial?.isLoanRepayment != true && (isEditExisting || isDraftReview || isSettlementLinked)) {
                 if (isDraftReview && (strongPersonMatch != null || isSettlementLinked)) {

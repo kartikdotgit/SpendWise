@@ -808,7 +808,8 @@ class SettlementRoundOffFeatureTest {
             File("src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
             File("app/src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
         ).first { it.exists() }.readText()
-        assertTrue(dbSource.contains("version = 22"))
+        val declaredVersion = Regex("""version\s*=\s*(\d+)""").find(dbSource)?.groupValues?.get(1)?.toIntOrNull()
+        assertTrue(declaredVersion != null && declaredVersion >= 22)
         assertEquals(21, DatabaseProvider.MIGRATION_21_22.startVersion)
         assertEquals(22, DatabaseProvider.MIGRATION_21_22.endVersion)
         val executedSql = mutableListOf<String>()

@@ -13,11 +13,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,7 +56,10 @@ fun RecurringTransactionsScreen(
     onAddNew: () -> Unit,
     onToggleEnable: (id: Long, isEnabled: Boolean) -> Unit,
     onUpdate: (RecurringTransactionEntity) -> Unit,
-    onDelete: (RecurringTransactionEntity) -> Unit
+    onDelete: (RecurringTransactionEntity) -> Unit,
+    bottomContentPadding: Dp = 16.dp,
+    applyStatusBarPadding: Boolean = true,
+    onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Active, 1: Paused
@@ -76,9 +81,9 @@ fun RecurringTransactionsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
             .padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -86,7 +91,26 @@ fun RecurringTransactionsScreen(
                 title = "Recurring transactions",
                 subtitle = "${activeSchedules.size} active schedules",
                 titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
-                onBack = onBack
+                onBack = if (onSettings == null) onBack else null,
+                trailingContent = if (onSettings != null) {
+                    {
+                        val settingsInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = { haptics.selection(); onSettings() },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            interactionSource = settingsInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
+                    }
+                } else null
             )
         }
 

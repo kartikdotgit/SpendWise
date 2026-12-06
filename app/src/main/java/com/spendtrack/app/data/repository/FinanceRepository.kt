@@ -16,6 +16,7 @@ import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.SharedExpenseHelper
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -186,7 +187,13 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         return transaction
     }
 
-    suspend fun addTransaction(transaction: TransactionEntity): Long = database.withTransaction {
+    suspend fun addTransaction(transaction: TransactionEntity): Long =
+        addTransactionInternal(transaction, isSystemInterest = false)
+
+    internal suspend fun addTransactionInternal(
+        transaction: TransactionEntity,
+        isSystemInterest: Boolean = false,
+    ): Long = database.withTransaction {
         val preparedTx = validateAndPrepareCategoryForWrite(transaction)
         val split = SharedExpenseHelper.deserialize(preparedTx.splitDetails)
         split?.participants?.forEach { ensurePerson(it) }
@@ -205,6 +212,17 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val account = database.accounts().getById(preparedTx.accountId) ?: error("Choose a valid account")
         if (preparedTx.type == TransactionType.TRANSFER) {
             val destAccount = preparedTx.destinationAccountId?.let { database.accounts().getById(it) }
+            if (destAccount != null) {
+                require(
+                    SliceAccountPolicy.canReceiveTransaction(
+                        target = destAccount,
+                        type = TransactionType.TRANSFER,
+                        sourceAccount = account,
+                    )
+                ) {
+                    "Slice Atom pockets can only receive transfers from a non-Atom Slice savings account"
+                }
+            }
             val sourceDelta = if (account.isCreditCard) preparedTx.amountPaise else -preparedTx.amountPaise
             val id = database.transactions().insert(preparedTx)
             if (!preparedTx.isExcludedFromCalculations) {
@@ -218,6 +236,19 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             recalculateSliceAccountInterestIfNeeded(preparedTx.destinationAccountId, preparedTx.dateEpochDay)
             id
         } else {
+            require(
+                SliceAccountPolicy.canReceiveTransaction(
+                    target = account,
+                    type = preparedTx.type,
+                    isSystemInterest = isSystemInterest,
+                )
+            ) {
+                if (preparedTx.type == TransactionType.INCOME) {
+                    "Slice Atom pockets cannot receive external income"
+                } else {
+                    "Slice Atom pockets cannot have direct external expenses"
+                }
+            }
             val delta = when {
                 account.isCreditCard && preparedTx.type == TransactionType.EXPENSE -> preparedTx.amountPaise
                 account.isCreditCard -> -preparedTx.amountPaise
@@ -439,6 +470,51 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         split?.participants?.forEach { ensurePerson(it) }
         split?.shares?.keys?.forEach { ensurePerson(it) }
         updated.sharedWith.split(",").forEach { ensurePerson(it) }
+
+        if (!updated.isSettlementRoundoff && updated.affectsWalletBalance) {
+            val targetSource = database.accounts().getById(updated.accountId)
+            if (targetSource == null) {
+                if (updated.accountId != previous.accountId) {
+                    error("Choose a valid account")
+                }
+            } else if (updated.type == TransactionType.TRANSFER) {
+                val targetDest = updated.destinationAccountId?.let { database.accounts().getById(it) }
+                if (targetDest != null) {
+                    require(
+                        SliceAccountPolicy.canReceiveTransaction(
+                            target = targetDest,
+                            type = TransactionType.TRANSFER,
+                            sourceAccount = targetSource,
+                        )
+                    ) {
+                        "Slice Atom pockets can only receive transfers from a non-Atom Slice savings account"
+                    }
+                }
+            } else {
+                val isExistingSystemInterest = previous.type == TransactionType.INCOME &&
+                    updated.type == TransactionType.INCOME &&
+                    previous.accountId == updated.accountId &&
+                    SavingsInterestCalculator.isAutomatedInterestDescription(previous.description)
+                val isExistingLegacyExpense = previous.type == TransactionType.EXPENSE &&
+                    updated.type == TransactionType.EXPENSE &&
+                    previous.accountId == updated.accountId
+                if (!isExistingSystemInterest && !isExistingLegacyExpense) {
+                    require(
+                        SliceAccountPolicy.canReceiveTransaction(
+                            target = targetSource,
+                            type = updated.type,
+                            isSystemInterest = isExistingSystemInterest,
+                        )
+                    ) {
+                        if (updated.type == TransactionType.INCOME) {
+                            "Slice Atom pockets cannot receive external income"
+                        } else {
+                            "Slice Atom pockets cannot have direct external expenses"
+                        }
+                    }
+                }
+            }
+        }
 
         // Collect all balance adjustments by account ID, then apply them at the end.
         val adjustments = mutableMapOf<Long, Long>()
@@ -721,18 +797,33 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         statementCycleDay: Int? = null,
         dueDay: Int? = null,
         minimumBalancePaise: Long = 0,
-    ) {
+        bank: String = "",
+        isSliceAtom: Boolean = false,
+        parentAccountId: Long? = null,
+    ) = database.withTransaction {
         val sanitizedMinBalance = if (isCreditCard) 0L else minimumBalancePaise.coerceAtLeast(0L)
+        val sanitizedIsAtom = !isCreditCard && isSliceAtom
+        val allAccounts = if (sanitizedIsAtom) database.accounts().observeAll().first() else emptyList()
+        val resolvedParentId = if (sanitizedIsAtom) {
+            parentAccountId?.takeIf { pid ->
+                allAccounts.any { it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it) }
+            } ?: SliceAccountPolicy.findPrimaryMainSliceAccount(allAccounts)?.id
+        } else {
+            null
+        }
         database.accounts().insert(
             AccountEntity(
                 name = name,
+                bank = bank,
                 maskedNumber = maskedNumber,
                 balancePaise = openingPaise,
                 isCreditCard = isCreditCard,
                 creditLimitPaise = creditLimitPaise,
                 statementCycleDay = statementCycleDay,
                 dueDay = dueDay,
-                minimumBalancePaise = sanitizedMinBalance
+                minimumBalancePaise = sanitizedMinBalance,
+                isSliceAtom = sanitizedIsAtom,
+                parentAccountId = resolvedParentId,
             )
         )
     }
@@ -776,6 +867,15 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 }
             }
         }
+        val sanitizedIsSliceAtom = !account.isCreditCard && account.isSliceAtom
+        val resolvedParentAccountId = if (sanitizedIsSliceAtom) {
+            val allAccounts = database.accounts().observeAll().first()
+            account.parentAccountId?.takeIf { pid ->
+                pid != account.id && allAccounts.any { it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it) }
+            } ?: SliceAccountPolicy.findPrimaryMainSliceAccount(allAccounts, excludeAccountId = account.id)?.id
+        } else {
+            null
+        }
         database.accounts().update(
             account.copy(
                 minimumBalancePaise = sanitizedMinBalance,
@@ -783,6 +883,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 interestCreditFrequency = effectiveFrequency,
                 lastInterestPostingEpochDay = baselineInterestDay,
                 interestRateSchedule = effectiveSchedule,
+                isSliceAtom = sanitizedIsSliceAtom,
+                parentAccountId = resolvedParentAccountId,
             )
         )
     }
@@ -791,6 +893,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         if (database.accounts().transactionCount(account.id) > 0 ||
             database.fixedDeposits().activeCountForAccount(account.id) > 0 ||
             database.accounts().recurringCount(account.id) > 0) return@withTransaction false
+        database.accounts().observeAll().first()
+            .filter { it.parentAccountId == account.id }
+            .forEach { child -> database.accounts().update(child.copy(parentAccountId = null)) }
         database.accounts().delete(account)
         true
     }
@@ -841,7 +946,73 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         database.owed().insert(owed)
     }
 
-    suspend fun updateLoan(loan: LoanEntity) = database.loans().update(loan)
+    /**
+     * Updates loan metadata and principal figures in-place without creating, modifying,
+     * or deleting any [TransactionEntity] or modifying any [AccountEntity.balancePaise].
+     */
+    suspend fun updateLoanDetails(
+        loanId: Long,
+        name: String,
+        originalPrincipalPaise: Long,
+        principalPaidPaise: Long,
+        interestRateBps: Int,
+        emiPaise: Long,
+        nextDueEpochDay: Long,
+        remainingTenureMonths: Int,
+        interestPaidPaise: Long,
+        includeInNetWorth: Boolean,
+        expectedOutstandingPaise: Long? = null,
+    ): LoanEntity = database.withTransaction {
+        val existing = database.loans().getById(loanId) ?: error("Loan not found")
+        val cleanName = name.trim()
+        require(cleanName.isNotBlank()) { "Loan name cannot be blank" }
+        require(originalPrincipalPaise > 0L) { "Total principal must be greater than zero" }
+        require(principalPaidPaise >= 0L) { "Paid principal cannot be negative" }
+        require(principalPaidPaise <= originalPrincipalPaise) { "Paid principal cannot exceed total principal" }
+        require(interestRateBps >= 0) { "Interest rate cannot be negative" }
+        require(emiPaise >= 0L) { "EMI cannot be negative" }
+        require(remainingTenureMonths >= 0) { "Remaining tenure cannot be negative" }
+        require(interestPaidPaise >= 0L) { "Interest paid cannot be negative" }
+        val outstandingPaise = originalPrincipalPaise - principalPaidPaise
+        if (expectedOutstandingPaise != null) {
+            require(expectedOutstandingPaise == outstandingPaise) {
+                "Outstanding principal must equal total principal minus paid principal"
+            }
+        }
+        val updated = existing.copy(
+            name = cleanName,
+            originalPrincipalPaise = originalPrincipalPaise,
+            currentOutstandingPaise = outstandingPaise,
+            interestRateBps = interestRateBps,
+            emiPaise = emiPaise,
+            nextDueEpochDay = nextDueEpochDay,
+            remainingTenureMonths = remainingTenureMonths,
+            principalPaidPaise = principalPaidPaise,
+            interestPaidPaise = interestPaidPaise,
+            includeInNetWorth = includeInNetWorth,
+        )
+        database.loans().update(updated)
+        updated
+    }
+
+    suspend fun updateLoanDetails(loan: LoanEntity): LoanEntity = updateLoanDetails(
+        loanId = loan.id,
+        name = loan.name,
+        originalPrincipalPaise = loan.originalPrincipalPaise,
+        principalPaidPaise = loan.principalPaidPaise,
+        interestRateBps = loan.interestRateBps,
+        emiPaise = loan.emiPaise,
+        nextDueEpochDay = loan.nextDueEpochDay,
+        remainingTenureMonths = loan.remainingTenureMonths,
+        interestPaidPaise = loan.interestPaidPaise,
+        includeInNetWorth = loan.includeInNetWorth,
+        expectedOutstandingPaise = loan.currentOutstandingPaise,
+    )
+
+    suspend fun updateLoan(loan: LoanEntity) {
+        updateLoanDetails(loan)
+    }
+
     suspend fun deleteLoan(loan: LoanEntity) = database.loans().delete(loan)
     suspend fun updateOwed(owed: OwedEntity) = database.owed().update(owed)
     suspend fun deleteOwed(owed: OwedEntity) = database.withTransaction {
@@ -928,6 +1099,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         require(amountPaise <= loan.currentOutstandingPaise) { "Repayment cannot exceed outstanding principal" }
         val account = database.accounts().getById(accountId) ?: error("Choose a valid account")
         require(!account.isCreditCard) { "Loan repayment cannot be paid from a credit card" }
+        require(!account.isSliceAtom) { "Loan repayment cannot be paid from a Slice Atom pocket" }
 
         val newOutstanding = loan.currentOutstandingPaise - amountPaise
         val newPaidPrincipal = loan.principalPaidPaise + amountPaise
@@ -1016,7 +1188,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     suspend fun payCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = database.withTransaction {
         val card = database.accounts().getById(cardId) ?: error("Card not found")
         val source = database.accounts().getById(sourceId) ?: error("Payment account not found")
-        require(card.isCreditCard && !source.isCreditCard && amountPaise > 0 && amountPaise <= card.balancePaise) { "Invalid payment" }
+        require(card.isCreditCard && !source.isCreditCard && !source.isSliceAtom && amountPaise > 0 && amountPaise <= card.balancePaise) { "Invalid payment" }
         database.accounts().update(card.copy(balancePaise = card.balancePaise - amountPaise))
         database.accounts().update(source.copy(balancePaise = source.balancePaise - amountPaise))
         val tx = TransactionEntity(
@@ -1076,6 +1248,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     suspend fun matureDueDeposits(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int =
         fdAndRecurringManager.matureDueDeposits(todayEpochDay)
 
+    suspend fun matureDueDepositsWithDetails(todayEpochDay: Long = LocalDate.now().toEpochDay()): List<FixedDepositEntity> =
+        fdAndRecurringManager.matureDueDepositsWithDetails(todayEpochDay)
+
     suspend fun addRecurringTransaction(
         schedule: RecurringTransactionEntity,
         todayEpochDay: Long = LocalDate.now().toEpochDay()
@@ -1092,6 +1267,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
     suspend fun processDueRecurringTransactions(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int =
         fdAndRecurringManager.processDueRecurringTransactions(todayEpochDay)
+
+    internal suspend fun processDueRecurringTransactionsWithDetails(
+        todayEpochDay: Long = LocalDate.now().toEpochDay(),
+    ): RecurringProcessingResult = fdAndRecurringManager.processDueRecurringTransactionsWithDetails(todayEpochDay)
 
     companion object {
         internal fun resolveDefaultBackfillStartDate(

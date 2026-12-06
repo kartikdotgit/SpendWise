@@ -195,14 +195,18 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             content.contains("avg \${")
         )
 
-        // 2. Shared SmoothLineAreaChart draws average reference line + compact Y-axis ticks on the side
+        // 2. Shared SmoothLineAreaChart renders compact Y-axis bounds on the side without dashed average line
         assertTrue(
             "DailyTransactionBarChart must delegate to SmoothLineAreaChart",
             content.contains("SmoothLineAreaChart(")
         )
         assertTrue(
-            "SmoothLineAreaChart must draw average label on the side",
-            lineSupportSource.contains("formatCompactAxisMoney(averagePaise)")
+            "SmoothLineAreaChart must draw Y-axis bounds on the side",
+            lineSupportSource.contains("formatCompactAxisMoney(levelValue)")
+        )
+        assertFalse(
+            "SmoothLineAreaChart must not draw dashed average reference line or label",
+            lineSupportSource.contains("avgAxisPaint") || lineSupportSource.contains("targetAvgY")
         )
     }
 
@@ -222,8 +226,9 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
             content.contains("typography.headlineLarge")
         )
         assertTrue(
-            "SummaryCard must use proportionate headlineSmall for Net Worth",
-            content.contains("style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge")
+            "SummaryCard must use proportionate headlineSmall for Net Worth with tabular numerals",
+            content.contains("if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge") &&
+                content.contains(".copy(fontWeight = FontWeight.Bold)\n        .tabular()")
         )
 
         // 2. SmallMetric must use titleMedium instead of titleLarge
@@ -261,9 +266,9 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         // Must define and use ExpressiveSettingsGroupCard for Material 3 Expressive grouped containers
         assertTrue(
             "Settings must utilize ExpressiveSettingsGroupCard with Material 3 Expressive containers",
-            content.contains("ExpressiveSettingsGroupCard {")
+            Regex("ExpressiveSettingsGroupCard\\s*(?:\\(|\\{)").containsMatchIn(content)
         )
-        val groupCardCount = Regex("(?:Expressive)?SettingsGroupCard\\s*\\{").findAll(combinedContent).count()
+        val groupCardCount = Regex("(?:Expressive)?SettingsGroupCard\\s*(?:\\(|\\{)").findAll(combinedContent).count()
         assertTrue(
             "Settings and sub-screens must use ExpressiveSettingsGroupCard for grouped settings",
             groupCardCount >= 4
@@ -772,8 +777,12 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("MetricTrend must include isUp boolean", content.contains("val isUp: Boolean"))
         assertTrue("MetricTrend must include percentage", content.contains("val percentage: Int"))
 
-        // 2. SmallMetric renders triangle arrow and percentage change in same color without wrapping
-        assertTrue("SmallMetric must render triangle arrows", content.contains("\"▲\" else \"▼\""))
+        // 2. SmallMetric renders crisp solid equilateral triangle vectors and percentage change on one row
+        assertTrue(
+            "SmallMetric / MetricTrendPill must render crisp equilateral triangle vectors",
+            content.contains("TrendTriangleUpVector") && content.contains("TrendTriangleDownVector")
+        )
+        assertTrue("MetricTrendPill arrow icon must share trendColor", content.contains("tint = trendColor"))
         assertTrue("SmallMetric must render percentage text", content.contains("\"\${trend.percentage}%\""))
         assertTrue("Arrow and percentage text must share trendColor", content.contains("color = trendColor"))
         assertTrue("SmallMetric must adapt when 3-digit percentages sit beside amounts", content.contains("rememberTextMeasurer()"))

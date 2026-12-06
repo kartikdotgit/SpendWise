@@ -3,6 +3,7 @@ package com.spendtrack.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -11,9 +12,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,14 +26,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -39,17 +47,24 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +82,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +94,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.InterestCalculationMethod
 import com.spendtrack.app.data.local.InterestCreditFrequency
 import com.spendtrack.app.data.local.SavingsInterestCalculator
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.InterestBackfillPreview
@@ -90,10 +107,12 @@ import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
+import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
 import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.displayMonth
+import com.spendtrack.app.ui.formatPaiseInput
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.money
 import com.spendtrack.app.ui.parsePaise
@@ -110,14 +129,9 @@ internal fun AccountsScreen(
     accounts: List<AccountEntity>,
     bottomContentPadding: Dp = 0.dp,
     defaultAccountId: Long? = null,
-    onSetDefaultAccount: (Long?) -> Unit = {},
     onBack: () -> Unit,
-    onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long) -> Unit,
-    onUpdate: (AccountEntity) -> Unit,
-    onDelete: (AccountEntity) -> Unit,
-    onPayCard: (AccountEntity) -> Unit,
-    onPreviewBackfillInterest: (suspend (Long) -> Result<InterestBackfillPreview>)? = null,
-    onApplyBackfillInterest: ((Long, (Result<InterestBackfillResult>) -> Unit) -> Unit)? = null,
+    onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long, Boolean, Long?) -> Unit,
+    onEditAccount: (AccountEntity) -> Unit,
     onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -130,7 +144,7 @@ internal fun AccountsScreen(
     var limit by remember { mutableStateOf("") }
     var cycle by remember { mutableStateOf("") }
     var due by remember { mutableStateOf("") }
-    var managing by remember { mutableStateOf<AccountEntity?>(null) }
+    var addAsSliceAtom by remember { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize().then(if (onSettings == null) Modifier.statusBarsPadding() else Modifier).padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
@@ -172,11 +186,26 @@ internal fun AccountsScreen(
                     ExpressiveConnectedButtonGroup(
                         options = listOf(false, true),
                         selected = card,
-                        onSelect = { card = it },
+                        onSelect = {
+                            card = it
+                            if (it) addAsSliceAtom = false
+                        },
                         label = { if (it) "Credit Card" else "Bank / Wallet" },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Card name" else "Account name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
+                    OutlinedTextField(
+                        name,
+                        {
+                            name = it
+                            if (!it.contains("slice", ignoreCase = true)) {
+                                addAsSliceAtom = false
+                            }
+                        },
+                        Modifier.fillMaxWidth(),
+                        label = { Text(if (card) "Card name" else "Account name") },
+                        shape = MaterialTheme.shapes.medium,
+                        singleLine = true
+                    )
                     OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     if (!card) {
                         OutlinedTextField(
@@ -201,6 +230,15 @@ internal fun AccountsScreen(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true
                         )
+                        if (name.contains("slice", ignoreCase = true)) {
+                            SliceAtomToggleListItem(
+                                checked = addAsSliceAtom,
+                                onCheckedChange = {
+                                    haptics.selection()
+                                    addAsSliceAtom = it
+                                },
+                            )
+                        }
                     }
                     if (card) {
                         OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
@@ -214,8 +252,23 @@ internal fun AccountsScreen(
                         onClick = {
                             haptics.confirm()
                             val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
-                            onAdd(name.trim(), card, parsePaise(opening), lastFour, parsePaise(limit).takeIf { card && it > 0 }, cycle.toIntOrNull()?.takeIf { card && it in 1..31 }, due.toIntOrNull()?.takeIf { card && it in 1..31 }, parsedMin)
-                            name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; adding = false
+                            val isSliceAtom = !card && name.contains("slice", ignoreCase = true) && addAsSliceAtom
+                            val parentSliceId = if (isSliceAtom) {
+                                SliceAccountPolicy.findPrimaryMainSliceAccount(accounts, defaultAccountId = defaultAccountId)?.id
+                            } else null
+                            onAdd(
+                                name.trim(),
+                                card,
+                                parsePaise(opening),
+                                lastFour,
+                                parsePaise(limit).takeIf { card && it > 0 },
+                                cycle.toIntOrNull()?.takeIf { card && it in 1..31 },
+                                due.toIntOrNull()?.takeIf { card && it in 1..31 },
+                                parsedMin,
+                                isSliceAtom,
+                                parentSliceId,
+                            )
+                            name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; addAsSliceAtom = false; adding = false
                         },
                         enabled = name.isNotBlank(),
                         shapes = ButtonDefaults.shapes(),
@@ -241,35 +294,20 @@ internal fun AccountsScreen(
                 CreditCardAccountCard(
                     account = account,
                     isDefault = defaultAccountId == account.id,
-                    onManage = { managing = account }
+                    onManage = { onEditAccount(account) }
                 )
             } else {
                 val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
                 val ambText = if (account.minimumBalancePaise > 0L) "Min: ${money(account.minimumBalancePaise)}" else "Zero AMB"
-                val baseSubtitle = listOfNotNull("Savings", rateText, ambText).joinToString(" · ")
+                val kindLabel = if (account.isSliceAtom) {
+                    val parentName = accounts.firstOrNull { it.id == account.parentAccountId }?.name
+                    if (parentName != null) "Slice Atom · $parentName" else "Slice Atom"
+                } else "Savings"
+                val baseSubtitle = listOfNotNull(kindLabel, rateText, ambText).joinToString(" · ")
                 val subtitle = if (defaultAccountId == account.id) "Default · $baseSubtitle" else baseSubtitle
-                ManageableCard(account.name, money(account.balancePaise), subtitle) { haptics.click(); managing = account }
+                ManageableCard(account.name, money(account.balancePaise), subtitle) { onEditAccount(account) }
             }
         }
-    }
-    managing?.let { managed ->
-        AccountManageDialog(
-            account = managed,
-            isDefaultAccount = defaultAccountId == managed.id,
-            onSetDefaultAccount = { shouldBeDefault ->
-                if (shouldBeDefault) {
-                    onSetDefaultAccount(managed.id)
-                } else if (defaultAccountId == managed.id) {
-                    onSetDefaultAccount(null)
-                }
-            },
-            onDismiss = { managing = null },
-            onSave = { onUpdate(it); managing = null },
-            onDelete = { onDelete(managed); managing = null },
-            onPayCard = { cardAccount -> managing = null; onPayCard(cardAccount) },
-            onPreviewBackfillInterest = onPreviewBackfillInterest,
-            onApplyBackfillInterest = onApplyBackfillInterest,
-        )
     }
 }
 
@@ -439,7 +477,7 @@ private fun ManageableCard(title: String, value: String, subtitle: String, onMan
                 if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
+            ActionIcon(Icons.Default.Edit, "Manage", onClick = { haptics.click(); onManage() })
         }
     }
 }
@@ -551,7 +589,7 @@ private fun CreditCardAccountCard(
                         }
                     }
                 }
-                ActionIcon(Icons.Default.Edit, "Manage", onClick = onManage)
+                ActionIcon(Icons.Default.Edit, "Edit Account", onClick = { haptics.click(); onManage() })
             }
 
             if (summary.hasConfiguredLimit) {
@@ -634,11 +672,94 @@ private fun CreditCardAccountCard(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AccountManageDialog(
+private fun SliceAtomToggleListItem(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        supportingContent = {
+            Text("Only accept incoming self-transfers from your main Slice savings account.")
+        },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Text("Mark as Slice Atom")
+    }
+}
+
+@Composable
+private fun AccountSettingSwitchCard(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String = "",
+    title: @Composable () -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val switchInteraction = remember { MutableInteractionSource() }
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .toggleable(
+                value = checked,
+                interactionSource = switchInteraction,
+                indication = LocalIndication.current,
+                role = Role.Switch,
+                onValueChange = {
+                    haptics.selection()
+                    onCheckedChange(it)
+                },
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                title()
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@Composable
+internal fun EditAccountScreen(
     account: AccountEntity,
+    accounts: List<AccountEntity> = emptyList(),
     isDefaultAccount: Boolean = false,
     onSetDefaultAccount: (Boolean) -> Unit = {},
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
     onSave: (AccountEntity) -> Unit,
     onDelete: () -> Unit,
     onPayCard: (AccountEntity) -> Unit,
@@ -652,211 +773,430 @@ private fun AccountManageDialog(
     var backfillStatus by remember(account.id) { mutableStateOf<String?>(null) }
     var name by remember(account.id) { mutableStateOf(account.name) }
     var makeDefault by remember(account.id, isDefaultAccount) { mutableStateOf(isDefaultAccount) }
-    var balance by remember(account.id) { mutableStateOf("%.2f".format(Locale.US, account.balancePaise / 100.0)) }
+    var balance by remember(account.id) { mutableStateOf(formatPaiseInput(account.balancePaise)) }
     var minBalance by remember(account.id) {
         mutableStateOf(
             if (account.minimumBalancePaise > 0) {
                 if (account.minimumBalancePaise % 100L == 0L) (account.minimumBalancePaise / 100).toString()
-                else "%.2f".format(Locale.US, account.minimumBalancePaise / 100.0)
+                else formatPaiseInput(account.minimumBalancePaise)
             } else "0"
         )
     }
     var interestRate by remember(account.id) {
-        mutableStateOf(if (account.interestRateBps > 0) "%.2f".format(Locale.US, account.interestRateBps / 100.0) else "")
+        mutableStateOf(if (account.interestRateBps > 0) formatPaiseInput(account.interestRateBps.toLong()) else "")
     }
     var interestFreq by remember(account.id) {
         mutableStateOf(runCatching { InterestCreditFrequency.valueOf(account.interestCreditFrequency) }.getOrDefault(InterestCreditFrequency.QUARTERLY))
     }
     var lastFour by remember(account.id) { mutableStateOf(account.maskedNumber) }
-    var limit by remember(account.id) { mutableStateOf(account.creditLimitPaise?.let { "%.2f".format(Locale.US, it / 100.0) }.orEmpty()) }
+    var limit by remember(account.id) { mutableStateOf(account.creditLimitPaise?.let(::formatPaiseInput).orEmpty()) }
     var cycle by remember(account.id) { mutableStateOf(account.statementCycleDay?.toString().orEmpty()) }
     var due by remember(account.id) { mutableStateOf(account.dueDay?.toString().orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Manage account", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-                OutlinedTextField(balance, { balance = it }, Modifier.fillMaxWidth(), label = { Text(if (account.isCreditCard) "Current outstanding (₹)" else "Current balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                if (!account.isCreditCard) {
-                    OutlinedTextField(
-                        lastFour,
-                        { lastFour = it.filter(Char::isDigit).take(4) },
-                        Modifier.fillMaxWidth(),
-                        label = { Text("Account last 4 digits (optional)") },
-                        placeholder = { Text("e.g. 7164") },
-                        supportingText = { Text("Used to match bank SMS alerts like XX7164") },
-                        shape = MaterialTheme.shapes.medium,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
+    var isSliceAtom by remember(account.id) { mutableStateOf(account.isSliceAtom) }
+    var parentAccountId by remember(account.id) { mutableStateOf(account.parentAccountId) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val editedAccountForSliceCheck = remember(account, name, isSliceAtom) {
+        account.copy(
+            name = name.trim().ifBlank { account.name },
+            isSliceAtom = isSliceAtom,
+        )
+    }
+    val isSliceAccount = remember(editedAccountForSliceCheck) {
+        SliceAccountPolicy.isSliceAccount(editedAccountForSliceCheck)
+    }
+    val primaryMainSlice = remember(accounts, account.id) {
+        SliceAccountPolicy.findPrimaryMainSliceAccount(
+            accounts = accounts,
+            excludeAccountId = account.id,
+        )
+    }
+
+    val parsedCycle = cycle.toIntOrNull()
+    val parsedDue = due.toIntOrNull()
+    val editValidationError = when {
+        name.trim().isBlank() -> "Enter an account name."
+        !account.isCreditCard && interestRate.trim().startsWith("-") -> "Interest rate cannot be negative."
+        account.isCreditCard && cycle.isNotBlank() && (parsedCycle == null || parsedCycle !in 1..31) ->
+            "Statement day must be between 1 and 31."
+        account.isCreditCard && due.isNotBlank() && (parsedDue == null || parsedDue !in 1..31) ->
+            "Due day must be between 1 and 31."
+        else -> null
+    }
+    val canSaveDetails = editValidationError == null
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete account?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    "Remove \"${account.name}\" from Accounts? Accounts with transactions, active FDs, or recurring schedules cannot be deleted.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDelete = false
+                        haptics.reject()
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { haptics.click(); confirmDelete = false },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "Edit Account",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    OutlinedTextField(
-                        minBalance,
-                        { minBalance = it },
-                        Modifier.fillMaxWidth(),
-                        label = { Text("Minimum balance (AMB) (₹)") },
-                        placeholder = { Text("0") },
-                        supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
-                        shape = MaterialTheme.shapes.medium,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
-                    OutlinedTextField(interestRate, { interestRate = it }, Modifier.fillMaxWidth(), label = { Text("Interest rate (% p.a.)") }, placeholder = { Text("e.g. 3.5") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                    Text("Interest posting frequency", style = MaterialTheme.typography.labelLarge)
-                    ExpressiveConnectedButtonGroup(
-                        options = InterestCreditFrequency.entries.toList(),
-                        selected = interestFreq,
-                        onSelect = { interestFreq = it },
-                        label = { it.displayName },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Calculated from daily closing balances and credited ${interestFreq.displayName.lowercase()}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (SavingsInterestCalculator.isSliceSfbAccount(account)) {
-                        Text(
-                            "Slice SFB tracks 100% RBI Repo Rate: 5.25% p.a. (< 7 Oct 2026) and 5.50% p.a. (from 7 Oct 2026).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                },
+                navigationIcon = {
+                    IconButton(onClick = { haptics.click(); onBack() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
                         )
                     }
-                    if ((interestFreq == InterestCreditFrequency.DAILY || SavingsInterestCalculator.isSliceSfbAccount(account)) &&
-                        onPreviewBackfillInterest != null && onApplyBackfillInterest != null
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.click()
-                                backfillBusy = true
-                                backfillStatus = null
-                                scope.launch {
-                                    onPreviewBackfillInterest(account.id)
-                                        .onSuccess { preview ->
-                                            backfillBusy = false
-                                            backfillPreview = preview
-                                        }
-                                        .onFailure { err ->
-                                            backfillBusy = false
-                                            backfillStatus = err.localizedMessage ?: "Unable to preview missing interest"
-                                        }
+                },
+                actions = {
+                    IconButton(onClick = { haptics.click(); confirmDelete = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Delete account",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                ),
+            )
+        },
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.background) {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onSetDefaultAccount(makeDefault)
+                        val parsedMin = if (!account.isCreditCard) parsePaise(minBalance).coerceAtLeast(0L) else 0L
+                        val parsedRateBps = if (!account.isCreditCard) parsePercentBps(interestRate) else 0
+                        val finalIsSliceAtom = !account.isCreditCard && isSliceAccount && isSliceAtom
+                        val finalParentAccountId = if (finalIsSliceAtom) {
+                            parentAccountId?.takeIf { pid ->
+                                pid != account.id && accounts.any {
+                                    it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it)
                                 }
-                            },
-                            enabled = !backfillBusy,
-                            shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (backfillBusy) "Scanning daily ledger…" else "Recalculate & Backfill Missing Interest")
+                            } ?: primaryMainSlice?.id
+                        } else {
+                            null
                         }
-                        backfillStatus?.let { statusMsg ->
-                            Text(
-                                statusMsg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                        onSave(
+                            account.copy(
+                                name = name.trim(),
+                                balancePaise = parsePaise(balance),
+                                maskedNumber = lastFour,
+                                creditLimitPaise = parsePaise(limit).takeIf { account.isCreditCard && it > 0 },
+                                statementCycleDay = parsedCycle?.takeIf { account.isCreditCard && it in 1..31 },
+                                dueDay = parsedDue?.takeIf { account.isCreditCard && it in 1..31 },
+                                minimumBalancePaise = parsedMin,
+                                interestRateBps = parsedRateBps,
+                                interestCalculationMethod = InterestCalculationMethod.DAILY.name,
+                                interestCreditFrequency = interestFreq.name,
+                                isSliceAtom = finalIsSliceAtom,
+                                parentAccountId = finalParentAccountId,
                             )
-                        }
-                    }
-                }
-                if (account.isCreditCard) {
-                    OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                        OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    }
-                }
-                Row(
+                        )
+                    },
+                    enabled = canSaveDetails,
+                    shapes = ButtonDefaults.shapes(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { haptics.selection(); makeDefault = !makeDefault }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .height(52.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Default account", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Pre-selected for new Expense, Income & From in Transfer",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = makeDefault,
-                        onCheckedChange = { haptics.selection(); makeDefault = it }
+                    Text(
+                        text = "Save Changes",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text("Accounts with transactions cannot be deleted.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        confirmButton = {
-            Column(
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ExpressiveSettingsSectionHeader("Details")
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (account.isCreditCard) {
-                    Button(
-                        onClick = { haptics.click(); onPayCard(account) },
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Text("Pay bill")
-                    }
-                }
+                label = { Text("Name", maxLines = 1, softWrap = false) },
+                shape = MaterialTheme.shapes.medium,
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = lastFour,
+                onValueChange = { lastFour = it.filter(Char::isDigit).take(4) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Last 4 digits (optional)", maxLines = 1, softWrap = false) },
+                placeholder = { Text(if (account.isCreditCard) "e.g. 9642" else "e.g. 7164") },
+                supportingText = {
+                    Text(
+                        if (account.isCreditCard) "Used to match card SMS alerts like XX9642"
+                        else "Used to match bank SMS alerts like XX7164"
+                    )
+                },
+                shape = MaterialTheme.shapes.medium,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+            )
+
+            ExpressiveSettingsSectionHeader("Balance")
+            OutlinedTextField(
+                value = balance,
+                onValueChange = { balance = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text(
+                        if (account.isCreditCard) "Current outstanding" else "Current balance",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                },
+                prefix = { Text("₹") },
+                shape = MaterialTheme.shapes.medium,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+            )
+            if (!account.isCreditCard) {
+                OutlinedTextField(
+                    value = minBalance,
+                    onValueChange = { minBalance = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Minimum balance (AMB)", maxLines = 1, softWrap = false) },
+                    prefix = { Text("₹") },
+                    placeholder = { Text("0") },
+                    supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
+            }
+
+            if (account.isCreditCard) {
+                ExpressiveSettingsSectionHeader("Card Terms")
+                OutlinedTextField(
+                    value = limit,
+                    onValueChange = { limit = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Credit limit", maxLines = 1, softWrap = false) },
+                    prefix = { Text("₹") },
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    TextButton(
-                        onClick = { haptics.reject(); onDelete() },
-                        shapes = ButtonDefaults.shapes(),
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    OutlinedTextField(
+                        value = cycle,
+                        onValueChange = { cycle = it.filter(Char::isDigit).take(2) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Statement day", maxLines = 1, softWrap = false) },
+                        placeholder = { Text("1–31") },
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = due,
+                        onValueChange = { due = it.filter(Char::isDigit).take(2) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Due day", maxLines = 1, softWrap = false) },
+                        placeholder = { Text("1–31") },
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { haptics.click(); onPayCard(account) },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Pay bill")
+                }
+            } else {
+                ExpressiveSettingsSectionHeader("Interest")
+                OutlinedTextField(
+                    value = interestRate,
+                    onValueChange = { interestRate = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Interest rate (% p.a.)", maxLines = 1, softWrap = false) },
+                    placeholder = { Text("e.g. 3.5") },
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Delete")
+                        Text(
+                            text = "Interest posting frequency",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ExpressiveConnectedButtonGroup(
+                            options = InterestCreditFrequency.entries.toList(),
+                            selected = interestFreq,
+                            onSelect = { interestFreq = it },
+                            label = { it.displayName },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                }
+                Text(
+                    text = "Calculated from daily closing balances and credited ${interestFreq.displayName.lowercase()}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                if ((interestFreq == InterestCreditFrequency.DAILY || SavingsInterestCalculator.isSliceSfbAccount(account)) &&
+                    onPreviewBackfillInterest != null && onApplyBackfillInterest != null
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            backfillBusy = true
+                            backfillStatus = null
+                            scope.launch {
+                                onPreviewBackfillInterest(account.id)
+                                    .onSuccess { preview ->
+                                        backfillBusy = false
+                                        backfillPreview = preview
+                                    }
+                                    .onFailure { err ->
+                                        backfillBusy = false
+                                        backfillStatus = err.localizedMessage ?: "Unable to preview missing interest"
+                                    }
+                            }
+                        },
+                        enabled = !backfillBusy,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                onSetDefaultAccount(makeDefault)
-                                val parsedMin = if (!account.isCreditCard) parsePaise(minBalance).coerceAtLeast(0L) else 0L
-                                val parsedRateBps = parsePercentBps(interestRate)
-                                onSave(
-                                    account.copy(
-                                        name = name.trim(),
-                                        balancePaise = parsePaise(balance),
-                                        maskedNumber = lastFour,
-                                        creditLimitPaise = parsePaise(limit).takeIf { account.isCreditCard && it > 0 },
-                                        statementCycleDay = cycle.toIntOrNull()?.takeIf { account.isCreditCard && it in 1..31 },
-                                        dueDay = due.toIntOrNull()?.takeIf { account.isCreditCard && it in 1..31 },
-                                        minimumBalancePaise = parsedMin,
-                                        interestRateBps = parsedRateBps,
-                                        interestCalculationMethod = InterestCalculationMethod.DAILY.name,
-                                        interestCreditFrequency = interestFreq.name
-                                    )
-                                )
-                            },
-                            enabled = name.isNotBlank(),
-                            shapes = ButtonDefaults.shapes()
-                        ) {
-                            Text("Save")
-                        }
+                        Text(if (backfillBusy) "Scanning daily ledger…" else "Recalculate & Backfill Missing Interest")
+                    }
+                    backfillStatus?.let { statusMsg ->
+                        Text(
+                            statusMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
                     }
                 }
             }
-        },
-        dismissButton = null,
-    )
+
+            ExpressiveSettingsSectionHeader("Settings")
+            AccountSettingSwitchCard(
+                checked = makeDefault,
+                onCheckedChange = { makeDefault = it },
+                subtitle = "Pre-selected for new Expense, Income & From in Transfer",
+            ) {
+                Text("Default account", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            }
+            if (!account.isCreditCard && isSliceAccount) {
+                AccountSettingSwitchCard(
+                    checked = isSliceAtom,
+                    onCheckedChange = { checked ->
+                        isSliceAtom = checked
+                        parentAccountId = if (checked) {
+                            parentAccountId?.takeIf { pid ->
+                                pid != account.id && accounts.any {
+                                    it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it)
+                                }
+                            } ?: primaryMainSlice?.id
+                        } else {
+                            null
+                        }
+                    },
+                    subtitle = "Only accept incoming self-transfers from your main Slice savings account.",
+                ) {
+                    Text(
+                        "Mark as Slice Atom",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Text(
+                text = "Accounts with transactions, active FDs, or recurring schedules cannot be deleted.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            if (editValidationError != null) {
+                Text(
+                    text = editValidationError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
     val previewDateFmt = remember { DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH) }
     backfillPreview?.let { preview ->
         val hasWork = preview.missingDays.isNotEmpty() || preview.dateShiftedRows.isNotEmpty()
@@ -932,7 +1272,7 @@ private fun AccountManageDialog(
                                 backfillBusy = false
                                 backfillPreview = null
                                 result.onSuccess { res ->
-                                    balance = "%.2f".format(Locale.US, res.newBalancePaise / 100.0)
+                                    balance = formatPaiseInput(res.newBalancePaise)
                                     backfillStatus = "Added ${res.postedCount} missing days (+${money(res.addedInterestPaise)})" +
                                         if (res.fixedDateCount > 0) " and aligned ${res.fixedDateCount} shifted dates." else "."
                                 }.onFailure { err ->
@@ -1059,6 +1399,9 @@ internal fun BudgetsScreen(
     onSave: (Long, String, Long) -> Unit,
     onDelete: (BudgetEntity) -> Unit,
     ensureMonth: (String) -> Unit,
+    bottomContentPadding: Dp = 0.dp,
+    applyStatusBarPadding: Boolean = true,
+    onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val month = YearMonth.now().toString()
@@ -1083,25 +1426,50 @@ internal fun BudgetsScreen(
         map
     }
     LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        Modifier
+            .fillMaxSize()
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             ExpressiveScreenHeader(
                 title = "Budget",
-                onBack = onBack,
+                onBack = if (onSettings == null) onBack else null,
                 trailingContent = {
-                    Surface(
-                        shape = RoundedCornerShape(100),
-                        color = MaterialTheme.colorScheme.secondaryContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            displayMonth(month),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(100),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                displayMonth(month),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        if (onSettings != null) {
+                            val settingsInteraction = remember { MutableInteractionSource() }
+                            FilledTonalIconButton(
+                                onClick = { haptics.selection(); onSettings() },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                interactionSource = settingsInteraction,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
+                            ) {
+                                Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                            }
+                        }
                     }
                 }
             )

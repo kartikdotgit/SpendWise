@@ -29,6 +29,7 @@ import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
 import com.spendtrack.app.notifications.NotificationDraftRepository
 import com.spendtrack.app.notifications.SandboxTestResult
+import com.spendtrack.app.reminders.ReminderWorker
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
@@ -86,8 +87,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.ensureStarterData()
             repository.syncPeopleFromHistory()
-            repository.matureDueDeposits()
-            repository.processDueRecurringTransactions()
+            val maturedFds = repository.matureDueDepositsWithDetails()
+            if (maturedFds.isNotEmpty()) {
+                ReminderWorker.notifyMaturedDeposits(getApplication(), maturedFds)
+            }
+            val recurringResult = repository.processDueRecurringTransactionsWithDetails()
+            recurringResult.processedScheduleIds.forEach { scheduleId ->
+                ReminderWorker.cancelRecurringReminder(getApplication(), scheduleId)
+            }
             repository.processDueSavingsInterest()
             com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
                 application,
@@ -112,10 +119,28 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.addFixedDeposit(name, linkedAccountId, principalPaise, interestRateBps, startDateEpochDay, maturityDateEpochDay, maturityAmountPaise, description, compoundingFrequency, isExisting)
         notifyWidgets()
     }
-    fun updateFixedDeposit(fd: FixedDepositEntity) = launchAction { repository.updateFixedDeposit(fd); notifyWidgets() }
-    fun deleteFixedDeposit(fd: FixedDepositEntity) = launchAction { repository.deleteFixedDeposit(fd); notifyWidgets() }
-    fun matureFixedDeposit(fdId: Long) = launchAction { repository.matureFixedDeposit(fdId); notifyWidgets() }
-    fun matureDueDeposits() = launchAction { repository.matureDueDeposits(); notifyWidgets() }
+    fun updateFixedDeposit(fd: FixedDepositEntity) = launchAction {
+        repository.updateFixedDeposit(fd)
+        ReminderWorker.cancelFdReminder(getApplication(), fd.id)
+        notifyWidgets()
+    }
+    fun deleteFixedDeposit(fd: FixedDepositEntity) = launchAction {
+        repository.deleteFixedDeposit(fd)
+        ReminderWorker.cancelFdReminder(getApplication(), fd.id)
+        notifyWidgets()
+    }
+    fun matureFixedDeposit(fdId: Long) = launchAction {
+        repository.matureFixedDeposit(fdId)
+        ReminderWorker.cancelFdReminder(getApplication(), fdId)
+        notifyWidgets()
+    }
+    fun matureDueDeposits() = launchAction {
+        val maturedFds = repository.matureDueDepositsWithDetails()
+        if (maturedFds.isNotEmpty()) {
+            ReminderWorker.notifyMaturedDeposits(getApplication(), maturedFds)
+        }
+        notifyWidgets()
+    }
     private fun notifyWidgets() {
         viewModelScope.launch {
             SpendTrackWidgetUpdater.updateAll(getApplication())
@@ -124,6 +149,9 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     fun addTransaction(value: TransactionEntity) = launchAction {
         repository.addTransaction(value)
+        if (value.type == com.spendtrack.app.data.local.TransactionType.TRANSFER && value.destinationAccountId != null) {
+            ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, value.destinationAccountId)
+        }
         notifyWidgets()
     }
     fun deleteTransaction(id: Long, deleteLinkedSettlementGroup: Boolean = false) = launchAction {
@@ -146,8 +174,32 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.unlinkTransactionFromSettlement(transactionId)
         notifyWidgets()
     }
-    fun addAccount(name: String, card: Boolean, opening: Long, maskedNumber: String = "", creditLimit: Long? = null, statementCycle: Int? = null, dueDay: Int? = null, minimumBalance: Long = 0) = launchAction {
-        repository.addAccount(name, card, opening, maskedNumber, creditLimit, statementCycle, dueDay, minimumBalance)
+    fun addAccount(
+        name: String,
+        card: Boolean,
+        opening: Long,
+        maskedNumber: String = "",
+        creditLimit: Long? = null,
+        statementCycle: Int? = null,
+        dueDay: Int? = null,
+        minimumBalance: Long = 0,
+        bank: String = "",
+        isSliceAtom: Boolean = false,
+        parentAccountId: Long? = null,
+    ) = launchAction {
+        repository.addAccount(
+            name = name,
+            isCreditCard = card,
+            openingPaise = opening,
+            maskedNumber = maskedNumber,
+            creditLimitPaise = creditLimit,
+            statementCycleDay = statementCycle,
+            dueDay = dueDay,
+            minimumBalancePaise = minimumBalance,
+            bank = bank,
+            isSliceAtom = isSliceAtom,
+            parentAccountId = parentAccountId,
+        )
         notifyWidgets()
     }
     fun addCategory(name: String, income: Boolean, colorHex: String? = null, recordAsIncome: Boolean = true) = launchAction {
@@ -158,9 +210,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.updateAccount(account)
         notifyWidgets()
     }
-    fun deleteAccount(account: AccountEntity) = launchAction {
-        repository.deleteAccount(account)
-        notifyWidgets()
+    fun deleteAccount(account: AccountEntity, onComplete: (Boolean) -> Unit = {}) = launchAction {
+        val deleted = repository.deleteAccount(account)
+        if (deleted) {
+            notifyWidgets()
+        } else {
+            _errorMessage.value = "Accounts with transactions, active FDs, or recurring schedules cannot be deleted."
+        }
+        onComplete(deleted)
     }
     fun updateCategory(category: CategoryEntity) = launchAction {
         repository.updateCategory(category)
@@ -188,7 +245,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun renamePerson(personId: Long, name: String) = launchAction { repository.renamePerson(personId, name) }
     fun setPersonActive(personId: Long, active: Boolean) = launchAction { repository.setPersonActive(personId, active) }
     fun deletePerson(personId: Long) = launchAction { repository.deletePerson(personId) }
-    fun updateLoan(loan: LoanEntity) = launchAction { repository.updateLoan(loan); notifyWidgets() }
+    fun updateLoan(loan: LoanEntity) = launchAction { repository.updateLoanDetails(loan); notifyWidgets() }
+    fun updateLoanDetails(loan: LoanEntity) = launchAction { repository.updateLoanDetails(loan); notifyWidgets() }
     fun deleteLoan(loan: LoanEntity) = launchAction { repository.deleteLoan(loan); notifyWidgets() }
     fun updateOwed(owed: OwedEntity) = launchAction { repository.updateOwed(owed); notifyWidgets() }
     fun deleteOwed(owed: OwedEntity) = launchAction { repository.deleteOwed(owed); notifyWidgets() }
@@ -227,6 +285,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
     fun repayLoan(loanId: Long, accountId: Long, amountPaise: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), note: String = "") = launchAction {
         repository.repayLoan(loanId, accountId, amountPaise, dateEpochDay, note)
+        ReminderWorker.cancelLoanReminderIfSettled(getApplication(), database, loanId)
         notifyWidgets()
     }
     fun postSavingsInterest(accountId: Long, amountPaise: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay()) = launchAction {
@@ -278,12 +337,49 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         onComplete(result)
         notifyWidgets()
     }
-    fun payCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = launchAction { repository.payCard(cardId, sourceId, amountPaise, dateEpochDay); notifyWidgets() }
+    fun payCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = launchAction {
+        repository.payCard(cardId, sourceId, amountPaise, dateEpochDay)
+        ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, cardId)
+        notifyWidgets()
+    }
     fun addRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.addRecurringTransaction(schedule); notifyWidgets() }
-    fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.updateRecurringTransaction(schedule); notifyWidgets() }
-    fun deleteRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.deleteRecurringTransaction(schedule); notifyWidgets() }
-    fun toggleRecurringTransaction(id: Long, isEnabled: Boolean) = launchAction { repository.toggleRecurringTransaction(id, isEnabled); notifyWidgets() }
-    fun processDueRecurringTransactions() = launchAction { repository.processDueRecurringTransactions(); notifyWidgets() }
+    fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction {
+        repository.updateRecurringTransaction(schedule)
+        if (!schedule.isEnabled) {
+            ReminderWorker.cancelRecurringReminder(getApplication(), schedule.id)
+        } else {
+            val urgentDays = com.spendtrack.app.notifications.island.IslandNotificationPreferences
+                .getUrgentReminderDays(getApplication())
+            val cutoffEpochDay = if (urgentDays < 0) {
+                Long.MIN_VALUE
+            } else {
+                java.time.LocalDate.now().plusDays(urgentDays.toLong()).toEpochDay()
+            }
+            if (schedule.nextOccurrenceEpochDay > cutoffEpochDay) {
+                ReminderWorker.cancelRecurringReminder(getApplication(), schedule.id)
+            }
+        }
+        notifyWidgets()
+    }
+    fun deleteRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction {
+        repository.deleteRecurringTransaction(schedule)
+        ReminderWorker.cancelRecurringReminder(getApplication(), schedule.id)
+        notifyWidgets()
+    }
+    fun toggleRecurringTransaction(id: Long, isEnabled: Boolean) = launchAction {
+        repository.toggleRecurringTransaction(id, isEnabled)
+        if (!isEnabled) {
+            ReminderWorker.cancelRecurringReminder(getApplication(), id)
+        }
+        notifyWidgets()
+    }
+    fun processDueRecurringTransactions() = launchAction {
+        val result = repository.processDueRecurringTransactionsWithDetails()
+        result.processedScheduleIds.forEach { scheduleId ->
+            ReminderWorker.cancelRecurringReminder(getApplication(), scheduleId)
+        }
+        notifyWidgets()
+    }
     fun exportBackup(onResult: (Result<String>) -> Unit) = viewModelScope.launch {
         runCatching { withContext(Dispatchers.IO) { backupRepository.export() } }.also(onResult)
     }
@@ -305,10 +401,21 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun approveDraft(draftId: Long, fallbackDefaultAccountId: Long?, linkSettlementPersonId: Long? = null) = launchAction {
         val result = draftRepository.approveDraft(draftId, fallbackDefaultAccountId, linkSettlementPersonId)
         if (result !is ApproveResult.NeedsAttention) {
-            DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+            DraftNotificationHelper.syncAfterDraftMutation(getApplication(), draftId)
         }
         when (result) {
-            is ApproveResult.Approved -> notifyWidgets()
+            is ApproveResult.Approved -> {
+                if (result.draft.type == com.spendtrack.app.data.local.TransactionType.TRANSFER &&
+                    result.draft.destinationAccountId != null
+                ) {
+                    ReminderWorker.cancelCardReminderIfSettled(
+                        getApplication(),
+                        database,
+                        result.draft.destinationAccountId,
+                    )
+                }
+                notifyWidgets()
+            }
             is ApproveResult.NeedsAttention -> reportError(result.reason)
             ApproveResult.AlreadyHandled -> Unit
         }
@@ -317,10 +424,21 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun approveDraftWithEditedTransaction(draftId: Long, transaction: TransactionEntity, linkSettlementPersonId: Long? = null) = launchAction {
         val result = draftRepository.approveDraftWithEditedTransaction(draftId, transaction, linkSettlementPersonId)
         if (result !is ApproveResult.NeedsAttention) {
-            DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+            DraftNotificationHelper.syncAfterDraftMutation(getApplication(), draftId)
         }
         when (result) {
-            is ApproveResult.Approved -> notifyWidgets()
+            is ApproveResult.Approved -> {
+                if (transaction.type == com.spendtrack.app.data.local.TransactionType.TRANSFER &&
+                    transaction.destinationAccountId != null
+                ) {
+                    ReminderWorker.cancelCardReminderIfSettled(
+                        getApplication(),
+                        database,
+                        transaction.destinationAccountId,
+                    )
+                }
+                notifyWidgets()
+            }
             is ApproveResult.NeedsAttention -> reportError(result.reason)
             ApproveResult.AlreadyHandled -> Unit
         }
@@ -328,12 +446,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissDraft(draftId: Long) = launchAction {
         draftRepository.dismissDraft(draftId)
-        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+        DraftNotificationHelper.syncAfterDraftMutation(getApplication(), draftId)
     }
 
     fun ignoreSimilarAlerts(draftId: Long, keyword: String, sourcePackage: String? = null) = launchAction {
         draftRepository.ignoreSimilarAlerts(draftId, keyword, sourcePackage)
-        DraftNotificationHelper.cancelDraftNotification(getApplication(), draftId)
+        DraftNotificationHelper.syncAfterDraftMutation(getApplication(), draftId)
     }
 
     fun deleteMutedRule(rule: MutedSenderRuleEntity) = launchAction {

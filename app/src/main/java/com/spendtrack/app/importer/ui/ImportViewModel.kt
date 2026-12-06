@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.SavingsInterestCalculator
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.importer.classification.Categorizer
 import com.spendtrack.app.importer.detector.PdfTextExtractor
@@ -24,6 +25,8 @@ import com.spendtrack.app.importer.normalization.MerchantNormalizer
 import com.spendtrack.app.importer.parser.StatementParser
 import com.spendtrack.app.importer.reconciliation.Reconciler
 import com.spendtrack.app.importer.repository.ImportRepository
+import com.spendtrack.app.notifications.island.IslandNotificationIds
+import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,8 +75,42 @@ class ImportViewModel(
     private val _state = MutableStateFlow<ImportState>(ImportState.Idle)
     val state: StateFlow<ImportState> = _state
 
+    @Volatile
+    private var appContext: Context? = null
+
     private fun updateState(newState: ImportState) {
         _state.value = newState
+    }
+
+    private fun postImportProgressSafe(
+        context: Context?,
+        current: Int,
+        total: Int,
+        title: String,
+        detail: String,
+    ) {
+        val ctx = context?.applicationContext ?: appContext ?: return
+        runCatching {
+            LiveUpdateNotificationHelper.postImportProgress(
+                context = ctx,
+                currentStep = current,
+                totalSteps = total,
+                stageTitle = title,
+                stageDetail = detail,
+            )
+        }
+    }
+
+    private fun cancelImportProgressSafe(context: Context? = null) {
+        val ctx = context?.applicationContext ?: appContext ?: return
+        runCatching {
+            LiveUpdateNotificationHelper.cancel(ctx, IslandNotificationIds.ID_PDF_IMPORT_PROGRESS)
+        }
+    }
+
+    override fun onCleared() {
+        cancelImportProgressSafe()
+        super.onCleared()
     }
 
     /**
@@ -87,15 +124,24 @@ class ImportViewModel(
         accounts: List<AccountEntity>
     ) {
         if (uris.isEmpty()) return
+        appContext = context.applicationContext
         updateState(ImportState.Analyzing("Analyzing statement files..."))
 
         scope.launch(Dispatchers.IO) {
             try {
                 val fileEntries = mutableListOf<StatementFileEntry>()
                 val prefs = context.getSharedPreferences("statement_account_mappings", Context.MODE_PRIVATE)
+                val totalFiles = uris.size
 
-                for (uri in uris) {
+                uris.forEachIndexed { index, uri ->
                     val filename = uri.lastPathSegment ?: "statement.pdf"
+                    postImportProgressSafe(
+                        context = context,
+                        current = index + 1,
+                        total = totalFiles,
+                        title = "Analyzing PDF statements",
+                        detail = "Reading ${index + 1}/$totalFiles: $filename",
+                    )
                     val text = PdfTextExtractor.extractText(context, uri)
                     if (text == null) {
                         fileEntries.add(
@@ -108,7 +154,7 @@ class ImportViewModel(
                                 rawText = ""
                             )
                         )
-                        continue
+                        return@forEachIndexed
                     }
 
                     val hash = computeSha256(text)
@@ -152,9 +198,11 @@ class ImportViewModel(
                             StatementFormat.ICICI_SAVINGS -> accounts.firstOrNull { it.name.contains("icici", ignoreCase = true) && !it.isCreditCard }
                             StatementFormat.ICICI_CREDIT_CARD -> accounts.firstOrNull { it.name.contains("icici", ignoreCase = true) && it.isCreditCard }
                                 ?: accounts.firstOrNull { it.name.contains("coral", ignoreCase = true) || it.name.contains("amazon", ignoreCase = true) }
-                            StatementFormat.SLICE_SAVINGS -> accounts.firstOrNull { it.name.contains("slice", ignoreCase = true) && !it.isCreditCard }
+                            StatementFormat.SLICE_SAVINGS -> accounts.firstOrNull { SliceAccountPolicy.isMainSliceSavingsAccount(it) }
+                                ?: accounts.firstOrNull { it.name.contains("slice", ignoreCase = true) && !it.isCreditCard && !it.isSliceAtom }
                             StatementFormat.SLICE_CREDIT_CARD -> accounts.firstOrNull { it.name.contains("slice", ignoreCase = true) && it.isCreditCard }
-                            StatementFormat.SLICE_ATOM -> accounts.firstOrNull { it.name.contains("atom", ignoreCase = true) || it.name.contains("emergency", ignoreCase = true) }
+                            StatementFormat.SLICE_ATOM -> accounts.firstOrNull { it.isSliceAtom }
+                                ?: accounts.firstOrNull { it.name.contains("atom", ignoreCase = true) || it.name.contains("emergency", ignoreCase = true) }
                             StatementFormat.SBI_SAVINGS -> accounts.firstOrNull { (it.name.contains("sbi", ignoreCase = true) || it.name.contains("state bank", ignoreCase = true)) && !it.isCreditCard }
                             StatementFormat.KOTAK_SAVINGS -> accounts.firstOrNull { (it.name.contains("kotak", ignoreCase = true) || it.name.contains("811", ignoreCase = true)) && !it.isCreditCard }
                             else -> null
@@ -172,6 +220,8 @@ class ImportViewModel(
                 ))
             } catch (e: Exception) {
                 updateState(ImportState.Error("Error inspecting statement: ${e.message}"))
+            } finally {
+                cancelImportProgressSafe(context)
             }
         }
     }
@@ -210,6 +260,9 @@ class ImportViewModel(
             }
         }
 
+        if (context != null) {
+            appContext = context.applicationContext
+        }
         updateState(ImportState.Analyzing("Parsing statement transactions..."))
 
         scope.launch(Dispatchers.IO) {
@@ -228,9 +281,17 @@ class ImportViewModel(
 
                 val allTransactions = mutableListOf<NormalizedTransaction>()
                 val parsedFiles = mutableListOf<StatementFileEntry>()
+                val totalSteps = validFiles.size + 1
 
-                for (file in validFiles) {
-                    val parser = parsers[file.format] ?: continue
+                validFiles.forEachIndexed { index, file ->
+                    postImportProgressSafe(
+                        context = context,
+                        current = index + 1,
+                        total = totalSteps,
+                        title = "Parsing statements (${index + 1}/${validFiles.size})",
+                        detail = file.filename,
+                    )
+                    val parser = parsers[file.format] ?: return@forEachIndexed
                     val accountId = mappings[file.filename] ?: 0L
                     val parsed = parser.parse(file.rawText, file.filename)
 
@@ -263,6 +324,13 @@ class ImportViewModel(
                     allTransactions.addAll(normalized)
                 }
 
+                postImportProgressSafe(
+                    context = context,
+                    current = totalSteps,
+                    total = totalSteps,
+                    title = "Preparing review batch",
+                    detail = "Checking duplicates & matching transfers (${allTransactions.size} txns)",
+                )
                 // In-memory duplicate & transfer detection
                 val afterDuplicates = DuplicateDetector.flagDuplicates(allTransactions, existingTransactions)
                 val afterTransfers = TransferMatcher.matchTransfers(afterDuplicates)
@@ -280,6 +348,8 @@ class ImportViewModel(
                 ))
             } catch (e: Exception) {
                 updateState(ImportState.Error("Parsing failed: ${e.message}"))
+            } finally {
+                cancelImportProgressSafe(context)
             }
         }
     }
@@ -484,6 +554,7 @@ class ImportViewModel(
     }
 
     fun cancelImport() {
+        cancelImportProgressSafe()
         updateState(ImportState.Idle)
     }
 
@@ -501,33 +572,47 @@ class ImportViewModel(
             return
         }
 
+        if (context != null) {
+            appContext = context.applicationContext
+        }
         updateState(ImportState.Importing)
 
         scope.launch(Dispatchers.IO) {
-            val result = importRepository.commitAcceptedBatch(batch, acceptedTransactions)
-            if (result.isSuccess) {
-                val insertedCount = result.getOrNull() ?: 0
-                if (context != null) {
-                    com.spendtrack.app.widget.SpendTrackWidgetUpdater.updateAll(context)
-                }
-                val excludedCount = batch.transactions.count { it.reviewStatus == ReviewStatus.REMOVED }
-                val reviewDuplicatesSkipped = batch.transactions.count {
-                    (it.status == ImportStatus.DUPLICATE || it.status == ImportStatus.POSSIBLE_DUPLICATE) && !it.isAccepted
-                }
-                val commitDuplicatesSkipped = (acceptedTransactions.size - insertedCount).coerceAtLeast(0)
-                val transfersCount = acceptedTransactions.count { it.transactionType == ImporterTransactionType.TRANSFER }
-                val cardPaymentsCount = acceptedTransactions.count { it.transactionType == ImporterTransactionType.CARD_PAYMENT }
+            try {
+                postImportProgressSafe(
+                    context = context,
+                    current = 1,
+                    total = 2,
+                    title = "Importing statement batch",
+                    detail = "Saving ${acceptedTransactions.size} accepted transactions...",
+                )
+                val result = importRepository.commitAcceptedBatch(batch, acceptedTransactions)
+                if (result.isSuccess) {
+                    val insertedCount = result.getOrNull() ?: 0
+                    if (context != null) {
+                        com.spendtrack.app.widget.SpendTrackWidgetUpdater.updateAll(context)
+                    }
+                    val excludedCount = batch.transactions.count { it.reviewStatus == ReviewStatus.REMOVED }
+                    val reviewDuplicatesSkipped = batch.transactions.count {
+                        (it.status == ImportStatus.DUPLICATE || it.status == ImportStatus.POSSIBLE_DUPLICATE) && !it.isAccepted
+                    }
+                    val commitDuplicatesSkipped = (acceptedTransactions.size - insertedCount).coerceAtLeast(0)
+                    val transfersCount = acceptedTransactions.count { it.transactionType == ImporterTransactionType.TRANSFER }
+                    val cardPaymentsCount = acceptedTransactions.count { it.transactionType == ImporterTransactionType.CARD_PAYMENT }
 
-                updateState(ImportState.Success(
-                    importedCount = insertedCount,
-                    excludedCount = excludedCount,
-                    duplicatesSkippedCount = reviewDuplicatesSkipped + commitDuplicatesSkipped,
-                    transfersCount = transfersCount,
-                    cardPaymentsCount = cardPaymentsCount
-                ))
-            } else {
-                val msg = result.exceptionOrNull()?.message ?: "Unknown database error"
-                updateState(ImportState.Error("Failed to import transactions: $msg"))
+                    updateState(ImportState.Success(
+                        importedCount = insertedCount,
+                        excludedCount = excludedCount,
+                        duplicatesSkippedCount = reviewDuplicatesSkipped + commitDuplicatesSkipped,
+                        transfersCount = transfersCount,
+                        cardPaymentsCount = cardPaymentsCount
+                    ))
+                } else {
+                    val msg = result.exceptionOrNull()?.message ?: "Unknown database error"
+                    updateState(ImportState.Error("Failed to import transactions: $msg"))
+                }
+            } finally {
+                cancelImportProgressSafe(context)
             }
         }
     }

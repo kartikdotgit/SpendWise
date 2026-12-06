@@ -24,6 +24,8 @@ data class AccountEntity(
     val interestCreditFrequency: String = "QUARTERLY",
     val lastInterestPostingEpochDay: Long? = null,
     val interestRateSchedule: String = "",
+    val isSliceAtom: Boolean = false,
+    val parentAccountId: Long? = null,
 )
 
 @Entity(tableName = "categories")

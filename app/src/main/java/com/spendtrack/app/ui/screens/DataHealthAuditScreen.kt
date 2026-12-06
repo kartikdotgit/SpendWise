@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui.screens
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,7 +32,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,9 +51,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.repository.DataHealthReport
 import com.spendtrack.app.ui.FinanceViewModel
+import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.components.ExpressiveCountBadge
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
@@ -67,6 +74,9 @@ internal fun DataHealthAuditScreen(
     viewModel: FinanceViewModel,
     onCreateBackup: (String) -> Unit,
     onBack: () -> Unit,
+    bottomContentPadding: Dp = 8.dp,
+    applyStatusBarPadding: Boolean = true,
+    onSettings: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val scope = rememberCoroutineScope()
@@ -98,16 +108,35 @@ internal fun DataHealthAuditScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
             .padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             ExpressiveScreenHeader(
                 title = "Data Health & Audit",
                 subtitle = "100% offline ledger & integrity check",
-                onBack = onBack,
+                onBack = if (onSettings == null) onBack else null,
+                trailingContent = if (onSettings != null) {
+                    {
+                        val settingsInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = { haptics.selection(); onSettings() },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            interactionSource = settingsInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
+                    }
+                } else null,
             )
         }
 
@@ -553,14 +582,11 @@ private fun AuditSectionCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = if (isHealthy) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
-                ) {
-                    ExpressiveCountBadge(
-                        text = if (isHealthy) "Healthy" else "$issueCount issue${if (issueCount == 1) "" else "s"}",
-                    )
-                }
+                ExpressiveCountBadge(
+                    text = if (isHealthy) "Healthy" else "$issueCount issue${if (issueCount == 1) "" else "s"}",
+                    containerColor = if (isHealthy) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
+                    contentColor = if (isHealthy) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                )
             }
             content()
         }

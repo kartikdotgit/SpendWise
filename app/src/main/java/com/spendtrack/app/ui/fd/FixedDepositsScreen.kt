@@ -14,12 +14,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
@@ -70,14 +72,24 @@ fun FixedDepositsScreen(
     ) -> Unit,
     onUpdate: (FixedDepositEntity) -> Unit,
     onDelete: (FixedDepositEntity) -> Unit,
-    onMature: (Long) -> Unit
+    onMature: (Long) -> Unit,
+    bottomContentPadding: Dp = 16.dp,
+    applyStatusBarPadding: Boolean = true,
+    onSettings: (() -> Unit)? = null,
+    onFormVisibilityChange: (Boolean) -> Unit = {},
 ) {
     val haptics = rememberSpendTrackHaptics()
     var isFormVisible by remember { mutableStateOf(false) }
     var editingFd by remember { mutableStateOf<FixedDepositEntity?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Active, 1: Matured
+    LaunchedEffect(isFormVisible) {
+        onFormVisibilityChange(isFormVisible)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onFormVisibilityChange(false) }
+    }
 
-    val eligibleAccounts = remember(accounts) { accounts.filterNot { it.isCreditCard } }
+    val eligibleAccounts = remember(accounts) { accounts.filterNot { it.isCreditCard || it.isSliceAtom } }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
 
     if (isFormVisible) {
@@ -137,9 +149,9 @@ fun FixedDepositsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -147,7 +159,26 @@ fun FixedDepositsScreen(
                     title = "Fixed deposits",
                     subtitle = "${activeDeposits.size} active deposits",
                     titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
-                    onBack = onBack
+                    onBack = if (onSettings == null) onBack else null,
+                    trailingContent = if (onSettings != null) {
+                        {
+                            val settingsInteraction = remember { MutableInteractionSource() }
+                            FilledTonalIconButton(
+                                onClick = { haptics.selection(); onSettings() },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                interactionSource = settingsInteraction,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
+                            ) {
+                                Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                            }
+                        }
+                    } else null
                 )
             }
 

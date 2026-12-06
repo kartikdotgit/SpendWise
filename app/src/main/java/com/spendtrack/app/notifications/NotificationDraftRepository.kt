@@ -7,18 +7,23 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.ListenerEventLogEntity
 import com.spendtrack.app.data.local.MerchantRuleEntity
 import com.spendtrack.app.data.local.MutedSenderRuleEntity
+import com.spendtrack.app.data.local.PendingTransactionDao
 import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.PendingTransactionStatus
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.FinanceRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.ZoneId
-import kotlin.math.abs
+import java.util.Collections
+import java.util.WeakHashMap
 
 sealed class CaptureResult {
     data class Created(val draft: PendingTransactionEntity) : CaptureResult()
@@ -52,7 +57,7 @@ data class SandboxTestResult(
 )
 
 /**
- * Coordinates offline notification ingestion, Phase 2 multi-alert duplicate merging,
+ * Coordinates offline notification ingestion, atomic multi-source fusion via [DraftFusionEngine],
  * two-tier auto-categorization, learning-loop updates, sender muting, and draft approval.
  */
 class NotificationDraftRepository(
@@ -60,15 +65,18 @@ class NotificationDraftRepository(
     private val dictionary: KeywordDictionary = KeywordDictionary.load(null),
     private val financeRepository: FinanceRepository = FinanceRepository(database),
     private val selfTransferNamesProvider: () -> Set<String> = { emptySet() },
+    private val onEmailPreviewMissing: () -> Unit = {},
 ) {
     constructor(context: Context, database: SpendTrackDatabase) : this(
         database = database,
         dictionary = KeywordDictionary.load(context),
         financeRepository = FinanceRepository(database),
         selfTransferNamesProvider = { NotificationAutoDraftPreferences.getSelfTransferNames(context) },
+        onEmailPreviewMissing = { NotificationAutoDraftPreferences.setEmailPreviewMissingDetected(context, true) },
     )
 
     private val categoryMatcher = MerchantCategoryMatcher(dictionary)
+    private val ingestMutex: Mutex = mutexForDatabase(database)
 
     val pendingDrafts: Flow<List<PendingTransactionEntity>> =
         database.pendingTransactions().observeByStatus(PendingTransactionStatus.PENDING)
@@ -89,6 +97,14 @@ class NotificationDraftRepository(
         packageName: String,
         outcomeReason: String,
         timestamp: Long = System.currentTimeMillis()
+    ) = ingestMutex.withLock {
+        recordListenerEventUnlocked(packageName, outcomeReason, timestamp)
+    }
+
+    internal suspend fun recordListenerEventUnlocked(
+        packageName: String,
+        outcomeReason: String,
+        timestamp: Long = System.currentTimeMillis()
     ) {
         database.withTransaction {
             val dao = database.listenerEventLogs()
@@ -103,11 +119,33 @@ class NotificationDraftRepository(
         }
     }
 
+    internal suspend fun <T> withIngestionLock(block: suspend () -> T): T =
+        ingestMutex.withLock { block() }
+
     suspend fun clearListenerEvents() {
         database.listenerEventLogs().clear()
     }
 
     suspend fun ingestNotification(
+        input: CapturedNotificationInput,
+        checkPackageAllowlist: Boolean = true,
+        isPackageEnabledInSettings: Boolean = true,
+        customAllowlistedPackages: Set<String> = emptySet(),
+        selfTransferNames: Set<String> = selfTransferNamesProvider(),
+        onAfterPersist: (suspend (CaptureResult) -> Unit)? = null,
+    ): CaptureResult = ingestMutex.withLock {
+        val result = ingestNotificationUnlocked(
+            input = input,
+            checkPackageAllowlist = checkPackageAllowlist,
+            isPackageEnabledInSettings = isPackageEnabledInSettings,
+            customAllowlistedPackages = customAllowlistedPackages,
+            selfTransferNames = selfTransferNames,
+        )
+        onAfterPersist?.invoke(result)
+        result
+    }
+
+    internal suspend fun ingestNotificationUnlocked(
         input: CapturedNotificationInput,
         checkPackageAllowlist: Boolean = true,
         isPackageEnabledInSettings: Boolean = true,
@@ -127,8 +165,219 @@ class NotificationDraftRepository(
             )
         }
 
-        val accounts = database.accounts().observeAll().first()
-        val parsed = when (
+        var missingPreviewTriggered = false
+        val result = database.withTransaction {
+            val accounts = database.accounts().observeAll().first()
+            val signal = parseToSignal(
+                input = input,
+                accounts = accounts,
+                checkPackageAllowlist = checkPackageAllowlist,
+                customAllowlistedPackages = customAllowlistedPackages,
+                selfTransferNames = selfTransferNames,
+                onMissingPreview = { missingPreviewTriggered = true },
+            ) ?: return@withTransaction lastIgnoredResultFor(
+                input = input,
+                accounts = accounts,
+                checkPackageAllowlist = checkPackageAllowlist,
+                customAllowlistedPackages = customAllowlistedPackages,
+                selfTransferNames = selfTransferNames,
+            )
+
+            // Check muted sender/keyword rules before staging or fusing a draft
+            val mutedList = database.mutedSenderRules().getAll()
+            val matchedMute = findMatchingMuteRule(input, signal.merchantName, mutedList)
+            if (matchedMute != null) {
+                return@withTransaction CaptureResult.Ignored(
+                    RejectionReason.MUTED_BY_USER_RULE,
+                    "Muted rule: ${matchedMute.keyword.ifBlank { AllowlistedApps.displayName(matchedMute.sourcePackage) }}"
+                )
+            }
+
+            val categories = database.categories().observeAll().first()
+            val pendingDao = database.pendingTransactions()
+            val incomingRef = SignalNormalization.normalizeUpiReference(signal.upiReference)
+            val referenceCandidates = if (incomingRef != null) {
+                pendingDao.findByReferenceInWindow(
+                    amountPaise = signal.amountPaise,
+                    upiReference = incomingRef,
+                    minPostedAt = signal.eventTimestampMs - DraftFusionEngine.TIER1_REFERENCE_WINDOW_MS,
+                    maxPostedAt = signal.eventTimestampMs + DraftFusionEngine.TIER1_REFERENCE_WINDOW_MS,
+                )
+            } else {
+                emptyList()
+            }
+            val fuzzyCandidates = pendingDao.findFusionCandidatesInWindow(
+                amountPaise = signal.amountPaise,
+                type = signal.transactionType,
+                minPostedAt = signal.eventTimestampMs - DraftFusionEngine.TIER2_FUZZY_WINDOW_MS,
+                maxPostedAt = signal.eventTimestampMs + DraftFusionEngine.TIER2_FUZZY_WINDOW_MS,
+            )
+            val pairedTransferCandidates = if (signal.transactionType != TransactionType.TRANSFER) {
+                pendingDao.findFusionCandidatesInWindow(
+                    amountPaise = signal.amountPaise,
+                    type = TransactionType.TRANSFER,
+                    minPostedAt = signal.eventTimestampMs - DraftFusionEngine.TIER2_FUZZY_WINDOW_MS,
+                    maxPostedAt = signal.eventTimestampMs + DraftFusionEngine.TIER2_FUZZY_WINDOW_MS,
+                )
+            } else {
+                emptyList()
+            }
+            val oppositeType = if (
+                signal.transactionType == TransactionType.EXPENSE ||
+                (signal.transactionType == TransactionType.TRANSFER && signal.isDebitLeg && signal.destinationAccountId == null)
+            ) {
+                TransactionType.INCOME
+            } else {
+                TransactionType.EXPENSE
+            }
+            val oppositeWindowMs = if (incomingRef != null) {
+                DraftFusionEngine.TIER1_REFERENCE_WINDOW_MS
+            } else {
+                DraftFusionEngine.TIER2_FUZZY_WINDOW_MS
+            }
+            val oppositeLegCandidates = pendingDao.findOppositeLegTransferCandidates(
+                amountPaise = signal.amountPaise,
+                oppositeType = oppositeType,
+                minPostedAt = signal.eventTimestampMs - oppositeWindowMs,
+                maxPostedAt = signal.eventTimestampMs + oppositeWindowMs,
+            )
+
+            val decision = DraftFusionEngine.fuse(
+                incoming = signal,
+                referenceCandidates = referenceCandidates,
+                fuzzyCandidates = fuzzyCandidates,
+                pairedTransferCandidates = pairedTransferCandidates,
+                oppositeLegCandidates = oppositeLegCandidates,
+                accounts = accounts,
+                categories = categories,
+                selfTransferNames = selfTransferNames,
+                resolveCategorySuggestion = { merchant, raw, type ->
+                    categoryMatcher.resolveSuggestion(
+                        merchantName = merchant,
+                        rawText = raw,
+                        type = type,
+                        categories = categories,
+                        merchantRuleDao = database.merchantRules()
+                    )
+                },
+                resolveFallbackCategorySuggestion = { merchant, raw, type ->
+                    categoryMatcher.resolveSuggestion(
+                        merchantName = merchant,
+                        rawText = raw,
+                        type = type,
+                        categories = categories,
+                        merchantRuleDao = database.merchantRules(),
+                        skipTier1 = true
+                    )
+                },
+                hasSavedMerchantRule = { merchant ->
+                    val key = MerchantRuleNormalizer.normalizeKey(merchant)
+                    key.isNotBlank() && database.merchantRules().getByMerchant(key) != null
+                },
+                nowMs = System.currentTimeMillis(),
+            )
+
+            when (decision) {
+                is FusionDecision.NoChange -> CaptureResult.DeduplicatedNoChange(decision.existing)
+                is FusionDecision.UpdateExisting -> {
+                    pendingDao.update(decision.updated)
+                    CaptureResult.Merged(
+                        draft = decision.updated,
+                        shouldUpdateNotification = decision.shouldUpdateNotification &&
+                            decision.updated.status == PendingTransactionStatus.PENDING
+                    )
+                }
+                is FusionDecision.CreateNew -> {
+                    if (hasUnbackedFinalizedTransaction(decision.entity, pendingDao)) {
+                        CaptureResult.Ignored(
+                            RejectionReason.ALREADY_FINALIZED,
+                            "Matches recently finalized transaction"
+                        )
+                    } else {
+                        val newId = pendingDao.insert(decision.entity)
+                        CaptureResult.Created(decision.entity.copy(id = newId))
+                    }
+                }
+            }
+        }
+        if (missingPreviewTriggered) {
+            onEmailPreviewMissing()
+        }
+        return result
+    }
+
+    private suspend fun hasUnbackedFinalizedTransaction(
+        candidate: PendingTransactionEntity,
+        pendingDao: PendingTransactionDao,
+    ): Boolean {
+        val zone = ZoneId.systemDefault()
+        val localDate = Instant.ofEpochMilli(candidate.postedAt).atZone(zone).toLocalDate()
+        val eventEpochDay = localDate.toEpochDay()
+        val startOfDayMs = localDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val endOfDayMs = localDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val nearMidnightPrev = (candidate.postedAt - startOfDayMs) <= DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
+        val nearMidnightNext = (endOfDayMs - candidate.postedAt) <= DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
+
+        val finalizedMatches = database.transactions()
+            .getDateRange(eventEpochDay - 1L, eventEpochDay + 1L)
+            .filter { tx ->
+                tx.amountPaise == candidate.amountPaise &&
+                    tx.type == candidate.type &&
+                    (tx.dateEpochDay == eventEpochDay ||
+                        (nearMidnightPrev && tx.dateEpochDay == eventEpochDay - 1L) ||
+                        (nearMidnightNext && tx.dateEpochDay == eventEpochDay + 1L)) &&
+                    (candidate.matchedAccountId == null || tx.accountId == candidate.matchedAccountId) &&
+                    (candidate.type != TransactionType.TRANSFER ||
+                        candidate.destinationAccountId == null ||
+                        tx.destinationAccountId == candidate.destinationAccountId)
+            }
+        if (finalizedMatches.isEmpty()) return false
+
+        val approvedDraftsInDayRange = pendingDao.findFusionCandidatesInWindow(
+            amountPaise = candidate.amountPaise,
+            type = candidate.type,
+            minPostedAt = startOfDayMs - 24L * 60L * 60L * 1000L,
+            maxPostedAt = endOfDayMs + 24L * 60L * 60L * 1000L,
+        ).filter { it.status == PendingTransactionStatus.APPROVED }
+
+        val finalizedByBucket = finalizedMatches.groupingBy { it.dateEpochDay to it.accountId }.eachCount()
+        val approvedByBucket = approvedDraftsInDayRange.groupingBy { draft ->
+            val draftDay = Instant.ofEpochMilli(draft.postedAt).atZone(zone).toLocalDate().toEpochDay()
+            draftDay to draft.matchedAccountId
+        }.eachCount()
+
+        return finalizedByBucket.any { (bucket, txCount) ->
+            txCount > (approvedByBucket[bucket] ?: 0)
+        }
+    }
+
+    private fun parseToSignal(
+        input: CapturedNotificationInput,
+        accounts: List<AccountEntity>,
+        checkPackageAllowlist: Boolean,
+        customAllowlistedPackages: Set<String>,
+        selfTransferNames: Set<String>,
+        onMissingPreview: () -> Unit,
+    ): ParsedTransactionSignal? {
+        if (AllowlistedApps.isEmailApp(input.sourcePackage)) {
+            return when (
+                val outcome = EmailNotificationParser.parse(
+                    input = input,
+                    accounts = accounts,
+                    checkPackageAllowlist = checkPackageAllowlist,
+                    customAllowlistedPackages = customAllowlistedPackages,
+                    selfTransferNames = selfTransferNames,
+                )
+            ) {
+                is EmailParseOutcome.Parsed -> outcome.signal
+                is EmailParseOutcome.MissingPreview -> {
+                    onMissingPreview()
+                    null
+                }
+                is EmailParseOutcome.Ignored -> null
+            }
+        }
+        return when (
             val outcome = OfflineTransactionParser.parse(
                 input = input,
                 accounts = accounts,
@@ -137,144 +386,44 @@ class NotificationDraftRepository(
                 selfTransferNames = selfTransferNames,
             )
         ) {
-            is ParseOutcome.Ignored -> return CaptureResult.Ignored(outcome.reason, outcome.detail)
-            is ParseOutcome.Parsed -> outcome.transaction
+            is ParseOutcome.Parsed -> outcome.transaction.toSignal()
+            is ParseOutcome.Ignored -> null
         }
+    }
 
-        // Check muted sender/keyword rules before staging a draft
-        val mutedList = database.mutedSenderRules().getAll()
-        val matchedMute = findMatchingMuteRule(input, parsed.merchantName, mutedList)
-        if (matchedMute != null) {
-            return CaptureResult.Ignored(
-                RejectionReason.MUTED_BY_USER_RULE,
-                "Muted rule: ${matchedMute.keyword.ifBlank { AllowlistedApps.displayName(matchedMute.sourcePackage) }}"
-            )
-        }
-
-        val categories = database.categories().observeAll().first()
-
-        return database.withTransaction {
-            val pendingDao = database.pendingTransactions()
-            val duplicate = findDuplicateDraft(parsed)
-
-            if (duplicate != null) {
-                val incomingBodyNorm = normalizeBodyForDedup(parsed.rawText)
-                val existingPrimaryNorm = normalizeBodyForDedup(primaryBodyBeforeMerge(duplicate.rawText))
-                val isSamePackageRepost = duplicate.sourcePackage == parsed.sourcePackage &&
-                    incomingBodyNorm.isNotEmpty() &&
-                    (existingPrimaryNorm == incomingBodyNorm || duplicate.rawText.contains(parsed.rawText.trim()))
-                val isCrossPackageApprovedDuplicateBody = duplicate.sourcePackage != parsed.sourcePackage &&
-                    duplicate.status == PendingTransactionStatus.APPROVED &&
-                    incomingBodyNorm.isNotEmpty() &&
-                    duplicate.rawText.contains(parsed.rawText.trim())
-                if (isSamePackageRepost || isCrossPackageApprovedDuplicateBody) {
-                    return@withTransaction CaptureResult.DeduplicatedNoChange(duplicate)
-                }
-
-                val merged = mergeDraft(duplicate, parsed, categories)
-                pendingDao.update(merged)
-                return@withTransaction CaptureResult.Merged(
-                    draft = merged,
-                    shouldUpdateNotification = merged.status == PendingTransactionStatus.PENDING
+    private fun lastIgnoredResultFor(
+        input: CapturedNotificationInput,
+        accounts: List<AccountEntity>,
+        checkPackageAllowlist: Boolean,
+        customAllowlistedPackages: Set<String>,
+        selfTransferNames: Set<String>,
+    ): CaptureResult.Ignored {
+        if (AllowlistedApps.isEmailApp(input.sourcePackage)) {
+            return when (
+                val outcome = EmailNotificationParser.parse(
+                    input = input,
+                    accounts = accounts,
+                    checkPackageAllowlist = checkPackageAllowlist,
+                    customAllowlistedPackages = customAllowlistedPackages,
+                    selfTransferNames = selfTransferNames,
                 )
+            ) {
+                is EmailParseOutcome.Ignored -> CaptureResult.Ignored(outcome.reason, outcome.detail)
+                is EmailParseOutcome.MissingPreview -> CaptureResult.Ignored(RejectionReason.NOT_A_TRANSACTION, outcome.detail)
+                is EmailParseOutcome.Parsed -> CaptureResult.Ignored(RejectionReason.NOT_A_TRANSACTION, "")
             }
-
-            // Check opposite-leg self-transfer pairing before creating a new EXPENSE/INCOME/single-leg TRANSFER draft
-            val oppositeLegPairing = findOppositeLegTransferMatch(
-                parsed = parsed,
+        }
+        return when (
+            val outcome = OfflineTransactionParser.parse(
+                input = input,
                 accounts = accounts,
+                checkPackageAllowlist = checkPackageAllowlist,
+                customAllowlistedPackages = customAllowlistedPackages,
                 selfTransferNames = selfTransferNames,
             )
-            if (oppositeLegPairing != null) {
-                val candidate = oppositeLegPairing.candidate
-                if (candidate.status == PendingTransactionStatus.PENDING) {
-                    val paired = pairIntoPendingTransferDraft(
-                        existing = candidate,
-                        incoming = parsed,
-                        debitAccountId = oppositeLegPairing.debitAccountId,
-                        creditAccountId = oppositeLegPairing.creditAccountId,
-                    )
-                    pendingDao.update(paired)
-                    return@withTransaction CaptureResult.Merged(
-                        draft = paired,
-                        shouldUpdateNotification = true,
-                    )
-                } else if (candidate.status == PendingTransactionStatus.APPROVED) {
-                    // Do not mutate an already-approved ledger entry; classify incoming leg as TRANSFER with From/To pre-filled
-                    val incomingDraft = PendingTransactionEntity(
-                        rawTitle = parsed.rawTitle,
-                        rawText = parsed.rawText,
-                        sourcePackage = parsed.sourcePackage,
-                        postedAt = parsed.postedAt,
-                        amountPaise = parsed.amountPaise,
-                        type = TransactionType.TRANSFER,
-                        merchantName = "Self Transfer",
-                        matchedAccountId = oppositeLegPairing.debitAccountId,
-                        destinationAccountId = oppositeLegPairing.creditAccountId,
-                        suggestedCategoryId = null,
-                        utrOrRef = parsed.utrOrRef,
-                        status = PendingTransactionStatus.PENDING,
-                        createdAt = System.currentTimeMillis(),
-                    )
-                    val newId = pendingDao.insert(incomingDraft)
-                    return@withTransaction CaptureResult.Created(incomingDraft.copy(id = newId))
-                }
-            }
-
-            val suggestion = categoryMatcher.resolveSuggestion(
-                merchantName = parsed.merchantName,
-                rawText = parsed.rawText,
-                type = parsed.type,
-                categories = categories,
-                merchantRuleDao = database.merchantRules()
-            )
-
-            val effectiveType = if (
-                suggestion.source == CategoryMatchSource.LEARNED_RULE &&
-                suggestion.learnedType == TransactionType.TRANSFER &&
-                parsed.type == TransactionType.EXPENSE
-            ) {
-                TransactionType.TRANSFER
-            } else {
-                parsed.type
-            }
-
-            val effectiveCategoryId = if (effectiveType == TransactionType.TRANSFER) {
-                null
-            } else if (suggestion.source == CategoryMatchSource.LEARNED_RULE &&
-                suggestion.learnedType != null &&
-                suggestion.learnedType != effectiveType
-            ) {
-                // Avoid applying an Expense learned category to an Income refund, etc.; fallback to Tier 2 for actual type
-                categoryMatcher.resolveSuggestion(
-                    merchantName = parsed.merchantName,
-                    rawText = parsed.rawText,
-                    type = effectiveType,
-                    categories = categories,
-                    merchantRuleDao = database.merchantRules(),
-                    skipTier1 = true
-                ).categoryId
-            } else {
-                suggestion.categoryId
-            }
-
-            val entity = PendingTransactionEntity(
-                rawTitle = parsed.rawTitle,
-                rawText = parsed.rawText,
-                sourcePackage = parsed.sourcePackage,
-                postedAt = parsed.postedAt,
-                amountPaise = parsed.amountPaise,
-                type = effectiveType,
-                merchantName = parsed.merchantName,
-                matchedAccountId = parsed.matchedAccountId,
-                destinationAccountId = parsed.destinationAccountId,
-                suggestedCategoryId = effectiveCategoryId,
-                utrOrRef = parsed.utrOrRef,
-                status = PendingTransactionStatus.PENDING,
-                createdAt = System.currentTimeMillis()
-            )
-            val newId = pendingDao.insert(entity)
-            CaptureResult.Created(entity.copy(id = newId))
+        ) {
+            is ParseOutcome.Ignored -> CaptureResult.Ignored(outcome.reason, outcome.detail)
+            is ParseOutcome.Parsed -> CaptureResult.Ignored(RejectionReason.NOT_A_TRANSACTION, "")
         }
     }
 
@@ -308,25 +457,49 @@ class NotificationDraftRepository(
         }
 
         val accounts = database.accounts().observeAll().first()
-        val parsed = when (
-            val outcome = OfflineTransactionParser.parse(
-                input = input,
-                accounts = accounts,
-                checkPackageAllowlist = checkPackageAllowlist,
-                customAllowlistedPackages = customAllowlistedPackages,
-                selfTransferNames = selfTransferNames,
-            )
-        ) {
-            is ParseOutcome.Ignored -> return SandboxTestResult(
-                isParsed = false,
-                rejectionReason = outcome.reason,
-                rejectionDetail = outcome.detail
-            )
-            is ParseOutcome.Parsed -> outcome.transaction
+        val signal = if (AllowlistedApps.isEmailApp(input.sourcePackage)) {
+            when (
+                val outcome = EmailNotificationParser.parse(
+                    input = input,
+                    accounts = accounts,
+                    checkPackageAllowlist = checkPackageAllowlist,
+                    customAllowlistedPackages = customAllowlistedPackages,
+                    selfTransferNames = selfTransferNames,
+                )
+            ) {
+                is EmailParseOutcome.Ignored -> return SandboxTestResult(
+                    isParsed = false,
+                    rejectionReason = outcome.reason,
+                    rejectionDetail = outcome.detail
+                )
+                is EmailParseOutcome.MissingPreview -> return SandboxTestResult(
+                    isParsed = false,
+                    rejectionReason = RejectionReason.NOT_A_TRANSACTION,
+                    rejectionDetail = outcome.detail
+                )
+                is EmailParseOutcome.Parsed -> outcome.signal
+            }
+        } else {
+            when (
+                val outcome = OfflineTransactionParser.parse(
+                    input = input,
+                    accounts = accounts,
+                    checkPackageAllowlist = checkPackageAllowlist,
+                    customAllowlistedPackages = customAllowlistedPackages,
+                    selfTransferNames = selfTransferNames,
+                )
+            ) {
+                is ParseOutcome.Ignored -> return SandboxTestResult(
+                    isParsed = false,
+                    rejectionReason = outcome.reason,
+                    rejectionDetail = outcome.detail
+                )
+                is ParseOutcome.Parsed -> outcome.transaction.toSignal()
+            }
         }
 
         val mutedList = database.mutedSenderRules().getAll()
-        val matchedMute = findMatchingMuteRule(input, parsed.merchantName, mutedList)
+        val matchedMute = findMatchingMuteRule(input, signal.merchantName, mutedList)
         if (matchedMute != null) {
             return SandboxTestResult(
                 isParsed = false,
@@ -337,17 +510,17 @@ class NotificationDraftRepository(
 
         val categories = database.categories().observeAll().first()
         val suggestion = categoryMatcher.resolveSuggestion(
-            merchantName = parsed.merchantName,
-            rawText = parsed.rawText,
-            type = parsed.type,
+            merchantName = signal.merchantName,
+            rawText = signal.rawText,
+            type = signal.transactionType,
             categories = categories,
             merchantRuleDao = database.merchantRules()
         )
         val effectiveType = if (
             suggestion.source == CategoryMatchSource.LEARNED_RULE &&
             suggestion.learnedType == TransactionType.TRANSFER &&
-            parsed.type == TransactionType.EXPENSE
-        ) TransactionType.TRANSFER else parsed.type
+            signal.transactionType == TransactionType.EXPENSE
+        ) TransactionType.TRANSFER else signal.transactionType
 
         val matchedCategory = if (effectiveType == TransactionType.TRANSFER) {
             null
@@ -355,28 +528,59 @@ class NotificationDraftRepository(
             suggestion.categoryId?.let { id -> categories.firstOrNull { it.id == id } }
         }
 
-        val matchedAccount = parsed.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
-        val destinationAccount = parsed.destinationAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val matchedAccount = signal.resolvedAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val destinationAccount = signal.destinationAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
 
         return SandboxTestResult(
             isParsed = true,
-            amountBigDecimal = parsed.amountBigDecimal,
-            amountPaise = parsed.amountPaise,
+            amountBigDecimal = BigDecimal.valueOf(signal.amountPaise, 2),
+            amountPaise = signal.amountPaise,
             type = effectiveType,
-            cleanedMerchant = parsed.merchantName,
+            cleanedMerchant = signal.merchantName,
             matchedAccount = matchedAccount,
             destinationAccount = destinationAccount,
             suggestedCategory = matchedCategory,
             categoryMatchSource = if (matchedCategory != null) suggestion.source else CategoryMatchSource.NONE,
-            utrOrRef = parsed.utrOrRef
+            utrOrRef = signal.upiReference
         )
+    }
+
+    suspend fun updatePendingDraftEdits(
+        draftId: Long,
+        merchantName: String? = null,
+        amountPaise: Long? = null,
+        type: TransactionType? = null,
+        matchedAccountId: Long? = null,
+        destinationAccountId: Long? = null,
+        suggestedCategoryId: Long? = null,
+        updateMatchedAccount: Boolean = false,
+        updateDestinationAccount: Boolean = false,
+        updateSuggestedCategory: Boolean = false,
+    ): PendingTransactionEntity? = ingestMutex.withLock {
+        database.withTransaction {
+            val pendingDao = database.pendingTransactions()
+            val draft = pendingDao.getById(draftId) ?: return@withTransaction null
+            if (draft.status != PendingTransactionStatus.PENDING) return@withTransaction draft
+            val updated = draft.copy(
+                merchantName = merchantName?.trim()?.ifBlank { draft.merchantName } ?: draft.merchantName,
+                amountPaise = amountPaise ?: draft.amountPaise,
+                type = type ?: draft.type,
+                matchedAccountId = if (updateMatchedAccount) matchedAccountId else draft.matchedAccountId,
+                destinationAccountId = if (updateDestinationAccount) destinationAccountId else draft.destinationAccountId,
+                suggestedCategoryId = if (updateSuggestedCategory) suggestedCategoryId else draft.suggestedCategoryId,
+                isUserEdited = true,
+            )
+            pendingDao.update(updated)
+            updated
+        }
     }
 
     suspend fun approveDraft(
         draftId: Long,
         fallbackDefaultAccountId: Long? = null,
         linkSettlementPersonId: Long? = null,
-    ): ApproveResult = database.withTransaction {
+    ): ApproveResult = ingestMutex.withLock {
+        database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction ApproveResult.AlreadyHandled
         if (draft.status != PendingTransactionStatus.PENDING) {
@@ -401,27 +605,47 @@ class NotificationDraftRepository(
         val txEntity = if (draft.type == TransactionType.TRANSFER) {
             val fromAccount = draft.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
                 ?: return@withTransaction ApproveResult.NeedsAttention("Select a source account before approving this transfer.")
-            val destAccountId = draft.destinationAccountId?.takeIf { dst ->
-                dst != fromAccount.id && accounts.any { it.id == dst }
-            } ?: return@withTransaction ApproveResult.NeedsAttention("Select a valid destination account before approving this transfer.")
+            val destAccount = draft.destinationAccountId?.takeIf { dst -> dst != fromAccount.id }
+                ?.let { dst -> accounts.firstOrNull { it.id == dst } }
+                ?: return@withTransaction ApproveResult.NeedsAttention("Select a valid destination account before approving this transfer.")
+            if (!SliceAccountPolicy.canReceiveTransaction(
+                    target = destAccount,
+                    type = TransactionType.TRANSFER,
+                    sourceAccount = fromAccount,
+                )
+            ) {
+                return@withTransaction ApproveResult.NeedsAttention(
+                    "Slice Atom pockets can only receive transfers from your main Slice savings account."
+                )
+            }
             resolvedAccount = fromAccount
-            resolvedDestId = destAccountId
+            resolvedDestId = destAccount.id
             TransactionEntity(
                 dateEpochDay = dateEpochDay,
                 description = description,
                 amountPaise = draft.amountPaise,
                 categoryId = 0L,
                 accountId = fromAccount.id,
-                destinationAccountId = destAccountId,
+                destinationAccountId = destAccount.id,
                 type = TransactionType.TRANSFER,
                 recordAsIncome = true
             )
         } else {
             resolvedAccount = draft.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
-                ?: fallbackDefaultAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
-                ?: accounts.firstOrNull { !it.isCreditCard }
-                ?: accounts.firstOrNull()
+                ?: fallbackDefaultAccountId?.let { id -> accounts.firstOrNull { it.id == id && !it.isSliceAtom } }
+                ?: accounts.firstOrNull { !it.isCreditCard && !it.isSliceAtom }
+                ?: accounts.firstOrNull { !it.isSliceAtom }
                 ?: return@withTransaction ApproveResult.NeedsAttention("Add or select an account before approving this draft.")
+            if (!SliceAccountPolicy.canReceiveTransaction(
+                    target = resolvedAccount,
+                    type = draft.type,
+                    isSystemInterest = false,
+                )
+            ) {
+                return@withTransaction ApproveResult.NeedsAttention(
+                    "Slice Atom pockets cannot receive external transactions. Edit this draft to select your main Slice savings account."
+                )
+            }
             resolvedDestId = draft.destinationAccountId
             val isIncome = draft.type == TransactionType.INCOME
             val suggestedCategory = draft.suggestedCategoryId?.let { catId ->
@@ -461,13 +685,15 @@ class NotificationDraftRepository(
         )
         pendingDao.update(updatedDraft)
         ApproveResult.Approved(txId, updatedDraft)
+        }
     }
 
     suspend fun approveDraftWithEditedTransaction(
         draftId: Long,
         editedTransaction: TransactionEntity,
         linkSettlementPersonId: Long? = null,
-    ): ApproveResult = database.withTransaction {
+    ): ApproveResult = ingestMutex.withLock {
+        database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction ApproveResult.AlreadyHandled
         if (draft.status != PendingTransactionStatus.PENDING) {
@@ -477,8 +703,31 @@ class NotificationDraftRepository(
             return@withTransaction ApproveResult.NeedsAttention("Transfer drafts cannot be linked to a Personal Ledger settlement.")
         }
 
-        // When approving & linking in one step, ensure addTransaction records the real bank balance movement
-        // once, and linkTransactionToSettlement applies the calculation exclusion without double-mutating balance.
+        val accounts = database.accounts().observeAll().first()
+        val srcAccount = accounts.firstOrNull { it.id == editedTransaction.accountId }
+        val dstAccount = editedTransaction.destinationAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        if (editedTransaction.type == TransactionType.TRANSFER) {
+            if (dstAccount != null && !SliceAccountPolicy.canReceiveTransaction(
+                    target = dstAccount,
+                    type = TransactionType.TRANSFER,
+                    sourceAccount = srcAccount,
+                )
+            ) {
+                return@withTransaction ApproveResult.NeedsAttention(
+                    "Slice Atom pockets can only receive transfers from your main Slice savings account."
+                )
+            }
+        } else if (srcAccount != null && !SliceAccountPolicy.canReceiveTransaction(
+                target = srcAccount,
+                type = editedTransaction.type,
+                isSystemInterest = false,
+            )
+        ) {
+            return@withTransaction ApproveResult.NeedsAttention(
+                "Slice Atom pockets cannot receive external transactions."
+            )
+        }
+
         val txForInsert = if (linkSettlementPersonId != null) {
             editedTransaction.copy(id = 0L, isExcludedFromCalculations = false, keepInAccountBalance = false)
         } else {
@@ -511,13 +760,16 @@ class NotificationDraftRepository(
             amountPaise = editedTransaction.amountPaise,
             matchedAccountId = editedTransaction.accountId,
             destinationAccountId = editedTransaction.destinationAccountId,
-            suggestedCategoryId = chosenCatId.takeIf { it > 0L }
+            suggestedCategoryId = chosenCatId.takeIf { it > 0L },
+            isUserEdited = true,
         )
         pendingDao.update(updatedDraft)
         ApproveResult.Approved(txId, updatedDraft)
+        }
     }
 
-    suspend fun dismissDraft(draftId: Long): Boolean = database.withTransaction {
+    suspend fun dismissDraft(draftId: Long): Boolean = ingestMutex.withLock {
+        database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction false
         if (draft.status != PendingTransactionStatus.PENDING) return@withTransaction false
@@ -525,17 +777,19 @@ class NotificationDraftRepository(
             draft.copy(
                 rawTitle = "",
                 rawText = "",
-                status = PendingTransactionStatus.DISMISSED
+            status = PendingTransactionStatus.DISMISSED
             )
         )
         true
+        }
     }
 
     suspend fun ignoreSimilarAlerts(
         draftId: Long,
         keyword: String,
         sourcePackage: String? = null
-    ): Boolean = database.withTransaction {
+    ): Boolean = ingestMutex.withLock {
+        database.withTransaction {
         val cleanKeyword = keyword.trim()
         require(cleanKeyword.isNotBlank() || !sourcePackage.isNullOrBlank()) {
             "Provide a keyword or app to mute"
@@ -573,6 +827,7 @@ class NotificationDraftRepository(
         } else {
             false
         }
+        }
     }
 
     suspend fun deleteMutedRule(rule: MutedSenderRuleEntity) {
@@ -607,6 +862,14 @@ class NotificationDraftRepository(
         sourcePackage: String,
         postedAt: Long,
         rawText: String
+    ): Boolean = ingestMutex.withLock {
+        hasCapturedNotificationSnapshotUnlocked(sourcePackage, postedAt, rawText)
+    }
+
+    internal suspend fun hasCapturedNotificationSnapshotUnlocked(
+        sourcePackage: String,
+        postedAt: Long,
+        rawText: String
     ): Boolean {
         val incomingNorm = normalizeBodyForDedup(rawText)
         if (incomingNorm.isBlank()) return false
@@ -617,418 +880,6 @@ class NotificationDraftRepository(
             }
     }
 
-    private data class OppositeLegTransferMatch(
-        val candidate: PendingTransactionEntity,
-        val debitAccountId: Long?,
-        val creditAccountId: Long?,
-    )
-
-    private suspend fun findDuplicateDraft(parsed: ParsedNotificationTransaction): PendingTransactionEntity? {
-        val dao = database.pendingTransactions()
-        val incomingUtr = parsed.utrOrRef?.trim()?.takeIf { it.isNotBlank() }
-
-        // 1. Both UTRs present and equal (case-insensitive) -> match within PENDING or 24h APPROVED window
-        if (incomingUtr != null) {
-            val byUtr = dao.findByUtr(incomingUtr)
-            if (byUtr != null &&
-                byUtr.amountPaise == parsed.amountPaise &&
-                (
-                    byUtr.status == PendingTransactionStatus.PENDING ||
-                        abs(parsed.postedAt - byUtr.postedAt) <= UTR_APPROVED_WINDOW_MS
-                    )
-            ) {
-                val isSameType = byUtr.type == parsed.type
-                val isComplementarySingleLegTransfer = isSameType &&
-                    byUtr.type == TransactionType.TRANSFER &&
-                    isComplementaryTransferLegs(byUtr, parsed)
-                val isReciprocalCrossPkg = byUtr.type == TransactionType.TRANSFER &&
-                    parsed.type == TransactionType.TRANSFER &&
-                    byUtr.sourcePackage != parsed.sourcePackage &&
-                    abs(parsed.postedAt - byUtr.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
-                    isReciprocalTransferPair(byUtr, parsed)
-                val isLegOfAlreadyPairedTransfer = byUtr.type == TransactionType.TRANSFER &&
-                    byUtr.matchedAccountId != null &&
-                    byUtr.destinationAccountId != null &&
-                    (matchesPairedTransferLeg(byUtr, parsed) || isReciprocalCrossPkg)
-
-                if ((isSameType && !isComplementarySingleLegTransfer) || isLegOfAlreadyPairedTransfer) {
-                    val samePackageOnApproved = byUtr.status == PendingTransactionStatus.APPROVED &&
-                        byUtr.sourcePackage == parsed.sourcePackage
-                    val isSameRepost = samePackageOnApproved &&
-                        normalizeBodyForDedup(primaryBodyBeforeMerge(byUtr.rawText)) == normalizeBodyForDedup(parsed.rawText)
-                    if (!samePackageOnApproved || isSameRepost) {
-                        return byUtr
-                    }
-                }
-            }
-        }
-
-        // 2. Inspect candidates in +/- 5 min window with same amount & type
-        val candidates = dao.findCandidatesInWindow(
-            amountPaise = parsed.amountPaise,
-            type = parsed.type,
-            minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
-            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS
-        )
-        candidates.firstOrNull { candidate ->
-            isCompatibleWindowCandidate(candidate, parsed, incomingUtr)
-        }?.let { return it }
-
-        // 3. Also check if incoming is a duplicate/3rd alert for an already-paired TRANSFER in the +/- 5 min window
-        val pairedTransfers = dao.findCandidatesInWindow(
-            amountPaise = parsed.amountPaise,
-            type = TransactionType.TRANSFER,
-            minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
-            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS
-        )
-        return pairedTransfers.firstOrNull { candidate ->
-            candidate.matchedAccountId != null &&
-                candidate.destinationAccountId != null &&
-                isUtrCompatible(candidate.utrOrRef, incomingUtr) &&
-                (
-                    matchesPairedTransferLeg(candidate, parsed) ||
-                        (
-                            parsed.type == TransactionType.TRANSFER &&
-                                candidate.sourcePackage != parsed.sourcePackage &&
-                                abs(candidate.postedAt - parsed.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
-                                isReciprocalTransferPair(candidate, parsed)
-                            )
-                    ) &&
-                !(candidate.status == PendingTransactionStatus.APPROVED && hasAlreadyMergedTransferLeg(candidate, parsed))
-        }
-    }
-
-    private fun isReciprocalTransferPair(
-        existing: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-    ): Boolean {
-        val eSrc = existing.matchedAccountId ?: return false
-        val eDst = existing.destinationAccountId ?: return false
-        val iSrc = incoming.matchedAccountId ?: return false
-        val iDst = incoming.destinationAccountId ?: return false
-        return eSrc != eDst && eSrc == iDst && eDst == iSrc
-    }
-
-    private fun hasAlreadyMergedTransferLeg(
-        existing: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-    ): Boolean {
-        if (abs(existing.postedAt - incoming.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
-            incoming.sourcePackage != existing.sourcePackage &&
-            !hasAlreadyMergedFromPackage(existing, incoming.sourcePackage)
-        ) {
-            return false
-        }
-        // Within ±120s from shared SMS inbox (e.g. HDFC SMS + Slice SMS), check whether this exact alert leg/suffix was already captured
-        if (abs(existing.postedAt - incoming.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
-            incoming.sourcePackage == existing.sourcePackage &&
-            incoming.matchedAccountId != existing.matchedAccountId
-        ) {
-            val primaryBody = normalizeBodyForDedup(primaryBodyBeforeMerge(existing.rawText))
-            val incomingBody = normalizeBodyForDedup(incoming.rawText)
-            val alreadyContainsBody = incomingBody.isNotBlank() && existing.rawText.contains(incoming.rawText.trim())
-            val sameSuffixAlreadyPresent = incoming.extractedAccountSuffixes.isNotEmpty() &&
-                incoming.extractedAccountSuffixes.any { suffix -> primaryBody.contains(suffix) }
-            if (!alreadyContainsBody && !sameSuffixAlreadyPresent) {
-                return false
-            }
-        }
-        return hasAlreadyMergedFromPackage(existing, incoming.sourcePackage)
-    }
-
-    private fun isComplementaryTransferLegs(
-        existing: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-    ): Boolean {
-        val existingDebitOnly = existing.matchedAccountId != null && existing.destinationAccountId == null
-        val existingCreditOnly = existing.matchedAccountId == null && existing.destinationAccountId != null
-        val incomingDebitOnly = incoming.isDebitLeg && incoming.matchedAccountId != null && incoming.destinationAccountId == null
-        val incomingCreditOnly = incoming.isCreditLeg && incoming.matchedAccountId == null && incoming.destinationAccountId != null
-        return (existingDebitOnly && incomingCreditOnly) || (existingCreditOnly && incomingDebitOnly)
-    }
-
-    private fun matchesPairedTransferLeg(
-        paired: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-    ): Boolean {
-        return when (incoming.type) {
-            TransactionType.EXPENSE -> incoming.matchedAccountId == null || incoming.matchedAccountId == paired.matchedAccountId
-            TransactionType.INCOME -> incoming.matchedAccountId == null || incoming.matchedAccountId == paired.destinationAccountId
-            TransactionType.TRANSFER -> {
-                (incoming.matchedAccountId == null || incoming.matchedAccountId == paired.matchedAccountId) &&
-                    (incoming.destinationAccountId == null || incoming.destinationAccountId == paired.destinationAccountId)
-            }
-        }
-    }
-
-    private fun isUtrCompatible(existingUtrRaw: String?, incomingUtrRaw: String?): Boolean {
-        val existingUtr = existingUtrRaw?.trim()?.takeIf { it.isNotBlank() }
-        val incomingUtr = incomingUtrRaw?.trim()?.takeIf { it.isNotBlank() }
-        return existingUtr == null || incomingUtr == null || existingUtr.equals(incomingUtr, ignoreCase = true)
-    }
-
-    private suspend fun findOppositeLegTransferMatch(
-        parsed: ParsedNotificationTransaction,
-        accounts: List<AccountEntity>,
-        selfTransferNames: Set<String>,
-    ): OppositeLegTransferMatch? {
-        val incomingIsDebitLeg = parsed.type == TransactionType.EXPENSE ||
-            (parsed.type == TransactionType.TRANSFER && parsed.isDebitLeg && parsed.destinationAccountId == null)
-        val incomingIsCreditLeg = parsed.type == TransactionType.INCOME ||
-            (parsed.type == TransactionType.TRANSFER && parsed.isCreditLeg && parsed.matchedAccountId == null)
-        if (!incomingIsDebitLeg && !incomingIsCreditLeg) return null
-
-        val oppositeType = if (incomingIsDebitLeg) TransactionType.INCOME else TransactionType.EXPENSE
-        val dao = database.pendingTransactions()
-        val candidates = dao.findOppositeLegTransferCandidates(
-            amountPaise = parsed.amountPaise,
-            oppositeType = oppositeType,
-            minPostedAt = parsed.postedAt - DUPLICATE_WINDOW_MS,
-            maxPostedAt = parsed.postedAt + DUPLICATE_WINDOW_MS,
-        )
-
-        val incomingUtr = parsed.utrOrRef?.trim()?.takeIf { it.isNotBlank() }
-        for (candidate in candidates) {
-            val candidateMatchesOppositeDirection = if (incomingIsDebitLeg) {
-                candidate.type == TransactionType.INCOME ||
-                    (candidate.type == TransactionType.TRANSFER && candidate.matchedAccountId == null && candidate.destinationAccountId != null)
-            } else {
-                candidate.type == TransactionType.EXPENSE ||
-                    (candidate.type == TransactionType.TRANSFER && candidate.matchedAccountId != null && candidate.destinationAccountId == null)
-            }
-            if (!candidateMatchesOppositeDirection) continue
-
-            val debitAccountId: Long?
-            val creditAccountId: Long?
-            if (incomingIsDebitLeg) {
-                debitAccountId = parsed.matchedAccountId
-                creditAccountId = if (candidate.type == TransactionType.TRANSFER) {
-                    candidate.destinationAccountId
-                } else {
-                    candidate.matchedAccountId
-                }
-            } else {
-                debitAccountId = candidate.matchedAccountId
-                creditAccountId = if (parsed.type == TransactionType.TRANSFER) {
-                    parsed.destinationAccountId
-                } else {
-                    parsed.matchedAccountId
-                }
-            }
-
-            // (a) Distinct non-null accounts, OR single known account when self-transfer signal is present without conflict
-            val candidateHasSelfSignal = candidate.type == TransactionType.TRANSFER ||
-                OfflineTransactionParser.matchesSelfTransferName(candidate.merchantName, selfTransferNames) ||
-                OfflineTransactionParser.findOwnAccountInMerchantString(candidate.merchantName, accounts) != null
-            val hasAnySelfSignal = parsed.hasSelfTransferCue || candidateHasSelfSignal
-
-            val accountsQualify = when {
-                debitAccountId != null && creditAccountId != null -> debitAccountId != creditAccountId
-                debitAccountId != null || creditAccountId != null -> hasAnySelfSignal
-                else -> false
-            }
-            if (!accountsQualify) continue
-
-            // (b) UTR/Ref compatibility: conflicting UTRs NEVER pair
-            val candidateUtr = candidate.utrOrRef?.trim()?.takeIf { it.isNotBlank() }
-            if (incomingUtr != null && candidateUtr != null && !incomingUtr.equals(candidateUtr, ignoreCase = true)) {
-                continue
-            }
-
-            // (c) Anti-false-positive gate: at least one of the 3 strong signals must hold
-            val hasSharedUtr = incomingUtr != null && candidateUtr != null && incomingUtr.equals(candidateUtr, ignoreCase = true)
-            val hasDistinctAccountSameCounterparty = debitAccountId != null &&
-                creditAccountId != null &&
-                debitAccountId != creditAccountId &&
-                isMeaningfulMerchant(parsed.merchantName) &&
-                isMeaningfulMerchant(candidate.merchantName) &&
-                OfflineTransactionParser.normalizePersonTokens(parsed.merchantName) ==
-                OfflineTransactionParser.normalizePersonTokens(candidate.merchantName)
-
-            if (!hasSharedUtr && !hasAnySelfSignal && !hasDistinctAccountSameCounterparty) {
-                continue
-            }
-
-            return OppositeLegTransferMatch(
-                candidate = candidate,
-                debitAccountId = debitAccountId,
-                creditAccountId = creditAccountId,
-            )
-        }
-        return null
-    }
-
-    private fun pairIntoPendingTransferDraft(
-        existing: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-        debitAccountId: Long?,
-        creditAccountId: Long?,
-    ): PendingTransactionEntity {
-        val mergedUtr = existing.utrOrRef?.trim()?.takeIf { it.isNotBlank() } ?: incoming.utrOrRef
-        val mergedRawText = appendMergedNotificationText(existing.rawText, existing.rawTitle, incoming)
-        val secondaryPkg = incoming.sourcePackage.takeIf { it != existing.sourcePackage } ?: existing.secondarySourcePackage
-        return existing.copy(
-            rawText = mergedRawText,
-            secondarySourcePackage = secondaryPkg,
-            type = TransactionType.TRANSFER,
-            merchantName = "Self Transfer",
-            matchedAccountId = debitAccountId,
-            destinationAccountId = creditAccountId,
-            suggestedCategoryId = null,
-            utrOrRef = mergedUtr,
-        )
-    }
-
-    private fun isCompatibleWindowCandidate(
-        candidate: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-        incomingUtr: String?
-    ): Boolean {
-        if (candidate.type == TransactionType.TRANSFER &&
-            incoming.type == TransactionType.TRANSFER &&
-            isComplementaryTransferLegs(candidate, incoming)
-        ) {
-            return false
-        }
-
-        val candidateUtr = candidate.utrOrRef?.trim()?.takeIf { it.isNotBlank() }
-
-        // If both sides have UTRs: match only if equal; never merge conflicting UTRs
-        if (incomingUtr != null && candidateUtr != null) {
-            if (!incomingUtr.equals(candidateUtr, ignoreCase = true)) {
-                return false
-            }
-            if (candidate.status == PendingTransactionStatus.APPROVED &&
-                candidate.sourcePackage == incoming.sourcePackage &&
-                normalizeBodyForDedup(primaryBodyBeforeMerge(candidate.rawText)) != normalizeBodyForDedup(incoming.rawText)
-            ) {
-                return false
-            }
-            return true
-        }
-
-        // Same-package rules when at least one side has null UTR
-        if (candidate.sourcePackage == incoming.sourcePackage) {
-            // Never mix null UTR with non-null UTR for same-package alerts, and never suppress into APPROVED
-            if (incomingUtr != null || candidateUtr != null) return false
-            if (candidate.status != PendingTransactionStatus.PENDING) return false
-            if (abs(candidate.postedAt - incoming.postedAt) > SAME_PACKAGE_DEBOUNCE_WINDOW_MS) return false
-
-            val candidateNorm = normalizeBodyForDedup(primaryBodyBeforeMerge(candidate.rawText))
-            val incomingNorm = normalizeBodyForDedup(incoming.rawText)
-            return incomingNorm.isNotEmpty() && candidateNorm == incomingNorm
-        }
-
-        // Cross-package rules when at least one side has null UTR within +/- 5 min
-        val isReciprocalCrossPkgSelfTransfer = candidate.type == TransactionType.TRANSFER &&
-            incoming.type == TransactionType.TRANSFER &&
-            candidate.sourcePackage != incoming.sourcePackage &&
-            abs(candidate.postedAt - incoming.postedAt) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
-            isReciprocalTransferPair(candidate, incoming)
-        if (!isReciprocalCrossPkgSelfTransfer) {
-            if (candidate.matchedAccountId != null &&
-                incoming.matchedAccountId != null &&
-                candidate.matchedAccountId != incoming.matchedAccountId
-            ) {
-                return false
-            }
-            if (candidate.destinationAccountId != null &&
-                incoming.destinationAccountId != null &&
-                candidate.destinationAccountId != incoming.destinationAccountId
-            ) {
-                return false
-            }
-        }
-        if (!isReciprocalCrossPkgSelfTransfer && !areMerchantsCompatible(candidate.merchantName, incoming.merchantName)) {
-            return false
-        }
-        if (candidate.status == PendingTransactionStatus.APPROVED &&
-            hasAlreadyMergedFromPackage(candidate, incoming.sourcePackage)
-        ) {
-            return false
-        }
-        return true
-    }
-
-    private fun appendMergedNotificationText(
-        existingRawText: String,
-        existingRawTitle: String,
-        incoming: ParsedNotificationTransaction,
-    ): String {
-        val secondarySourceName = AllowlistedApps.displayName(incoming.sourcePackage)
-        val incomingBodyTrimmed = incoming.rawText.trim()
-        return if (incomingBodyTrimmed.isBlank() || existingRawText.contains(incomingBodyTrimmed)) {
-            existingRawText
-        } else {
-            buildString {
-                append(existingRawText.trimEnd())
-                append("\n\n--- Merged from ")
-                append(secondarySourceName)
-                append(" (")
-                append(incoming.sourcePackage)
-                append(") ---\n")
-                if (incoming.rawTitle.isNotBlank() && incoming.rawTitle != existingRawTitle) {
-                    append(incoming.rawTitle).append(": ")
-                }
-                append(incomingBodyTrimmed)
-            }
-        }
-    }
-
-    private suspend fun mergeDraft(
-        existing: PendingTransactionEntity,
-        incoming: ParsedNotificationTransaction,
-        categories: List<CategoryEntity>
-    ): PendingTransactionEntity {
-        val existingIsUpi = AllowlistedApps.isUpiApp(existing.sourcePackage)
-        val incomingIsUpi = AllowlistedApps.isUpiApp(incoming.sourcePackage)
-
-        val mergedMerchant = when {
-            existing.type == TransactionType.TRANSFER -> existing.merchantName
-            incomingIsUpi && !existingIsUpi && isMeaningfulMerchant(incoming.merchantName) -> incoming.merchantName
-            existingIsUpi && !incomingIsUpi && isMeaningfulMerchant(existing.merchantName) -> existing.merchantName
-            !isMeaningfulMerchant(existing.merchantName) && isMeaningfulMerchant(incoming.merchantName) -> incoming.merchantName
-            else -> existing.merchantName
-        }
-
-        // Preserve matched account last-4 digits from bank SMS if missing or if incoming has explicit suffix match
-        val mergedAccountId = when {
-            existing.type == TransactionType.TRANSFER -> existing.matchedAccountId ?: incoming.matchedAccountId
-            existing.matchedAccountId == null -> incoming.matchedAccountId
-            !incomingIsUpi && incoming.matchedByLastFour && incoming.matchedAccountId != null && existingIsUpi ->
-                incoming.matchedAccountId
-            else -> existing.matchedAccountId
-        }
-        val mergedDestinationAccountId = existing.destinationAccountId ?: incoming.destinationAccountId
-        val mergedUtr = existing.utrOrRef?.takeIf { it.isNotBlank() } ?: incoming.utrOrRef
-        val mergedRawText = appendMergedNotificationText(existing.rawText, existing.rawTitle, incoming)
-        val secondaryPkg = incoming.sourcePackage.takeIf { it != existing.sourcePackage } ?: existing.secondarySourcePackage
-
-        val resolvedCategoryId = if (existing.type == TransactionType.TRANSFER) {
-            null
-        } else if (mergedMerchant != existing.merchantName || existing.suggestedCategoryId == null) {
-            categoryMatcher.resolveSuggestion(
-                merchantName = mergedMerchant,
-                rawText = mergedRawText,
-                type = existing.type,
-                categories = categories,
-                merchantRuleDao = database.merchantRules()
-            ).categoryId ?: existing.suggestedCategoryId
-        } else {
-            existing.suggestedCategoryId
-        }
-
-        return existing.copy(
-            rawText = mergedRawText,
-            secondarySourcePackage = secondaryPkg,
-            merchantName = mergedMerchant,
-            matchedAccountId = mergedAccountId,
-            destinationAccountId = mergedDestinationAccountId,
-            utrOrRef = mergedUtr,
-            suggestedCategoryId = resolvedCategoryId
-        )
-    }
-
     private fun findMatchingMuteRule(
         input: CapturedNotificationInput,
         cleanedMerchant: String,
@@ -1036,7 +887,7 @@ class NotificationDraftRepository(
     ): MutedSenderRuleEntity? {
         if (rules.isEmpty()) return null
         val combined = OfflineTransactionParser.normalizeText(
-            "${input.title}\n${input.preferredBody}\n${input.subText}\n$cleanedMerchant"
+            "${input.title}\n${input.preferredBody}\n$cleanedMerchant"
         )
         return rules.firstOrNull { rule ->
             val packageMatches = rule.sourcePackage == null || rule.sourcePackage == input.sourcePackage
@@ -1052,29 +903,6 @@ class NotificationDraftRepository(
             ?: matching.firstOrNull()
     }
 
-    private fun areMerchantsCompatible(first: String, second: String): Boolean {
-        if (!isMeaningfulMerchant(first) || !isMeaningfulMerchant(second)) return true
-        val normFirst = normalizeMerchantTokens(first)
-        val normSecond = normalizeMerchantTokens(second)
-        if (normFirst.isBlank() || normSecond.isBlank()) return true
-        if (normFirst == normSecond) return true
-        if (normFirst.length >= 3 && normSecond.contains(normFirst)) return true
-        if (normSecond.length >= 3 && normFirst.contains(normSecond)) return true
-        val tokensFirst = normFirst.split(' ').filter { it.length >= 3 }.toSet()
-        val tokensSecond = normSecond.split(' ').filter { it.length >= 3 }.toSet()
-        return tokensFirst.isNotEmpty() && tokensSecond.isNotEmpty() && (tokensFirst intersect tokensSecond).isNotEmpty()
-    }
-
-    private fun hasAlreadyMergedFromPackage(
-        existing: PendingTransactionEntity,
-        incomingPackage: String
-    ): Boolean {
-        if (existing.sourcePackage == incomingPackage) return true
-        val displayName = AllowlistedApps.displayName(incomingPackage)
-        return existing.rawText.contains("--- Merged from $displayName") ||
-            existing.rawText.contains("($incomingPackage)")
-    }
-
     private fun primaryBodyBeforeMerge(rawText: String): String =
         rawText.substringBefore("\n\n--- Merged from ").trim()
 
@@ -1083,24 +911,19 @@ class NotificationDraftRepository(
             .trim()
             .replace(Regex("""\s+"""), " ")
 
-    private fun normalizeMerchantTokens(name: String): String =
-        name.lowercase(java.util.Locale.ROOT)
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
-            .trim()
-            .replace(Regex("""\s+"""), " ")
-
-    private fun isMeaningfulMerchant(name: String): Boolean {
-        val trimmed = name.trim()
-        return trimmed.isNotBlank() &&
-            !trimmed.equals("Transaction", ignoreCase = true) &&
-            !trimmed.equals("Merchant", ignoreCase = true)
-    }
-
     companion object {
-        const val DUPLICATE_WINDOW_MS: Long = 5 * 60 * 1000L
-        const val SELF_TRANSFER_DEDUP_WINDOW_MS: Long = 120 * 1000L
-        const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = 15 * 1000L
-        const val UTR_APPROVED_WINDOW_MS: Long = 24 * 60 * 60 * 1000L
+        const val CROSS_APP_DEDUP_WINDOW_MS: Long = DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
+        const val DUPLICATE_WINDOW_MS: Long = DraftFusionEngine.TIER2_FUZZY_WINDOW_MS
+        const val SELF_TRANSFER_DEDUP_WINDOW_MS: Long = DraftFusionEngine.SELF_TRANSFER_DEDUP_WINDOW_MS
+        const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = DraftFusionEngine.SAME_PACKAGE_DEBOUNCE_WINDOW_MS
+        const val UTR_APPROVED_WINDOW_MS: Long = DraftFusionEngine.TIER1_REFERENCE_WINDOW_MS
         const val MAX_LISTENER_EVENTS: Int = 20
+
+        private val databaseMutexes = Collections.synchronizedMap(WeakHashMap<SpendTrackDatabase, Mutex>())
+
+        private fun mutexForDatabase(db: SpendTrackDatabase): Mutex =
+            synchronized(databaseMutexes) {
+                databaseMutexes.getOrPut(db) { Mutex() }
+            }
     }
 }

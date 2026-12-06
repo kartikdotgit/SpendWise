@@ -45,6 +45,9 @@ class MainActivity : FragmentActivity() {
     private var pendingBackupText: String? = null
     private var widgetAction by mutableStateOf<String?>(null)
     private var draftDeepLinkDraftId by mutableStateOf<Long?>(null)
+    private var cardPaymentDeepLinkCardId by mutableStateOf<Long?>(null)
+    private var cardPaymentDeepLinkAmountPaise by mutableStateOf<Long?>(null)
+    private var deepLinkNotificationId by mutableStateOf<Int?>(null)
 
     private val restoreBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) restoreBackupUri = uri
@@ -151,8 +154,14 @@ class MainActivity : FragmentActivity() {
                 onWidgetActionConsumed = {
                     widgetAction = null
                     draftDeepLinkDraftId = null
+                    cardPaymentDeepLinkCardId = null
+                    cardPaymentDeepLinkAmountPaise = null
+                    deepLinkNotificationId = null
                 },
-                draftDeepLinkDraftId = draftDeepLinkDraftId
+                draftDeepLinkDraftId = draftDeepLinkDraftId,
+                cardPaymentDeepLinkCardId = cardPaymentDeepLinkCardId,
+                cardPaymentDeepLinkAmountPaise = cardPaymentDeepLinkAmountPaise,
+                deepLinkNotificationId = deepLinkNotificationId,
             )
         }
     }
@@ -170,11 +179,20 @@ class MainActivity : FragmentActivity() {
 
     private fun consumeLaunchIntent(intent: Intent?) {
         if (intent == null) return
-        widgetAction = intent.getStringExtra("extra_action")
+        widgetAction = intent.getStringExtra(DraftNotificationHelper.EXTRA_ACTION)
         val rawDraftId = intent.getLongExtra(DraftNotificationHelper.EXTRA_DRAFT_ID, -1L)
         draftDeepLinkDraftId = if (rawDraftId > 0L) rawDraftId else null
-        intent.removeExtra("extra_action")
+        val rawCardId = intent.getLongExtra(DraftNotificationHelper.EXTRA_CARD_ID, -1L)
+        cardPaymentDeepLinkCardId = if (rawCardId > 0L) rawCardId else null
+        val rawCardAmount = intent.getLongExtra(DraftNotificationHelper.EXTRA_CARD_AMOUNT_PAISE, -1L)
+        cardPaymentDeepLinkAmountPaise = if (rawCardAmount > 0L) rawCardAmount else null
+        val rawNotificationId = intent.getIntExtra(DraftNotificationHelper.EXTRA_NOTIFICATION_ID, -1)
+        deepLinkNotificationId = if (rawNotificationId > 0) rawNotificationId else null
+        intent.removeExtra(DraftNotificationHelper.EXTRA_ACTION)
         intent.removeExtra(DraftNotificationHelper.EXTRA_DRAFT_ID)
+        intent.removeExtra(DraftNotificationHelper.EXTRA_CARD_ID)
+        intent.removeExtra(DraftNotificationHelper.EXTRA_CARD_AMOUNT_PAISE)
+        intent.removeExtra(DraftNotificationHelper.EXTRA_NOTIFICATION_ID)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

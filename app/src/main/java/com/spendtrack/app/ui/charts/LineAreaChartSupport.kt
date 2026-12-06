@@ -38,8 +38,11 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -182,8 +185,8 @@ internal fun DrawScope.drawLineAreaSeries(
 /**
  * Unified Smooth Cubic Spline Line-Area Chart shared across Dashboard (Trailing 7 Days)
  * and Spending -> Expenses (Week W1–W5, Month Apr–Mar MMM, Year 5 FY):
- * - Faint dashed horizontal gridlines + dashed average reference line
- * - Right-aligned compact Y-axis ticks (max, mid, average, ₹0)
+ * - Faint dashed horizontal gridlines
+ * - Right-aligned compact Y-axis ticks (max, mid, ₹0)
  * - Plain, unboxed X-axis labels directly below baseline with no pill/circle backdrops
  * - Tap + horizontal scrub inspection with zero vertical layout shift
  */
@@ -191,7 +194,6 @@ internal fun DrawScope.drawLineAreaSeries(
 fun SmoothLineAreaChart(
     values: List<Long>,
     xLabels: List<String>,
-    averagePaise: Long,
     maxValuePaise: Long,
     selectedIndex: Int?,
     anchorIndex: Int?,
@@ -209,6 +211,17 @@ fun SmoothLineAreaChart(
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val yAxisGutterPx = with(density) { LineChartYAxisGutterDp.toPx() }
+    val fontFamilyResolver = LocalFontFamilyResolver.current
+    val labelFontFamily = MaterialTheme.typography.labelSmall.fontFamily
+    val resolvedAxisTypeface by remember(fontFamilyResolver, labelFontFamily) {
+        fontFamilyResolver.resolve(
+            fontFamily = labelFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontStyle = FontStyle.Normal,
+            fontSynthesis = FontSynthesis.All,
+        )
+    }
+    val axisTypeface = resolvedAxisTypeface as? Typeface
 
     val animatable = remember(reducedMotion) {
         Animatable(if (shouldAnimateEntrance) 0f else 1f)
@@ -340,21 +353,10 @@ fun SmoothLineAreaChart(
                 textSize = 10.sp.toPx()
                 textAlign = Paint.Align.RIGHT
                 fontFeatureSettings = "tnum"
-            }
-            val avgAxisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = colors.onSurfaceVariant.copy(alpha = 0.56f).toArgb()
-                textSize = 9.5.sp.toPx()
-                textAlign = Paint.Align.RIGHT
-                fontFeatureSettings = "tnum"
+                if (axisTypeface != null) typeface = axisTypeface
             }
 
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
-            val targetAvgY = if (!allZero && averagePaise > 0L) {
-                baseline - (plotHeight * (averagePaise.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f))
-            } else {
-                null
-            }
-            val minLabelDistance = 12.dp.toPx()
 
             val yLevels = listOf(
                 chartTop to (if (allZero) 0L else safeMax),
@@ -369,11 +371,7 @@ fun SmoothLineAreaChart(
                     strokeWidth = 1.dp.toPx(),
                     pathEffect = dashEffect,
                 )
-                val showLabel = if (allZero) {
-                    levelIdx == 2 // Show only ₹0 on completely empty period
-                } else {
-                    targetAvgY == null || abs(y - targetAvgY) >= minLabelDistance
-                }
+                val showLabel = !allZero || levelIdx == 2 // Show only ₹0 on completely empty period
                 if (showLabel) {
                     drawContext.canvas.nativeCanvas.drawText(
                         SpendingChartsCalculator.formatCompactAxisMoney(levelValue),
@@ -382,24 +380,6 @@ fun SmoothLineAreaChart(
                         yAxisPaint,
                     )
                 }
-            }
-
-            if (!allZero && averagePaise > 0L) {
-                val avgY = (baseline - (plotHeight * (averagePaise.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)) * progress)
-                    .coerceIn(chartTop, baseline)
-                drawLine(
-                    color = colors.onSurfaceVariant.copy(alpha = 0.24f),
-                    start = Offset(0f, avgY),
-                    end = Offset(chartWidth, avgY),
-                    strokeWidth = 0.9.dp.toPx(),
-                    pathEffect = dashEffect,
-                )
-                drawContext.canvas.nativeCanvas.drawText(
-                    SpendingChartsCalculator.formatCompactAxisMoney(averagePaise),
-                    size.width,
-                    avgY + 3.5.dp.toPx(),
-                    avgAxisPaint,
-                )
             }
 
             drawLineAreaSeries(

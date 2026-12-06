@@ -21,7 +21,8 @@ enum class PendingTransactionStatus {
     indices = [
         Index(value = ["status"]),
         Index(value = ["postedAt"]),
-        Index(value = ["utrOrRef"])
+        Index(value = ["utrOrRef"]),
+        Index(value = ["upiReference"])
     ]
 )
 data class PendingTransactionEntity(
@@ -40,6 +41,12 @@ data class PendingTransactionEntity(
     val status: PendingTransactionStatus = PendingTransactionStatus.PENDING,
     val createdAt: Long = System.currentTimeMillis(),
     val secondarySourcePackage: String? = null,
+    val upiReference: String? = null,
+    val sourceChannels: String = "",
+    val sourceCount: Int = 1,
+    val lastMergedAtEpochMs: Long? = null,
+    val isUserEdited: Boolean = false,
+    val notificationKey: String? = null,
 ) {
     fun amountBigDecimal(): BigDecimal = BigDecimal.valueOf(amountPaise, 2)
 }

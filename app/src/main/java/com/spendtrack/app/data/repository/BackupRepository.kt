@@ -22,7 +22,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
     suspend fun export(): String = database.withTransaction {
         JSONObject().apply {
             put("format", "spendtrack-backup"); put("version", 1)
-            put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay); put("interestRateSchedule",e.interestRateSchedule) }) } })
+            put("accounts", JSONArray().also { array -> database.accounts().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("bank",e.bank); put("masked",e.maskedNumber); put("balance",e.balancePaise); put("card",e.isCreditCard); put("limit",e.creditLimitPaise); put("cycle",e.statementCycleDay); put("due",e.dueDay); put("minimumBalancePaise",e.minimumBalancePaise); put("interestRateBps",e.interestRateBps); put("interestCalculationMethod",e.interestCalculationMethod); put("interestCreditFrequency",e.interestCreditFrequency); put("lastInterestPostingEpochDay",e.lastInterestPostingEpochDay); put("interestRateSchedule",e.interestRateSchedule); put("isSliceAtom",e.isSliceAtom); put("parentAccountId",e.parentAccountId) }) } })
             put("categories", JSONArray().also { array -> database.categories().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("name",e.name); put("income",e.isIncomeCategory); put("fallback",e.isSystemFallback); put("isSystemCategory",e.isSystemCategory); put("colorHex",e.colorHex); put("iconName",e.iconName); put("isDisabled",e.isDisabled); put("recordAsIncome",e.recordAsIncome) }) } })
             put("transactions", JSONArray().also { array -> database.transactions().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("date",e.dateEpochDay); put("description",e.description); put("amount",e.amountPaise); put("category",e.categoryId); put("account",e.accountId); put("type",e.type.name); put("shared",e.isShared); put("share",e.mySharePaise); put("sharedWith",e.sharedWith); put("destAccount",e.destinationAccountId); put("isExcludedFromCalculations",e.isExcludedFromCalculations); put("isExcludedFromReports",e.isExcludedFromCalculations); put("originalExpenseId",e.originalExpenseId); put("isLoanRepayment",e.isLoanRepayment); put("splitDetails",e.splitDetails); put("recordAsIncome",e.recordAsIncome); put("keepInAccountBalance",e.keepInAccountBalance); put("isStatementVerified",e.isStatementVerified); put("settlementGroupId",e.settlementGroupId); put("isSettlementRoundoff",e.isSettlementRoundoff); put("affectsWalletBalance",e.affectsWalletBalance); put("originalPendingPaise",e.originalPendingPaise); put("actualSettledPaise",e.actualSettledPaise) }) } })
             put("budgets", JSONArray().also { array -> database.budgets().observeAll().first().forEach { e -> array.put(JSONObject().apply { put("id",e.id); put("category",e.categoryId); put("month",e.monthKey); put("limit",e.limitPaise) }) } })
@@ -54,6 +54,12 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                         put("status", e.status.name)
                         put("createdAt", e.createdAt)
                         put("secondarySourcePackage", e.secondarySourcePackage)
+                        put("upiReference", e.upiReference)
+                        put("sourceChannels", e.sourceChannels)
+                        put("sourceCount", e.sourceCount)
+                        put("lastMergedAtEpochMs", e.lastMergedAtEpochMs)
+                        put("isUserEdited", e.isUserEdited)
+                        put("notificationKey", e.notificationKey)
                     })
                 }
             })
@@ -81,10 +87,13 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             database.listenerEventLogs().clear(); database.mutedSenderRules().clear(); database.merchantRules().clear(); database.pendingTransactions().clear()
             database.importHistory().clear(); database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.settlementAllocations().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
             database.accounts().insertAll(array("accounts").objects { o ->
+                val id = o.getLong("id")
                 val isCard = o.getBoolean("card")
                 val minBalance = if (isCard) 0L else o.optLong("minimumBalancePaise", 0L).coerceAtLeast(0L)
+                val isSliceAtom = !isCard && o.optBoolean("isSliceAtom", false)
+                val parentAccountId = if (isSliceAtom) o.longOrNull("parentAccountId")?.takeIf { it > 0L && it != id } else null
                 AccountEntity(
-                    id = o.getLong("id"),
+                    id = id,
                     name = o.getString("name"),
                     bank = o.optString("bank"),
                     maskedNumber = o.optString("masked"),
@@ -98,7 +107,9 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     interestCalculationMethod = o.optString("interestCalculationMethod", "DAILY"),
                     interestCreditFrequency = o.optString("interestCreditFrequency", "QUARTERLY"),
                     lastInterestPostingEpochDay = o.longOrNull("lastInterestPostingEpochDay"),
-                    interestRateSchedule = o.optString("interestRateSchedule", "")
+                    interestRateSchedule = o.optString("interestRateSchedule", ""),
+                    isSliceAtom = isSliceAtom,
+                    parentAccountId = parentAccountId,
                 )
             })
             database.categories().insertAll(array("categories").objects { o ->
@@ -303,6 +314,12 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 val suggestedCategoryId = o.longOrNull("suggestedCategoryId")?.takeIf { it in restoredCategoryIds }
                 val utrOrRef = if (o.isNull("utrOrRef")) null else o.optString("utrOrRef").takeIf { it.isNotBlank() }
                 val secondarySourcePkg = if (o.isNull("secondarySourcePackage")) null else o.optString("secondarySourcePackage").takeIf { it.isNotBlank() }
+                val upiReference = o.stringOrNull("upiReference")
+                val sourceChannels = o.optString("sourceChannels", "")
+                val sourceCount = o.optInt("sourceCount", 1).coerceAtLeast(1)
+                val lastMergedAtEpochMs = o.longOrNull("lastMergedAtEpochMs")
+                val isUserEdited = o.optBoolean("isUserEdited", false)
+                val notificationKey = o.stringOrNull("notificationKey")
                 PendingTransactionEntity(
                     id = o.getLong("id"),
                     rawTitle = o.optString("rawTitle", ""),
@@ -318,7 +335,13 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     utrOrRef = utrOrRef,
                     status = status,
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    secondarySourcePackage = secondarySourcePkg
+                    secondarySourcePackage = secondarySourcePkg,
+                    upiReference = upiReference,
+                    sourceChannels = sourceChannels,
+                    sourceCount = sourceCount,
+                    lastMergedAtEpochMs = lastMergedAtEpochMs,
+                    isUserEdited = isUserEdited,
+                    notificationKey = notificationKey,
                 )
             })
             database.merchantRules().insertAll(

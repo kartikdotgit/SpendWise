@@ -37,6 +37,29 @@ interface PendingTransactionDao {
     @Query(
         """
         SELECT * FROM pending_transactions
+        WHERE amount = :amountPaise
+          AND (
+              (upiReference IS NOT NULL AND LOWER(TRIM(upiReference)) = LOWER(:upiReference))
+              OR (utrOrRef IS NOT NULL AND LOWER(TRIM(utrOrRef)) = LOWER(:upiReference))
+          )
+          AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
+        ORDER BY CASE status
+            WHEN 'PENDING' THEN 0
+            WHEN 'APPROVED' THEN 1
+            ELSE 2
+        END, postedAt DESC
+        """
+    )
+    suspend fun findByReferenceInWindow(
+        amountPaise: Long,
+        upiReference: String,
+        minPostedAt: Long,
+        maxPostedAt: Long
+    ): List<PendingTransactionEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_transactions
         WHERE status IN ('PENDING', 'APPROVED')
           AND amount = :amountPaise
           AND type = :type
@@ -45,6 +68,26 @@ interface PendingTransactionDao {
         """
     )
     suspend fun findCandidatesInWindow(
+        amountPaise: Long,
+        type: TransactionType,
+        minPostedAt: Long,
+        maxPostedAt: Long
+    ): List<PendingTransactionEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_transactions
+        WHERE amount = :amountPaise
+          AND type = :type
+          AND postedAt BETWEEN :minPostedAt AND :maxPostedAt
+        ORDER BY CASE status
+            WHEN 'PENDING' THEN 0
+            WHEN 'APPROVED' THEN 1
+            ELSE 2
+        END, postedAt DESC
+        """
+    )
+    suspend fun findFusionCandidatesInWindow(
         amountPaise: Long,
         type: TransactionType,
         minPostedAt: Long,

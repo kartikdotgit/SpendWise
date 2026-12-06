@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -13,12 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -64,6 +61,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -332,14 +330,16 @@ internal fun Spending(
             text = {
                 val msg = when (deletePolicy.mode) {
                     SettlementDeleteMode.PAIR_ATOMIC_ONLY -> {
-                        val siblingDesc = pairedSibling!!.description.ifBlank { "Paired entry" }
+                        val siblingDesc = pairedSibling?.description?.ifBlank { "Paired entry" } ?: "Paired entry"
+                        val siblingAmount = pairedSibling?.amountPaise ?: 0L
                         val originalNote = tx.originalPendingPaise?.let { " Restores original ${money(it)} pending balance for $targetPerson." }.orEmpty()
-                        "This overpayment settlement and its round-off entry are locked together so cash never becomes untracked in P&L:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(pairedSibling.amountPaise)})\n\nDeleting will atomically remove both entries and restore the ledger.$originalNote"
+                        "This overpayment settlement and its round-off entry are locked together so cash never becomes untracked in P&L:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(siblingAmount)})\n\nDeleting will atomically remove both entries and restore the ledger.$originalNote"
                     }
                     SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED -> {
-                        val siblingDesc = pairedSibling!!.description.ifBlank { "Paired entry" }
+                        val siblingDesc = pairedSibling?.description?.ifBlank { "Paired entry" } ?: "Paired entry"
+                        val siblingAmount = pairedSibling?.amountPaise ?: 0L
                         val originalNote = tx.originalPendingPaise?.let { " Restores original ${money(it)} pending balance for $targetPerson." }.orEmpty()
-                        "This entry is paired via settlement round-off:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(pairedSibling.amountPaise)})\n\nDelete both linked entries together (recommended to avoid orphaned round-offs), or delete only the selected entry?$originalNote"
+                        "This entry is paired via settlement round-off:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(siblingAmount)})\n\nDelete both linked entries together (recommended to avoid orphaned round-offs), or delete only the selected entry?$originalNote"
                     }
                     else -> if (tx.isSettlementRoundoff) {
                         "Deleting \"${tx.description.ifBlank { "this round-off" }}\" (${money(tx.amountPaise)}) will undo the write-off and restore $targetPerson's pending balance. No wallet balance will change."
@@ -397,26 +397,25 @@ internal fun Spending(
         )
     }
 
-    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val effectiveBottomContentPadding = maxOf(bottomContentPadding - navBottomPadding, 120.dp)
-
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
             .padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = effectiveBottomContentPadding),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth().clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    coroutineScope.launch { listState.animateScrollToItem(0) }
-                },
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = LocalIndication.current
+                    ) {
+                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {

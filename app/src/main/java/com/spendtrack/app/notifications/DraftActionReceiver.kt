@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.notifications.island.IslandNotificationIds
+import com.spendtrack.app.notifications.island.IslandNotificationPreferences
 import com.spendtrack.app.ui.DefaultAccountPreferences
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
@@ -62,7 +64,7 @@ class DraftActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
-            var shouldCancelNotification = false
+            var shouldSyncOrCancel = false
             try {
                 val db = DatabaseProvider.get(appContext)
                 val repo = NotificationDraftRepository(appContext, db)
@@ -70,24 +72,31 @@ class DraftActionReceiver : BroadcastReceiver() {
                 val outcome = DraftActionExecutor.execute(action, draftId, repo, fallbackDefaultAccountId)
                 when (outcome) {
                     is DraftActionOutcome.Saved -> {
-                        shouldCancelNotification = true
+                        shouldSyncOrCancel = true
                         runCatching { SpendTrackWidgetUpdater.updateAll(appContext) }
                     }
                     DraftActionOutcome.Dismissed,
                     DraftActionOutcome.AlreadyHandledOrIgnored -> {
-                        shouldCancelNotification = true
+                        shouldSyncOrCancel = true
                     }
                     is DraftActionOutcome.NeedsEdit -> {
                         // Leave notification intact so user can tap it to pick missing account/destination
-                        shouldCancelNotification = false
+                        shouldSyncOrCancel = false
                     }
                 }
             } catch (_: Exception) {
-                shouldCancelNotification = false
+                shouldSyncOrCancel = false
             } finally {
-                if (shouldCancelNotification) {
-                    DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
-                    DraftNotificationHelper.cancelDraftNotification(appContext, draftId)
+                if (shouldSyncOrCancel) {
+                    if (notificationId > 0 && notificationId != IslandNotificationIds.ID_DRAFT_QUEUE_LIVE) {
+                        DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
+                    }
+                    if (IslandNotificationPreferences.isEnabled(appContext)) {
+                        runCatching { DraftNotificationHelper.syncAfterDraftMutation(appContext, draftId) }
+                    } else {
+                        DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
+                        DraftNotificationHelper.cancelDraftNotification(appContext, draftId)
+                    }
                 }
                 pendingResult.finish()
             }

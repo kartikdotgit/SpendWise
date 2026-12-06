@@ -534,7 +534,8 @@ class SettlementLinkingFeatureTest {
             File("src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt"),
             File("app/src/main/java/com/spendtrack/app/data/local/SpendTrackDatabase.kt")
         ).first { it.exists() }.readText()
-        assertTrue("SpendTrackDatabase must declare version = 22", dbSource.contains("version = 22"))
+        val declaredVersion = Regex("""version\s*=\s*(\d+)""").find(dbSource)?.groupValues?.get(1)?.toIntOrNull()
+        assertTrue("SpendTrackDatabase must declare version >= 22", declaredVersion != null && declaredVersion >= 22)
 
         assertEquals(19, DatabaseProvider.MIGRATION_19_20.startVersion)
         assertEquals(20, DatabaseProvider.MIGRATION_19_20.endVersion)
@@ -746,7 +747,9 @@ class SettlementLinkingFeatureTest {
             override fun observePendingCount(): Flow<Int> = flow.map { list -> list.count { it.status == PendingTransactionStatus.PENDING } }
             override suspend fun getById(id: Long): PendingTransactionEntity? = pendingTransactionsList.firstOrNull { it.id == id }
             override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? = null
+            override suspend fun findByReferenceInWindow(amountPaise: Long, upiReference: String, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> = emptyList()
             override suspend fun findCandidatesInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> = emptyList()
+            override suspend fun findFusionCandidatesInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> = emptyList()
             override suspend fun findOppositeLegTransferCandidates(amountPaise: Long, oppositeType: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> = emptyList()
             override suspend fun findExactSnapshots(sourcePackage: String, postedAt: Long): List<PendingTransactionEntity> = emptyList()
             override suspend fun insert(entity: PendingTransactionEntity): Long {

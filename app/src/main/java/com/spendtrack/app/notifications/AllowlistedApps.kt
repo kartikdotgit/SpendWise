@@ -7,7 +7,8 @@ import android.os.Build
 enum class AppCategory(val label: String) {
     SMS("SMS"),
     UPI("UPI"),
-    BANK("Bank")
+    BANK("Bank"),
+    EMAIL("Email")
 }
 
 data class AllowlistedAppSpec(
@@ -66,7 +67,16 @@ object AllowlistedApps {
         ),
         AllowlistedAppSpec("com.sbi.lotusintouch", "YONO SBI", AppCategory.BANK, bankHint = "SBI"),
         AllowlistedAppSpec("com.sbi.SBIFreedomPlus", "Yono Lite SBI", AppCategory.BANK, bankHint = "SBI"),
-        AllowlistedAppSpec("com.axis.mobile", "Axis Mobile", AppCategory.BANK, bankHint = "Axis")
+        AllowlistedAppSpec("com.axis.mobile", "Axis Mobile", AppCategory.BANK, bankHint = "Axis"),
+
+        // Allowlisted Email Clients (100% offline notification preview parsing)
+        AllowlistedAppSpec("com.google.android.gm", "Gmail", AppCategory.EMAIL),
+        AllowlistedAppSpec("com.microsoft.office.outlook", "Outlook", AppCategory.EMAIL),
+        AllowlistedAppSpec("com.samsung.android.email.provider", "Samsung Email", AppCategory.EMAIL),
+        AllowlistedAppSpec("com.fsck.k9", "K-9 Mail", AppCategory.EMAIL),
+        AllowlistedAppSpec("net.thunderbird.android", "Thunderbird", AppCategory.EMAIL),
+        AllowlistedAppSpec("ch.protonmail.android", "Proton Mail", AppCategory.EMAIL),
+        AllowlistedAppSpec("com.yahoo.mobile.client.android.mail", "Yahoo Mail", AppCategory.EMAIL)
     )
 
     private val byPackage: Map<String, AllowlistedAppSpec> = allSpecs.associateBy { it.packageName }
@@ -105,7 +115,47 @@ object AllowlistedApps {
         "com.sbi.lotusintouch",
         "com.sbi.SBIFreedomPlus" -> "SBI"
         "com.axis.mobile" -> "Axis"
+        "com.google.android.gm" -> "Gmail"
+        "com.microsoft.office.outlook" -> "Outlook"
+        "com.samsung.android.email.provider" -> "Samsung Email"
+        "com.fsck.k9" -> "K-9 Mail"
+        "net.thunderbird.android" -> "Thunderbird"
+        "ch.protonmail.android" -> "Proton Mail"
+        "com.yahoo.mobile.client.android.mail" -> "Yahoo Mail"
         else -> displayName(packageName)
+    }
+
+    fun isUpiApp(packageName: String?): Boolean =
+        specFor(packageName)?.category == AppCategory.UPI
+
+    fun isSmsApp(packageName: String?): Boolean =
+        specFor(packageName)?.category == AppCategory.SMS
+
+    fun isEmailApp(packageName: String?): Boolean =
+        specFor(packageName)?.category == AppCategory.EMAIL
+
+    fun channelForPackage(packageName: String?): NotificationSourceChannel = when {
+        isEmailApp(packageName) -> NotificationSourceChannel.EMAIL_NOTIFICATION
+        isSmsApp(packageName) -> NotificationSourceChannel.SMS_NOTIFICATION
+        else -> NotificationSourceChannel.BANK_UPI_APP
+    }
+
+    fun sourceProvenanceLabel(
+        sourceChannelsCsv: String?,
+        primaryPackage: String?,
+        secondaryPackage: String? = null
+    ): String {
+        val fromCsv = NotificationSourceChannel.displayLabel(sourceChannelsCsv)
+        if (fromCsv.isNotBlank()) return fromCsv
+        val channels = buildList {
+            if (!primaryPackage.isNullOrBlank()) add(channelForPackage(primaryPackage))
+            if (!secondaryPackage.isNullOrBlank()) add(channelForPackage(secondaryPackage))
+        }.distinct().sortedBy { it.sortOrder }
+        return if (channels.isNotEmpty()) {
+            channels.joinToString(" + ") { it.label }
+        } else {
+            compactDisplayName(primaryPackage)
+        }
     }
 
     fun mergedSourceDisplayName(primaryPackage: String?, secondaryPackage: String?): String {
@@ -119,9 +169,6 @@ object AllowlistedApps {
             primary
         }
     }
-
-    fun isUpiApp(packageName: String?): Boolean =
-        specFor(packageName)?.category == AppCategory.UPI
 
     fun isPackageInstalled(packageManager: PackageManager, packageName: String): Boolean {
         return try {

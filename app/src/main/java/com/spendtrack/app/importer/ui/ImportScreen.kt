@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,12 +38,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -78,10 +81,23 @@ fun ImportScreen(
     selectedUris: List<Uri>,
     onSelectedUrisConsumed: () -> Unit,
     onPickFiles: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    bottomContentPadding: Dp = 0.dp,
+    applyTopBarInsets: Boolean = true,
+    showBackButton: Boolean = true,
+    onSettings: (() -> Unit)? = null,
+    onActiveFlowChange: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+
+    val isActiveFlow = state !is ImportState.Idle
+    LaunchedEffect(isActiveFlow) {
+        onActiveFlowChange(isActiveFlow)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onActiveFlowChange(false) }
+    }
 
     LaunchedEffect(selectedUris) {
         if (selectedUris.isNotEmpty()) viewModel.selectFiles(context, selectedUris, accounts)
@@ -91,8 +107,10 @@ fun ImportScreen(
     var transactionToEdit by remember { mutableStateOf<NormalizedTransaction?>(null) }
 
     Scaffold(
+        contentWindowInsets = if (applyTopBarInsets) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                windowInsets = if (applyTopBarInsets) TopAppBarDefaults.windowInsets else WindowInsets(0, 0, 0, 0),
                 title = {
                     Text(
                         when (state) {
@@ -105,26 +123,48 @@ fun ImportScreen(
                     )
                 },
                 navigationIcon = {
-                    val backInteraction = remember { MutableInteractionSource() }
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (state is ImportState.Review || state is ImportState.AccountMapping) {
-                                viewModel.cancelImport()
-                            } else {
-                                onBack()
-                            }
-                        },
-                        shapes = IconButtonDefaults.shapes(),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ),
-                        interactionSource = backInteraction,
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .size(44.dp)
-                            .pressScale(backInteraction, SpendTrackMotion.ScaleIcon)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
+                    if (showBackButton || state is ImportState.Review || state is ImportState.AccountMapping) {
+                        val backInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (state is ImportState.Review || state is ImportState.AccountMapping) {
+                                    viewModel.cancelImport()
+                                } else {
+                                    onBack()
+                                }
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ),
+                            interactionSource = backInteraction,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .size(44.dp)
+                                .pressScale(backInteraction, SpendTrackMotion.ScaleIcon)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                },
+                actions = {
+                    if (onSettings != null && state is ImportState.Idle) {
+                        val settingsInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = onSettings,
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            interactionSource = settingsInteraction,
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .size(44.dp)
+                                .pressScale(settingsInteraction, SpendTrackMotion.ScaleIcon)
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
                     }
                 }
             )
@@ -154,7 +194,8 @@ fun ImportScreen(
                 when (s) {
                 is ImportState.Idle -> {
                     IdleStage(
-                        onSelectFiles = onPickFiles
+                        onSelectFiles = onPickFiles,
+                        bottomContentPadding = bottomContentPadding,
                     )
                 }
 
@@ -247,11 +288,14 @@ fun ImportScreen(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun IdleStage(onSelectFiles: () -> Unit) {
+private fun IdleStage(
+    onSelectFiles: () -> Unit,
+    bottomContentPadding: Dp = 0.dp,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 24.dp + bottomContentPadding),
         contentAlignment = Alignment.Center
     ) {
         Card(
@@ -544,7 +588,7 @@ private fun ReviewStage(
                         Text(
                             text = "${file.transactionCount} txns · ${if (file.isReconciled) "Reconciled" else "Checked"}",
                             style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = if (file.isReconciled) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (file.isReconciled) SpendTrackThemeTokens.semanticColors.positive else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -765,7 +809,7 @@ private fun TransactionReviewCard(
                     text = "${if (isPositive) "+" else "-"}$formattedAmount",
                     style = MaterialTheme.typography.titleMedium.tabular(),
                     fontWeight = FontWeight.Bold,
-                    color = if (isPositive) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurface
+                    color = if (isPositive) SpendTrackThemeTokens.semanticColors.positive else MaterialTheme.colorScheme.onSurface
                 )
             }
 
@@ -797,7 +841,7 @@ private fun TransactionReviewCard(
                 Text(
                     text = if (calcText != null) "Interest check: differs by $diffText vs calculated $calcText" else "Interest check: differs by $diffText",
                     style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = Color(0xFFE65100),
+                    color = SpendTrackThemeTokens.semanticColors.warning,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -847,11 +891,11 @@ private fun TransactionReviewCard(
                     }
                 }
                 val statusColor = when (transaction.reviewStatus) {
-                    ReviewStatus.ACCEPTED -> Color(0xFF2E7D32)
+                    ReviewStatus.ACCEPTED -> SpendTrackThemeTokens.semanticColors.positive
                     ReviewStatus.EDITED -> MaterialTheme.colorScheme.primary
                     ReviewStatus.REMOVED -> MaterialTheme.colorScheme.error
                     ReviewStatus.PENDING -> if (transaction.status == ImportStatus.DUPLICATE || transaction.status == ImportStatus.POSSIBLE_DUPLICATE) {
-                        Color(0xFFE65100)
+                        SpendTrackThemeTokens.semanticColors.warning
                     } else MaterialTheme.colorScheme.onSurfaceVariant
                 }
 
@@ -1249,11 +1293,12 @@ private fun SuccessStage(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        val positiveColor = SpendTrackThemeTokens.semanticColors.positive
         ExpressiveTonalIconBadge(
             icon = Icons.Default.CheckCircle,
             contentDescription = "Success",
-            containerColor = Color(0xFF2E7D32).copy(alpha = 0.14f),
-            contentColor = Color(0xFF2E7D32),
+            containerColor = positiveColor.copy(alpha = 0.14f),
+            contentColor = positiveColor,
             polygon = MaterialShapes.Cookie9Sided,
             size = 84.dp,
             iconSize = 40.dp

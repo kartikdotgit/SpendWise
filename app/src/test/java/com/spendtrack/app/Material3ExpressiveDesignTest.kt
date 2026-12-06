@@ -214,8 +214,9 @@ class Material3ExpressiveDesignTest {
         assertFalse(app.contains("UtilityTileRadius"))
         assertFalse(app.contains("DataCardCorner"))
         assertFalse(app.contains("targetScale = 0.90f"))
-        assertTrue(app.contains("overlayTransition(reducedMotion)"))
-        assertTrue(app.contains("routeTransition(initialState, targetState, reducedMotion)"))
+        assertTrue(app.contains("overlayTransition("))
+        assertTrue(app.contains("reducedMotion = reducedMotion"))
+        assertTrue(app.contains("routeTransition(initialState, targetState, reducedMotion, orderedRoutes)"))
         assertTrue(app.contains("dampingRatio = 0.90f, stiffness = 600f"))
 
         assertFalse(card.contains("targetScale = 0.92f"))
@@ -253,7 +254,7 @@ class Material3ExpressiveDesignTest {
 
         val app = readMainSource("ui/SpendTrackApp.kt")
         assertTrue(app.contains(TOP_LEVEL_PAGER_ROUTE) || app.contains("TOP_LEVEL_PAGER_ROUTE"))
-        assertTrue(app.contains("pageCount = { topLevelDestinations.size }"))
+        assertTrue(app.contains("pageCount = { activeNavDestinations.size }"))
         assertTrue(app.contains("beyondViewportPageCount = 1"))
         assertTrue(app.contains("topLevelPagerState.animateScrollToPage("))
         assertTrue(app.contains("userScrollEnabled = canSwipeTabs"))

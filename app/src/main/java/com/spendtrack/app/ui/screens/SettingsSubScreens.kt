@@ -5,34 +5,55 @@ import android.content.ClipboardManager
 import android.content.Context.CLIPBOARD_SERVICE
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -44,16 +65,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.BoundedFileReader
 import com.spendtrack.app.data.repository.BackupInspectionResult
@@ -61,6 +86,9 @@ import com.spendtrack.app.data.repository.BackupRepository
 import com.spendtrack.app.reminders.ReminderLeadTimes
 import com.spendtrack.app.reminders.ReminderPreferences
 import com.spendtrack.app.ui.FinanceViewModel
+import com.spendtrack.app.ui.MAX_NAV_BAR_TABS
+import com.spendtrack.app.ui.MIN_NAV_BAR_TABS
+import com.spendtrack.app.ui.allNavBarDestinations
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.components.ExpressiveCountBadge
@@ -71,8 +99,14 @@ import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.expressiveSegmentShape
 import com.spendtrack.app.ui.components.tabular
+import com.spendtrack.app.ui.defaultNavBarDestinationRoutes
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.moveNavBarDestination
+import com.spendtrack.app.ui.resolveNavBarDestinations
+import com.spendtrack.app.ui.sanitizeNavBarDestinationRoutes
+import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
+import com.spendtrack.app.ui.toggleNavBarDestination
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -82,20 +116,33 @@ private enum class ReminderType { CARD, LOAN }
 internal fun AppearanceScreen(
     themeMode: AppThemeMode,
     trueBlack: Boolean,
+    navBarStyle: AppNavBarStyle,
+    navBarRoutes: List<String>,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onTrueBlackChange: (Boolean) -> Unit,
+    onNavBarStyleChange: (AppNavBarStyle) -> Unit,
+    onNavBarRoutesChange: (List<String>) -> Unit,
     onBack: () -> Unit,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val sanitizedRoutes = remember(navBarRoutes) { sanitizeNavBarDestinationRoutes(navBarRoutes) }
+    val activeDestinations = remember(sanitizedRoutes) { resolveNavBarDestinations(sanitizedRoutes) }
+    val optionalDestinations = remember(sanitizedRoutes) {
+        allNavBarDestinations.filter { it.route !in sanitizedRoutes }
+    }
+    val canAddMoreTabs = sanitizedRoutes.size < MAX_NAV_BAR_TABS
+    val canRemoveTabs = sanitizedRoutes.size > MIN_NAV_BAR_TABS
+    val isDefaultRoutes = sanitizedRoutes == defaultNavBarDestinationRoutes
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + navBarsBottom),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
             ExpressiveScreenHeader(
                 title = "Appearance",
-                subtitle = "Theme & surface palette",
+                subtitle = "Theme & navigation bar",
                 onBack = onBack,
                 modifier = Modifier.padding(bottom = 12.dp)
             )
@@ -104,37 +151,45 @@ internal fun AppearanceScreen(
         item {
             ExpressiveSettingsGroupCard {
                 AppThemeMode.entries.forEachIndexed { index, mode ->
-                    val isSelected = themeMode == mode
-                    val shape = expressiveSegmentShape(index, AppThemeMode.entries.size)
-                    val rowInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
-                            .clip(shape)
-                            .clickable(interactionSource = rowInteraction, indication = null) {
-                                haptics.selection()
-                                onThemeModeChange(mode)
-                            },
-                        shape = shape,
-                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Row(
+                    key(mode) {
+                        val isSelected = themeMode == mode
+                        val shape = expressiveSegmentShape(index, AppThemeMode.entries.size)
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                .pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                                .clip(shape)
+                                .selectable(
+                                    selected = isSelected,
+                                    interactionSource = rowInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        haptics.selection()
+                                        onThemeModeChange(mode)
+                                    },
+                                ),
+                            shape = shape,
+                            color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                                    Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = null
+                                )
                             }
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { haptics.selection(); onThemeModeChange(mode) }
-                            )
                         }
                     }
                 }
@@ -157,6 +212,425 @@ internal fun AppearanceScreen(
                 )
             }
         }
+        item { ExpressiveSettingsSectionHeader("Navigation bar") }
+        item {
+            ExpressiveSettingsGroupCard {
+                AppNavBarStyle.entries.forEachIndexed { index, style ->
+                    key(style) {
+                        val isSelected = navBarStyle == style
+                        val shape = expressiveSegmentShape(index, AppNavBarStyle.entries.size)
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                                .clip(shape)
+                                .selectable(
+                                    selected = isSelected,
+                                    interactionSource = rowInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        haptics.selection()
+                                        onNavBarStyleChange(style)
+                                    },
+                                ),
+                            shape = shape,
+                            color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                NavBarStylePreviewBadge(style = style, isSelected = isSelected)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(style.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                                    Text(style.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = null
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 4.dp, top = 16.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Customize nav bar icons",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ExpressiveCountBadge("${sanitizedRoutes.size} / $MAX_NAV_BAR_TABS items selected")
+                    if (!isDefaultRoutes) {
+                        TextButton(
+                            onClick = {
+                                haptics.selection()
+                                onNavBarRoutesChange(defaultNavBarDestinationRoutes)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reset", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = when {
+                        !canAddMoreTabs -> "Applies to both Floating and Material nav bars. Maximum $MAX_NAV_BAR_TABS tabs selected — uncheck one to swap."
+                        !canRemoveTabs -> "Applies to both Floating and Material nav bars. Minimum $MIN_NAV_BAR_TABS tabs required; Home stays first."
+                        else -> "Applies to both Floating and Material nav bars. Reorder active tabs or add up to $MAX_NAV_BAR_TABS shortcuts."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                ExpressiveSettingsGroupCard {
+                    val totalRows = activeDestinations.size + optionalDestinations.size
+                    activeDestinations.forEachIndexed { index, dest ->
+                        key(dest.route) {
+                            val shape = expressiveSegmentShape(index, totalRows)
+                            val isAnchored = dest.isAnchored
+                            val canToggleOff = !isAnchored && canRemoveTabs
+                            val canMoveUp = !isAnchored && index > 1
+                            val canMoveDown = !isAnchored && index < activeDestinations.lastIndex
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (canToggleOff) {
+                                            Modifier.pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clip(shape)
+                                    .then(
+                                        if (isAnchored) {
+                                            Modifier
+                                        } else {
+                                            Modifier.toggleable(
+                                                value = true,
+                                                enabled = canToggleOff,
+                                                interactionSource = rowInteraction,
+                                                indication = LocalIndication.current,
+                                                role = Role.Checkbox,
+                                                onValueChange = {
+                                                    if (canToggleOff) {
+                                                        haptics.selection()
+                                                        onNavBarRoutesChange(toggleNavBarDestination(sanitizedRoutes, dest.route))
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    ),
+                                shape = shape,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, top = 10.dp, end = 4.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = dest.selectedIcon,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = dest.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (isAnchored) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                ) {
+                                                    Text(
+                                                        text = "Pinned #1",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = dest.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isAnchored) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Lock,
+                                            contentDescription = "Anchored first tab",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(end = 10.dp).size(18.dp),
+                                        )
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    haptics.selection()
+                                                    onNavBarRoutesChange(moveNavBarDestination(sanitizedRoutes, dest.route, -1))
+                                                },
+                                                enabled = canMoveUp,
+                                                modifier = Modifier.size(48.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                    contentDescription = "Move ${dest.label} up",
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    haptics.selection()
+                                                    onNavBarRoutesChange(moveNavBarDestination(sanitizedRoutes, dest.route, 1))
+                                                },
+                                                enabled = canMoveDown,
+                                                modifier = Modifier.size(48.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = "Move ${dest.label} down",
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            Checkbox(
+                                                checked = true,
+                                                enabled = canToggleOff,
+                                                onCheckedChange = null,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    optionalDestinations.forEachIndexed { offset, dest ->
+                        key(dest.route) {
+                            val index = activeDestinations.size + offset
+                            val shape = expressiveSegmentShape(index, totalRows)
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (canAddMoreTabs) 1f else 0.52f)
+                                    .then(
+                                        if (canAddMoreTabs) {
+                                            Modifier.pressScale(rowInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clip(shape)
+                                    .toggleable(
+                                        value = false,
+                                        enabled = canAddMoreTabs,
+                                        interactionSource = rowInteraction,
+                                        indication = LocalIndication.current,
+                                        role = Role.Checkbox,
+                                        onValueChange = {
+                                            if (canAddMoreTabs) {
+                                                haptics.selection()
+                                                onNavBarRoutesChange(toggleNavBarDestination(sanitizedRoutes, dest.route))
+                                            }
+                                        },
+                                    ),
+                                shape = shape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, top = 10.dp, end = 4.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = dest.icon,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = dest.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = dest.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Checkbox(
+                                        checked = false,
+                                        enabled = canAddMoreTabs,
+                                        onCheckedChange = null,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavBarStylePreviewBadge(
+    style: AppNavBarStyle,
+    isSelected: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val frameColor = if (isSelected) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant.copy(alpha = 0.45f)
+    val surfaceBg = colors.surfaceContainerHighest
+    val accent = if (isSelected) colors.primary else colors.onSurfaceVariant
+    val pillBg = colors.surfaceContainerLow
+    Box(
+        modifier = Modifier
+            .size(width = 52.dp, height = 38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(surfaceBg)
+            .border(1.dp, frameColor, RoundedCornerShape(10.dp))
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        when (style) {
+            AppNavBarStyle.FLOATING_PILL -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(11.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(width = 7.dp, height = 5.dp).clip(CircleShape).background(accent))
+                        Box(Modifier.size(4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.45f)))
+                        Box(Modifier.size(4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.45f)))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(RoundedCornerShape(3.5.dp))
+                            .background(accent)
+                    )
+                }
+            }
+            AppNavBarStyle.MATERIAL -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp, end = 1.dp)
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(2.5.dp))
+                            .background(accent)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(width = 9.dp, height = 4.dp).clip(CircleShape).background(accent))
+                        Box(Modifier.size(width = 6.dp, height = 4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.45f)))
+                        Box(Modifier.size(width = 6.dp, height = 4.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = 0.45f)))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -172,9 +646,10 @@ internal fun AboutScreen(onBack: () -> Unit) {
         Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
     }
     fun open(uri: String) { runCatching { uriHandler.openUri(uri) } }
+    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + navBarsBottom),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
@@ -286,10 +761,11 @@ internal fun RemindersScreen(onBack: () -> Unit) {
     var isEnabled by remember { mutableStateOf(ReminderPreferences.isNotificationsEnabled(context)) }
     var cardTimes by remember { mutableStateOf(ReminderPreferences.cardLeadTimes(context)) }
     var loanTimes by remember { mutableStateOf(ReminderPreferences.loanLeadTimes(context)) }
+    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var editing by remember { mutableStateOf<ReminderType?>(null) }
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + navBarsBottom),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
@@ -421,10 +897,11 @@ internal fun DataScreen(
         )
         onRestoreBackupUriConsumed()
     }
+    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val actionCount = 2 + (if (onImportStatement != null) 1 else 0) + (if (onOpenDataHealthAudit != null) 1 else 0)
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + navBarsBottom),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {

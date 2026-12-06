@@ -5,6 +5,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -171,6 +172,9 @@ internal class SettlementLedgerManager(
 
         val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
         val transactionType = if (isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
+        require(SliceAccountPolicy.canReceiveTransaction(account, transactionType, isSystemInterest = false)) {
+            "Slice Atom pockets cannot be used for external settlements"
+        }
 
         val delta = when {
             account.isCreditCard && isIncoming -> -amountPaise
@@ -219,7 +223,8 @@ internal class SettlementLedgerManager(
 
     suspend fun settleOwed(owed: OwedEntity, amountPaise: Long) = database.withTransaction {
         val accounts = database.accounts().observeAll().first()
-        val defaultAccount = accounts.firstOrNull { !it.isCreditCard } ?: accounts.firstOrNull()
+        val defaultAccount = accounts.firstOrNull { !it.isCreditCard && !it.isSliceAtom }
+            ?: accounts.firstOrNull { !it.isSliceAtom }
         if (defaultAccount != null) {
             settleOwed(owed.id, amountPaise, defaultAccount.id)
         } else {
@@ -255,6 +260,9 @@ internal class SettlementLedgerManager(
             ?: allPersonEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim()
             ?: normalizedPersonName
         val transactionType = if (isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
+        require(SliceAccountPolicy.canReceiveTransaction(account, transactionType, isSystemInterest = false)) {
+            "Slice Atom pockets cannot be used for external settlements"
+        }
         val delta = when {
             account.isCreditCard && isIncoming -> -amountPaise
             account.isCreditCard -> amountPaise
@@ -652,6 +660,9 @@ internal class SettlementLedgerManager(
     ): Long {
         val account = database.accounts().getById(accountId) ?: error("Account not found")
         val cashType = if (isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
+        require(SliceAccountPolicy.canReceiveTransaction(account, cashType, isSystemInterest = false)) {
+            "Slice Atom pockets cannot be used for external settlements"
+        }
         val delta = when {
             account.isCreditCard && isIncoming -> -actualAmountPaise
             account.isCreditCard -> actualAmountPaise

@@ -386,7 +386,6 @@ class SculptedDonutChartTest {
         assertTrue(cardSource.contains("alpha = 0.11f"))
         assertTrue(cardSource.contains("width = 1.5.dp"))
         assertTrue(cardSource.contains(".height(5.dp)"))
-        assertTrue(appSource.contains("120.dp"))
-        assertTrue(appSource.contains(".navigationBarsPadding()"))
+        assertTrue(appSource.contains("contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding)"))
     }
 }

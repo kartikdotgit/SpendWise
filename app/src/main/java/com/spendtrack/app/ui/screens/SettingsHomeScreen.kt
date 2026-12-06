@@ -1,7 +1,9 @@
 package com.spendtrack.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -9,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -130,7 +133,7 @@ private fun SettingsSculptedHeroTile(
         modifier = modifier
             .pressScale(interactionSource, targetScale = 0.98f)
             .clip(tileShape)
-            .clickable(interactionSource = interactionSource, indication = null) {
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current) {
                 haptics.click()
                 onClick()
             },
@@ -203,7 +206,7 @@ private fun SettingsFixedDepositBanner(
             .fillMaxWidth()
             .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
             .clip(bannerShape)
-            .clickable(interactionSource = interactionSource, indication = null) {
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current) {
                 haptics.click()
                 onClick()
             },
@@ -282,7 +285,7 @@ private fun SettingsUtilityTile(
         modifier = modifier
             .pressScale(interactionSource, targetScale = 0.98f)
             .clip(utilityShape)
-            .clickable(interactionSource = interactionSource, indication = null) {
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current) {
                 haptics.click()
                 onClick()
             },
@@ -377,7 +380,8 @@ internal fun Settings(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     trueBlack: Boolean = false,
     pendingDraftCount: Int = 0,
-    onNotificationAutoDraft: () -> Unit = {}
+    onNotificationAutoDraft: () -> Unit = {},
+    showBackButton: Boolean = true,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
@@ -404,6 +408,7 @@ internal fun Settings(
     }
     var searchQuery by remember { mutableStateOf("") }
     var selectedChip by rememberSaveable { mutableStateOf(SettingsFilterChip.ALL) }
+    val reducedMotion = rememberReducedMotionEnabled()
 
     data class MoneyUtilitySpec(
         val title: String,
@@ -484,7 +489,7 @@ internal fun Settings(
     val preferenceItems = listOf(
         PreferenceSpec(
             title = "Appearance",
-            sub = "Theme, dark mode & true black",
+            sub = "Theme, true black & nav bar",
             icon = Icons.Outlined.Palette,
             iconContainerColor = colors.primaryContainer,
             iconTintColor = colors.onPrimaryContainer,
@@ -551,7 +556,7 @@ internal fun Settings(
             trailing = {
                 val thumbScale by animateFloatAsState(
                     targetValue = if (biometricEnabled) 1f else 0.92f,
-                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                    animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "BiometricThumbScale"
                 )
                 Switch(
@@ -586,15 +591,11 @@ internal fun Settings(
     val hasAdvancedContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.DATA) &&
         (showDataCard || showDataHealthCard || showAboutCard)
 
-    val reducedMotion = rememberReducedMotionEnabled()
     LazyColumn(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp)
-            .animateContentSize(
-                animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
-            ),
-        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 24.dp),
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
@@ -603,7 +604,7 @@ internal fun Settings(
                 subtitle = "Workspace & preferences",
                 titleStyle = MaterialTheme.typography.headlineMedium,
                 subtitleMaxLines = 2,
-                onBack = onBack,
+                onBack = if (showBackButton) onBack else null,
                 trailingContent = {
                     val helpInteraction = remember { MutableInteractionSource() }
                     FilledTonalIconButton(
@@ -631,7 +632,10 @@ internal fun Settings(
 
         // Pill Search Bar + Filter Chip Rail
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -653,8 +657,18 @@ internal fun Settings(
                     trailingIcon = {
                         AnimatedVisibility(
                             visible = searchQuery.isNotEmpty(),
-                            enter = fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) + scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)),
-                            exit = fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) + scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                            enter = if (reducedMotion) {
+                                fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
+                            } else {
+                                fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) +
+                                    scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut))
+                            },
+                            exit = if (reducedMotion) {
+                                fadeOut(tween(100, easing = SpendTrackMotion.EaseOut))
+                            } else {
+                                fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) +
+                                    scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                            }
                         ) {
                             IconButton(onClick = { haptics.click(); searchQuery = "" }) {
                                 Icon(
@@ -681,19 +695,29 @@ internal fun Settings(
                 ) {
                     items(SettingsFilterChip.entries, key = { it.name }) { chip ->
                         val isSelected = selectedChip == chip && query.isEmpty()
-                        val chipShape = RoundedCornerShape(if (isSelected) 24.dp else 12.dp)
+                        val chipCornerRadius by animateDpAsState(
+                            targetValue = if (isSelected) 24.dp else 12.dp,
+                            animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                            label = "SettingsFilterChipRadius"
+                        )
+                        val chipContainerColor by animateColorAsState(
+                            targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
+                            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                            label = "SettingsFilterChipColor"
+                        )
+                        val chipShape = RoundedCornerShape(chipCornerRadius)
                         val chipInteraction = remember { MutableInteractionSource() }
                         Surface(
                             modifier = Modifier
                                 .pressScale(chipInteraction, targetScale = SpendTrackMotion.ScaleButton)
                                 .clip(chipShape)
-                                .clickable(interactionSource = chipInteraction, indication = null) {
+                                .clickable(interactionSource = chipInteraction, indication = LocalIndication.current) {
                                     haptics.selection()
                                     selectedChip = chip
                                     if (query.isNotEmpty()) searchQuery = ""
                                 },
                             shape = chipShape,
-                            color = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
+                            color = chipContainerColor
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -820,7 +844,9 @@ internal fun Settings(
             if (hasPreferencesContent) {
                 item { ExpressiveSettingsSectionHeader("Preferences") }
                 item {
-                    ExpressiveSettingsGroupCard {
+                    ExpressiveSettingsGroupCard(
+                        modifier = Modifier.animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion))
+                    ) {
                         preferenceItems.forEachIndexed { index, item ->
                             ExpressiveSettingsRow(
                                 title = item.title,
@@ -848,7 +874,7 @@ internal fun Settings(
                                 .fillMaxWidth()
                                 .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
                                 .clip(dataShape)
-                                .clickable(interactionSource = cardInteraction, indication = null) {
+                                .clickable(interactionSource = cardInteraction, indication = LocalIndication.current) {
                                     haptics.click()
                                     onData()
                                 },
@@ -858,6 +884,7 @@ internal fun Settings(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion))
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
@@ -914,13 +941,16 @@ internal fun Settings(
                                         topEnd = 20.dp,
                                         bottomEnd = 20.dp
                                     )
+                                    val importInteraction = remember { MutableInteractionSource() }
                                     Surface(
                                         onClick = { haptics.click(); onImportStatement() },
+                                        interactionSource = importInteraction,
                                         shape = leadingShape,
                                         color = colors.primaryContainer,
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 44.dp)
+                                            .pressScale(importInteraction, targetScale = SpendTrackMotion.ScaleButton)
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -945,11 +975,15 @@ internal fun Settings(
                                             )
                                         }
                                     }
+                                    val backupInteraction = remember { MutableInteractionSource() }
                                     Surface(
                                         onClick = { haptics.click(); onData() },
+                                        interactionSource = backupInteraction,
                                         shape = trailingShape,
                                         color = colors.secondaryContainer,
-                                        modifier = Modifier.heightIn(min = 44.dp)
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .pressScale(backupInteraction, targetScale = SpendTrackMotion.ScaleButton)
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

@@ -1189,8 +1189,12 @@ class AuditRemediationRegressionTest {
             override suspend fun getById(id: Long): PendingTransactionEntity? = pendingTransactionsList.firstOrNull { it.id == id }
             override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? =
                 pendingTransactionsList.firstOrNull { it.utrOrRef?.equals(utrOrRef, ignoreCase = true) == true && (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) }
+            override suspend fun findByReferenceInWindow(amountPaise: Long, upiReference: String, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> =
+                pendingTransactionsList.filter { it.amountPaise == amountPaise && it.postedAt in minPostedAt..maxPostedAt && (it.upiReference?.equals(upiReference, ignoreCase = true) == true || it.utrOrRef?.equals(upiReference, ignoreCase = true) == true) }
             override suspend fun findCandidatesInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> =
                 pendingTransactionsList.filter { (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) && it.amountPaise == amountPaise && it.type == type && it.postedAt in minPostedAt..maxPostedAt }
+            override suspend fun findFusionCandidatesInWindow(amountPaise: Long, type: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> =
+                pendingTransactionsList.filter { it.amountPaise == amountPaise && it.type == type && it.postedAt in minPostedAt..maxPostedAt }
             override suspend fun findOppositeLegTransferCandidates(amountPaise: Long, oppositeType: TransactionType, minPostedAt: Long, maxPostedAt: Long): List<PendingTransactionEntity> =
                 pendingTransactionsList.filter { (it.status == PendingTransactionStatus.PENDING || it.status == PendingTransactionStatus.APPROVED) && it.amountPaise == amountPaise && it.postedAt in minPostedAt..maxPostedAt && (it.type == oppositeType || it.type == TransactionType.TRANSFER) }
             override suspend fun findExactSnapshots(sourcePackage: String, postedAt: Long): List<PendingTransactionEntity> = emptyList()

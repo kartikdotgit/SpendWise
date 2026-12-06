@@ -120,7 +120,7 @@ class NotificationAutoDraftSystemTest {
             "org.telegram.messenger",
             "com.instagram.android",
             "com.Slack",
-            "com.google.android.gm"
+            "com.facebook.orca"
         )
         for (pkg in socialPackages) {
             val outcome = OfflineTransactionParser.parse(
@@ -975,11 +975,11 @@ class NotificationAutoDraftSystemTest {
         assertTrue(distinctSms is CaptureResult.Created)
         assertEquals(2, db.pendingTransactionsList.size)
 
-        // 4. Conflicting meaningful merchant on null-UTR cross-package alert does not merge either
+        // 4. Conflicting meaningful merchant outside +/- 2 min cross-app window on null-UTR alert does not merge either
         val differentMerchantGpay = repository.ingestNotification(
             CapturedNotificationInput(
                 sourcePackage = "com.google.android.apps.nbu.paisa.user",
-                postedAt = baseTime + 25_000L,
+                postedAt = baseTime + 3 * 60_000L,
                 title = "Google Pay",
                 text = "Paid ₹282.00 to Zomato"
             )
@@ -1274,7 +1274,26 @@ class NotificationAutoDraftSystemTest {
         assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, (trueSummary as ListenerProcessOutcome.Skipped).outcomeReason)
         assertEquals(0, db.pendingTransactionsList.size)
 
-        // 4. Valid single-transaction Slice alert EVEN with FLAG_GROUP_SUMMARY is NOT dropped and logs Saved Draft
+        // 4. ANY notification with FLAG_GROUP_SUMMARY (even single-transaction Slice) is ignored and logged
+        val sliceSummary = NotificationListenerCoordinator.process(
+            repository = repository,
+            packageName = "indwin.c3.shareapp",
+            postedAt = baseTime + 3_500L,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = true,
+            payload = ExtractedNotificationPayload(
+                title = "UPI payment received!",
+                text = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45",
+                bigText = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45"
+            )
+        )
+        assertTrue(sliceSummary is ListenerProcessOutcome.Skipped)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, (sliceSummary as ListenerProcessOutcome.Skipped).outcomeReason)
+        assertEquals(0, db.pendingTransactionsList.size)
+
+        // 4b. Non-summary Slice alert saves draft cleanly
         val sliceLive = NotificationListenerCoordinator.process(
             repository = repository,
             packageName = "indwin.c3.shareapp",
@@ -1282,7 +1301,7 @@ class NotificationAutoDraftSystemTest {
             isMasterEnabled = true,
             isPackageEnabled = true,
             isOngoing = false,
-            isGroupSummary = true,
+            isGroupSummary = false,
             payload = ExtractedNotificationPayload(
                 title = "UPI payment received!",
                 text = "You\u2019ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45",
@@ -1331,12 +1350,13 @@ class NotificationAutoDraftSystemTest {
         assertEquals(ListenerOutcomeReasons.MERGED_DRAFT, (mergedAlert as ListenerProcessOutcome.Handled).outcomeReason)
 
         val recent = repository.recentListenerEvents.first()
-        assertEquals(6, recent.size)
+        assertEquals(7, recent.size)
         assertEquals(ListenerOutcomeReasons.MERGED_DRAFT, recent[0].outcomeReason)
         assertEquals(ListenerOutcomeReasons.SAVED_DRAFT, recent[2].outcomeReason)
         assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, recent[3].outcomeReason)
-        assertEquals(ListenerOutcomeReasons.SKIPPED_MASTER_TOGGLE_OFF, recent[4].outcomeReason)
-        assertEquals(ListenerOutcomeReasons.SKIPPED_APP_DISABLED, recent[5].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY, recent[4].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_MASTER_TOGGLE_OFF, recent[5].outcomeReason)
+        assertEquals(ListenerOutcomeReasons.SKIPPED_APP_DISABLED, recent[6].outcomeReason)
 
         // 7. Ring buffer caps at 20 events
         for (i in 1..20) {
@@ -1845,7 +1865,7 @@ class NotificationAutoDraftSystemTest {
         assertTrue(screensSource.contains("To Account"))
         assertTrue(addTxSource.contains("Select source account"))
         assertTrue(addTxSource.contains("Select destination account"))
-        assertTrue(appSource.contains("isIncompleteTransfer"))
+        assertTrue(appSource.contains("draftRequiresEditorBeforeApproval"))
     }
 
     // =========================================================================
@@ -1995,6 +2015,30 @@ class NotificationAutoDraftSystemTest {
                     }
                     .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
                     .firstOrNull()
+            override suspend fun findByReferenceInWindow(
+                amountPaise: Long,
+                upiReference: String,
+                minPostedAt: Long,
+                maxPostedAt: Long
+            ): List<PendingTransactionEntity> =
+                pendingTransactionsList
+                    .filter {
+                        it.amountPaise == amountPaise &&
+                            it.postedAt in minPostedAt..maxPostedAt &&
+                            (
+                                (!it.upiReference.isNullOrBlank() && it.upiReference.equals(upiReference, ignoreCase = true)) ||
+                                    (!it.utrOrRef.isNullOrBlank() && it.utrOrRef.equals(upiReference, ignoreCase = true))
+                                )
+                    }
+                    .sortedWith(
+                        compareBy<PendingTransactionEntity> {
+                            when (it.status) {
+                                PendingTransactionStatus.PENDING -> 0
+                                PendingTransactionStatus.APPROVED -> 1
+                                PendingTransactionStatus.DISMISSED -> 2
+                            }
+                        }.thenByDescending { it.postedAt }
+                    )
             override suspend fun findCandidatesInWindow(
                 amountPaise: Long,
                 type: TransactionType,
@@ -2009,6 +2053,27 @@ class NotificationAutoDraftSystemTest {
                             it.postedAt in minPostedAt..maxPostedAt
                     }
                     .sortedWith(compareBy<PendingTransactionEntity> { if (it.status == PendingTransactionStatus.PENDING) 0 else 1 }.thenByDescending { it.postedAt })
+            override suspend fun findFusionCandidatesInWindow(
+                amountPaise: Long,
+                type: TransactionType,
+                minPostedAt: Long,
+                maxPostedAt: Long
+            ): List<PendingTransactionEntity> =
+                pendingTransactionsList
+                    .filter {
+                        it.amountPaise == amountPaise &&
+                            it.type == type &&
+                            it.postedAt in minPostedAt..maxPostedAt
+                    }
+                    .sortedWith(
+                        compareBy<PendingTransactionEntity> {
+                            when (it.status) {
+                                PendingTransactionStatus.PENDING -> 0
+                                PendingTransactionStatus.APPROVED -> 1
+                                PendingTransactionStatus.DISMISSED -> 2
+                            }
+                        }.thenByDescending { it.postedAt }
+                    )
             override suspend fun findOppositeLegTransferCandidates(
                 amountPaise: Long,
                 oppositeType: TransactionType,

@@ -88,10 +88,7 @@ object SavingsInterestCalculator {
     val SLICE_OCT_2026_RATE_PERCENT: BigDecimal = BigDecimal("5.50")
 
     fun isSliceSfbAccount(account: AccountEntity): Boolean =
-        !account.isCreditCard && (
-            account.name.contains("slice", ignoreCase = true) ||
-                account.bank.contains("slice", ignoreCase = true)
-            )
+        SliceAccountPolicy.isSliceAccount(account)
 
     fun isAutomatedInterestDescription(description: String): Boolean =
         description.startsWith("Interest Cr. for ") || description.startsWith("Interest for ")

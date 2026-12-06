@@ -8,6 +8,7 @@ import com.spendtrack.app.data.local.InterestCreditFrequency
 import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.SavingsInterestPeriod
 import com.spendtrack.app.data.local.SavingsInterestPeriods
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -62,6 +63,13 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
     ): Long = database.withTransaction {
         val account = database.accounts().getById(accountId) ?: error("Account not found")
         require(!account.isCreditCard) { "Interest cannot be posted to a credit card" }
+        require(
+            SliceAccountPolicy.canReceiveTransaction(
+                target = account,
+                type = TransactionType.INCOME,
+                isSystemInterest = true,
+            )
+        ) { "Account cannot receive system interest" }
         require(amountPaise > 0) { "Interest amount must be positive" }
 
         val isSliceAccount = SavingsInterestCalculator.isSliceSfbAccount(account)
@@ -521,6 +529,9 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
         ): Pair<Int, Long?> {
             val isSliceAccount = SavingsInterestCalculator.isSliceSfbAccount(account)
             if (account.isCreditCard) return 0 to initialCategoryId
+            if (!SliceAccountPolicy.canReceiveTransaction(account, TransactionType.INCOME, isSystemInterest = true)) {
+                return 0 to initialCategoryId
+            }
             val hasSchedule = SavingsInterestCalculator.parseRateSchedule(account.interestRateSchedule).isNotEmpty()
             if (account.interestRateBps <= 0 && !hasSchedule) return 0 to initialCategoryId
 

@@ -13,6 +13,11 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import java.time.LocalDate
 
+internal data class RecurringProcessingResult(
+    val generatedCount: Int,
+    val processedScheduleIds: List<Long>,
+)
+
 /**
  * Collaborator managing Fixed Deposit lifecycles (principal locking and maturity crediting)
  * and automated recurring transaction schedules.
@@ -152,15 +157,20 @@ internal class FixedDepositAndRecurringManager(
         true
     }
 
-    suspend fun matureDueDeposits(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int = database.withTransaction {
+    suspend fun matureDueDeposits(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int =
+        matureDueDepositsWithDetails(todayEpochDay).size
+
+    suspend fun matureDueDepositsWithDetails(
+        todayEpochDay: Long = LocalDate.now().toEpochDay(),
+    ): List<FixedDepositEntity> = database.withTransaction {
         val dueList = database.fixedDeposits().getDueActiveDeposits(todayEpochDay)
-        var count = 0
+        val matured = mutableListOf<FixedDepositEntity>()
         for (due in dueList) {
             if (matureFixedDeposit(due.id, due.maturityDateEpochDay)) {
-                count++
+                matured.add(due.copy(status = FixedDepositStatus.MATURED))
             }
         }
-        count
+        matured
     }
 
     suspend fun addRecurringTransaction(schedule: RecurringTransactionEntity, todayEpochDay: Long = LocalDate.now().toEpochDay()): Long = database.withTransaction {
@@ -185,13 +195,24 @@ internal class FixedDepositAndRecurringManager(
         database.recurringTransactions().update(schedule.copy(isEnabled = isEnabled))
     }
 
-    suspend fun processDueRecurringTransactions(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int = database.withTransaction {
+    suspend fun processDueRecurringTransactions(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int =
+        processDueRecurringTransactionsWithDetails(todayEpochDay).generatedCount
+
+    suspend fun processDueRecurringTransactionsWithDetails(
+        todayEpochDay: Long = LocalDate.now().toEpochDay(),
+    ): RecurringProcessingResult = database.withTransaction {
         val dueSchedules = database.recurringTransactions().getDueSchedules(todayEpochDay)
         var count = 0
+        val processedIds = mutableListOf<Long>()
         for (schedule in dueSchedules) {
-            count += processDueRecurringSchedule(schedule, todayEpochDay)
+            val generated = processDueRecurringSchedule(schedule, todayEpochDay)
+            count += generated
+            processedIds.add(schedule.id)
         }
-        count
+        RecurringProcessingResult(
+            generatedCount = count,
+            processedScheduleIds = processedIds,
+        )
     }
 
     private suspend fun processDueRecurringSchedule(schedule: RecurringTransactionEntity, todayEpochDay: Long): Int {

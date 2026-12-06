@@ -70,7 +70,7 @@ internal fun CardPaymentScreen(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val cards = accounts.filter { it.isCreditCard && it.balancePaise > 0 }
-    val sources = accounts.filterNot { it.isCreditCard }
+    val sources = accounts.filterNot { it.isCreditCard || it.isSliceAtom }
     val initialCardIndex = remember(cards, initialCardId) {
         val found = cards.indexOfFirst { it.id == initialCardId }
         if (found >= 0) found else 0

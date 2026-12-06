@@ -200,11 +200,12 @@ class DefaultAccountAndPolishTest {
         assertTrue(dateDialogs.contains("Modifier.requiredSize(40.dp)"))
         assertTrue(dateDialogs.contains("Alignment.CenterHorizontally"))
 
-        // Reset selection button & toned-down 0.9.dp average dashed line shared cleanly
+        // Reset selection button & average reference line removed cleanly while retaining horizontal gridlines
         assertTrue(financeCharts.contains("Reset selection"))
         assertTrue(cardSource.contains("Reset selection"))
         assertFalse(financeCharts.contains("CategorySpendingDonut"))
-        assertTrue(lineSupport.contains("0.9.dp.toPx()"))
+        assertFalse(lineSupport.contains("avgAxisPaint"))
+        assertFalse(lineSupport.contains("targetAvgY"))
     }
 
     @Test

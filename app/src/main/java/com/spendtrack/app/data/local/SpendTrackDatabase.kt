@@ -24,7 +24,7 @@ import androidx.room.TypeConverters
         ListenerEventLogEntity::class,
         SettlementAllocationEntity::class
     ],
-    version = 22,
+    version = 25,
     exportSchema = false,
 )
 @TypeConverters(SpendTrackConverters::class)

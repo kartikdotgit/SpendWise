@@ -12,6 +12,9 @@ import androidx.core.app.NotificationManagerCompat
 object NotificationAutoDraftPreferences {
     private const val FILE_NAME = "spendtrack_notification_auto_draft"
     private const val KEY_AUTO_DRAFT_ENABLED = "auto_draft_enabled"
+    private const val KEY_EMAIL_NOTIFICATIONS_ENABLED = "email_notifications_enabled"
+    private const val KEY_EMAIL_PREVIEW_MISSING_DETECTED = "email_preview_missing_detected"
+    private const val KEY_EMAIL_PREVIEW_MISSING_AT_MS = "email_preview_missing_at_ms"
     private const val KEY_QUICK_ACTIONS_ENABLED = "quick_actions_enabled"
     private const val KEY_PKG_PREFIX = "pkg_enabled_"
     private const val KEY_CUSTOM_ALLOWLIST = "custom_allowlisted_packages"
@@ -25,6 +28,42 @@ object NotificationAutoDraftPreferences {
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_DRAFT_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isEmailNotificationsEnabled(context: Context): Boolean =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_EMAIL_NOTIFICATIONS_ENABLED, true)
+
+    fun setEmailNotificationsEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EMAIL_NOTIFICATIONS_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isEmailPreviewMissingDetected(context: Context): Boolean =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_EMAIL_PREVIEW_MISSING_DETECTED, false)
+
+    fun getEmailPreviewMissingDetectedAtMs(context: Context): Long? {
+        val ts = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_EMAIL_PREVIEW_MISSING_AT_MS, 0L)
+        return ts.takeIf { it > 0L }
+    }
+
+    fun setEmailPreviewMissingDetected(
+        context: Context,
+        detected: Boolean,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EMAIL_PREVIEW_MISSING_DETECTED, detected)
+            .apply {
+                if (detected) putLong(KEY_EMAIL_PREVIEW_MISSING_AT_MS, timestampMs)
+                else remove(KEY_EMAIL_PREVIEW_MISSING_AT_MS)
+            }
             .apply()
     }
 

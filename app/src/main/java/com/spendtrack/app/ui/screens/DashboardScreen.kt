@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -57,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -106,6 +109,7 @@ private fun CreditCardBillAlertSection(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(pageCount = { pendingBills.size })
 
     Column(
@@ -137,6 +141,9 @@ private fun CreditCardBillAlertSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -149,11 +156,13 @@ private fun CreditCardBillAlertSection(
                                 size = 42.dp,
                                 iconSize = 20.dp
                             )
-                            Column {
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
                                 Text(
                                     text = card.name,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
                                 val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
@@ -162,12 +171,21 @@ private fun CreditCardBillAlertSection(
                                 Text(
                                     text = listOfNotNull(masked, cycleInfo).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                         if (pendingBills.size > 1) {
                             Surface(
+                                onClick = {
+                                    haptics.selection()
+                                    val nextPage = (page + 1) % pendingBills.size
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(nextPage)
+                                    }
+                                },
                                 shape = RoundedCornerShape(100),
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f)
                             ) {
@@ -368,12 +386,15 @@ private fun DashboardContent(
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth().clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    coroutineScope.launch { listState.animateScrollToItem(0) }
-                },
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = LocalIndication.current
+                    ) {
+                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -539,25 +560,27 @@ private fun SummaryCard(
     val cardInteraction = remember { MutableInteractionSource() }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val valueStyle = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge
-    val pillArrowStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val valueStyle = (if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
+        .copy(fontWeight = FontWeight.Bold)
+        .tabular()
     val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
     var innerWidthPx by remember { mutableIntStateOf(0) }
     val gapPx = with(density) { 8.dp.roundToPx() }
+    val pillArrowPx = with(density) { 10.dp.roundToPx() }
     val pillExtraPx = with(density) { 14.dp.roundToPx() }
     val fullValuePx = remember(value, valueStyle, textMeasurer, density) {
         textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
     }
-    val pillPx = remember(trend, pillArrowStyle, pillPctStyle, pillExtraPx, textMeasurer, density) {
+    val pillPx = remember(trend, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
         if (trend == null) 0 else {
-            val arrow = if (trend.isUp) "▲" else "▼"
-            textMeasurer.measure(arrow, style = pillArrowStyle, maxLines = 1, softWrap = false).size.width +
+            pillArrowPx +
                 textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
                 pillExtraPx
         }
     }
     val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
 
+    val cardShape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -565,7 +588,8 @@ private fun SummaryCard(
                 if (onClick != null) {
                     Modifier
                         .pressScale(cardInteraction, targetScale = 0.985f)
-                        .clickable(interactionSource = cardInteraction, indication = null) {
+                        .clip(cardShape)
+                        .clickable(interactionSource = cardInteraction, indication = LocalIndication.current) {
                             haptics.click()
                             onClick()
                         }
@@ -573,7 +597,7 @@ private fun SummaryCard(
                     Modifier
                 }
             ),
-        shape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge,
+        shape = cardShape,
         colors = CardDefaults.cardColors(
             containerColor = if (isNetWorth) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
         )
@@ -616,12 +640,16 @@ private fun SummaryCard(
                     ) { targetVal ->
                         Text(
                             targetVal,
-                            style = if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            style = valueStyle,
                             color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = 16.sp,
+                                maxFontSize = valueStyle.fontSize,
+                                stepSize = 0.5.sp
+                            )
                         )
                     }
                     if (trend != null && !stackTrendBelow) {
@@ -679,15 +707,27 @@ internal fun SmallMetric(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val baseValueStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabular()
-    val compactValueStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold).tabular()
-    val pillArrowStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val baseValueStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 15.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp
+    ).tabular()
+    val compactValueStyle = baseValueStyle.copy(
+        fontSize = 14.25.sp,
+        letterSpacing = (-0.35).sp
+    )
+    val tightValueStyle = baseValueStyle.copy(
+        fontSize = 13.sp,
+        letterSpacing = (-0.35).sp
+    )
     val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
     var innerWidthPx by remember { mutableIntStateOf(0) }
 
     val gapFullPx = with(density) { 6.dp.roundToPx() }
     val gapCompactPx = with(density) { 4.dp.roundToPx() }
-    val pillExtraPx = with(density) { 14.dp.roundToPx() } // 5dp*2 pad + 2dp spacing + safety
+    val pillArrowPx = with(density) { 10.dp.roundToPx() }
+    val pillExtraPx = with(density) { 12.dp.roundToPx() } // 5dp*2 horizontal pad + 2dp spacedBy
+    val safetyBufferPx = with(density) { 6.dp.roundToPx() }
 
     val fullValuePx = remember(value, baseValueStyle, textMeasurer, density) {
         textMeasurer.measure(value, style = baseValueStyle, maxLines = 1, softWrap = false).size.width
@@ -695,18 +735,26 @@ internal fun SmallMetric(
     val compactValuePx = remember(value, compactValueStyle, textMeasurer, density) {
         textMeasurer.measure(value, style = compactValueStyle, maxLines = 1, softWrap = false).size.width
     }
-    val pillTextPx = remember(trend, pillArrowStyle, pillPctStyle, pillExtraPx, textMeasurer, density) {
+    val tightValuePx = remember(value, tightValueStyle, textMeasurer, density) {
+        textMeasurer.measure(value, style = tightValueStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val pillTextPx = remember(trend, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
         if (trend == null) 0 else {
-            val arrow = if (trend.isUp) "▲" else "▼"
-            textMeasurer.measure(arrow, style = pillArrowStyle, maxLines = 1, softWrap = false).size.width +
+            pillArrowPx +
                 textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
                 pillExtraPx
         }
     }
 
-    val fitsFullInline = trend == null || innerWidthPx == 0 || (fullValuePx + gapFullPx + pillTextPx) <= innerWidthPx
-    val fitsCompactInline = !fitsFullInline && (compactValuePx + gapCompactPx + pillTextPx) <= innerWidthPx
-    val stackTrendBelow = !fitsFullInline && !fitsCompactInline
+    val fitsFullInline = trend == null || innerWidthPx <= 0 || (fullValuePx + gapFullPx + pillTextPx + safetyBufferPx) <= innerWidthPx
+    val fitsCompactInline = !fitsFullInline && (compactValuePx + gapCompactPx + pillTextPx + safetyBufferPx) <= innerWidthPx
+    val fitsTightInline = !fitsFullInline && !fitsCompactInline && (tightValuePx + gapCompactPx + pillTextPx + safetyBufferPx) <= innerWidthPx
+    val stackTrendBelow = !fitsFullInline && !fitsCompactInline && !fitsTightInline
+    val activeValueStyle = when {
+        fitsCompactInline -> compactValueStyle
+        fitsTightInline -> tightValueStyle
+        else -> baseValueStyle
+    }
 
     Card(
         modifier = modifier,
@@ -737,7 +785,7 @@ internal fun SmallMetric(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (fitsCompactInline) 4.dp else 6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (fitsCompactInline || fitsTightInline) 4.dp else 6.dp)
                 ) {
                     val reducedMotion = rememberReducedMotionEnabled()
                     AnimatedContent(
@@ -748,16 +796,16 @@ internal fun SmallMetric(
                     ) { targetVal ->
                         Text(
                             targetVal,
-                            style = if (fitsCompactInline) {
-                                MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp).tabular()
-                            } else {
-                                MaterialTheme.typography.titleMedium.tabular()
-                            },
-                            fontWeight = FontWeight.Bold,
+                            style = activeValueStyle,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = 11.sp,
+                                maxFontSize = activeValueStyle.fontSize,
+                                stepSize = 0.25.sp
+                            )
                         )
                     }
                     if (trend != null) {
