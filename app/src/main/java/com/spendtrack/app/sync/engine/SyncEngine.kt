@@ -10,10 +10,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 
 sealed interface SyncOutcome {
     data object Skipped : SyncOutcome
-    data class Success(val widgetTablesMutated: Boolean) : SyncOutcome
+    data class Success(
+        val widgetTablesMutated: Boolean,
+        val deferredCount: Int = 0,
+        val deferredSummary: String? = null,
+    ) : SyncOutcome
     data class RetryableFailure(val message: String) : SyncOutcome
     data class PermanentFailure(val message: String) : SyncOutcome
 }
@@ -21,6 +26,8 @@ sealed interface SyncOutcome {
 data class SyncRuntimeSnapshot(
     val isSyncing: Boolean = false,
     val lastError: String? = null,
+    val deferredCount: Int = 0,
+    val deferredSummary: String? = null,
 )
 
 object SyncRuntimeStatus {
@@ -33,6 +40,10 @@ object SyncRuntimeStatus {
 
     internal fun setError(error: String?) {
         _state.value = _state.value.copy(lastError = error)
+    }
+
+    internal fun setDeferred(count: Int, summary: String?) {
+        _state.value = _state.value.copy(deferredCount = count, deferredSummary = summary)
     }
 
     internal fun reset() {
@@ -73,12 +84,14 @@ class SyncEngine(
 
         SyncRuntimeStatus.setSyncing(true)
         var didRefreshAuth = false
+        var currentTable: String? = null
         try {
             val mapper = SyncIdMapper(database.syncQueries())
             mapper.preloadReferencedTables()
 
             var widgetMutated = false
             for (table in SyncOrder.TABLES) {
+                currentTable = table
                 val pulledWidget = executeWithAuthRetry(
                     didRefreshAuthProvider = { didRefreshAuth },
                     markRefreshed = { didRefreshAuth = true },
@@ -88,32 +101,48 @@ class SyncEngine(
                 if (pulledWidget) widgetMutated = true
             }
 
+            val deferredByTable = LinkedHashMap<String, List<MappedPushRow.Deferred<*>>>()
             for (table in SyncOrder.TABLES) {
-                executeWithAuthRetry(
+                currentTable = table
+                val tableDeferred = executeWithAuthRetry(
                     didRefreshAuthProvider = { didRefreshAuth },
                     markRefreshed = { didRefreshAuth = true },
                 ) {
                     pushTableWithConflictRetry(table, activeUserId, mapper)
                 }
+                if (tableDeferred.isNotEmpty()) {
+                    deferredByTable[table] = tableDeferred
+                }
             }
 
+            val allDeferred = deferredByTable.values.flatten()
+            val deferredSummary = buildDeferredSummary(allDeferred)
+            SyncRuntimeStatus.setDeferred(allDeferred.size, deferredSummary)
             recordGlobalSyncSuccess()
             SyncRuntimeStatus.setError(null)
-            SyncOutcome.Success(widgetTablesMutated = widgetMutated)
+            SyncOutcome.Success(
+                widgetTablesMutated = widgetMutated,
+                deferredCount = allDeferred.size,
+                deferredSummary = deferredSummary,
+            )
         } catch (authErr: SyncAuthException) {
-            val msg = authErr.message ?: "Authentication required to sync"
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", authErr) }
+            val msg = SyncErrorSanitizer.sanitize(authErr.message ?: "Authentication required to sync", throwable = authErr, table = currentTable)
             recordGlobalSyncError(msg)
             SyncOutcome.PermanentFailure(msg)
         } catch (transientErr: SyncTransientException) {
-            val msg = transientErr.message ?: "Network error during sync"
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", transientErr) }
+            val msg = SyncErrorSanitizer.sanitize(transientErr.message ?: "Network error during sync", throwable = transientErr, table = currentTable)
             recordGlobalSyncError(msg)
             SyncOutcome.RetryableFailure(msg)
         } catch (conflictErr: SyncUniqueConflictException) {
-            val msg = conflictErr.message ?: "Sync conflict retry exhausted"
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", conflictErr) }
+            val msg = SyncErrorSanitizer.sanitize(conflictErr.message ?: "Sync conflict retry exhausted", throwable = conflictErr, table = currentTable)
             recordGlobalSyncError(msg)
             SyncOutcome.RetryableFailure(msg)
         } catch (unexpected: Exception) {
-            val msg = unexpected.localizedMessage ?: "Unexpected sync error"
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", unexpected) }
+            val msg = SyncErrorSanitizer.sanitize(unexpected.localizedMessage ?: unexpected.message ?: "Unexpected sync error", throwable = unexpected, table = currentTable)
             recordGlobalSyncError(msg)
             SyncOutcome.RetryableFailure(msg)
         } finally {
@@ -213,7 +242,7 @@ class SyncEngine(
                 for (raw in page) {
                     val dto = raw as CategoryRemoteDto
                     val local = syncQueries.getCategoryBySyncId(dto.syncId)
-                        ?: dto.externalKey?.let { syncQueries.getCategoryByExternalKey(it) }
+                        ?: dto.externalKey.nullIfBlank()?.let { syncQueries.getCategoryByExternalKey(it) }
                     if (reconcileGeneric(
                             table = table,
                             local = local,
@@ -388,7 +417,7 @@ class SyncEngine(
                 val dtos = page.map { it as TransactionRemoteDto }
                 for (dto in dtos) {
                     val local = syncQueries.getTransactionBySyncId(dto.syncId)
-                        ?: dto.externalHash?.let { syncQueries.getTransactionByExternalHash(it) }
+                        ?: dto.externalHash.nullIfBlank()?.let { syncQueries.getTransactionByExternalHash(it) }
                     if (reconcileGeneric(
                             table = table,
                             local = local,
@@ -653,11 +682,21 @@ class SyncEngine(
         table: String,
         userId: String,
         mapper: SyncIdMapper,
-    ) {
-        try {
+    ): List<MappedPushRow.Deferred<*>> {
+        return try {
             pushTable(table, userId, mapper)
         } catch (conflict: SyncUniqueConflictException) {
-            // Race on natural key (23505): pull once to adopt remote syncId, then retry push once
+            // Race or stale cursor on natural key (23505): reset cursor for this table so pull adopts
+            // all remote natural keys cleanly, then retry push once.
+            val existingMeta = database.syncMetadata().getByTable(table)
+            database.syncMetadata().upsert(
+                SyncMetadataEntity(
+                    tableName = table,
+                    lastServerUpdatedAt = 0L,
+                    lastSyncedAtEpochMs = existingMeta?.lastSyncedAtEpochMs,
+                    lastError = existingMeta?.lastError,
+                )
+            )
             pullTable(table, mapper)
             pushTable(table, userId, mapper)
         }
@@ -668,19 +707,183 @@ class SyncEngine(
         val updatedAt: Long,
     )
 
+    private suspend fun sanitizeAndDeduplicateBeforePush(
+        table: String,
+        mapper: SyncIdMapper,
+    ) {
+        when (table) {
+            SyncTables.CATEGORIES -> database.withTransaction {
+                val syncQueries = database.syncQueries()
+                val dirtyBlank = syncQueries.getDirtyCategories()
+                    .filter { it.externalKey != null && it.externalKey.isBlank() }
+                for (row in dirtyBlank) {
+                    database.categories().update(row.copy(externalKey = null))
+                }
+                val active = syncQueries.getActiveCategories()
+                for (row in active) {
+                    val trimmed = row.externalKey.nullIfBlank()
+                    if (row.externalKey != trimmed) {
+                        database.categories().update(
+                            row.copy(
+                                externalKey = trimmed,
+                                updatedAt = clock(),
+                                syncStatus = row.syncStatus.nextOnLocalUpdate(),
+                            )
+                        )
+                    }
+                }
+                val byKey = syncQueries.getActiveCategories()
+                    .mapNotNull { row -> row.externalKey.nullIfBlank()?.let { it to row } }
+                    .groupBy({ it.first }, { it.second })
+                for ((_, group) in byKey) {
+                    if (group.size <= 1) continue
+                    val winner = group.sortedWith(
+                        compareByDescending<CategoryEntity> { it.isSystemCategory }
+                            .thenByDescending { it.isSystemFallback }
+                            .thenByDescending { it.syncStatus == SyncStatus.SYNCED }
+                            .thenByDescending { it.serverUpdatedAt != null }
+                            .thenBy { it.id }
+                    ).first()
+                    for (dup in group) {
+                        if (dup.id != winner.id) {
+                            database.categories().update(
+                                dup.copy(
+                                    externalKey = null,
+                                    updatedAt = clock(),
+                                    syncStatus = dup.syncStatus.nextOnLocalUpdate(),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            SyncTables.TRANSACTIONS -> database.withTransaction {
+                val syncQueries = database.syncQueries()
+                val dirtyBlank = syncQueries.getDirtyTransactions()
+                    .filter { it.externalHash != null && it.externalHash.isBlank() }
+                for (row in dirtyBlank) {
+                    database.transactions().update(row.copy(externalHash = null))
+                }
+                val activeWithHash = syncQueries.getActiveTransactionsWithExternalHash()
+                for (row in activeWithHash) {
+                    val trimmed = row.externalHash.nullIfBlank()
+                    if (row.externalHash != trimmed) {
+                        database.transactions().update(
+                            row.copy(
+                                externalHash = trimmed,
+                                updatedAt = clock(),
+                                syncStatus = row.syncStatus.nextOnLocalUpdate(),
+                            )
+                        )
+                    }
+                }
+                val byHash = syncQueries.getActiveTransactionsWithExternalHash()
+                    .mapNotNull { row -> row.externalHash.nullIfBlank()?.let { it to row } }
+                    .groupBy({ it.first }, { it.second })
+                for ((_, group) in byHash) {
+                    if (group.size <= 1) continue
+                    val winner = group.sortedWith(
+                        compareByDescending<TransactionEntity> { it.syncStatus == SyncStatus.SYNCED }
+                            .thenByDescending { it.serverUpdatedAt != null }
+                            .thenBy { it.id }
+                    ).first()
+                    for (dup in group) {
+                        if (dup.id != winner.id) {
+                            database.transactions().update(
+                                dup.copy(
+                                    externalHash = null,
+                                    updatedAt = clock(),
+                                    syncStatus = dup.syncStatus.nextOnLocalUpdate(),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            SyncTables.RECURRING_OCCURRENCES -> database.withTransaction {
+                val active = database.syncQueries().getActiveRecurringOccurrences()
+                val byScheduleDay = active
+                    .mapNotNull { occ ->
+                        val scheduleSyncId = mapper.resolveSyncId(SyncTables.RECURRING_TRANSACTIONS, occ.scheduleId)
+                            ?: return@mapNotNull null
+                        (scheduleSyncId to occ.occurrenceEpochDay) to occ
+                    }
+                    .groupBy({ it.first }, { it.second })
+                for ((_, group) in byScheduleDay) {
+                    if (group.size <= 1) continue
+                    val winner = group.sortedWith(
+                        compareByDescending<RecurringOccurrenceEntity> { it.syncStatus == SyncStatus.SYNCED }
+                            .thenByDescending { it.serverUpdatedAt != null }
+                            .thenBy { it.id }
+                    ).first()
+                    for (dup in group) {
+                        if (dup.id != winner.id) {
+                            if (dup.serverUpdatedAt == null) {
+                                database.recurringOccurrences().delete(dup)
+                            } else {
+                                val ts = clock()
+                                database.recurringOccurrences().update(
+                                    dup.copy(
+                                        deletedAt = ts,
+                                        updatedAt = ts,
+                                        syncStatus = SyncStatus.PENDING_DELETE,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SyncTables.MERCHANT_RULES -> database.withTransaction {
+                val active = database.syncQueries().getActiveMerchantRules()
+                val byMerchant = active.groupBy { it.normalizedMerchant.trim().lowercase(Locale.ROOT) }
+                for ((_, group) in byMerchant) {
+                    if (group.size <= 1) continue
+                    val winner = group.sortedWith(
+                        compareByDescending<MerchantRuleEntity> { it.syncStatus == SyncStatus.SYNCED }
+                            .thenByDescending { it.serverUpdatedAt != null }
+                            .thenByDescending { it.matchCount }
+                            .thenBy { it.normalizedMerchant }
+                    ).first()
+                    for (dup in group) {
+                        if (dup.normalizedMerchant != winner.normalizedMerchant) {
+                            if (dup.serverUpdatedAt == null) {
+                                database.merchantRules().delete(dup)
+                            } else {
+                                val ts = clock()
+                                database.merchantRules().upsert(
+                                    dup.copy(
+                                        deletedAt = ts,
+                                        updatedAt = ts,
+                                        syncStatus = SyncStatus.PENDING_DELETE,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun pushTable(
         table: String,
         userId: String,
         mapper: SyncIdMapper,
-    ) {
+    ): List<MappedPushRow.Deferred<*>> {
+        sanitizeAndDeduplicateBeforePush(table, mapper)
         val syncQueries = database.syncQueries()
+        val deferred = mutableListOf<MappedPushRow.Deferred<*>>()
         val readyRows: List<Pair<PushSnapshot, SyncRemoteDto>> = when (table) {
             SyncTables.CATEGORIES -> syncQueries.getDirtyCategories().map {
                 PushSnapshot(it.syncId, it.updatedAt) to SyncEntityMapper.categoryToDto(it, userId)
             }
             SyncTables.ACCOUNTS -> syncQueries.getDirtyAccounts()
                 .sortedBy { if (it.parentAccountId == null) 0 else 1 }
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.accountToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.accountToDto(it, userId, mapper), deferred) }
             SyncTables.PEOPLE -> syncQueries.getDirtyPeople().map {
                 PushSnapshot(it.syncId, it.updatedAt) to SyncEntityMapper.personToDto(it, userId)
             }
@@ -688,28 +891,28 @@ class SyncEngine(
                 PushSnapshot(it.syncId, it.updatedAt) to SyncEntityMapper.loanToDto(it, userId)
             }
             SyncTables.FIXED_DEPOSITS -> syncQueries.getDirtyFixedDeposits()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.fixedDepositToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.fixedDepositToDto(it, userId, mapper), deferred) }
             SyncTables.RECURRING_TRANSACTIONS -> syncQueries.getDirtyRecurringTransactions()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.recurringTransactionToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.recurringTransactionToDto(it, userId, mapper), deferred) }
             SyncTables.TRANSACTIONS -> syncQueries.getDirtyTransactions()
                 .sortedBy { if (it.originalExpenseId == null) 0 else 1 }
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.transactionToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.transactionToDto(it, userId, mapper), deferred) }
             SyncTables.OWED -> syncQueries.getDirtyOwed()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.owedToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.owedToDto(it, userId, mapper), deferred) }
             SyncTables.SETTLEMENT_ALLOCATIONS -> syncQueries.getDirtySettlementAllocations()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.settlementAllocationToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.settlementAllocationToDto(it, userId, mapper), deferred) }
             SyncTables.CARD_PAYMENTS -> syncQueries.getDirtyCardPayments()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.cardPaymentToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.cardPaymentToDto(it, userId, mapper), deferred) }
             SyncTables.BUDGETS -> syncQueries.getDirtyBudgets()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.budgetToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.budgetToDto(it, userId, mapper), deferred) }
             SyncTables.RECURRING_OCCURRENCES -> syncQueries.getDirtyRecurringOccurrences()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.recurringOccurrenceToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.recurringOccurrenceToDto(it, userId, mapper), deferred) }
             SyncTables.MERCHANT_RULES -> syncQueries.getDirtyMerchantRules()
-                .mapNotNull { mapOrLogDeferred(table, SyncEntityMapper.merchantRuleToDto(it, userId, mapper)) }
+                .mapNotNull { mapOrCollectDeferred(table, SyncEntityMapper.merchantRuleToDto(it, userId, mapper), deferred) }
             else -> emptyList()
         }
 
-        if (readyRows.isEmpty()) return
+        if (readyRows.isEmpty()) return deferred
 
         for (chunk in readyRows.chunked(PUSH_BATCH_SIZE)) {
             val snapshotsBySyncId = chunk.associate { (snap, _) -> snap.syncId to snap }
@@ -721,17 +924,34 @@ class SyncEngine(
                 markChunkSyncedIfUnchanged(table, snapshotsBySyncId, ackBySyncId)
             }
         }
+        return deferred
     }
 
-    private fun <E : SyncableEntity> mapOrLogDeferred(
+    private fun <E : SyncableEntity> mapOrCollectDeferred(
         table: String,
         mapped: MappedPushRow<E>,
+        deferredOut: MutableList<MappedPushRow.Deferred<*>>,
     ): Pair<PushSnapshot, SyncRemoteDto>? = when (mapped) {
         is MappedPushRow.Ready -> PushSnapshot(mapped.entity.syncId, mapped.entity.updatedAt) to mapped.dto
         is MappedPushRow.Deferred -> {
-            runCatching { Log.w(TAG, "Deferred push on $table: ${mapped.reason}") }
+            runCatching {
+                Log.w(
+                    TAG,
+                    "Deferred push row on $table: table=${mapped.table}, localId=${mapped.localId}, " +
+                        "missingColumn=${mapped.missingColumn}, targetTable=${mapped.missingTargetTable}",
+                )
+            }
+            deferredOut += mapped
             null
         }
+    }
+
+    private fun buildDeferredSummary(deferredRows: List<MappedPushRow.Deferred<*>>): String? {
+        if (deferredRows.isEmpty()) return null
+        val first = deferredRows.first()
+        val count = deferredRows.size
+        val noun = if (count == 1) "1 row" else "$count rows"
+        return "$noun skipped (missing parent in ${first.missingTargetTable})"
     }
 
     private suspend fun markChunkSyncedIfUnchanged(
@@ -838,7 +1058,8 @@ class SyncEngine(
     }
 
     private suspend fun recordGlobalSyncError(message: String) {
-        SyncRuntimeStatus.setError(message)
+        val safeMessage = SyncErrorSanitizer.sanitize(message)
+        SyncRuntimeStatus.setError(safeMessage)
         runCatching {
             val existing = database.syncMetadata().getByTable(SyncTables.ACCOUNTS)
             database.syncMetadata().upsert(
@@ -846,14 +1067,14 @@ class SyncEngine(
                     tableName = SyncTables.ACCOUNTS,
                     lastServerUpdatedAt = existing?.lastServerUpdatedAt ?: 0L,
                     lastSyncedAtEpochMs = existing?.lastSyncedAtEpochMs,
-                    lastError = message,
+                    lastError = safeMessage,
                 )
             )
         }
     }
 
     companion object {
-        private const val TAG = "SyncEngine"
+        private const val TAG = "SpendWiseSync"
         const val PULL_PAGE_SIZE = 500
         const val PUSH_BATCH_SIZE = 150
         private val WIDGET_TABLES = setOf(

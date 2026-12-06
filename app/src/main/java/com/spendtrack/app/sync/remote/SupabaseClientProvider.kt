@@ -11,6 +11,8 @@ import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Strictly lazy holder for [SupabaseClient].
@@ -64,7 +66,14 @@ object SupabaseClientProvider {
         supabaseUrl = supabaseUrl,
         supabaseKey = supabaseAnonKey,
     ) {
-        httpEngine = OkHttp.create()
+        requestTimeout = 30.seconds
+        httpEngine = OkHttp.create {
+            config {
+                connectTimeout(30L, TimeUnit.SECONDS)
+                readTimeout(30L, TimeUnit.SECONDS)
+                writeTimeout(30L, TimeUnit.SECONDS)
+            }
+        }
         install(Auth) {
             sessionManager = KeystoreSessionManager(appContext)
         }

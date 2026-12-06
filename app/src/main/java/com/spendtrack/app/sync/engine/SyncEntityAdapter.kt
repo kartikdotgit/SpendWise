@@ -3,12 +3,24 @@ package com.spendtrack.app.sync.engine
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.sync.SyncStatus
 import com.spendtrack.app.sync.SyncTables
+import com.spendtrack.app.sync.nullIfBlank
 import com.spendtrack.app.sync.remote.*
 
 internal sealed interface MappedPushRow<E> {
     data class Ready<E>(val entity: E, val dto: SyncRemoteDto, val localId: Long) : MappedPushRow<E>
-    data class Deferred<E>(val reason: String) : MappedPushRow<E>
+    data class Deferred<E>(
+        val table: String,
+        val localId: String,
+        val missingColumn: String,
+        val missingTargetTable: String,
+    ) : MappedPushRow<E> {
+        val reason: String
+            get() = "table=$table localId=$localId missingFk=$missingColumn targetTable=$missingTargetTable"
+    }
 }
+
+private fun SyncIdMapper.resolveOptionalSyncId(table: String, localId: Long?): String? =
+    if (localId == null || localId <= 0L) null else resolveSyncId(table, localId)
 
 internal object SyncEntityMapper {
 
@@ -24,7 +36,7 @@ internal object SyncEntityMapper {
         iconName = e.iconName,
         isDisabled = e.isDisabled,
         recordAsIncome = e.recordAsIncome,
-        externalKey = e.externalKey,
+        externalKey = e.externalKey.nullIfBlank(),
         updatedAt = e.updatedAt,
         deletedAt = e.deletedAt,
     )
@@ -43,7 +55,7 @@ internal object SyncEntityMapper {
         iconName = dto.iconName,
         isDisabled = dto.isDisabled,
         recordAsIncome = dto.recordAsIncome,
-        externalKey = dto.externalKey,
+        externalKey = dto.externalKey.nullIfBlank(),
         syncId = dto.syncId,
         syncStatus = syncStatus,
         updatedAt = dto.updatedAt,
@@ -53,10 +65,7 @@ internal object SyncEntityMapper {
 
     // ---------- ACCOUNTS ----------
     fun accountToDto(e: AccountEntity, userId: String, mapper: SyncIdMapper): MappedPushRow<AccountEntity> {
-        val parentSyncId = if (e.parentAccountId != null && e.parentAccountId > 0L) {
-            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.parentAccountId)
-                ?: return MappedPushRow.Deferred("Missing parent account syncId for account=${e.id}")
-        } else null
+        val parentSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.parentAccountId)
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -189,8 +198,13 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<FixedDepositEntity> {
-        val accountSyncId = mapper.resolveSyncId(SyncTables.ACCOUNTS, e.linkedAccountId)
-            ?: return MappedPushRow.Deferred("Missing linkedAccount syncId for fd=${e.id}")
+        val accountSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.linkedAccountId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.FIXED_DEPOSITS,
+                localId = e.id.toString(),
+                missingColumn = "linkedAccountId",
+                missingTargetTable = SyncTables.ACCOUNTS,
+            )
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -248,14 +262,25 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<RecurringTransactionEntity> {
-        val categorySyncId = mapper.resolveSyncId(SyncTables.CATEGORIES, e.categoryId)
-            ?: return MappedPushRow.Deferred("Missing category syncId for recurring=${e.id}")
-        val accountSyncId = mapper.resolveSyncId(SyncTables.ACCOUNTS, e.accountId)
-            ?: return MappedPushRow.Deferred("Missing account syncId for recurring=${e.id}")
-        val destSyncId = if (e.destinationAccountId != null && e.destinationAccountId > 0L) {
-            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.destinationAccountId)
-                ?: return MappedPushRow.Deferred("Missing destAccount syncId for recurring=${e.id}")
-        } else null
+        val categorySyncId = if (e.type == TransactionType.TRANSFER || e.categoryId <= 0L) {
+            mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
+        } else {
+            mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.RECURRING_TRANSACTIONS,
+                    localId = e.id.toString(),
+                    missingColumn = "categoryId",
+                    missingTargetTable = SyncTables.CATEGORIES,
+                )
+        }
+        val accountSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.accountId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.RECURRING_TRANSACTIONS,
+                localId = e.id.toString(),
+                missingColumn = "accountId",
+                missingTargetTable = SyncTables.ACCOUNTS,
+            )
+        val destSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.destinationAccountId)
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -288,7 +313,7 @@ internal object SyncEntityMapper {
         existingId: Long = 0L,
         syncStatus: SyncStatus = SyncStatus.SYNCED,
     ): RecurringTransactionEntity? {
-        val categoryId = mapper.resolveLocalId(SyncTables.CATEGORIES, dto.categorySyncId) ?: return null
+        val categoryId = dto.categorySyncId?.let { mapper.resolveLocalId(SyncTables.CATEGORIES, it) } ?: 0L
         val accountId = mapper.resolveLocalId(SyncTables.ACCOUNTS, dto.accountSyncId) ?: return null
         val destAccountId = dto.destinationAccountSyncId?.let { mapper.resolveLocalId(SyncTables.ACCOUNTS, it) }
         return RecurringTransactionEntity(
@@ -321,23 +346,11 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<TransactionEntity> {
-        val categorySyncId = if (e.categoryId > 0L) {
-            mapper.resolveSyncId(SyncTables.CATEGORIES, e.categoryId)
-                ?: return MappedPushRow.Deferred("Missing category syncId for tx=${e.id}")
-        } else null
-        val accountSyncId = if (e.accountId > 0L) {
-            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.accountId)
-                ?: return MappedPushRow.Deferred("Missing account syncId for tx=${e.id}")
-        } else null
-        val destSyncId = if (e.destinationAccountId != null && e.destinationAccountId > 0L) {
-            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.destinationAccountId)
-                ?: return MappedPushRow.Deferred("Missing destAccount syncId for tx=${e.id}")
-        } else null
-        val originalExpSyncId = if (e.originalExpenseId != null && e.originalExpenseId > 0L) {
-            val targetTable = if (e.isLoanRepayment) SyncTables.LOANS else SyncTables.TRANSACTIONS
-            mapper.resolveSyncId(targetTable, e.originalExpenseId)
-                ?: return MappedPushRow.Deferred("Missing originalExpense syncId for tx=${e.id}")
-        } else null
+        val categorySyncId = mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
+        val accountSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.accountId)
+        val destSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.destinationAccountId)
+        val originalExpTable = if (e.isLoanRepayment) SyncTables.LOANS else SyncTables.TRANSACTIONS
+        val originalExpSyncId = mapper.resolveOptionalSyncId(originalExpTable, e.originalExpenseId)
 
         return MappedPushRow.Ready(
             entity = e,
@@ -362,12 +375,12 @@ internal object SyncEntityMapper {
                 recordAsIncome = e.recordAsIncome,
                 keepInAccountBalance = e.keepInAccountBalance,
                 isStatementVerified = e.isStatementVerified,
-                settlementGroupId = e.settlementGroupId,
+                settlementGroupId = e.settlementGroupId.nullIfBlank(),
                 isSettlementRoundoff = e.isSettlementRoundoff,
                 affectsWalletBalance = e.affectsWalletBalance,
                 originalPendingPaise = e.originalPendingPaise,
                 actualSettledPaise = e.actualSettledPaise,
-                externalHash = e.externalHash,
+                externalHash = e.externalHash.nullIfBlank(),
                 updatedAt = e.updatedAt,
                 deletedAt = e.deletedAt,
             ),
@@ -404,12 +417,12 @@ internal object SyncEntityMapper {
             recordAsIncome = dto.recordAsIncome,
             keepInAccountBalance = dto.keepInAccountBalance,
             isStatementVerified = dto.isStatementVerified,
-            settlementGroupId = dto.settlementGroupId,
+            settlementGroupId = dto.settlementGroupId.nullIfBlank(),
             isSettlementRoundoff = dto.isSettlementRoundoff,
             affectsWalletBalance = dto.affectsWalletBalance,
             originalPendingPaise = dto.originalPendingPaise,
             actualSettledPaise = dto.actualSettledPaise,
-            externalHash = dto.externalHash,
+            externalHash = dto.externalHash.nullIfBlank(),
             syncId = dto.syncId,
             syncStatus = syncStatus,
             updatedAt = dto.updatedAt,
@@ -424,14 +437,8 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<OwedEntity> {
-        val srcTxSyncId = if (e.sourceTransactionId != null && e.sourceTransactionId > 0L) {
-            mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.sourceTransactionId)
-                ?: return MappedPushRow.Deferred("Missing sourceTx syncId for owed=${e.id}")
-        } else null
-        val linkedTxSyncId = if (e.linkedTransactionId != null && e.linkedTransactionId > 0L) {
-            mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.linkedTransactionId)
-                ?: return MappedPushRow.Deferred("Missing linkedTx syncId for owed=${e.id}")
-        } else null
+        val srcTxSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.sourceTransactionId)
+        val linkedTxSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.linkedTransactionId)
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -484,10 +491,20 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<SettlementAllocationEntity> {
-        val txSyncId = mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.settlementTransactionId)
-            ?: return MappedPushRow.Deferred("Missing settlementTx syncId for alloc=${e.id}")
-        val owedSyncId = mapper.resolveSyncId(SyncTables.OWED, e.owedId)
-            ?: return MappedPushRow.Deferred("Missing owed syncId for alloc=${e.id}")
+        val txSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.settlementTransactionId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.SETTLEMENT_ALLOCATIONS,
+                localId = e.id.toString(),
+                missingColumn = "settlementTransactionId",
+                missingTargetTable = SyncTables.TRANSACTIONS,
+            )
+        val owedSyncId = mapper.resolveOptionalSyncId(SyncTables.OWED, e.owedId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.SETTLEMENT_ALLOCATIONS,
+                localId = e.id.toString(),
+                missingColumn = "owedId",
+                missingTargetTable = SyncTables.OWED,
+            )
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -538,14 +555,21 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<CardPaymentEntity> {
-        val cardSyncId = mapper.resolveSyncId(SyncTables.ACCOUNTS, e.cardAccountId)
-            ?: return MappedPushRow.Deferred("Missing cardAccount syncId for cardPayment=${e.id}")
-        val sourceSyncId = mapper.resolveSyncId(SyncTables.ACCOUNTS, e.sourceAccountId)
-            ?: return MappedPushRow.Deferred("Missing sourceAccount syncId for cardPayment=${e.id}")
-        val txSyncId = if (e.transactionId != null && e.transactionId > 0L) {
-            mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.transactionId)
-                ?: return MappedPushRow.Deferred("Missing tx syncId for cardPayment=${e.id}")
-        } else null
+        val cardSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.cardAccountId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.CARD_PAYMENTS,
+                localId = e.id.toString(),
+                missingColumn = "cardAccountId",
+                missingTargetTable = SyncTables.ACCOUNTS,
+            )
+        val sourceSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.sourceAccountId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.CARD_PAYMENTS,
+                localId = e.id.toString(),
+                missingColumn = "sourceAccountId",
+                missingTargetTable = SyncTables.ACCOUNTS,
+            )
+        val txSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.transactionId)
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -593,8 +617,13 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<BudgetEntity> {
-        val categorySyncId = mapper.resolveSyncId(SyncTables.CATEGORIES, e.categoryId)
-            ?: return MappedPushRow.Deferred("Missing category syncId for budget=${e.id}")
+        val categorySyncId = mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.BUDGETS,
+                localId = e.id.toString(),
+                missingColumn = "categoryId",
+                missingTargetTable = SyncTables.CATEGORIES,
+            )
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -636,10 +665,20 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<RecurringOccurrenceEntity> {
-        val scheduleSyncId = mapper.resolveSyncId(SyncTables.RECURRING_TRANSACTIONS, e.scheduleId)
-            ?: return MappedPushRow.Deferred("Missing schedule syncId for occurrence=${e.id}")
-        val txSyncId = mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.transactionId)
-            ?: return MappedPushRow.Deferred("Missing tx syncId for occurrence=${e.id}")
+        val scheduleSyncId = mapper.resolveOptionalSyncId(SyncTables.RECURRING_TRANSACTIONS, e.scheduleId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.RECURRING_OCCURRENCES,
+                localId = e.id.toString(),
+                missingColumn = "scheduleId",
+                missingTargetTable = SyncTables.RECURRING_TRANSACTIONS,
+            )
+        val txSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.transactionId)
+            ?: return MappedPushRow.Deferred(
+                table = SyncTables.RECURRING_OCCURRENCES,
+                localId = e.id.toString(),
+                missingColumn = "transactionId",
+                missingTargetTable = SyncTables.TRANSACTIONS,
+            )
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -682,10 +721,7 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<MerchantRuleEntity> {
-        val catSyncId = if (e.categoryId > 0L) {
-            mapper.resolveSyncId(SyncTables.CATEGORIES, e.categoryId)
-                ?: return MappedPushRow.Deferred("Missing category syncId for merchantRule=${e.normalizedMerchant}")
-        } else null
+        val catSyncId = mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
         return MappedPushRow.Ready(
             entity = e,
             localId = 0L,

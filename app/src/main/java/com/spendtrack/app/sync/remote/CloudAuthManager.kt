@@ -176,7 +176,7 @@ class CloudAuthManager internal constructor(
             val user = gateway.signIn(email.trim(), password)
             handleAuthenticatedUser(user)
         }.getOrElse { err ->
-            CloudAuthResult.Error(err.localizedMessage ?: "Sign-in failed")
+            CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Sign-in failed"))
         }
     }
 
@@ -195,7 +195,7 @@ class CloudAuthManager internal constructor(
                 handleAuthenticatedUser(user)
             }
         }.getOrElse { err ->
-            CloudAuthResult.Error(err.localizedMessage ?: "Account creation failed")
+            CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Account creation failed"))
         }
     }
 

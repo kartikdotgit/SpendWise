@@ -60,6 +60,7 @@ import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.remote.CloudAuthManager
 import com.spendtrack.app.sync.remote.CloudAuthResult
 import com.spendtrack.app.sync.remote.CloudAuthState
+import com.spendtrack.app.sync.remote.SyncErrorSanitizer
 import com.spendtrack.app.sync.worker.SyncUiState
 import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
 import com.spendtrack.app.ui.animation.SpendTrackMotion
@@ -427,11 +428,17 @@ fun CloudSyncSettingsSection(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
-                            val syncError = syncUiState.lastError
-                            if (!syncError.isNullOrBlank()) {
+                            val syncError = syncUiState.lastError?.let { SyncErrorSanitizer.sanitize(it) }
+                            val deferredWarning = if (!syncUiState.isSyncing && syncUiState.deferredCount > 0) {
+                                syncUiState.deferredSummary
+                                    ?: "${syncUiState.deferredCount} row skipped (missing parent)"
+                            } else null
+                            val bannerMessage = syncError?.takeIf { it.isNotBlank() } ?: deferredWarning
+                            if (!bannerMessage.isNullOrBlank()) {
+                                val isErrorBanner = !syncError.isNullOrBlank()
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = colors.errorContainer,
+                                    color = if (isErrorBanner) colors.errorContainer else colors.secondaryContainer,
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -443,13 +450,13 @@ fun CloudSyncSettingsSection(
                                         Icon(
                                             imageVector = Icons.Outlined.WarningAmber,
                                             contentDescription = null,
-                                            tint = colors.onErrorContainer,
+                                            tint = if (isErrorBanner) colors.onErrorContainer else colors.onSecondaryContainer,
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Text(
-                                            text = syncError,
+                                            text = bannerMessage,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onErrorContainer,
+                                            color = if (isErrorBanner) colors.onErrorContainer else colors.onSecondaryContainer,
                                             modifier = Modifier.weight(1f),
                                         )
                                     }

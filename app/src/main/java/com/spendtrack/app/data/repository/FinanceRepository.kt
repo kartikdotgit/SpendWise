@@ -199,25 +199,29 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         transaction: TransactionEntity,
         previous: TransactionEntity? = null,
     ): TransactionEntity {
-        if (transaction.type == TransactionType.TRANSFER || transaction.categoryId <= 0L) {
-            return transaction
+        val baseTx = transaction.copy(
+            externalHash = transaction.externalHash.nullIfBlank(),
+            settlementGroupId = transaction.settlementGroupId.nullIfBlank(),
+        )
+        if (baseTx.type == TransactionType.TRANSFER || baseTx.categoryId <= 0L) {
+            return baseTx
         }
-        val category = database.categories().getById(transaction.categoryId) ?: return transaction
-        val expectedIncome = transaction.type == TransactionType.INCOME
+        val category = database.categories().getById(baseTx.categoryId) ?: return baseTx
+        val expectedIncome = baseTx.type == TransactionType.INCOME
         require(category.isIncomeCategory == expectedIncome) {
-            "Category '${category.name}' is an ${if (category.isIncomeCategory) "Income" else "Expense"} category and cannot be used for ${transaction.type}"
+            "Category '${category.name}' is an ${if (category.isIncomeCategory) "Income" else "Expense"} category and cannot be used for ${baseTx.type}"
         }
-        if (transaction.type == TransactionType.INCOME) {
+        if (baseTx.type == TransactionType.INCOME) {
             val shouldSyncFromCategory = if (previous == null) {
-                transaction.recordAsIncome && !category.recordAsIncome
+                baseTx.recordAsIncome && !category.recordAsIncome
             } else {
-                previous.categoryId != transaction.categoryId && transaction.recordAsIncome == previous.recordAsIncome
+                previous.categoryId != baseTx.categoryId && baseTx.recordAsIncome == previous.recordAsIncome
             }
             if (shouldSyncFromCategory) {
-                return transaction.copy(recordAsIncome = category.recordAsIncome)
+                return baseTx.copy(recordAsIncome = category.recordAsIncome)
             }
         }
-        return transaction
+        return baseTx
     }
 
     suspend fun addTransaction(transaction: TransactionEntity): Long =
@@ -873,7 +877,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 colorHex = colorHex,
                 iconName = iconName,
                 recordAsIncome = recordAsIncome,
-                externalKey = DefaultCategoryKeys.externalKeyFor(name, income),
+                // User-created custom categories never claim canonical seeded externalKey values.
+                externalKey = null,
             )
         )
         notifySyncMutation(SyncTables.CATEGORIES)
@@ -948,7 +953,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun updateCategory(category: CategoryEntity) = database.withTransaction {
-        database.updateSyncedCategory(category)
+        database.updateSyncedCategory(category.copy(externalKey = category.externalKey.nullIfBlank()))
         if (category.isIncomeCategory) {
             database.transactions().updateRecordAsIncomeForCategory(category.id, category.recordAsIncome)
             notifySyncMutation(SyncTables.TRANSACTIONS)

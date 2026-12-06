@@ -343,8 +343,10 @@ object DatabaseProvider {
                                 )
                             }
                         }
-                        for ((id, name, isIncome) in rows) {
-                            val externalKey = DefaultCategoryKeys.externalKeyFor(name, isIncome)
+                        val usedExternalKeys = HashSet<String>()
+                        for ((id, name, isIncome) in rows.sortedBy { it.first }) {
+                            val candidateKey = DefaultCategoryKeys.externalKeyFor(name, isIncome)
+                            val externalKey = candidateKey?.takeIf { usedExternalKeys.add(it) }
                             db.execSQL(
                                 "UPDATE `categories` SET `syncId` = ?, `updatedAt` = ?, `externalKey` = ? WHERE `id` = ?",
                                 arrayOf<Any?>(UuidV7.generate(now), now, externalKey, id),

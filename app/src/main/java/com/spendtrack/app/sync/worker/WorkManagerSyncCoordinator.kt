@@ -23,6 +23,8 @@ data class SyncUiState(
     val pendingCount: Int = 0,
     val lastSyncedAtEpochMs: Long? = null,
     val lastError: String? = null,
+    val deferredCount: Int = 0,
+    val deferredSummary: String? = null,
 )
 
 internal interface SyncWorkScheduler {
@@ -157,6 +159,8 @@ class WorkManagerSyncCoordinator internal constructor(
                     pendingCount = pendingCount,
                     lastSyncedAtEpochMs = lastSyncedAt,
                     lastError = if (isSyncing) null else (runtime.lastError ?: persistedError),
+                    deferredCount = if (isSyncing) 0 else runtime.deferredCount,
+                    deferredSummary = if (isSyncing) null else runtime.deferredSummary,
                 )
             }
         }

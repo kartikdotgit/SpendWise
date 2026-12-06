@@ -17,6 +17,12 @@ interface SyncableEntity {
 }
 
 /**
+ * Normalizes blank/whitespace-only optional sync keys (`externalKey`, `externalHash`, etc.) to `null`
+ * so SQLite and Supabase partial unique indexes never store or index empty strings `""`.
+ */
+fun String?.nullIfBlank(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+/**
  * Deterministic `externalKey` mappings for seeded default and system categories so
  * multi-device seeding never produces duplicate categories remotely.
  */
@@ -36,13 +42,32 @@ object DefaultCategoryKeys {
         "interest" to "default_income_interest",
         "refunds" to "default_income_refunds",
         "other income" to "default_income_other",
-        "fd interest" to "system_fd_interest",
+        "other" to "default_income_other_fallback",
+        "fd interest" to "system_income_fd_interest",
         "net settlement round-off" to "system_roundoff_income",
     )
 
     fun externalKeyFor(name: String, isIncomeCategory: Boolean): String? {
         val normalized = name.trim().lowercase(Locale.ROOT)
         return if (isIncomeCategory) incomeKeys[normalized] else expenseKeys[normalized]
+    }
+
+    /**
+     * Returns an `externalKey` only for canonical default/system categories (for example requiring
+     * `isSystemCategory` for `"Net Settlement Round-off"` and excluding unrelated custom entries).
+     */
+    fun canonicalKeyFor(
+        name: String,
+        isIncomeCategory: Boolean,
+        isSystemFallback: Boolean,
+        isSystemCategory: Boolean,
+    ): String? {
+        val normalized = name.trim().lowercase(Locale.ROOT)
+        if (normalized == "net settlement round-off" && !isSystemCategory) return null
+        if (normalized == "other" && !isIncomeCategory && !isSystemFallback && !isSystemCategory) {
+            return null
+        }
+        return externalKeyFor(name, isIncomeCategory)
     }
 }
 
@@ -114,7 +139,13 @@ suspend fun SpendTrackDatabase.updateSyncedCategory(entity: CategoryEntity, now:
         entity = entity,
         nowEpochMs = now,
         updateOp = { categories().update(it) },
-        withUpdatedStamp = { e, ts, status -> e.copy(updatedAt = ts, syncStatus = status) },
+        withUpdatedStamp = { e, ts, status ->
+            e.copy(
+                externalKey = e.externalKey.nullIfBlank(),
+                updatedAt = ts,
+                syncStatus = status,
+            )
+        },
     )
 
 suspend fun SpendTrackDatabase.smartDeleteCategory(entity: CategoryEntity, now: Long = System.currentTimeMillis()) =
@@ -133,7 +164,14 @@ suspend fun SpendTrackDatabase.updateSyncedTransaction(entity: TransactionEntity
         entity = entity,
         nowEpochMs = now,
         updateOp = { transactions().update(it) },
-        withUpdatedStamp = { e, ts, status -> e.copy(updatedAt = ts, syncStatus = status) },
+        withUpdatedStamp = { e, ts, status ->
+            e.copy(
+                externalHash = e.externalHash.nullIfBlank(),
+                settlementGroupId = e.settlementGroupId.nullIfBlank(),
+                updatedAt = ts,
+                syncStatus = status,
+            )
+        },
     )
 
 suspend fun SpendTrackDatabase.smartDeleteTransaction(entity: TransactionEntity, now: Long = System.currentTimeMillis()) =

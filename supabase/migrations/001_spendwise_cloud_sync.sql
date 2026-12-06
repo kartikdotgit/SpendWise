@@ -236,7 +236,7 @@ CREATE TABLE IF NOT EXISTS public.recurring_transactions (
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     description TEXT NOT NULL,
     amount_paise BIGINT NOT NULL,
-    category_sync_id UUID NOT NULL,
+    category_sync_id UUID,
     account_sync_id UUID NOT NULL,
     type TEXT NOT NULL DEFAULT 'EXPENSE',
     frequency TEXT NOT NULL DEFAULT 'MONTHLY',

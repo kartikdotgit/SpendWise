@@ -1,6 +1,7 @@
 package com.spendtrack.app.sync.worker
 
 import android.content.Context
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.spendtrack.app.data.local.DatabaseProvider
@@ -68,8 +69,14 @@ class SyncWorker(
                 }
                 Result.success()
             }
-            is SyncOutcome.RetryableFailure -> Result.retry()
-            is SyncOutcome.PermanentFailure -> Result.failure()
+            is SyncOutcome.RetryableFailure -> {
+                runCatching { Log.e("SpendWiseSync", "SyncWorker retrying after failure: ${outcome.message}") }
+                Result.retry()
+            }
+            is SyncOutcome.PermanentFailure -> {
+                runCatching { Log.e("SpendWiseSync", "SyncWorker permanent failure: ${outcome.message}") }
+                Result.failure()
+            }
         }
     }
 }

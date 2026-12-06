@@ -210,7 +210,7 @@ data class RecurringTransactionRemoteDto(
     @SerialName("user_id") override val userId: String,
     val description: String,
     @SerialName("amount_paise") val amountPaise: Long,
-    @SerialName("category_sync_id") val categorySyncId: String,
+    @SerialName("category_sync_id") val categorySyncId: String? = null,
     @SerialName("account_sync_id") val accountSyncId: String,
     val type: String = "EXPENSE",
     val frequency: String = "MONTHLY",

@@ -68,8 +68,11 @@ interface SyncQueryDao {
     @Query("SELECT * FROM categories WHERE syncId = :syncId LIMIT 1")
     suspend fun getCategoryBySyncId(syncId: String): CategoryEntity?
 
-    @Query("SELECT * FROM categories WHERE externalKey = :externalKey LIMIT 1")
+    @Query("SELECT * FROM categories WHERE externalKey = :externalKey ORDER BY (deletedAt IS NULL) DESC, id ASC LIMIT 1")
     suspend fun getCategoryByExternalKey(externalKey: String): CategoryEntity?
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY id ASC")
+    suspend fun getActiveCategories(): List<CategoryEntity>
 
     @Query("SELECT * FROM transactions WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyTransactions(): List<TransactionEntity>
@@ -77,8 +80,11 @@ interface SyncQueryDao {
     @Query("SELECT * FROM transactions WHERE syncId = :syncId LIMIT 1")
     suspend fun getTransactionBySyncId(syncId: String): TransactionEntity?
 
-    @Query("SELECT * FROM transactions WHERE externalHash = :externalHash LIMIT 1")
+    @Query("SELECT * FROM transactions WHERE externalHash = :externalHash ORDER BY (deletedAt IS NULL) DESC, id ASC LIMIT 1")
     suspend fun getTransactionByExternalHash(externalHash: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND externalHash IS NOT NULL ORDER BY id ASC")
+    suspend fun getActiveTransactionsWithExternalHash(): List<TransactionEntity>
 
     @Query("SELECT * FROM budgets WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyBudgets(): List<BudgetEntity>
@@ -146,6 +152,9 @@ interface SyncQueryDao {
     @Query("SELECT * FROM recurring_occurrences WHERE scheduleId = :scheduleId AND occurrenceEpochDay = :occurrenceEpochDay LIMIT 1")
     suspend fun getRecurringOccurrenceByScheduleAndDay(scheduleId: Long, occurrenceEpochDay: Long): RecurringOccurrenceEntity?
 
+    @Query("SELECT * FROM recurring_occurrences WHERE deletedAt IS NULL ORDER BY id ASC")
+    suspend fun getActiveRecurringOccurrences(): List<RecurringOccurrenceEntity>
+
     @Query("SELECT * FROM merchant_rules WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyMerchantRules(): List<MerchantRuleEntity>
 
@@ -154,4 +163,7 @@ interface SyncQueryDao {
 
     @Query("SELECT * FROM merchant_rules WHERE normalizedMerchant = :normalizedMerchant LIMIT 1")
     suspend fun getMerchantRuleIncludingDeleted(normalizedMerchant: String): MerchantRuleEntity?
+
+    @Query("SELECT * FROM merchant_rules WHERE deletedAt IS NULL")
+    suspend fun getActiveMerchantRules(): List<MerchantRuleEntity>
 }

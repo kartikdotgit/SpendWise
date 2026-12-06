@@ -1,8 +1,10 @@
 package com.spendtrack.app.sync.remote
 
 import android.content.Context
+import android.util.Log
 import com.spendtrack.app.sync.SyncTables
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.exceptions.HttpRequestException
 import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.exception.PostgrestRestException
 import io.github.jan.supabase.postgrest.from
@@ -14,6 +16,92 @@ import kotlinx.serialization.json.encodeToJsonElement
 class SyncAuthException(message: String, cause: Throwable? = null) : Exception(message, cause)
 class SyncUniqueConflictException(message: String, cause: Throwable? = null) : Exception(message, cause)
 class SyncTransientException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+object SyncErrorSanitizer {
+    private val failedWithMessageRegex = Regex(
+        """failed with message:\s*""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val restTableRegex = Regex("""/rest/v\d+/([a-z0-9_]+)""", RegexOption.IGNORE_CASE)
+    private val urlRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Strips HTTP request URLs, query parameters, and headers (which may carry JWTs/apikeys)
+     * from Supabase/Ktor errors before persisting to `sync_metadata` or rendering in the UI.
+     */
+    fun sanitize(
+        raw: String?,
+        throwable: Throwable? = null,
+        table: String? = null,
+    ): String {
+        val rawText = raw?.trim().orEmpty()
+        val inferredTable = table ?: restTableRegex.find(rawText)?.groupValues?.getOrNull(1)
+
+        val rootCauseMsg = generateSequence(throwable) { it.cause }
+            .drop(1)
+            .mapNotNull { it.localizedMessage ?: it.message }
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("HTTP request to ", ignoreCase = true) }
+
+        val lastFailedMatch = failedWithMessageRegex.findAll(rawText).lastOrNull()
+        val afterFailedMarker = lastFailedMatch?.let { match ->
+            rawText.substring(match.range.last + 1).trim()
+        }
+
+        val extractedRaw = when {
+            rawText.startsWith("HTTP request to ", ignoreCase = true) ||
+                throwable is HttpRequestException -> {
+                afterFailedMarker?.takeIf { it.isNotBlank() }
+                    ?: rootCauseMsg
+                    ?: "Network request failed"
+            }
+            !afterFailedMarker.isNullOrBlank() -> afterFailedMarker
+            rawText.isNotEmpty() -> rawText
+            !rootCauseMsg.isNullOrBlank() -> rootCauseMsg
+            else -> "Sync failed. Please try again."
+        }
+
+        val summaryLines = extractedRaw.lineSequence()
+            .map { it.trim() }
+            .takeWhile { line ->
+                !line.startsWith("URL:", ignoreCase = true) &&
+                    !line.startsWith("Headers:", ignoreCase = true)
+            }
+            .map { line ->
+                line
+                    .replace(urlRegex, "")
+                    .replace(Regex("""Authorization\s*[:=]\s*\S+""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""apikey\s*[:=]\s*\S+""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+            }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.contains("Authorization", ignoreCase = true) &&
+                    !line.contains("apikey", ignoreCase = true)
+            }
+            .toList()
+
+        var summary = summaryLines.joinToString(" ").trim()
+        if (summary.isBlank()) {
+            summary = "Sync failed. Please try again."
+        }
+        if (!inferredTable.isNullOrBlank() && !summary.startsWith("$inferredTable:", ignoreCase = true)) {
+            summary = "$inferredTable: $summary"
+        }
+        return summary.take(220)
+    }
+
+    internal fun summarizePostgrest(e: PostgrestRestException, table: String? = null): String {
+        val base = sanitize(e.error.ifBlank { e.description ?: e.message }, throwable = e)
+        val codeSuffix = e.code?.takeIf { it.isNotBlank() && !base.contains(it) }?.let { " (Code: $it)" }.orEmpty()
+        return sanitize("$base$codeSuffix", throwable = e, table = table)
+    }
+
+    internal fun summarizeRest(e: RestException, table: String? = null): String =
+        sanitize(e.error.ifBlank { e.description ?: e.message }, throwable = e, table = table)
+}
 
 interface SyncRemoteTransport {
     suspend fun pullPage(
@@ -52,7 +140,7 @@ class SupabaseSyncRemoteTransport(
         val client = SupabaseClientProvider.getOrNull(context)
             ?: throw SyncAuthException("Cloud Sync is disabled or not configured.")
 
-        return mapExceptions {
+        return mapExceptions(table) {
             val result = client.from(table).select {
                 filter {
                     if (afterSyncId == null) {
@@ -84,7 +172,7 @@ class SupabaseSyncRemoteTransport(
             ?: throw SyncAuthException("Cloud Sync is disabled or not configured.")
 
         val payload = encodeArray(table, rows)
-        return mapExceptions {
+        return mapExceptions(table) {
             val result = client.from(table).upsert(payload) {
                 onConflict = "sync_id"
                 select()
@@ -136,29 +224,44 @@ class SupabaseSyncRemoteTransport(
         else -> error("Unsupported sync table: $table")
     }
 
-    private suspend inline fun <T> mapExceptions(block: suspend () -> T): T {
+    private suspend inline fun <T> mapExceptions(table: String, block: suspend () -> T): T {
         return try {
             block()
         } catch (e: PostgrestRestException) {
+            runCatching { Log.e("SpendWiseSync", "PostgREST error on $table", e) }
+            val summary = SyncErrorSanitizer.summarizePostgrest(e, table = table)
+            val isUniqueViolation = e.code == "23505" ||
+                e.statusCode == 409 ||
+                e.error.contains("23505") ||
+                (e.message?.contains("23505") == true)
             when {
                 e.statusCode == 401 || e.statusCode == 403 ->
-                    throw SyncAuthException("Session expired or unauthorized (${e.statusCode})", e)
-                e.code == "23505" || e.statusCode == 409 ->
-                    throw SyncUniqueConflictException(e.message ?: "Unique constraint conflict", e)
+                    throw SyncAuthException("$table: Session expired or unauthorized (${e.statusCode})", e)
+                isUniqueViolation ->
+                    throw SyncUniqueConflictException(summary.ifBlank { "$table: Duplicate record conflict (23505)" }, e)
                 else ->
-                    throw SyncTransientException(e.message ?: "Supabase error (${e.statusCode})", e)
+                    throw SyncTransientException(summary, e)
             }
+        } catch (e: HttpRequestException) {
+            runCatching { Log.e("SpendWiseSync", "HTTP request error on $table", e) }
+            val summary = SyncErrorSanitizer.sanitize(e.message, throwable = e, table = table)
+            throw SyncTransientException(summary, e)
         } catch (e: RestException) {
+            runCatching { Log.e("SpendWiseSync", "REST error on $table", e) }
             if (e.statusCode == 401 || e.statusCode == 403) {
-                throw SyncAuthException("Session expired (${e.statusCode})", e)
+                throw SyncAuthException("$table: Session expired (${e.statusCode})", e)
             }
-            throw SyncTransientException(e.message ?: "Remote REST error", e)
+            throw SyncTransientException(SyncErrorSanitizer.summarizeRest(e, table = table), e)
         } catch (e: SyncAuthException) {
             throw e
         } catch (e: SyncUniqueConflictException) {
             throw e
         } catch (e: Exception) {
-            throw SyncTransientException(e.localizedMessage ?: "Network error during sync", e)
+            runCatching { Log.e("SpendWiseSync", "Unexpected transport error on $table", e) }
+            throw SyncTransientException(
+                SyncErrorSanitizer.sanitize(e.localizedMessage ?: e.message, throwable = e, table = table),
+                e,
+            )
         }
     }
 }
