@@ -45,8 +45,8 @@ android {
         applicationId = "com.spendtrack.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "2.4.0"
+        versionCode = 8
+        versionName = "2.5.0"
         manifestPlaceholders["appLabel"] = "SpendWise"
         buildConfigField("String", "DB_NAME", "\"spendtrack.db\"")
         buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.escapeBuildConfig()}\"")

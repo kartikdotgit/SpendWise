@@ -7,6 +7,8 @@ package com.spendtrack.app.sync
 interface SyncCoordinator {
     fun onLocalMutation(table: String)
     fun requestImmediateSync()
+    fun ensurePeriodicScheduled() = Unit
+    fun cancelAll() = Unit
     fun isEnabled(): Boolean
 }
 
@@ -23,9 +25,6 @@ object NoOpSyncCoordinator : SyncCoordinator {
 object SyncCoordinatorProvider {
     @Volatile
     private var current: SyncCoordinator = NoOpSyncCoordinator
-
-    // TODO(Milestone 4): Enforce topological push ordering for self-referential AccountEntity.parentAccountId
-    //  (push parent accounts before child Slice Atom accounts so foreign-key lookups succeed remotely).
 
     fun get(): SyncCoordinator = current
 

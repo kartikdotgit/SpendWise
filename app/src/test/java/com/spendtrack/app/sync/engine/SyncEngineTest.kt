@@ -1,0 +1,1241 @@
+package com.spendtrack.app.sync.engine
+
+import androidx.room.DatabaseConfiguration
+import androidx.room.InvalidationTracker
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.spendtrack.app.data.local.*
+import com.spendtrack.app.sync.*
+import com.spendtrack.app.sync.remote.*
+import com.spendtrack.app.sync.worker.SyncWorkScheduler
+import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import java.lang.reflect.Proxy
+import java.util.concurrent.Executor
+
+class SyncEngineTest {
+
+    @Test
+    fun topologicalPushOrder_parentAccountAndOriginalExpensePushedFirst() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 1_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Seed default-like category, person, parent+child accounts (child id < parent id),
+        // and original expense + refund tx (refund id < original id), plus owed + allocation.
+        db.categories().insert(
+            CategoryEntity(
+                id = 10L,
+                name = "Dining",
+                externalKey = "default_expense_food",
+                syncId = "cat-sync-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 100L,
+            )
+        )
+        // Child account inserted with id=1 referencing parent id=2
+        db.accounts().insert(
+            AccountEntity(
+                id = 1L,
+                name = "Slice Atom",
+                isSliceAtom = true,
+                parentAccountId = 2L,
+                syncId = "acc-child-sync",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 101L,
+            )
+        )
+        db.accounts().insert(
+            AccountEntity(
+                id = 2L,
+                name = "Slice Savings",
+                parentAccountId = null,
+                syncId = "acc-parent-sync",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 102L,
+            )
+        )
+        db.people().insert(
+            PersonEntity(
+                id = 3L,
+                name = "Alex",
+                normalizedName = "alex",
+                syncId = "person-sync-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 103L,
+            )
+        )
+        // Refund tx (id=5) inserted BEFORE original expense (id=20)
+        db.transactions().insert(
+            TransactionEntity(
+                id = 5L,
+                dateEpochDay = 20_005L,
+                description = "Refund",
+                amountPaise = 2_500L,
+                categoryId = 10L,
+                accountId = 1L,
+                type = TransactionType.INCOME,
+                originalExpenseId = 20L,
+                syncId = "tx-refund-sync",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 104L,
+            )
+        )
+        db.transactions().insert(
+            TransactionEntity(
+                id = 20L,
+                dateEpochDay = 20_001L,
+                description = "Dinner",
+                amountPaise = 5_000L,
+                categoryId = 10L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                syncId = "tx-orig-sync",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 105L,
+            )
+        )
+        db.owed().insert(
+            OwedEntity(
+                id = 30L,
+                personName = "Alex",
+                amountPaise = 2_500L,
+                direction = OwedDirection.OWED_TO_ME,
+                sourceTransactionId = 20L,
+                syncId = "owed-sync-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 106L,
+            )
+        )
+        db.settlementAllocations().insert(
+            SettlementAllocationEntity(
+                id = 40L,
+                settlementTransactionId = 5L,
+                owedId = 30L,
+                appliedPaise = 2_500L,
+                personName = "Alex",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = 20_005L,
+                syncId = "alloc-sync-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 107L,
+            )
+        )
+
+        val outcome = engine.syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        // Verify table push order follows SyncOrder.TABLES
+        val pushedTables = transport.upsertCalls.map { it.first }
+        assertEquals(
+            listOf(
+                SyncTables.CATEGORIES,
+                SyncTables.ACCOUNTS,
+                SyncTables.PEOPLE,
+                SyncTables.TRANSACTIONS,
+                SyncTables.OWED,
+                SyncTables.SETTLEMENT_ALLOCATIONS,
+            ),
+            pushedTables,
+        )
+
+        // Inside ACCOUNTS push, parent account (parentAccountId == null) must precede child account
+        val pushedAccounts = transport.upsertCalls
+            .first { it.first == SyncTables.ACCOUNTS }
+            .second
+            .map { it as AccountRemoteDto }
+        assertEquals(listOf("acc-parent-sync", "acc-child-sync"), pushedAccounts.map { it.syncId })
+        assertEquals("acc-parent-sync", pushedAccounts[1].parentAccountSyncId)
+
+        // Inside TRANSACTIONS push, original expense must precede refund referencing it
+        val pushedTxs = transport.upsertCalls
+            .first { it.first == SyncTables.TRANSACTIONS }
+            .second
+            .map { it as TransactionRemoteDto }
+        assertEquals(listOf("tx-orig-sync", "tx-refund-sync"), pushedTxs.map { it.syncId })
+        assertEquals("tx-orig-sync", pushedTxs[1].originalExpenseSyncId)
+
+        // Every dirty row should now be marked SYNCED locally
+        assertEquals(0, db.syncQueries().getDirtyAccounts().size)
+        assertEquals(0, db.syncQueries().getDirtyTransactions().size)
+        assertEquals(0, db.syncQueries().getDirtySettlementAllocations().size)
+    }
+
+    @Test
+    fun naturalKeyPullReconciliation_preservesLocalPrimaryKeys() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 2_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Pre-populate local rows with local auto-generated PKs and local syncIds
+        db.categories().insert(
+            CategoryEntity(
+                id = 42L,
+                name = "Food",
+                externalKey = "default_expense_food",
+                syncId = "local-cat-42",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 100L,
+            )
+        )
+        db.accounts().insert(
+            AccountEntity(
+                id = 11L,
+                name = "Primary Bank",
+                syncId = "shared-acc-11",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        db.recurringTransactions().insert(
+            RecurringTransactionEntity(
+                id = 12L,
+                description = "Rent",
+                amountPaise = 15_000_00L,
+                categoryId = 42L,
+                accountId = 11L,
+                startDateEpochDay = 20_000L,
+                nextOccurrenceEpochDay = 20_030L,
+                syncId = "shared-rec-12",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        db.transactions().insert(
+            TransactionEntity(
+                id = 77L,
+                dateEpochDay = 20_010L,
+                description = "Imported UPI",
+                amountPaise = 499_00L,
+                categoryId = 42L,
+                accountId = 11L,
+                externalHash = "ext-hash-upi-77",
+                syncId = "local-tx-77",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 100L,
+            )
+        )
+        db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(
+                id = 88L,
+                scheduleId = 12L,
+                occurrenceEpochDay = 20_010L,
+                transactionId = 77L,
+                syncId = "local-occ-88",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 100L,
+            )
+        )
+        db.merchantRules().upsert(
+            MerchantRuleEntity(
+                normalizedMerchant = "swiggy",
+                categoryId = 42L,
+                matchCount = 2,
+                lastUpdatedAt = 100L,
+                syncId = "local-mr-swiggy",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 100L,
+            )
+        )
+
+        // Remote rows from another device carry different syncIds but matching natural keys & newer updatedAt
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(
+                syncId = "remote-cat-uuid",
+                userId = "user-1",
+                name = "Food & Dining",
+                externalKey = "default_expense_food",
+                updatedAt = 500L,
+                serverUpdatedAt = 500L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(
+                syncId = "remote-tx-uuid",
+                userId = "user-1",
+                dateEpochDay = 20_010L,
+                description = "Swiggy Order",
+                amountPaise = 499_00L,
+                categorySyncId = "remote-cat-uuid",
+                accountSyncId = "shared-acc-11",
+                externalHash = "ext-hash-upi-77",
+                updatedAt = 600L,
+                serverUpdatedAt = 600L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.RECURRING_OCCURRENCES,
+            RecurringOccurrenceRemoteDto(
+                syncId = "remote-occ-uuid",
+                userId = "user-1",
+                scheduleSyncId = "shared-rec-12",
+                occurrenceEpochDay = 20_010L,
+                transactionSyncId = "remote-tx-uuid",
+                updatedAt = 650L,
+                serverUpdatedAt = 650L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.MERCHANT_RULES,
+            MerchantRuleRemoteDto(
+                syncId = "remote-mr-uuid",
+                userId = "user-1",
+                normalizedMerchant = "swiggy",
+                categorySyncId = "remote-cat-uuid",
+                matchCount = 7,
+                lastUpdatedAt = 700L,
+                updatedAt = 700L,
+                serverUpdatedAt = 700L,
+            ),
+        )
+
+        val outcome = engine.syncNow()
+        assertEquals(SyncOutcome.Success(widgetTablesMutated = true), outcome)
+
+        // Local primary keys and row counts are preserved (no duplicates created)
+        assertEquals(1, db.categoriesList.size)
+        assertEquals(42L, db.categoriesList.single().id)
+        assertEquals("remote-cat-uuid", db.categoriesList.single().syncId)
+        assertEquals("Food & Dining", db.categoriesList.single().name)
+        assertEquals(SyncStatus.SYNCED, db.categoriesList.single().syncStatus)
+
+        assertEquals(1, db.transactionsList.size)
+        assertEquals(77L, db.transactionsList.single().id)
+        assertEquals("remote-tx-uuid", db.transactionsList.single().syncId)
+        assertEquals("Swiggy Order", db.transactionsList.single().description)
+        assertEquals(42L, db.transactionsList.single().categoryId)
+
+        assertEquals(1, db.recurringOccurrencesList.size)
+        assertEquals(88L, db.recurringOccurrencesList.single().id)
+        assertEquals("remote-occ-uuid", db.recurringOccurrencesList.single().syncId)
+        assertEquals(77L, db.recurringOccurrencesList.single().transactionId)
+
+        assertEquals(1, db.merchantRulesList.size)
+        assertEquals(7, db.merchantRulesList.single().matchCount)
+        assertEquals(42L, db.merchantRulesList.single().categoryId)
+        assertEquals("remote-mr-uuid", db.merchantRulesList.single().syncId)
+    }
+
+    @Test
+    fun lwwConflictAndSoftDeletePropagation_resolvesCorrectWinner() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 3_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        db.categories().insert(
+            CategoryEntity(
+                id = 1L,
+                name = "General",
+                syncId = "cat-1",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        db.accounts().insert(
+            AccountEntity(
+                id = 1L,
+                name = "Wallet",
+                syncId = "acc-1",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        // Tx A: local PENDING_UPDATE (ts=200) loses to remote newer (ts=500)
+        db.transactions().insert(
+            TransactionEntity(
+                id = 1L,
+                dateEpochDay = 20_000L,
+                description = "Local Stale Edit",
+                amountPaise = 1_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                syncId = "tx-a",
+                syncStatus = SyncStatus.PENDING_UPDATE,
+                updatedAt = 200L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        // Tx B: local PENDING_UPDATE (ts=900) beats remote older (ts=400)
+        db.transactions().insert(
+            TransactionEntity(
+                id = 2L,
+                dateEpochDay = 20_000L,
+                description = "Local Newer Edit",
+                amountPaise = 2_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                syncId = "tx-b",
+                syncStatus = SyncStatus.PENDING_UPDATE,
+                updatedAt = 900L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        // Tx C: local SYNCED deleted remotely via deletedAt tombstone
+        db.transactions().insert(
+            TransactionEntity(
+                id = 3L,
+                dateEpochDay = 20_000L,
+                description = "To Delete",
+                amountPaise = 3_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                syncId = "tx-c",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(
+                syncId = "tx-a",
+                userId = "user-1",
+                dateEpochDay = 20_000L,
+                description = "Remote Newer Wins",
+                amountPaise = 1_500L,
+                categorySyncId = "cat-1",
+                accountSyncId = "acc-1",
+                updatedAt = 500L,
+                serverUpdatedAt = 500L,
+            ),
+            TransactionRemoteDto(
+                syncId = "tx-b",
+                userId = "user-1",
+                dateEpochDay = 20_000L,
+                description = "Remote Older Stale",
+                amountPaise = 2_100L,
+                categorySyncId = "cat-1",
+                accountSyncId = "acc-1",
+                updatedAt = 400L,
+                serverUpdatedAt = 400L,
+            ),
+            TransactionRemoteDto(
+                syncId = "tx-c",
+                userId = "user-1",
+                dateEpochDay = 20_000L,
+                description = "To Delete",
+                amountPaise = 3_000L,
+                categorySyncId = "cat-1",
+                accountSyncId = "acc-1",
+                updatedAt = 800L,
+                serverUpdatedAt = 800L,
+                deletedAt = 800L,
+            ),
+        )
+
+        val outcome = engine.syncNow()
+        assertEquals(SyncOutcome.Success(widgetTablesMutated = true), outcome)
+
+        val txA = db.transactionsList.first { it.id == 1L }
+        assertEquals("Remote Newer Wins", txA.description)
+        assertEquals(1_500L, txA.amountPaise)
+        assertEquals(SyncStatus.SYNCED, txA.syncStatus)
+
+        val txB = db.transactionsList.first { it.id == 2L }
+        assertEquals("Local Newer Edit", txB.description)
+        assertEquals(SyncStatus.SYNCED, txB.syncStatus)
+        val remoteB = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-b") as TransactionRemoteDto
+        assertEquals("Local Newer Edit", remoteB.description)
+
+        val txC = db.transactionsList.first { it.id == 3L }
+        assertEquals(800L, txC.deletedAt)
+        assertEquals(SyncStatus.SYNCED, txC.syncStatus)
+        assertNull(db.transactions().getById(3L))
+
+        // Second run with only non-widget remote change (budget) does not mark widgetTablesMutated
+        transport.seedRemote(
+            SyncTables.BUDGETS,
+            BudgetRemoteDto(
+                syncId = "budget-1",
+                userId = "user-1",
+                categorySyncId = "cat-1",
+                monthKey = "2026-12",
+                limitPaise = 10_000_00L,
+                updatedAt = 950L,
+                serverUpdatedAt = 950L,
+            ),
+        )
+        val secondOutcome = engine.syncNow()
+        assertEquals(SyncOutcome.Success(widgetTablesMutated = false), secondOutcome)
+    }
+
+    @Test
+    fun inflightEditDuringPush_preservesDirtyStatusAndRepushesOnNextSync() = runBlocking {
+        val db = InMemorySyncDatabase()
+        var injectedInFlightEdit = false
+        val transport = FakeRemoteTransport(
+            onBeforeUpsertAck = { table, rows ->
+                if (table == SyncTables.ACCOUNTS && !injectedInFlightEdit) {
+                    injectedInFlightEdit = true
+                    val targetSyncId = rows.first().syncId
+                    val cur = db.accountsList.first { it.syncId == targetSyncId }
+                    db.accounts().update(
+                        cur.copy(
+                            name = "Edited While Uploading",
+                            updatedAt = 2_000L,
+                            syncStatus = SyncStatus.PENDING_UPDATE,
+                        )
+                    )
+                }
+            },
+        )
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 4_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        db.accounts().insert(
+            AccountEntity(
+                id = 1L,
+                name = "Initial Name",
+                syncId = "acc-inflight",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 1_000L,
+            )
+        )
+
+        engine.syncNow()
+
+        // In-flight edit bumped updatedAt from 1_000L -> 2_000L, so Push must NOT mark it SYNCED
+        val afterFirst = db.accountsList.single()
+        assertEquals("Edited While Uploading", afterFirst.name)
+        assertEquals(SyncStatus.PENDING_UPDATE, afterFirst.syncStatus)
+
+        // Second sync uploads the newer version and marks it SYNCED
+        engine.syncNow()
+        val afterSecond = db.accountsList.single()
+        assertEquals(SyncStatus.SYNCED, afterSecond.syncStatus)
+        val remoteAcc = transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-inflight") as AccountRemoteDto
+        assertEquals("Edited While Uploading", remoteAcc.name)
+    }
+
+    @Test
+    fun optInIsolation_disabledCoordinatorNeverSchedulesWorkManager() {
+        var enabled = false
+        val scheduler = RecordingSyncWorkScheduler()
+        val coordinator = WorkManagerSyncCoordinator(
+            isEnabledCheck = { enabled },
+            scheduler = scheduler,
+        )
+
+        assertFalse(coordinator.isEnabled())
+        coordinator.onLocalMutation(SyncTables.TRANSACTIONS)
+        coordinator.onLocalMutation(SyncTables.ACCOUNTS)
+        coordinator.requestImmediateSync()
+        coordinator.ensurePeriodicScheduled()
+
+        assertEquals(0, scheduler.debouncedCount)
+        assertEquals(0, scheduler.immediateCount)
+        assertEquals(0, scheduler.periodicCount)
+
+        enabled = true
+        assertTrue(coordinator.isEnabled())
+        coordinator.onLocalMutation(SyncTables.TRANSACTIONS)
+        coordinator.requestImmediateSync()
+        coordinator.ensurePeriodicScheduled()
+        coordinator.cancelAll()
+
+        assertEquals(1, scheduler.debouncedCount)
+        assertEquals(1, scheduler.immediateCount)
+        assertEquals(1, scheduler.periodicCount)
+        assertEquals(1, scheduler.cancelCount)
+    }
+
+    @Test
+    fun uniqueConflict23505RetriesAfterPull_andAuth401RefreshFailureIsPermanent() = runBlocking {
+        // 1. 23505 unique conflict triggers Pull -> Reconcile -> retry Push once and succeeds
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(failFirstPushWith23505ForTable = SyncTables.CATEGORIES)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 5_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        db.categories().insert(
+            CategoryEntity(
+                id = 1L,
+                name = "Food",
+                externalKey = "default_expense_food",
+                syncId = "local-cat-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 200L,
+            )
+        )
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(
+                syncId = "remote-cat-1",
+                userId = "user-1",
+                name = "Food",
+                externalKey = "default_expense_food",
+                updatedAt = 100L,
+                serverUpdatedAt = 5_100L,
+            ),
+        )
+        // Advance pull cursor past 0 so initial pull returns empty and force 23505 on first push
+        db.syncMetadata().upsert(SyncMetadataEntity(SyncTables.CATEGORIES, lastServerUpdatedAt = 5_100L))
+        // Inject newer remote row that only gets discovered when conflict retry resets or pulls after 23505
+        transport.replaceRemoteOn23505(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(
+                syncId = "remote-cat-1",
+                userId = "user-1",
+                name = "Food Remote",
+                externalKey = "default_expense_food",
+                updatedAt = 150L,
+                serverUpdatedAt = 5_200L,
+            ),
+        )
+
+        val conflictOutcome = engine.syncNow()
+        assertTrue(conflictOutcome is SyncOutcome.Success)
+        assertEquals("remote-cat-1", db.categoriesList.single().syncId)
+        assertEquals(SyncStatus.SYNCED, db.categoriesList.single().syncStatus)
+
+        // 2. 401 -> single refreshSession attempt -> still unauthorized => PermanentFailure
+        transport.forceAuthFailure = true
+        transport.refreshSucceeds = false
+        val authOutcome = engine.syncNow()
+        assertTrue(authOutcome is SyncOutcome.PermanentFailure)
+        assertEquals(1, transport.refreshCallCount)
+        assertNotNull(db.syncMetadata().getByTable(SyncTables.ACCOUNTS)?.lastError)
+    }
+
+    @Test
+    fun pullPagination_handles500RowBoundaryWithDuplicateServerTimestamps() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 6_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        db.categories().insert(
+            CategoryEntity(
+                id = 1L,
+                name = "General",
+                syncId = "cat-page",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        db.accounts().insert(
+            AccountEntity(
+                id = 1L,
+                name = "Bank",
+                syncId = "acc-page",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+
+        // Seed 505 transactions where boundary rows around index 500 share identical serverUpdatedAt = 5_000L
+        val seeded = (1..505).map { i ->
+            val ts = when {
+                i in 495..503 -> 5_000L
+                i > 503 -> 5_000L + (i - 503)
+                else -> 4_000L + i
+            }
+            TransactionRemoteDto(
+                syncId = "tx-page-${i.toString().padStart(4, '0')}",
+                userId = "user-1",
+                dateEpochDay = 20_000L,
+                description = "Row $i",
+                amountPaise = 100L * i,
+                categorySyncId = "cat-page",
+                accountSyncId = "acc-page",
+                updatedAt = ts,
+                serverUpdatedAt = ts,
+            )
+        }
+        transport.seedRemote(SyncTables.TRANSACTIONS, *seeded.toTypedArray())
+
+        val outcome = engine.syncNow()
+        assertEquals(SyncOutcome.Success(widgetTablesMutated = true), outcome)
+        assertEquals(505, db.transactionsList.size)
+        assertEquals(505, db.transactionsList.map { it.syncId }.toSet().size)
+        // Persisted cursor advances to the final pulled row's timestamp once last page (< 500) completes
+        assertEquals(5_002L, db.syncMetadata().getByTable(SyncTables.TRANSACTIONS)?.lastServerUpdatedAt)
+    }
+
+    private class TestSyncEnvironment(
+        private val userId: String?,
+        private val lastSyncedUserId: String? = null,
+        private val enabled: Boolean = true,
+        private val configured: Boolean = true,
+    ) : SyncEnvironment {
+        override fun isCloudSyncEnabled(): Boolean = enabled
+        override fun isSupabaseConfigured(): Boolean = configured
+        override fun getLastSyncedUserId(): String? = lastSyncedUserId
+        override suspend fun getActiveUserId(): String? = userId
+    }
+
+    private class RecordingSyncWorkScheduler : SyncWorkScheduler {
+        var debouncedCount = 0
+        var immediateCount = 0
+        var periodicCount = 0
+        var cancelCount = 0
+
+        override fun enqueueDebouncedSync() { debouncedCount++ }
+        override fun enqueueImmediateSync() { immediateCount++ }
+        override fun ensurePeriodicSync() { periodicCount++ }
+        override fun cancelAll() { cancelCount++ }
+    }
+
+    private class FakeRemoteTransport(
+        private val onBeforeUpsertAck: (suspend (String, List<SyncRemoteDto>) -> Unit)? = null,
+        private val failFirstPushWith23505ForTable: String? = null,
+    ) : SyncRemoteTransport {
+        val remoteTables = linkedMapOf<String, LinkedHashMap<String, SyncRemoteDto>>()
+        val upsertCalls = mutableListOf<Pair<String, List<SyncRemoteDto>>>()
+        private var serverClock = 10_000L
+        private var conflict23505Triggered = false
+        private var delayed23505Row: Pair<String, SyncRemoteDto>? = null
+
+        var forceAuthFailure = false
+        var refreshSucceeds = false
+        var refreshCallCount = 0
+
+        fun seedRemote(table: String, vararg dtos: SyncRemoteDto) {
+            val map = remoteTables.getOrPut(table) { linkedMapOf() }
+            for (dto in dtos) {
+                val withServerTs = copyWithServerTs(dto, dto.serverUpdatedAt ?: (++serverClock))
+                map[withServerTs.syncId] = withServerTs
+            }
+        }
+
+        fun replaceRemoteOn23505(table: String, dto: SyncRemoteDto) {
+            delayed23505Row = table to dto
+        }
+
+        override suspend fun pullPage(
+            table: String,
+            afterServerUpdatedAt: Long,
+            afterSyncId: String?,
+            limit: Int,
+        ): List<SyncRemoteDto> {
+            if (forceAuthFailure) throw SyncAuthException("HTTP 401 Unauthorized")
+            val all = remoteTables[table]?.values.orEmpty()
+                .filter { row ->
+                    val ts = row.serverUpdatedAt ?: 0L
+                    if (afterSyncId == null) {
+                        ts > afterServerUpdatedAt
+                    } else {
+                        ts > afterServerUpdatedAt || (ts == afterServerUpdatedAt && row.syncId > afterSyncId)
+                    }
+                }
+                .sortedWith(compareBy<SyncRemoteDto>({ it.serverUpdatedAt ?: 0L }, { it.syncId }))
+            return all.take(limit)
+        }
+
+        override suspend fun upsertBatch(table: String, rows: List<SyncRemoteDto>): List<UpsertAck> {
+            if (forceAuthFailure) throw SyncAuthException("HTTP 401 Unauthorized")
+            if (failFirstPushWith23505ForTable == table && !conflict23505Triggered) {
+                conflict23505Triggered = true
+                delayed23505Row?.let { (t, dto) -> seedRemote(t, dto) }
+                throw SyncUniqueConflictException("duplicate key value violates unique constraint (23505)")
+            }
+            upsertCalls += table to rows
+            onBeforeUpsertAck?.invoke(table, rows)
+
+            val map = remoteTables.getOrPut(table) { linkedMapOf() }
+            val acks = mutableListOf<UpsertAck>()
+            for (row in rows) {
+                val serverTs = ++serverClock
+                val stored = copyWithServerTs(row, serverTs)
+                map[stored.syncId] = stored
+                acks += UpsertAck(syncId = stored.syncId, serverUpdatedAt = serverTs)
+            }
+            return acks
+        }
+
+        override suspend fun refreshSession(): Boolean {
+            refreshCallCount++
+            if (refreshSucceeds) forceAuthFailure = false
+            return refreshSucceeds
+        }
+
+        private fun copyWithServerTs(dto: SyncRemoteDto, ts: Long): SyncRemoteDto = when (dto) {
+            is AccountRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is CategoryRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is TransactionRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is BudgetRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is LoanRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is OwedRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is SettlementAllocationRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is PersonRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is CardPaymentRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is FixedDepositRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is RecurringTransactionRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is RecurringOccurrenceRemoteDto -> dto.copy(serverUpdatedAt = ts)
+            is MerchantRuleRemoteDto -> dto.copy(serverUpdatedAt = ts)
+        }
+    }
+
+    private class InMemorySyncDatabase : SpendTrackDatabase() {
+        val accountsList = mutableListOf<AccountEntity>()
+        val categoriesList = mutableListOf<CategoryEntity>()
+        val transactionsList = mutableListOf<TransactionEntity>()
+        val budgetsList = mutableListOf<BudgetEntity>()
+        val loansList = mutableListOf<LoanEntity>()
+        val owedList = mutableListOf<OwedEntity>()
+        val allocationsList = mutableListOf<SettlementAllocationEntity>()
+        val peopleList = mutableListOf<PersonEntity>()
+        val cardPaymentsList = mutableListOf<CardPaymentEntity>()
+        val fixedDepositsList = mutableListOf<FixedDepositEntity>()
+        val recurringTransactionsList = mutableListOf<RecurringTransactionEntity>()
+        val recurringOccurrencesList = mutableListOf<RecurringOccurrenceEntity>()
+        val merchantRulesList = mutableListOf<MerchantRuleEntity>()
+        val metadataStore = linkedMapOf<String, SyncMetadataEntity>()
+        private val pendingFlow = MutableStateFlow(0)
+
+        private val dummyDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "inTransaction", "isOpen" -> true
+                "isWriteAheadLoggingEnabled" -> false
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    else -> null
+                }
+            }
+        } as SupportSQLiteDatabase
+
+        private val dummyHelper = Proxy.newProxyInstance(
+            SupportSQLiteOpenHelper::class.java.classLoader,
+            arrayOf(SupportSQLiteOpenHelper::class.java),
+        ) { _, method, _ ->
+            if (method.name == "getWritableDatabase" || method.name == "getReadableDatabase") dummyDb else null
+        } as SupportSQLiteOpenHelper
+
+        override val openHelper: SupportSQLiteOpenHelper = dummyHelper
+
+        init {
+            val directExecutor = Executor { it.run() }
+            RoomDatabase::class.java.declaredFields.forEach { f ->
+                f.isAccessible = true
+                when (f.name) {
+                    "mAllowMainThreadQueries", "allowMainThreadQueries" -> runCatching { f.set(this, true) }
+                    "mOpenHelper", "openHelper" -> runCatching { f.set(this, dummyHelper) }
+                    "internalTransactionExecutor", "mTransactionExecutor", "transactionExecutor" -> runCatching { f.set(this, directExecutor) }
+                    "internalQueryExecutor", "mQueryExecutor", "queryExecutor" -> runCatching { f.set(this, directExecutor) }
+                }
+            }
+        }
+
+        private fun recomputePending() {
+            pendingFlow.value =
+                accountsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                categoriesList.count { it.syncStatus != SyncStatus.SYNCED } +
+                transactionsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                budgetsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                loansList.count { it.syncStatus != SyncStatus.SYNCED } +
+                owedList.count { it.syncStatus != SyncStatus.SYNCED } +
+                allocationsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                peopleList.count { it.syncStatus != SyncStatus.SYNCED } +
+                cardPaymentsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                fixedDepositsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                recurringTransactionsList.count { it.syncStatus != SyncStatus.SYNCED } +
+                recurringOccurrencesList.count { it.syncStatus != SyncStatus.SYNCED } +
+                merchantRulesList.count { it.syncStatus != SyncStatus.SYNCED }
+        }
+
+        private val _accountsDao = object : AccountDao {
+            override fun observeAll(): Flow<List<AccountEntity>> = flowOf(accountsList.filter { it.deletedAt == null })
+            override suspend fun insert(entity: AccountEntity): Long {
+                val id = if (entity.id == 0L) (accountsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                accountsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<AccountEntity>) { entities.forEach { insert(it) } }
+            override suspend fun getById(id: Long): AccountEntity? = accountsList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun update(entity: AccountEntity) {
+                val idx = accountsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) accountsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: AccountEntity) { accountsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { accountsList.clear(); recomputePending() }
+            override suspend fun transactionCount(accountId: Long): Int = 0
+            override suspend fun recurringCount(accountId: Long): Int = 0
+        }
+
+        private val _categoriesDao = object : CategoryDao {
+            override fun observeAll(): Flow<List<CategoryEntity>> = flowOf(categoriesList.filter { it.deletedAt == null })
+            override suspend fun count(): Int = categoriesList.count { it.deletedAt == null }
+            override suspend fun insert(entity: CategoryEntity): Long {
+                val id = if (entity.id == 0L) (categoriesList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                categoriesList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<CategoryEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: CategoryEntity) {
+                val idx = categoriesList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) categoriesList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: CategoryEntity) { categoriesList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { categoriesList.clear(); recomputePending() }
+            override suspend fun transactionCount(categoryId: Long): Int = 0
+            override suspend fun budgetCount(categoryId: Long): Int = 0
+            override suspend fun recurringCount(categoryId: Long): Int = 0
+            override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name == name && it.deletedAt == null }
+        }
+
+        private val _transactionsDao = object : TransactionDao {
+            override fun observeAll(): Flow<List<TransactionEntity>> = flowOf(transactionsList.filter { it.deletedAt == null })
+            override suspend fun insert(entity: TransactionEntity): Long {
+                val id = if (entity.id == 0L) (transactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                transactionsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<TransactionEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: TransactionEntity) {
+                val idx = transactionsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) transactionsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: TransactionEntity) { transactionsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { transactionsList.clear(); recomputePending() }
+            override suspend fun getById(id: Long): TransactionEntity? = transactionsList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getByOriginalExpenseId(originalExpenseId: Long): List<TransactionEntity> =
+                transactionsList.filter { it.originalExpenseId == originalExpenseId && it.deletedAt == null }
+            override fun observeDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<TransactionEntity>> = flowOf(emptyList())
+            override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> = emptyList()
+            override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(emptyList())
+            override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) = Unit
+        }
+
+        private val _budgetsDao = object : BudgetDao {
+            override fun observeAll(): Flow<List<BudgetEntity>> = flowOf(budgetsList.filter { it.deletedAt == null })
+            override suspend fun forMonth(monthKey: String): List<BudgetEntity> = budgetsList.filter { it.monthKey == monthKey && it.deletedAt == null }
+            override suspend fun latestMonthBefore(monthKey: String): String? = null
+            override suspend fun find(categoryId: Long, monthKey: String): BudgetEntity? =
+                budgetsList.firstOrNull { it.categoryId == categoryId && it.monthKey == monthKey && it.deletedAt == null }
+            override suspend fun insert(entity: BudgetEntity): Long {
+                val id = if (entity.id == 0L) (budgetsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                budgetsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<BudgetEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: BudgetEntity) {
+                val idx = budgetsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) budgetsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: BudgetEntity) { budgetsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { budgetsList.clear(); recomputePending() }
+        }
+
+        private val _loansDao = object : LoanDao {
+            override fun observeAll(): Flow<List<LoanEntity>> = flowOf(loansList.filter { it.deletedAt == null })
+            override suspend fun insert(entity: LoanEntity): Long {
+                val id = if (entity.id == 0L) (loansList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                loansList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<LoanEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: LoanEntity) {
+                val idx = loansList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) loansList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: LoanEntity) { loansList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { loansList.clear(); recomputePending() }
+            override suspend fun getById(id: Long): LoanEntity? = loansList.firstOrNull { it.id == id && it.deletedAt == null }
+        }
+
+        private val _owedDao = object : OwedDao {
+            override fun observeAll(): Flow<List<OwedEntity>> = flowOf(owedList.filter { it.deletedAt == null })
+            override suspend fun insert(entity: OwedEntity): Long {
+                val id = if (entity.id == 0L) (owedList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                owedList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<OwedEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: OwedEntity) {
+                val idx = owedList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) owedList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: OwedEntity) { owedList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { owedList.clear(); recomputePending() }
+            override suspend fun deleteForTransaction(transactionId: Long) = Unit
+            override suspend fun getById(id: Long): OwedEntity? = owedList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getBySourceTransactionId(transactionId: Long): List<OwedEntity> = emptyList()
+            override suspend fun getByPerson(personName: String): List<OwedEntity> = emptyList()
+            override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? = null
+            override suspend fun deleteByLinkedTransactionId(transactionId: Long) = Unit
+            override suspend fun getAllLinkedTransactionIds(): List<Long> = emptyList()
+        }
+
+        private val _allocationsDao = object : SettlementAllocationDao {
+            override fun observeAll(): Flow<List<SettlementAllocationEntity>> = flowOf(allocationsList.filter { it.deletedAt == null })
+            override suspend fun getAll(): List<SettlementAllocationEntity> = allocationsList.filter { it.deletedAt == null }
+            override suspend fun getByTransactionId(transactionId: Long): List<SettlementAllocationEntity> = emptyList()
+            override suspend fun getByOwedId(owedId: Long): List<SettlementAllocationEntity> = emptyList()
+            override suspend fun getAllLinkedTransactionIds(): List<Long> = emptyList()
+            override suspend fun insert(entity: SettlementAllocationEntity): Long {
+                val id = if (entity.id == 0L) (allocationsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                allocationsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<SettlementAllocationEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: SettlementAllocationEntity) {
+                val idx = allocationsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) allocationsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: SettlementAllocationEntity) { allocationsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun deleteByTransactionId(transactionId: Long) = Unit
+            override suspend fun deleteByOwedId(owedId: Long) = Unit
+            override suspend fun clear() { allocationsList.clear(); recomputePending() }
+        }
+
+        private val _peopleDao = object : PersonDao {
+            override fun observeAll(): Flow<List<PersonEntity>> = flowOf(peopleList.filter { it.deletedAt == null })
+            override fun observeActive(): Flow<List<PersonEntity>> = flowOf(peopleList.filter { it.deletedAt == null && it.isActive })
+            override suspend fun getByNormalizedName(normalizedName: String): PersonEntity? =
+                peopleList.firstOrNull { it.normalizedName == normalizedName && it.deletedAt == null }
+            override suspend fun getById(id: Long): PersonEntity? = peopleList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun insert(person: PersonEntity): Long {
+                val id = if (person.id == 0L) (peopleList.maxOfOrNull { it.id } ?: 0L) + 1L else person.id
+                peopleList += person.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun update(person: PersonEntity) {
+                val idx = peopleList.indexOfFirst { it.id == person.id }
+                if (idx >= 0) peopleList[idx] = person
+                recomputePending()
+            }
+            override suspend fun delete(person: PersonEntity) { peopleList.removeAll { it.id == person.id }; recomputePending() }
+            override suspend fun clear() { peopleList.clear(); recomputePending() }
+        }
+
+        private val _cardPaymentsDao = object : CardPaymentDao {
+            override fun observeAll(): Flow<List<CardPaymentEntity>> = flowOf(cardPaymentsList.filter { it.deletedAt == null })
+            override suspend fun insert(entity: CardPaymentEntity): Long {
+                val id = if (entity.id == 0L) (cardPaymentsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                cardPaymentsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<CardPaymentEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: CardPaymentEntity) {
+                val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) cardPaymentsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: CardPaymentEntity) { cardPaymentsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun getById(id: Long): CardPaymentEntity? = cardPaymentsList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? = null
+            override suspend fun deleteById(id: Long): Int = 0
+            override suspend fun deleteByTransactionId(transactionId: Long) = Unit
+            override suspend fun deleteMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = Unit
+            override suspend fun clear() { cardPaymentsList.clear(); recomputePending() }
+        }
+
+        private val _fixedDepositsDao = object : FixedDepositDao {
+            override fun observeAll(): Flow<List<FixedDepositEntity>> = flowOf(fixedDepositsList.filter { it.deletedAt == null })
+            override suspend fun getById(id: Long): FixedDepositEntity? = fixedDepositsList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getDueActiveDeposits(todayEpochDay: Long): List<FixedDepositEntity> = emptyList()
+            override suspend fun activeCountForAccount(accountId: Long): Int = 0
+            override suspend fun insert(entity: FixedDepositEntity): Long {
+                val id = if (entity.id == 0L) (fixedDepositsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                fixedDepositsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<FixedDepositEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: FixedDepositEntity) {
+                val idx = fixedDepositsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) fixedDepositsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: FixedDepositEntity) { fixedDepositsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { fixedDepositsList.clear(); recomputePending() }
+        }
+
+        private val _recurringTxDao = object : RecurringTransactionDao {
+            override fun observeAll(): Flow<List<RecurringTransactionEntity>> = flowOf(recurringTransactionsList.filter { it.deletedAt == null })
+            override suspend fun getById(id: Long): RecurringTransactionEntity? = recurringTransactionsList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getDueSchedules(todayEpochDay: Long): List<RecurringTransactionEntity> = emptyList()
+            override suspend fun activeCount(): Int = 0
+            override suspend fun insert(entity: RecurringTransactionEntity): Long {
+                val id = if (entity.id == 0L) (recurringTransactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                recurringTransactionsList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<RecurringTransactionEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: RecurringTransactionEntity) {
+                val idx = recurringTransactionsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) recurringTransactionsList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: RecurringTransactionEntity) { recurringTransactionsList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun clear() { recurringTransactionsList.clear(); recomputePending() }
+        }
+
+        private val _recurringOccDao = object : RecurringOccurrenceDao {
+            override suspend fun hasOccurrence(scheduleId: Long, occurrenceEpochDay: Long): Boolean = false
+            override suspend fun insert(entity: RecurringOccurrenceEntity): Long {
+                val id = if (entity.id == 0L) (recurringOccurrencesList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                recurringOccurrencesList += entity.copy(id = id)
+                recomputePending()
+                return id
+            }
+            override suspend fun insertAll(entities: List<RecurringOccurrenceEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: RecurringOccurrenceEntity) {
+                val idx = recurringOccurrencesList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) recurringOccurrencesList[idx] = entity
+                recomputePending()
+            }
+            override suspend fun delete(entity: RecurringOccurrenceEntity) { recurringOccurrencesList.removeAll { it.id == entity.id }; recomputePending() }
+            override suspend fun forSchedule(scheduleId: Long): List<RecurringOccurrenceEntity> = emptyList()
+            override suspend fun getAll(): List<RecurringOccurrenceEntity> = recurringOccurrencesList.filter { it.deletedAt == null }
+            override suspend fun getByTransactionId(transactionId: Long): List<RecurringOccurrenceEntity> = emptyList()
+            override suspend fun deleteByTransactionId(transactionId: Long) = Unit
+            override suspend fun deleteForSchedule(scheduleId: Long) = Unit
+            override suspend fun clear() { recurringOccurrencesList.clear(); recomputePending() }
+        }
+
+        private val _merchantRulesDao = object : MerchantRuleDao {
+            override fun observeAll(): Flow<List<MerchantRuleEntity>> = flowOf(merchantRulesList.filter { it.deletedAt == null })
+            override suspend fun getByMerchant(normalizedMerchant: String): MerchantRuleEntity? =
+                merchantRulesList.firstOrNull { it.normalizedMerchant == normalizedMerchant && it.deletedAt == null }
+            override suspend fun upsert(rule: MerchantRuleEntity) {
+                merchantRulesList.removeAll { it.normalizedMerchant == rule.normalizedMerchant }
+                merchantRulesList += rule
+                recomputePending()
+            }
+            override suspend fun insertAll(rules: List<MerchantRuleEntity>) { rules.forEach { upsert(it) } }
+            override suspend fun delete(rule: MerchantRuleEntity) { merchantRulesList.remove(rule); recomputePending() }
+            override suspend fun clear() { merchantRulesList.clear(); recomputePending() }
+        }
+
+        private val _syncMetadataDao = object : SyncMetadataDao {
+            override suspend fun getByTable(tableName: String): SyncMetadataEntity? = metadataStore[tableName]
+            override suspend fun getAll(): List<SyncMetadataEntity> = metadataStore.values.toList()
+            override fun observeAll(): Flow<List<SyncMetadataEntity>> = flowOf(metadataStore.values.toList())
+            override suspend fun upsert(metadata: SyncMetadataEntity) {
+                metadataStore[metadata.tableName] = metadata
+            }
+            override suspend fun clear() { metadataStore.clear() }
+        }
+
+        private val _syncQueriesDao = object : SyncQueryDao {
+            override fun observePendingCount(): Flow<Int> = pendingFlow
+
+            override suspend fun getAccountMappings(): List<IdSyncMapping> = accountsList.map { IdSyncMapping(it.id, it.syncId) }
+            override suspend fun getCategoryMappings(): List<IdSyncMapping> = categoriesList.map { IdSyncMapping(it.id, it.syncId) }
+            override suspend fun getTransactionMappings(): List<IdSyncMapping> = transactionsList.map { IdSyncMapping(it.id, it.syncId) }
+            override suspend fun getLoanMappings(): List<IdSyncMapping> = loansList.map { IdSyncMapping(it.id, it.syncId) }
+            override suspend fun getOwedMappings(): List<IdSyncMapping> = owedList.map { IdSyncMapping(it.id, it.syncId) }
+            override suspend fun getRecurringTransactionMappings(): List<IdSyncMapping> = recurringTransactionsList.map { IdSyncMapping(it.id, it.syncId) }
+
+            override suspend fun getAccountBySyncId(syncId: String): AccountEntity? = accountsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getCategoryBySyncId(syncId: String): CategoryEntity? = categoriesList.firstOrNull { it.syncId == syncId }
+            override suspend fun getCategoryByExternalKey(externalKey: String): CategoryEntity? = categoriesList.firstOrNull { it.externalKey == externalKey }
+            override suspend fun getTransactionBySyncId(syncId: String): TransactionEntity? = transactionsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getTransactionByExternalHash(externalHash: String): TransactionEntity? = transactionsList.firstOrNull { it.externalHash == externalHash }
+            override suspend fun getBudgetBySyncId(syncId: String): BudgetEntity? = budgetsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getLoanBySyncId(syncId: String): LoanEntity? = loansList.firstOrNull { it.syncId == syncId }
+            override suspend fun getOwedBySyncId(syncId: String): OwedEntity? = owedList.firstOrNull { it.syncId == syncId }
+            override suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity? = owedList.firstOrNull { it.linkedTransactionId == linkedTransactionId }
+            override suspend fun getSettlementAllocationBySyncId(syncId: String): SettlementAllocationEntity? = allocationsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getSettlementAllocationByTxAndOwed(txId: Long, owedId: Long): SettlementAllocationEntity? =
+                allocationsList.firstOrNull { it.settlementTransactionId == txId && it.owedId == owedId }
+            override suspend fun getPersonBySyncId(syncId: String): PersonEntity? = peopleList.firstOrNull { it.syncId == syncId }
+            override suspend fun getPersonByNormalizedNameIncludingDeleted(normalizedName: String): PersonEntity? =
+                peopleList.firstOrNull { it.normalizedName == normalizedName }
+            override suspend fun getCardPaymentBySyncId(syncId: String): CardPaymentEntity? = cardPaymentsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getFixedDepositBySyncId(syncId: String): FixedDepositEntity? = fixedDepositsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getRecurringTransactionBySyncId(syncId: String): RecurringTransactionEntity? = recurringTransactionsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getRecurringOccurrenceBySyncId(syncId: String): RecurringOccurrenceEntity? = recurringOccurrencesList.firstOrNull { it.syncId == syncId }
+            override suspend fun getRecurringOccurrenceByScheduleAndDay(scheduleId: Long, occurrenceEpochDay: Long): RecurringOccurrenceEntity? =
+                recurringOccurrencesList.firstOrNull { it.scheduleId == scheduleId && it.occurrenceEpochDay == occurrenceEpochDay }
+            override suspend fun getMerchantRuleBySyncId(syncId: String): MerchantRuleEntity? = merchantRulesList.firstOrNull { it.syncId == syncId }
+            override suspend fun getMerchantRuleIncludingDeleted(normalizedMerchant: String): MerchantRuleEntity? =
+                merchantRulesList.firstOrNull { it.normalizedMerchant == normalizedMerchant }
+
+            override suspend fun getDirtyAccounts(): List<AccountEntity> = accountsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyCategories(): List<CategoryEntity> = categoriesList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyTransactions(): List<TransactionEntity> = transactionsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyBudgets(): List<BudgetEntity> = budgetsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyLoans(): List<LoanEntity> = loansList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyOwed(): List<OwedEntity> = owedList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtySettlementAllocations(): List<SettlementAllocationEntity> = allocationsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyPeople(): List<PersonEntity> = peopleList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyCardPayments(): List<CardPaymentEntity> = cardPaymentsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyFixedDeposits(): List<FixedDepositEntity> = fixedDepositsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyRecurringTransactions(): List<RecurringTransactionEntity> = recurringTransactionsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyRecurringOccurrences(): List<RecurringOccurrenceEntity> = recurringOccurrencesList.filter { it.syncStatus != SyncStatus.SYNCED }
+            override suspend fun getDirtyMerchantRules(): List<MerchantRuleEntity> = merchantRulesList.filter { it.syncStatus != SyncStatus.SYNCED }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private inline fun <reified DAO : Any> emptyDao(): DAO =
+            Proxy.newProxyInstance(DAO::class.java.classLoader, arrayOf(DAO::class.java)) { _, _, _ -> null } as DAO
+
+        override fun accounts(): AccountDao = _accountsDao
+        override fun categories(): CategoryDao = _categoriesDao
+        override fun transactions(): TransactionDao = _transactionsDao
+        override fun budgets(): BudgetDao = _budgetsDao
+        override fun loans(): LoanDao = _loansDao
+        override fun owed(): OwedDao = _owedDao
+        override fun settlementAllocations(): SettlementAllocationDao = _allocationsDao
+        override fun cardPayments(): CardPaymentDao = _cardPaymentsDao
+        override fun fixedDeposits(): FixedDepositDao = _fixedDepositsDao
+        override fun recurringTransactions(): RecurringTransactionDao = _recurringTxDao
+        override fun recurringOccurrences(): RecurringOccurrenceDao = _recurringOccDao
+        override fun importHistory(): ImportHistoryDao = emptyDao()
+        override fun people(): PersonDao = _peopleDao
+        override fun pendingTransactions(): PendingTransactionDao = emptyDao()
+        override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
+        override fun mutedSenderRules(): MutedSenderRuleDao = emptyDao()
+        override fun listenerEventLogs(): ListenerEventLogDao = emptyDao()
+        override fun syncMetadata(): SyncMetadataDao = _syncMetadataDao
+        override fun syncQueries(): SyncQueryDao = _syncQueriesDao
+
+        override fun inTransaction(): Boolean = true
+        override val isOpen: Boolean = true
+        @Deprecated("Deprecated in RoomDatabase")
+        override fun createOpenHelper(config: DatabaseConfiguration): SupportSQLiteOpenHelper = dummyHelper
+        override fun createInvalidationTracker(): InvalidationTracker =
+            InvalidationTracker(this, emptyMap(), emptyMap(), "accounts", "categories", "transactions", "sync_metadata")
+        @Deprecated("Deprecated in RoomDatabase")
+        override fun clearAllTables() {}
+    }
+}

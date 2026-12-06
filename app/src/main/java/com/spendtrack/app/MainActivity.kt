@@ -27,6 +27,7 @@ import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.SpendWiseNotificationListenerService
 import com.spendtrack.app.ui.SpendTrackApp
 import com.spendtrack.app.reminders.ReminderWorker
+import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.ui.animation.isReducedMotionEnabled
 import com.spendtrack.app.ui.security.BiometricAuthHelper
 import com.spendtrack.app.ui.security.BiometricPreferences
@@ -169,6 +170,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         SpendWiseNotificationListenerService.requestRebindIfGranted(this)
+        SyncCoordinatorProvider.get().requestImmediateSync()
     }
 
     override fun onNewIntent(intent: Intent) {

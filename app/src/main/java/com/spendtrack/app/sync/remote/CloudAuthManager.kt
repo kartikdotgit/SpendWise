@@ -3,7 +3,9 @@ package com.spendtrack.app.sync.remote
 import android.content.Context
 import android.content.SharedPreferences
 import com.spendtrack.app.data.local.SpendTrackDatabase
+import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncPreferences
+import com.spendtrack.app.sync.engine.SyncRuntimeStatus
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +54,7 @@ private class SupabaseAuthGateway(
 
     override suspend fun currentUser(allowWhileDisabled: Boolean): CloudUserIdentity? {
         val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = allowWhileDisabled) ?: return null
+        runCatching { client.auth.awaitInitialization() }
         val user = client.auth.currentUserOrNull() ?: return null
         return CloudUserIdentity(userId = user.id, email = user.email)
     }
@@ -144,15 +147,23 @@ class CloudAuthManager internal constructor(
     suspend fun setCloudSyncEnabled(enabled: Boolean) {
         if (!gateway.isConfigured()) {
             SyncPreferences.setCloudSyncEnabled(prefs, false)
+            SyncCoordinatorProvider.get().cancelAll()
+            SyncRuntimeStatus.reset()
             _authState.value = CloudAuthState.Unconfigured
             return
         }
         SyncPreferences.setCloudSyncEnabled(prefs, enabled)
         if (!enabled) {
+            SyncCoordinatorProvider.get().cancelAll()
+            SyncRuntimeStatus.reset()
             SupabaseClientProvider.clear()
             _authState.value = CloudAuthState.Disabled
         } else {
             refreshState()
+            if (_authState.value is CloudAuthState.SignedIn) {
+                SyncCoordinatorProvider.get().ensurePeriodicScheduled()
+                SyncCoordinatorProvider.get().requestImmediateSync()
+            }
         }
     }
 
@@ -208,6 +219,8 @@ class CloudAuthManager internal constructor(
         SyncPreferences.setLastSyncedUserId(prefs, user.userId)
         SyncPreferences.setCloudSyncEnabled(prefs, true)
         _authState.value = CloudAuthState.SignedIn(user.userId, user.email)
+        SyncCoordinatorProvider.get().ensurePeriodicScheduled()
+        SyncCoordinatorProvider.get().requestImmediateSync()
         return CloudAuthResult.Authenticated(user)
     }
 
@@ -219,6 +232,8 @@ class CloudAuthManager internal constructor(
         runCatching { gateway.signOut() }
         database.syncMetadata().clear()
         SyncPreferences.setCloudSyncEnabled(prefs, false)
+        SyncCoordinatorProvider.get().cancelAll()
+        SyncRuntimeStatus.reset()
         _authState.value = if (gateway.isConfigured()) CloudAuthState.Disabled else CloudAuthState.Unconfigured
     }
 

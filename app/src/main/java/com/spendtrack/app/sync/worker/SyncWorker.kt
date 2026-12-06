@@ -1,0 +1,75 @@
+package com.spendtrack.app.sync.worker
+
+import android.content.Context
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.sync.SyncPreferences
+import com.spendtrack.app.sync.engine.SyncEngine
+import com.spendtrack.app.sync.engine.SyncEnvironment
+import com.spendtrack.app.sync.engine.SyncOutcome
+import com.spendtrack.app.sync.remote.SupabaseClientProvider
+import com.spendtrack.app.sync.remote.SupabaseSyncRemoteTransport
+import com.spendtrack.app.widget.SpendTrackWidgetUpdater
+import io.github.jan.supabase.auth.auth
+
+private class AndroidSyncEnvironment(
+    private val appContext: Context,
+) : SyncEnvironment {
+    override fun isCloudSyncEnabled(): Boolean =
+        SyncPreferences.isCloudSyncEnabled(appContext)
+
+    override fun isSupabaseConfigured(): Boolean =
+        SupabaseClientProvider.isConfigured()
+
+    override fun getLastSyncedUserId(): String? =
+        SyncPreferences.getLastSyncedUserId(appContext)
+
+    override suspend fun getActiveUserId(): String? {
+        val client = SupabaseClientProvider.getOrNull(appContext) ?: return null
+        runCatching { client.auth.awaitInitialization() }
+        return client.auth.currentUserOrNull()?.id
+    }
+}
+
+internal object SyncEngineProvider {
+    @Volatile
+    private var instance: SyncEngine? = null
+
+    fun get(context: Context): SyncEngine =
+        instance ?: synchronized(this) {
+            instance ?: SyncEngine(
+                database = DatabaseProvider.get(context.applicationContext),
+                transport = SupabaseSyncRemoteTransport(context.applicationContext),
+                environment = AndroidSyncEnvironment(context.applicationContext),
+            ).also { instance = it }
+        }
+}
+
+/**
+ * WorkManager worker running one local-first Pull -> Reconcile -> Push sync pass.
+ * Exits cleanly with zero work when Cloud Sync is disabled or unconfigured.
+ */
+class SyncWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        if (!SyncPreferences.isCloudSyncEnabled(applicationContext) || !SupabaseClientProvider.isConfigured()) {
+            return Result.success()
+        }
+
+        return when (val outcome = SyncEngineProvider.get(applicationContext).syncNow()) {
+            SyncOutcome.Skipped -> Result.success()
+            is SyncOutcome.Success -> {
+                if (outcome.widgetTablesMutated) {
+                    SpendTrackWidgetUpdater.updateAll(applicationContext)
+                }
+                Result.success()
+            }
+            is SyncOutcome.RetryableFailure -> Result.retry()
+            is SyncOutcome.PermanentFailure -> Result.failure()
+        }
+    }
+}

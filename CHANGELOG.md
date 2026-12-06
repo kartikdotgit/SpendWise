@@ -5,6 +5,14 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-06
+
+### Added
+- **Optional Cloud Sync (Off by default)** via Supabase (`supabase/migrations/001_spendwise_cloud_sync.sql`), Keystore-backed session persistence (`KeystoreSessionManager`), cross-account conflict protection, and Material 3 **Cloud Sync (Optional)** settings card (`CloudSyncSettingsSection`).
+- Room schema v26 (`MIGRATION_25_26`) adding UUIDv7 `syncId`, `syncStatus`, `updatedAt`, `serverUpdatedAt`, and soft-delete `deletedAt` columns across all 13 synced tables plus local `sync_metadata`, while keeping notification logs, pending drafts, muted sender rules, import history, and raw statement/SMS/notification payloads strictly on-device.
+- Local-first `Pull -> Reconcile -> Push` sync engine (`SyncEngine`) with single-flight `Mutex`, topological push ordering including self-referential `AccountEntity.parentAccountId` and `TransactionEntity.originalExpenseId`, keyset pagination across 500-row pages, natural-key matching preserving local primary keys, LWW conflict resolution, soft-delete tombstones, 150-row batched upserts with in-flight edit protection, `23505` conflict pull-reconcile retry, and single `401` session refresh handling.
+- `WorkManagerSyncCoordinator` and `SyncWorker` providing debounced (`4s`, `REPLACE`) mutation syncs, immediate foreground/manual (`KEEP`) syncs, 6-hour periodic syncs when enabled and connected, live `SyncUiState` status (`isSyncing`, pending count, relative last synced time, error banner, **Sync Now** button), and conditional home widget updates (`SpendTrackWidgetUpdater.updateAll`) when pulled changes touch accounts, transactions, or card payments.
+
 ## [2.4.0] - 2026-12-06
 
 ### Added

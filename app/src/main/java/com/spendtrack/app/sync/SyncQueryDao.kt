@@ -3,13 +3,59 @@ package com.spendtrack.app.sync
 import androidx.room.Dao
 import androidx.room.Query
 import com.spendtrack.app.data.local.*
+import kotlinx.coroutines.flow.Flow
+
+data class IdSyncMapping(
+    val id: Long,
+    val syncId: String,
+)
 
 /**
- * Unfiltered sync queries (including soft-deleted tombstones) used by the future SyncEngine.
- * App-facing DAOs filter `deletedAt IS NULL`.
+ * Unfiltered sync queries (including soft-deleted tombstones) used by [com.spendtrack.app.sync.engine.SyncEngine]
+ * and [com.spendtrack.app.sync.engine.SyncIdMapper]. App-facing DAOs filter `deletedAt IS NULL`.
  */
 @Dao
 interface SyncQueryDao {
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM accounts WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM categories WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM transactions WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM budgets WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM loans WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM owed WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM settlement_allocations WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM people WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM card_payments WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM fixed_deposits WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM recurring_transactions WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM recurring_occurrences WHERE syncStatus != 'SYNCED') +
+            (SELECT COUNT(*) FROM merchant_rules WHERE syncStatus != 'SYNCED')
+        """
+    )
+    fun observePendingCount(): Flow<Int>
+
+    // ID <-> syncId mapping queries
+    @Query("SELECT id, syncId FROM accounts")
+    suspend fun getAccountMappings(): List<IdSyncMapping>
+
+    @Query("SELECT id, syncId FROM categories")
+    suspend fun getCategoryMappings(): List<IdSyncMapping>
+
+    @Query("SELECT id, syncId FROM transactions")
+    suspend fun getTransactionMappings(): List<IdSyncMapping>
+
+    @Query("SELECT id, syncId FROM loans")
+    suspend fun getLoanMappings(): List<IdSyncMapping>
+
+    @Query("SELECT id, syncId FROM owed")
+    suspend fun getOwedMappings(): List<IdSyncMapping>
+
+    @Query("SELECT id, syncId FROM recurring_transactions")
+    suspend fun getRecurringTransactionMappings(): List<IdSyncMapping>
+
+    // Dirty rows + syncId / natural-key lookups
     @Query("SELECT * FROM accounts WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyAccounts(): List<AccountEntity>
 
@@ -22,11 +68,17 @@ interface SyncQueryDao {
     @Query("SELECT * FROM categories WHERE syncId = :syncId LIMIT 1")
     suspend fun getCategoryBySyncId(syncId: String): CategoryEntity?
 
+    @Query("SELECT * FROM categories WHERE externalKey = :externalKey LIMIT 1")
+    suspend fun getCategoryByExternalKey(externalKey: String): CategoryEntity?
+
     @Query("SELECT * FROM transactions WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyTransactions(): List<TransactionEntity>
 
     @Query("SELECT * FROM transactions WHERE syncId = :syncId LIMIT 1")
     suspend fun getTransactionBySyncId(syncId: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE externalHash = :externalHash LIMIT 1")
+    suspend fun getTransactionByExternalHash(externalHash: String): TransactionEntity?
 
     @Query("SELECT * FROM budgets WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyBudgets(): List<BudgetEntity>
@@ -46,11 +98,17 @@ interface SyncQueryDao {
     @Query("SELECT * FROM owed WHERE syncId = :syncId LIMIT 1")
     suspend fun getOwedBySyncId(syncId: String): OwedEntity?
 
+    @Query("SELECT * FROM owed WHERE linkedTransactionId = :linkedTransactionId LIMIT 1")
+    suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity?
+
     @Query("SELECT * FROM settlement_allocations WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtySettlementAllocations(): List<SettlementAllocationEntity>
 
     @Query("SELECT * FROM settlement_allocations WHERE syncId = :syncId LIMIT 1")
     suspend fun getSettlementAllocationBySyncId(syncId: String): SettlementAllocationEntity?
+
+    @Query("SELECT * FROM settlement_allocations WHERE settlementTransactionId = :txId AND owedId = :owedId LIMIT 1")
+    suspend fun getSettlementAllocationByTxAndOwed(txId: Long, owedId: Long): SettlementAllocationEntity?
 
     @Query("SELECT * FROM people WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyPeople(): List<PersonEntity>
@@ -84,6 +142,9 @@ interface SyncQueryDao {
 
     @Query("SELECT * FROM recurring_occurrences WHERE syncId = :syncId LIMIT 1")
     suspend fun getRecurringOccurrenceBySyncId(syncId: String): RecurringOccurrenceEntity?
+
+    @Query("SELECT * FROM recurring_occurrences WHERE scheduleId = :scheduleId AND occurrenceEpochDay = :occurrenceEpochDay LIMIT 1")
+    suspend fun getRecurringOccurrenceByScheduleAndDay(scheduleId: Long, occurrenceEpochDay: Long): RecurringOccurrenceEntity?
 
     @Query("SELECT * FROM merchant_rules WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyMerchantRules(): List<MerchantRuleEntity>

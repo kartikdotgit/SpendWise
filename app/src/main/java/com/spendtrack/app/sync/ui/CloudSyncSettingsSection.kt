@@ -56,9 +56,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.remote.CloudAuthManager
 import com.spendtrack.app.sync.remote.CloudAuthResult
 import com.spendtrack.app.sync.remote.CloudAuthState
+import com.spendtrack.app.sync.worker.SyncUiState
+import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -77,10 +80,14 @@ fun CloudSyncSettingsSection(
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
 
-    val authManager = remember(context) {
-        CloudAuthManager(context.applicationContext, DatabaseProvider.get(context.applicationContext))
+    val database = remember(context) { DatabaseProvider.get(context.applicationContext) }
+    val authManager = remember(context, database) {
+        CloudAuthManager(context.applicationContext, database)
     }
     val authState by authManager.authState.collectAsState()
+    val syncUiState by remember(context, database) {
+        WorkManagerSyncCoordinator.observeUiState(context.applicationContext, database)
+    }.collectAsState(initial = SyncUiState())
 
     LaunchedEffect(authManager) {
         authManager.refreshState()
@@ -401,30 +408,128 @@ fun CloudSyncSettingsSection(
                                     color = colors.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
-                                ExpressiveCountBadge("Signed in")
+                                val badgeText = when {
+                                    syncUiState.isSyncing -> "Syncing..."
+                                    syncUiState.pendingCount > 0 -> "${syncUiState.pendingCount} pending"
+                                    else -> "Up to date"
+                                }
+                                ExpressiveCountBadge(badgeText)
+                            }
+                            val relativeLastSynced = formatRelativeSyncTime(syncUiState.lastSyncedAtEpochMs)
+                            val statusText = when {
+                                syncUiState.isSyncing -> "Syncing changes with Supabase..."
+                                syncUiState.pendingCount > 0 ->
+                                    "Last synced: $relativeLastSynced • ${syncUiState.pendingCount} pending"
+                                else -> "Last synced: $relativeLastSynced • All local changes synced"
                             }
                             Text(
-                                text = "Sync status: Connected (push/pull engine coming in Milestone 4)",
+                                text = statusText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
-                            OutlinedButton(
-                                enabled = !isBusy,
-                                onClick = {
-                                    haptics.click()
-                                    isBusy = true
-                                    scope.launch {
-                                        authManager.signOut()
-                                        isBusy = false
+                            val syncError = syncUiState.lastError
+                            if (!syncError.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.errorContainer,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.WarningAmber,
+                                            contentDescription = null,
+                                            tint = colors.onErrorContainer,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = syncError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onErrorContainer,
+                                            modifier = Modifier.weight(1f),
+                                        )
                                     }
-                                },
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Sign Out")
+                                val syncNowInteraction = remember { MutableInteractionSource() }
+                                Surface(
+                                    onClick = {
+                                        haptics.click()
+                                        SyncCoordinatorProvider.get().ensurePeriodicScheduled()
+                                        SyncCoordinatorProvider.get().requestImmediateSync()
+                                    },
+                                    enabled = !isBusy && !syncUiState.isSyncing,
+                                    interactionSource = syncNowInteraction,
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = colors.primaryContainer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 40.dp)
+                                        .pressScale(syncNowInteraction, targetScale = SpendTrackMotion.ScaleButton),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        if (syncUiState.isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.onPrimaryContainer,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            text = if (syncUiState.isSyncing) "Syncing..." else "Sync Now",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onPrimaryContainer,
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    enabled = !isBusy && !syncUiState.isSyncing,
+                                    onClick = {
+                                        haptics.click()
+                                        isBusy = true
+                                        scope.launch {
+                                            authManager.signOut()
+                                            isBusy = false
+                                        }
+                                    },
+                                ) {
+                                    Text("Sign Out")
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+internal fun formatRelativeSyncTime(
+    lastSyncedAtEpochMs: Long?,
+    nowEpochMs: Long = System.currentTimeMillis(),
+): String {
+    if (lastSyncedAtEpochMs == null || lastSyncedAtEpochMs <= 0L) return "Not synced yet"
+    val diffMs = (nowEpochMs - lastSyncedAtEpochMs).coerceAtLeast(0L)
+    return when {
+        diffMs < 60_000L -> "Just now"
+        diffMs < 3_600_000L -> "${diffMs / 60_000L}m ago"
+        diffMs < 86_400_000L -> "${diffMs / 3_600_000L}h ago"
+        else -> "${diffMs / 86_400_000L}d ago"
     }
 }
