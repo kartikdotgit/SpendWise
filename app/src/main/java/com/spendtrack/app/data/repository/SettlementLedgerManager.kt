@@ -10,6 +10,7 @@ import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.local.affectsAccountBalance
+import com.spendtrack.app.sync.*
 import com.spendtrack.app.ui.formatIndianTrimmedMoney
 import com.spendtrack.app.ui.ledger.EligibleSettlementTransaction
 import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
@@ -208,7 +209,8 @@ internal class SettlementLedgerManager(
                 originalExpenseId = owed.sourceTransactionId
             )
             val newId = database.transactions().insert(transaction)
-            database.accounts().update(account.copy(balancePaise = account.balancePaise + delta))
+            notifySyncMutation(SyncTables.TRANSACTIONS)
+            database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + delta))
             newId
         }
 
@@ -216,7 +218,7 @@ internal class SettlementLedgerManager(
         val newRepaid = owed.repaidAmountPaise + amountPaise
         val remaining = (owed.amountPaise - amountPaise).coerceAtLeast(0L)
 
-        database.owed().update(owed.copy(amountPaise = remaining, originalAmountPaise = originalAmt, repaidAmountPaise = newRepaid))
+        database.updateSyncedOwed(owed.copy(amountPaise = remaining, originalAmountPaise = originalAmt, repaidAmountPaise = newRepaid))
         onBalanceHistoryChanged(accountId, dateEpochDay)
         txId
     }
@@ -229,7 +231,7 @@ internal class SettlementLedgerManager(
             settleOwed(owed.id, amountPaise, defaultAccount.id)
         } else {
             val remaining = (owed.amountPaise - amountPaise).coerceAtLeast(0)
-            if (remaining == 0L) database.owed().delete(owed) else database.owed().update(owed.copy(amountPaise = remaining))
+            if (remaining == 0L) database.smartDeleteOwed(owed) else database.updateSyncedOwed(owed.copy(amountPaise = remaining))
         }
     }
 
@@ -287,7 +289,8 @@ internal class SettlementLedgerManager(
                 keepInAccountBalance = true,
             )
         )
-        database.accounts().update(account.copy(balancePaise = account.balancePaise + delta))
+        notifySyncMutation(SyncTables.TRANSACTIONS)
+        database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + delta))
 
         val majorityDirection = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
         val minorityDirection = if (isIncoming) OwedDirection.I_OWE else OwedDirection.OWED_TO_ME
@@ -325,6 +328,7 @@ internal class SettlementLedgerManager(
                     dateEpochDay = dateEpochDay
                 )
             )
+            notifySyncMutation(SyncTables.OWED)
         }
 
         onBalanceHistoryChanged(accountId, dateEpochDay)
@@ -342,9 +346,10 @@ internal class SettlementLedgerManager(
                 it.isIncomeCategory == isIncome
         }
         if (existing != null) {
-            return if (!existing.isSystemCategory || existing.isDisabled) {
-                val upgraded = existing.copy(isSystemCategory = true, isDisabled = false)
-                database.categories().update(upgraded)
+            val expectedKey = DefaultCategoryKeys.externalKeyFor(SETTLEMENT_ROUNDOFF_CATEGORY_NAME, isIncome)
+            return if (!existing.isSystemCategory || existing.isDisabled || existing.externalKey != expectedKey) {
+                val upgraded = existing.copy(isSystemCategory = true, isDisabled = false, externalKey = expectedKey)
+                database.updateSyncedCategory(upgraded)
                 upgraded
             } else {
                 existing
@@ -357,8 +362,10 @@ internal class SettlementLedgerManager(
             isSystemCategory = true,
             isDisabled = false,
             recordAsIncome = true,
+            externalKey = DefaultCategoryKeys.externalKeyFor(SETTLEMENT_ROUNDOFF_CATEGORY_NAME, isIncome),
         )
         val id = database.categories().insert(entity)
+        notifySyncMutation(SyncTables.CATEGORIES)
         return entity.copy(id = id)
     }
 
@@ -630,7 +637,7 @@ internal class SettlementLedgerManager(
         }
 
         val orig = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise else originalPending
-        database.owed().update(
+        database.updateSyncedOwed(
             owed.copy(
                 amountPaise = 0L,
                 originalAmountPaise = orig,
@@ -688,7 +695,8 @@ internal class SettlementLedgerManager(
                 actualSettledPaise = actualAmountPaise,
             )
         )
-        database.accounts().update(account.copy(balancePaise = account.balancePaise + delta))
+        notifySyncMutation(SyncTables.TRANSACTIONS)
+        database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + delta))
         return insertedCashId
     }
 
@@ -729,7 +737,7 @@ internal class SettlementLedgerManager(
                 originalPendingPaise = originalPendingPaise,
                 actualSettledPaise = actualSettledPaise,
             )
-        )
+        ).also { notifySyncMutation(SyncTables.TRANSACTIONS) }
     }
 
     private suspend fun offsetOpenMinorityEntries(
@@ -744,7 +752,7 @@ internal class SettlementLedgerManager(
         for (entry in openEntries.filter { it.direction == minorityDirection && it.amountPaise > 0L }.sortedBy { it.id }) {
             val applied = entry.amountPaise
             val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else applied
-            database.owed().update(
+            database.updateSyncedOwed(
                 entry.copy(
                     amountPaise = 0L,
                     originalAmountPaise = orig,
@@ -762,6 +770,7 @@ internal class SettlementLedgerManager(
                     affectedAccountBalance = affectedAccountBalance,
                 )
             )
+            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             offsetTotal += applied
         }
         return offsetTotal
@@ -791,7 +800,7 @@ internal class SettlementLedgerManager(
             val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
             val nextRepaid = entry.repaidAmountPaise + deduct
             val nextAmount = (orig - nextRepaid).coerceAtLeast(0L)
-            database.owed().update(
+            database.updateSyncedOwed(
                 entry.copy(
                     amountPaise = nextAmount,
                     originalAmountPaise = orig,
@@ -809,6 +818,7 @@ internal class SettlementLedgerManager(
                     affectedAccountBalance = affectedAccountBalance,
                 )
             )
+            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             allocated += deduct
             remaining -= deduct
         }
@@ -834,7 +844,7 @@ internal class SettlementLedgerManager(
 
         for (entry in openEntries) {
             val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
-            database.owed().update(
+            database.updateSyncedOwed(
                 entry.copy(
                     amountPaise = 0L,
                     originalAmountPaise = orig,
@@ -861,7 +871,7 @@ internal class SettlementLedgerManager(
                 val orig = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise
                 else (owed.amountPaise + owed.repaidAmountPaise)
                 val nextAmount = (orig - nextRepaid).coerceAtLeast(0L)
-                database.owed().update(
+                database.updateSyncedOwed(
                     owed.copy(
                         amountPaise = nextAmount,
                         originalAmountPaise = orig,
@@ -871,10 +881,10 @@ internal class SettlementLedgerManager(
             }
         }
         if (allocations.isNotEmpty()) {
-            database.settlementAllocations().deleteByTransactionId(transactionId)
+            database.smartDeleteSettlementAllocationsByTransaction(transactionId)
         }
         if (legacyLinked != null) {
-            database.owed().deleteByLinkedTransactionId(transactionId)
+            database.smartDeleteOwedByLinkedTransaction(transactionId)
         }
         return ReversedSettlementSummary(
             hadAnyLink = true,
@@ -900,7 +910,7 @@ internal class SettlementLedgerManager(
         for (entry in personEntries.filter { it.direction == minorityDirection && it.amountPaise > 0L }.sortedBy { it.id }) {
             val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
             val applied = entry.amountPaise
-            database.owed().update(
+            database.updateSyncedOwed(
                 entry.copy(
                     amountPaise = 0L,
                     originalAmountPaise = orig,
@@ -918,6 +928,7 @@ internal class SettlementLedgerManager(
                     affectedAccountBalance = affectedAccountBalance,
                 )
             )
+            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             offsetTotal += applied
         }
 
@@ -935,7 +946,7 @@ internal class SettlementLedgerManager(
             val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
             val nextRepaid = entry.repaidAmountPaise + deduct
             val nextAmount = (orig - nextRepaid).coerceAtLeast(0L)
-            database.owed().update(
+            database.updateSyncedOwed(
                 entry.copy(
                     amountPaise = nextAmount,
                     originalAmountPaise = orig,
@@ -953,6 +964,7 @@ internal class SettlementLedgerManager(
                     affectedAccountBalance = affectedAccountBalance,
                 )
             )
+            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             entry.sourceTransactionId?.let { allocatedSourceIds += it }
             remaining -= deduct
         }
@@ -1013,7 +1025,7 @@ internal class SettlementLedgerManager(
         if (existingLinkedPerson != null) {
             if (normalizePersonName(existingLinkedPerson) == person.normalizedName) {
                 if (tx.isExcludedFromCalculations != excludeFromCalculations || tx.keepInAccountBalance) {
-                    database.transactions().update(
+                database.updateSyncedTransaction(
                         tx.copy(
                             isExcludedFromCalculations = excludeFromCalculations,
                             keepInAccountBalance = false,
@@ -1058,7 +1070,7 @@ internal class SettlementLedgerManager(
             tx.recordAsIncome != updatedRecordAsIncome ||
             tx.originalExpenseId != resolvedOriginalExpenseId
         ) {
-            database.transactions().update(
+                database.updateSyncedTransaction(
                 tx.copy(
                     isExcludedFromCalculations = excludeFromCalculations,
                     keepInAccountBalance = false,
@@ -1077,14 +1089,14 @@ internal class SettlementLedgerManager(
         if (!reversed.hadAnyLink) return@withTransaction false
         val tx = database.transactions().getById(transactionId)
         if (tx != null && tx.isExcludedFromCalculations && reversed.hadAffectedBalanceAllocation) {
-            database.transactions().update(
+            database.updateSyncedTransaction(
                 tx.copy(
                     keepInAccountBalance = true,
                     originalExpenseId = if (tx.originalExpenseId in reversed.restoredSourceTransactionIds) null else tx.originalExpenseId,
                 )
             )
         } else if (tx != null && tx.originalExpenseId in reversed.restoredSourceTransactionIds) {
-            database.transactions().update(tx.copy(originalExpenseId = null))
+            database.updateSyncedTransaction(tx.copy(originalExpenseId = null))
         }
         true
     }

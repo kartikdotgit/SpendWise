@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.room.withTransaction
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.sync.DefaultCategoryKeys
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -113,16 +114,20 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 )
             })
             database.categories().insertAll(array("categories").objects { o ->
+                val catName = o.getString("name")
+                val isIncome = o.getBoolean("income")
                 CategoryEntity(
                     id = o.getLong("id"),
-                    name = o.getString("name"),
-                    isIncomeCategory = o.getBoolean("income"),
+                    name = catName,
+                    isIncomeCategory = isIncome,
                     isSystemFallback = o.getBoolean("fallback"),
                     isSystemCategory = o.optBoolean("isSystemCategory", false),
                     colorHex = o.optString("colorHex").takeIf { it.isNotBlank() },
                     iconName = o.optString("iconName").takeIf { it.isNotBlank() },
                     isDisabled = o.optBoolean("isDisabled", false),
-                    recordAsIncome = o.optBoolean("recordAsIncome", true)
+                    recordAsIncome = o.optBoolean("recordAsIncome", true),
+                    externalKey = o.optString("externalKey").takeIf { it.isNotBlank() }
+                        ?: DefaultCategoryKeys.externalKeyFor(catName, isIncome),
                 )
             })
             database.transactions().insertAll(array("transactions").objects { o ->

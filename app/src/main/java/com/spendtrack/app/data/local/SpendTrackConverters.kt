@@ -1,6 +1,7 @@
 package com.spendtrack.app.data.local
 
 import androidx.room.TypeConverter
+import com.spendtrack.app.sync.SyncStatus
 
 class SpendTrackConverters {
     @TypeConverter fun transactionTypeToString(value: TransactionType): String = value.name
@@ -21,4 +22,7 @@ class SpendTrackConverters {
     @TypeConverter fun pendingTransactionStatusToString(value: PendingTransactionStatus): String = value.name
     @TypeConverter fun stringToPendingTransactionStatus(value: String): PendingTransactionStatus =
         runCatching { PendingTransactionStatus.valueOf(value) }.getOrDefault(PendingTransactionStatus.PENDING)
+    @TypeConverter fun syncStatusToString(value: SyncStatus): String = value.name
+    @TypeConverter fun stringToSyncStatus(value: String): SyncStatus =
+        runCatching { SyncStatus.valueOf(value) }.getOrDefault(SyncStatus.PENDING_CREATE)
 }

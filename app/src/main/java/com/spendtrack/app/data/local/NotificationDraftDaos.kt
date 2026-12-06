@@ -141,10 +141,10 @@ interface PendingTransactionDao {
 
 @Dao
 interface MerchantRuleDao {
-    @Query("SELECT * FROM merchant_rules ORDER BY matchCount DESC, lastUpdatedAt DESC")
+    @Query("SELECT * FROM merchant_rules WHERE deletedAt IS NULL ORDER BY matchCount DESC, lastUpdatedAt DESC")
     fun observeAll(): Flow<List<MerchantRuleEntity>>
 
-    @Query("SELECT * FROM merchant_rules WHERE normalizedMerchant = :normalizedMerchant LIMIT 1")
+    @Query("SELECT * FROM merchant_rules WHERE normalizedMerchant = :normalizedMerchant AND deletedAt IS NULL LIMIT 1")
     suspend fun getByMerchant(normalizedMerchant: String): MerchantRuleEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

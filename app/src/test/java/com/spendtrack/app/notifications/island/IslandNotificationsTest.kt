@@ -912,6 +912,11 @@ class IslandNotificationsTest {
                 return id
             }
             override suspend fun insertAll(entities: List<RecurringOccurrenceEntity>) { occurrencesList.addAll(entities) }
+            override suspend fun update(entity: RecurringOccurrenceEntity) {
+                val idx = occurrencesList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) occurrencesList[idx] = entity
+            }
+            override suspend fun delete(entity: RecurringOccurrenceEntity) { occurrencesList.removeAll { it.id == entity.id } }
             override suspend fun forSchedule(scheduleId: Long): List<RecurringOccurrenceEntity> =
                 occurrencesList.filter { it.scheduleId == scheduleId }
             override suspend fun getAll(): List<RecurringOccurrenceEntity> = occurrencesList.toList()
@@ -1031,6 +1036,8 @@ class IslandNotificationsTest {
         override fun merchantRules(): MerchantRuleDao = _merchantRules
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRules
         override fun listenerEventLogs(): ListenerEventLogDao = _logs
+        override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = stubDao()
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = stubDao()
         override fun inTransaction(): Boolean = true
         @Deprecated("Test stub")
         override val isOpen: Boolean = true

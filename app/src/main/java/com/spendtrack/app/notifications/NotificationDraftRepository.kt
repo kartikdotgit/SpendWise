@@ -15,6 +15,8 @@ import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.sync.smartDeleteMerchantRule
+import com.spendtrack.app.sync.upsertSyncedMerchantRule
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -835,7 +837,7 @@ class NotificationDraftRepository(
     }
 
     suspend fun deleteMerchantRule(rule: MerchantRuleEntity) {
-        database.merchantRules().delete(rule)
+        database.smartDeleteMerchantRule(rule)
     }
 
     private suspend fun upsertMerchantRule(
@@ -845,16 +847,10 @@ class NotificationDraftRepository(
     ) {
         val key = MerchantRuleNormalizer.normalizeKey(merchantName)
         if (key.isBlank()) return
-        val existing = database.merchantRules().getByMerchant(key)
-        val now = System.currentTimeMillis()
-        database.merchantRules().upsert(
-            MerchantRuleEntity(
-                normalizedMerchant = key,
-                categoryId = categoryId,
-                defaultType = type,
-                matchCount = (existing?.matchCount ?: 0) + 1,
-                lastUpdatedAt = now
-            )
+        database.upsertSyncedMerchantRule(
+            normalizedMerchant = key,
+            categoryId = categoryId,
+            defaultType = type,
         )
     }
 

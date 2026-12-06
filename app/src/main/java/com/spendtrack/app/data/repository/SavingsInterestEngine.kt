@@ -12,6 +12,7 @@ import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.sync.*
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 
@@ -106,11 +107,17 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
         val existingInterestCategory = database.categories().observeAll().first()
             .firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }
         val catId = existingInterestCategory?.id
-            ?: database.categories().insert(CategoryEntity(name = "Interest", isIncomeCategory = true))
+            ?: database.categories().insert(
+                CategoryEntity(
+                    name = "Interest",
+                    isIncomeCategory = true,
+                    externalKey = DefaultCategoryKeys.externalKeyFor("Interest", isIncomeCategory = true),
+                )
+            ).also { notifySyncMutation(SyncTables.CATEGORIES) }
         val recordAsIncome = existingInterestCategory?.recordAsIncome ?: true
 
         val updatedCursor = maxOf(account.lastInterestPostingEpochDay ?: Long.MIN_VALUE, calculationPeriodEndEpochDay)
-        database.accounts().update(
+        database.updateSyncedAccount(
             account.copy(
                 balancePaise = account.balancePaise + amountPaise,
                 lastInterestPostingEpochDay = updatedCursor
@@ -127,7 +134,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             isExcludedFromCalculations = false,
             recordAsIncome = recordAsIncome
         )
-        database.transactions().insert(tx)
+        database.transactions().insert(tx).also { notifySyncMutation(SyncTables.TRANSACTIONS) }
     }
 
     suspend fun previewMissingDailyInterest(
@@ -191,7 +198,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 )
                 if (tx.dateEpochDay != expectedPosting) {
                     val repaired = tx.copy(dateEpochDay = expectedPosting)
-                    database.transactions().update(repaired)
+                    database.updateSyncedTransaction(repaired)
                     allTransactions[index] = repaired
                     fixedDatesCount++
                 }
@@ -200,7 +207,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
 
         val normalizedAccount = if (isSliceAccount && account.interestCreditFrequency != InterestCreditFrequency.DAILY.name) {
             account.copy(interestCreditFrequency = InterestCreditFrequency.DAILY.name).also {
-                database.accounts().update(it)
+                database.updateSyncedAccount(it)
             }
         } else {
             account
@@ -489,7 +496,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             }
             var reversedPaise = 0L
             for (interestTx in toDelete) {
-                database.transactions().delete(interestTx)
+                database.smartDeleteTransaction(interestTx)
                 allTransactions.removeAll { it.id == interestTx.id }
                 reversedPaise += interestTx.amountPaise
             }
@@ -503,7 +510,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 lastInterestPostingEpochDay = resetCursor,
                 interestCreditFrequency = InterestCreditFrequency.DAILY.name
             )
-            database.accounts().update(refreshedAccount)
+            database.updateSyncedAccount(refreshedAccount)
 
             val categoryId = database.categories().observeAll().first()
                 .firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }?.id
@@ -662,8 +669,13 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                                 categoryId = existingIncomeInterest.id
                                 interestRecordAsIncome = existingIncomeInterest.recordAsIncome
                             } else {
-                                val newCategory = CategoryEntity(name = "Interest", isIncomeCategory = true)
+                                val newCategory = CategoryEntity(
+                                    name = "Interest",
+                                    isIncomeCategory = true,
+                                    externalKey = DefaultCategoryKeys.externalKeyFor("Interest", isIncomeCategory = true),
+                                )
                                 categoryId = database.categories().insert(newCategory)
+                                notifySyncMutation(SyncTables.CATEGORIES)
                                 interestRecordAsIncome = newCategory.recordAsIncome
                             }
                         } else if (interestRecordAsIncome == null) {
@@ -685,6 +697,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                             recordAsIncome = interestRecordAsIncome
                         )
                         val txId = database.transactions().insert(transaction)
+                        notifySyncMutation(SyncTables.TRANSACTIONS)
                         val insertedTx = transaction.copy(id = txId)
                         allTransactions += insertedTx
                         if (frequency == InterestCreditFrequency.DAILY) {
@@ -714,7 +727,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 nextDay = period.end.plusDays(1)
             }
             if (cursor != account.lastInterestPostingEpochDay || currentBalance != account.balancePaise) {
-                database.accounts().update(account.copy(balancePaise = currentBalance, lastInterestPostingEpochDay = cursor))
+                database.updateSyncedAccount(account.copy(balancePaise = currentBalance, lastInterestPostingEpochDay = cursor))
             }
             return postedCount to categoryId
         }

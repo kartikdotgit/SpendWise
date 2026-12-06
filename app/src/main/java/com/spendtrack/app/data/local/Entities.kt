@@ -5,9 +5,18 @@ import androidx.room.Entity
 import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.spendtrack.app.sync.SyncStatus
+import com.spendtrack.app.sync.SyncableEntity
+import com.spendtrack.app.sync.UuidV7
 
 /** Money is stored in minor units (paise) to avoid floating-point accounting errors. */
-@Entity(tableName = "accounts")
+@Entity(
+    tableName = "accounts",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class AccountEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -26,9 +35,20 @@ data class AccountEntity(
     val interestRateSchedule: String = "",
     val isSliceAtom: Boolean = false,
     val parentAccountId: Long? = null,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
-@Entity(tableName = "categories")
+@Entity(
+    tableName = "categories",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -39,7 +59,13 @@ data class CategoryEntity(
     val iconName: String? = null,
     val isDisabled: Boolean = false,
     val recordAsIncome: Boolean = true,
-)
+    val externalKey: String? = null,
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 @Entity(
     tableName = "transactions",
@@ -50,7 +76,10 @@ data class CategoryEntity(
         Index(value = ["categoryId"]),
         Index(value = ["type"]),
         Index(value = ["originalExpenseId"]),
-        Index(value = ["settlementGroupId"])
+        Index(value = ["settlementGroupId"]),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+        Index(value = ["externalHash"])
     ]
 )
 data class TransactionEntity(
@@ -79,7 +108,13 @@ data class TransactionEntity(
     val affectsWalletBalance: Boolean = true,
     val originalPendingPaise: Long? = null,
     val actualSettledPaise: Long? = null,
-) {
+    val externalHash: String? = null,
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity {
     val isExcludedFromReports: Boolean
         get() = isExcludedFromCalculations
 }
@@ -106,15 +141,32 @@ fun affectsAccountBalance(
                 (tx.originalExpenseId != null && !tx.isLoanRepayment)
             )
 
-@Entity(tableName = "budgets")
+@Entity(
+    tableName = "budgets",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class BudgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val categoryId: Long,
     val monthKey: String,
     val limitPaise: Long,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
-@Entity(tableName = "loans")
+@Entity(
+    tableName = "loans",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class LoanEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -127,12 +179,19 @@ data class LoanEntity(
     val principalPaidPaise: Long,
     val interestPaidPaise: Long,
     val includeInNetWorth: Boolean = true,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 @Entity(
     tableName = "owed",
     indices = [
-        Index(value = ["linkedTransactionId"], unique = true)
+        Index(value = ["linkedTransactionId"], unique = true),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
     ]
 )
 data class OwedEntity(
@@ -147,7 +206,12 @@ data class OwedEntity(
     val linkedTransactionId: Long? = null,
     val isSettlement: Boolean = false,
     val dateEpochDay: Long? = null,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 enum class OwedDirection { OWED_TO_ME, I_OWE }
 
@@ -156,7 +220,9 @@ enum class OwedDirection { OWED_TO_ME, I_OWE }
     indices = [
         Index(value = ["settlementTransactionId"]),
         Index(value = ["owedId"]),
-        Index(value = ["settlementTransactionId", "owedId"], unique = true)
+        Index(value = ["settlementTransactionId", "owedId"], unique = true),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
     ]
 )
 data class SettlementAllocationEntity(
@@ -168,20 +234,41 @@ data class SettlementAllocationEntity(
     val direction: OwedDirection,
     val dateEpochDay: Long,
     val affectedAccountBalance: Boolean = true,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
-@Entity(tableName = "people", indices = [Index(value = ["normalizedName"], unique = true)])
+@Entity(
+    tableName = "people",
+    indices = [
+        Index(value = ["normalizedName"], unique = true),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class PersonEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val normalizedName: String,
-    val isActive: Boolean = true
-)
+    val isActive: Boolean = true,
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 /** A transfer, intentionally separate from transactions so it never becomes spending or income. */
 @Entity(
     tableName = "card_payments",
-    indices = [Index(value = ["transactionId"])]
+    indices = [
+        Index(value = ["transactionId"]),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
 )
 data class CardPaymentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -190,7 +277,12 @@ data class CardPaymentEntity(
     val amountPaise: Long,
     val dateEpochDay: Long,
     val transactionId: Long? = null,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 enum class FixedDepositStatus {
     ACTIVE,
@@ -204,7 +296,13 @@ enum class CompoundingFrequency(val periodsPerYear: Int, val displayName: String
     YEARLY(1, "Yearly")
 }
 
-@Entity(tableName = "fixed_deposits")
+@Entity(
+    tableName = "fixed_deposits",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class FixedDepositEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -218,7 +316,12 @@ data class FixedDepositEntity(
     val status: FixedDepositStatus = FixedDepositStatus.ACTIVE,
     val compoundingFrequency: CompoundingFrequency = CompoundingFrequency.QUARTERLY,
     val isExisting: Boolean = false,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 enum class RecurrenceFrequency(val displayName: String) {
     DAILY("Daily"),
@@ -227,7 +330,13 @@ enum class RecurrenceFrequency(val displayName: String) {
     YEARLY("Yearly")
 }
 
-@Entity(tableName = "recurring_transactions")
+@Entity(
+    tableName = "recurring_transactions",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class RecurringTransactionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val description: String,
@@ -244,12 +353,19 @@ data class RecurringTransactionEntity(
     val mySharePaise: Long? = null,
     val sharedWith: String = "",
     val destinationAccountId: Long? = null,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 @Entity(
     tableName = "recurring_occurrences",
     indices = [
-        Index(value = ["scheduleId", "occurrenceEpochDay"], unique = true)
+        Index(value = ["scheduleId", "occurrenceEpochDay"], unique = true),
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
     ]
 )
 data class RecurringOccurrenceEntity(
@@ -257,4 +373,9 @@ data class RecurringOccurrenceEntity(
     val scheduleId: Long,
     val occurrenceEpochDay: Long,
     val transactionId: Long,
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity

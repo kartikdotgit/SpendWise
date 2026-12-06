@@ -11,6 +11,7 @@ import com.spendtrack.app.data.local.RecurringTransactionScheduler
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.sync.*
 import java.time.LocalDate
 
 internal data class RecurringProcessingResult(
@@ -49,7 +50,7 @@ internal class FixedDepositAndRecurringManager(
         require(!account.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
         if (!isExisting) {
             require(account.balancePaise >= principalPaise) { "Insufficient account balance" }
-            database.accounts().update(account.copy(balancePaise = account.balancePaise - principalPaise))
+            database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise - principalPaise))
         }
 
         database.fixedDeposits().insert(
@@ -66,13 +67,13 @@ internal class FixedDepositAndRecurringManager(
                 compoundingFrequency = compoundingFrequency,
                 isExisting = isExisting
             )
-        )
+        ).also { notifySyncMutation(SyncTables.FIXED_DEPOSITS) }
     }
 
     suspend fun updateFixedDeposit(fd: FixedDepositEntity) = database.withTransaction {
         val previous = database.fixedDeposits().getById(fd.id) ?: error("Deposit not found")
         if (previous.status == FixedDepositStatus.MATURED) {
-            database.fixedDeposits().update(
+            database.updateSyncedFixedDeposit(
                 previous.copy(
                     name = fd.name.trim(),
                     description = fd.description.trim()
@@ -95,17 +96,17 @@ internal class FixedDepositAndRecurringManager(
                 if (diff > 0) {
                     require(account.balancePaise >= diff) { "Insufficient account balance" }
                 }
-                database.accounts().update(account.copy(balancePaise = account.balancePaise - diff))
+                database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise - diff))
             } else {
                 val oldAccount = database.accounts().getById(previous.linkedAccountId) ?: error("Previous account not found")
                 val newAccount = database.accounts().getById(fd.linkedAccountId) ?: error("New account not found")
                 require(!newAccount.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
                 require(newAccount.balancePaise >= fd.principalPaise) { "Insufficient account balance in new account" }
-                database.accounts().update(oldAccount.copy(balancePaise = oldAccount.balancePaise + previous.principalPaise))
-                database.accounts().update(newAccount.copy(balancePaise = newAccount.balancePaise - fd.principalPaise))
+                database.updateSyncedAccount(oldAccount.copy(balancePaise = oldAccount.balancePaise + previous.principalPaise))
+                database.updateSyncedAccount(newAccount.copy(balancePaise = newAccount.balancePaise - fd.principalPaise))
             }
         }
-        database.fixedDeposits().update(
+        database.updateSyncedFixedDeposit(
             fd.copy(
                 name = fd.name.trim(),
                 description = fd.description.trim()
@@ -118,10 +119,10 @@ internal class FixedDepositAndRecurringManager(
         if (current.status == FixedDepositStatus.ACTIVE && !current.isExisting) {
             val account = database.accounts().getById(current.linkedAccountId)
             if (account != null) {
-                database.accounts().update(account.copy(balancePaise = account.balancePaise + current.principalPaise))
+                database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + current.principalPaise))
             }
         }
-        database.fixedDeposits().delete(current)
+        database.smartDeleteFixedDeposit(current)
     }
 
     suspend fun matureFixedDeposit(fdId: Long, maturityEpochDay: Long = LocalDate.now().toEpochDay()): Boolean = database.withTransaction {
@@ -134,8 +135,13 @@ internal class FixedDepositAndRecurringManager(
             val category = (database.categories().getByName("FD Interest")
                 ?: database.categories().getByName("Interest"))
                 ?: run {
-                    val newCat = CategoryEntity(name = "FD Interest", isIncomeCategory = true)
+                    val newCat = CategoryEntity(
+                        name = "FD Interest",
+                        isIncomeCategory = true,
+                        externalKey = DefaultCategoryKeys.externalKeyFor("FD Interest", isIncomeCategory = true),
+                    )
                     val catId = database.categories().insert(newCat)
+                    notifySyncMutation(SyncTables.CATEGORIES)
                     newCat.copy(id = catId)
                 }
             database.transactions().insert(
@@ -149,10 +155,11 @@ internal class FixedDepositAndRecurringManager(
                     recordAsIncome = category.recordAsIncome
                 )
             )
+            notifySyncMutation(SyncTables.TRANSACTIONS)
         }
 
-        database.accounts().update(account.copy(balancePaise = account.balancePaise + fd.maturityAmountPaise))
-        database.fixedDeposits().update(fd.copy(status = FixedDepositStatus.MATURED))
+        database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + fd.maturityAmountPaise))
+        database.updateSyncedFixedDeposit(fd.copy(status = FixedDepositStatus.MATURED))
         onBalanceHistoryChanged(account.id, maturityEpochDay)
         true
     }
@@ -175,6 +182,7 @@ internal class FixedDepositAndRecurringManager(
 
     suspend fun addRecurringTransaction(schedule: RecurringTransactionEntity, todayEpochDay: Long = LocalDate.now().toEpochDay()): Long = database.withTransaction {
         val id = database.recurringTransactions().insert(schedule)
+        notifySyncMutation(SyncTables.RECURRING_TRANSACTIONS)
         val saved = schedule.copy(id = id)
         if (saved.isEnabled && saved.nextOccurrenceEpochDay <= todayEpochDay) {
             processDueRecurringSchedule(saved, todayEpochDay)
@@ -182,17 +190,17 @@ internal class FixedDepositAndRecurringManager(
         id
     }
 
-    suspend fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = database.recurringTransactions().update(schedule)
+    suspend fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = database.updateSyncedRecurringTransaction(schedule)
 
     suspend fun deleteRecurringTransaction(schedule: RecurringTransactionEntity) = database.withTransaction {
         // Deleting schedule does NOT delete historical transactions that were already generated
-        database.recurringOccurrences().deleteForSchedule(schedule.id)
-        database.recurringTransactions().delete(schedule)
+        database.smartDeleteRecurringOccurrencesForSchedule(schedule.id)
+        database.smartDeleteRecurringTransaction(schedule)
     }
 
     suspend fun toggleRecurringTransaction(id: Long, isEnabled: Boolean) = database.withTransaction {
         val schedule = database.recurringTransactions().getById(id) ?: return@withTransaction
-        database.recurringTransactions().update(schedule.copy(isEnabled = isEnabled))
+        database.updateSyncedRecurringTransaction(schedule.copy(isEnabled = isEnabled))
     }
 
     suspend fun processDueRecurringTransactions(todayEpochDay: Long = LocalDate.now().toEpochDay()): Int =
@@ -246,6 +254,7 @@ internal class FixedDepositAndRecurringManager(
                         transactionId = txId
                     )
                 )
+                notifySyncMutation(SyncTables.RECURRING_OCCURRENCES)
                 generatedCount++
             }
 
@@ -263,7 +272,7 @@ internal class FixedDepositAndRecurringManager(
             updatedSchedule = updatedSchedule.copy(isEnabled = false, nextOccurrenceEpochDay = currentNext)
         }
 
-        database.recurringTransactions().update(updatedSchedule)
+        database.updateSyncedRecurringTransaction(updatedSchedule)
         return generatedCount
     }
 }
