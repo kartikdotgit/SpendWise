@@ -4,8 +4,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Package visibility strictly for allowlisted SMS, UPI, and Indian banking apps (no INTERNET or QUERY_ALL_PACKAGES) -->
+    <!-- Package visibility strictly for allowlisted SMS, UPI, email, and Indian banking apps (no QUERY_ALL_PACKAGES) -->
     <queries>
         <package android:name="com.google.android.apps.messaging" />
         <package android:name="com.android.mms" />
@@ -46,7 +48,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_spendtrack"
-        android:label="SpendWise"
+        android:label="${appLabel}"
         android:roundIcon="@mipmap/ic_spendtrack_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.SpendTrack">
@@ -145,8 +147,8 @@
             android:name=".notifications.DraftActionReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.spendtrack.app.notifications.ACTION_SAVE_DRAFT" />
-                <action android:name="com.spendtrack.app.notifications.ACTION_DISMISS_DRAFT" />
+                <action android:name="${applicationId}.notifications.ACTION_SAVE_DRAFT" />
+                <action android:name="${applicationId}.notifications.ACTION_DISMISS_DRAFT" />
             </intent-filter>
         </receiver>
 
@@ -154,8 +156,8 @@
             android:name=".notifications.island.ReminderActionReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.spendtrack.app.reminders.ACTION_DISMISS_REMINDER" />
-                <action android:name="com.spendtrack.app.reminders.ACTION_PAUSE_RECURRING" />
+                <action android:name="${applicationId}.reminders.ACTION_DISMISS_REMINDER" />
+                <action android:name="${applicationId}.reminders.ACTION_PAUSE_RECURRING" />
             </intent-filter>
         </receiver>
 

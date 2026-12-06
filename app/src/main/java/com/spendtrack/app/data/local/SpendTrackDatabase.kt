@@ -25,7 +25,7 @@ import androidx.room.TypeConverters
         SettlementAllocationEntity::class
     ],
     version = 25,
-    exportSchema = false,
+    exportSchema = true,
 )
 @TypeConverters(SpendTrackConverters::class)
 abstract class SpendTrackDatabase : RoomDatabase() {

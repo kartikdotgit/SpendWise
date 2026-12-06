@@ -48,6 +48,7 @@ import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.MainActivity
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.DatabaseProvider
@@ -158,7 +159,7 @@ class CardWidgetConfigActivity : FragmentActivity() {
                             onOpenSpendTrack = {
                                 startActivity(
                                     Intent(this, MainActivity::class.java).apply {
-                                        action = "com.spendtrack.app.widget.accounts"
+                                        action = "${BuildConfig.APPLICATION_ID}.widget.accounts"
                                         putExtra("extra_action", "accounts")
                                     }
                                 )

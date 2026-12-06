@@ -3,6 +3,7 @@ package com.spendtrack.app.notifications.island
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.repository.FinanceRepository
@@ -75,8 +76,8 @@ class ReminderActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_DISMISS_REMINDER = "com.spendtrack.app.reminders.ACTION_DISMISS_REMINDER"
-        const val ACTION_PAUSE_RECURRING = "com.spendtrack.app.reminders.ACTION_PAUSE_RECURRING"
+        const val ACTION_DISMISS_REMINDER = "${BuildConfig.APPLICATION_ID}.reminders.ACTION_DISMISS_REMINDER"
+        const val ACTION_PAUSE_RECURRING = "${BuildConfig.APPLICATION_ID}.reminders.ACTION_PAUSE_RECURRING"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_REMINDER_DISMISS_KEY = "extra_reminder_dismiss_key"
         const val EXTRA_RECURRING_ID = "extra_recurring_id"

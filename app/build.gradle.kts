@@ -36,6 +36,8 @@ android {
         targetSdk = 37
         versionCode = 7
         versionName = "2.4.0"
+        manifestPlaceholders["appLabel"] = "SpendWise"
+        buildConfigField("String", "DB_NAME", "\"spendtrack.db\"")
     }
 
     buildFeatures {
@@ -70,7 +72,18 @@ android {
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        create("cloudTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".cloud"
+            manifestPlaceholders["appLabel"] = "SpendWise Cloud"
+            buildConfigField("String", "DB_NAME", "\"spendwise_cloud.db\"")
+            matchingFallbacks += listOf("debug")
+        }
     }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {

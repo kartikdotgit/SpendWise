@@ -17,6 +17,7 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.provideContent
 import androidx.glance.currentState
 import androidx.glance.state.PreferencesGlanceStateDefinition
+import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.security.BiometricPreferences
@@ -68,7 +69,7 @@ class SpendTrackCardGaugeWidget : GlanceAppWidget() {
                 buildWidgetLaunchIntent(context, action = "accounts")
             } else {
                 Intent(context, CardWidgetConfigActivity::class.java).apply {
-                    action = "com.spendtrack.app.widget.CONFIGURE_CARD_$appWidgetId"
+                    action = "${BuildConfig.APPLICATION_ID}.widget.CONFIGURE_CARD_$appWidgetId"
                     data = Uri.parse("spendtrack://card_widget/configure/$appWidgetId")
                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

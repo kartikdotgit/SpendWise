@@ -753,7 +753,9 @@ class NotificationAutoDraftSystemTest {
             File("app/src/main/AndroidManifest.xml")
         ).first { it.exists() }.readText()
 
-        assertFalse("App must NEVER declare INTERNET permission", manifest.contains("android.permission.INTERNET"))
+        assertFalse("App must NEVER declare QUERY_ALL_PACKAGES permission", manifest.contains("android.permission.QUERY_ALL_PACKAGES"))
+        assertTrue(manifest.contains("android.permission.INTERNET"))
+        assertTrue(manifest.contains("android.permission.ACCESS_NETWORK_STATE"))
         assertTrue(manifest.contains("SpendWiseNotificationListenerService"))
         assertTrue(manifest.contains("BIND_NOTIFICATION_LISTENER_SERVICE"))
         assertTrue(manifest.contains("DraftActionReceiver"))
@@ -1212,7 +1214,8 @@ class NotificationAutoDraftSystemTest {
         assertTrue(manifestText.contains(".notifications.ListenerRebindReceiver"))
         assertTrue(manifestText.contains("android.intent.action.MY_PACKAGE_REPLACED"))
         assertTrue(manifestText.contains("android.intent.action.BOOT_COMPLETED"))
-        assertFalse(manifestText.contains("android.permission.INTERNET"))
+        assertTrue(manifestText.contains("android.permission.INTERNET"))
+        assertTrue(manifestText.contains("android.permission.ACCESS_NETWORK_STATE"))
         assertFalse(manifestText.contains("RECEIVE_SENSITIVE_NOTIFICATIONS"))
 
         SpendWiseNotificationListenerService.setListenerBoundForTest(true, 1_700_000_000_000L)
