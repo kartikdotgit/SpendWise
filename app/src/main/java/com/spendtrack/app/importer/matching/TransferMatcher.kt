@@ -63,7 +63,8 @@ object TransferMatcher {
 
                 // Mark creditTx as duplicate or excluded so we don't import it twice
                 val excludedCredit = creditTx.copy(
-                    status = com.spendtrack.app.importer.model.ImportStatus.EXCLUDED
+                    status = com.spendtrack.app.importer.model.ImportStatus.EXCLUDED,
+                    reviewStatus = com.spendtrack.app.importer.model.ReviewStatus.REMOVED
                 )
 
                 result[if (tx1.direction == Direction.DEBIT) i else matchIndex] = matchedTransfer

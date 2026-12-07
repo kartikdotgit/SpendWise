@@ -59,8 +59,10 @@ class MainActivity : FragmentActivity() {
     }
 
     private val createBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        val text = pendingBackupText
+        val cacheFile = java.io.File(cacheDir, "pending_backup.json")
+        val text = pendingBackupText ?: runCatching { if (cacheFile.exists()) cacheFile.readText() else null }.getOrNull()
         pendingBackupText = null
+        runCatching { if (cacheFile.exists()) cacheFile.delete() }
         if (text != null && uri != null) {
             lifecycleScope.launch(Dispatchers.IO) {
                 val result = runCatching {
@@ -122,6 +124,12 @@ class MainActivity : FragmentActivity() {
         }
         if (savedInstanceState == null) {
             consumeLaunchIntent(intent)
+        } else {
+            widgetAction = savedInstanceState.getString(STATE_WIDGET_ACTION)
+            draftDeepLinkDraftId = savedInstanceState.takeIf { it.containsKey(STATE_DRAFT_DEEP_LINK_ID) }?.getLong(STATE_DRAFT_DEEP_LINK_ID)
+            cardPaymentDeepLinkCardId = savedInstanceState.takeIf { it.containsKey(STATE_CARD_PAYMENT_CARD_ID) }?.getLong(STATE_CARD_PAYMENT_CARD_ID)
+            cardPaymentDeepLinkAmountPaise = savedInstanceState.takeIf { it.containsKey(STATE_CARD_PAYMENT_AMOUNT) }?.getLong(STATE_CARD_PAYMENT_AMOUNT)
+            deepLinkNotificationId = savedInstanceState.takeIf { it.containsKey(STATE_DEEP_LINK_NOTIF_ID) }?.getInt(STATE_DEEP_LINK_NOTIF_ID)
         }
         biometricEnabled = BiometricPreferences.isEnabled(this)
         isUnlocked = if (!biometricEnabled) {
@@ -200,6 +208,11 @@ class MainActivity : FragmentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_IS_UNLOCKED, isUnlocked)
+        widgetAction?.let { outState.putString(STATE_WIDGET_ACTION, it) }
+        draftDeepLinkDraftId?.let { outState.putLong(STATE_DRAFT_DEEP_LINK_ID, it) }
+        cardPaymentDeepLinkCardId?.let { outState.putLong(STATE_CARD_PAYMENT_CARD_ID, it) }
+        cardPaymentDeepLinkAmountPaise?.let { outState.putLong(STATE_CARD_PAYMENT_AMOUNT, it) }
+        deepLinkNotificationId?.let { outState.putInt(STATE_DEEP_LINK_NOTIF_ID, it) }
     }
 
     private fun pickRestoreBackup() {
@@ -212,10 +225,12 @@ class MainActivity : FragmentActivity() {
 
     private fun saveBackup(text: String) {
         pendingBackupText = text
+        runCatching { java.io.File(cacheDir, "pending_backup.json").writeText(text) }
         try {
             createBackupLauncher.launch(DailyBackupManager.backupFileName(java.time.LocalDate.now()))
         } catch (error: Exception) {
             pendingBackupText = null
+            runCatching { java.io.File(cacheDir, "pending_backup.json").delete() }
             Toast.makeText(this, error.localizedMessage ?: "Unable to open save dialog", Toast.LENGTH_LONG).show()
         }
     }
@@ -269,5 +284,10 @@ class MainActivity : FragmentActivity() {
 
     private companion object {
         const val STATE_IS_UNLOCKED = "spendtrack_is_unlocked"
+        private const val STATE_WIDGET_ACTION = "spendtrack_widget_action"
+        private const val STATE_DRAFT_DEEP_LINK_ID = "spendtrack_draft_deep_link_id"
+        private const val STATE_CARD_PAYMENT_CARD_ID = "spendtrack_card_payment_card_id"
+        private const val STATE_CARD_PAYMENT_AMOUNT = "spendtrack_card_payment_amount"
+        private const val STATE_DEEP_LINK_NOTIF_ID = "spendtrack_deep_link_notif_id"
     }
 }

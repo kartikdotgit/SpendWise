@@ -880,7 +880,7 @@ private fun TransactionReviewCard(
                 val statusText = when (transaction.reviewStatus) {
                     ReviewStatus.ACCEPTED -> "Accepted"
                     ReviewStatus.EDITED -> "Edited"
-                    ReviewStatus.REMOVED -> "Excluded"
+                    ReviewStatus.REMOVED -> if (transaction.status == ImportStatus.EXCLUDED) "Excluded (Transfer)" else "Excluded"
                     ReviewStatus.PENDING -> when {
                         transaction.status == ImportStatus.DUPLICATE -> "Duplicate"
                         transaction.status == ImportStatus.POSSIBLE_DUPLICATE -> "Possible Dup"

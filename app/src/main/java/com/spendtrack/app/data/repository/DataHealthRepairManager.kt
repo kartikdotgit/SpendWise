@@ -97,11 +97,9 @@ internal class DataHealthRepairManager(
                     ensurePerson(entry.personName)
                     val person = database.people().getByNormalizedName(key)
                     if (person != null) {
-                        val refreshedTx = database.transactions().getById(tx.id) ?: tx
-                        if (refreshedTx.isExcludedFromCalculations && !refreshedTx.keepInAccountBalance) {
-                            database.updateSyncedTransaction(refreshedTx.copy(keepInAccountBalance = true))
+                        runCatching {
+                            settlementManager.linkTransactionToSettlementInternal(tx.id, person.id, excludeFromCalculations = true)
                         }
-                        settlementManager.linkTransactionToSettlementInternal(tx.id, person.id, excludeFromCalculations = true)
                     }
                 }
                 malformedOwedFixed++

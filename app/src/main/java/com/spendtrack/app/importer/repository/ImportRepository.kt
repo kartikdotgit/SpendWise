@@ -6,6 +6,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.ImportHistoryEntity
 import com.spendtrack.app.data.local.InterestCreditFrequency
 import com.spendtrack.app.data.local.SavingsInterestCalculator
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -186,17 +187,27 @@ class ImportRepository(private val db: SpendTrackDatabase) {
 
                             if (!tx.isExcludedFromCalculations) {
                                 val source = db.accounts().getById(tx.sourceAccountId)
+                                val dest = if (destAccountId != null) db.accounts().getById(destAccountId) else null
+                                val isSingleStatementCredit = destAccountId == null && tx.direction == Direction.CREDIT
                                 if (source != null) {
-                                    // sourceAccountId is always "From Account", regardless of original statement direction
-                                    val srcDelta = if (source.isCreditCard) tx.amountPaise else -tx.amountPaise
+                                    if (isSingleStatementCredit) {
+                                        require(SliceAccountPolicy.canReceiveTransaction(source, TransactionType.TRANSFER)) {
+                                            "Slice Atom pocket cannot receive direct transfers"
+                                        }
+                                    }
+                                    val srcDelta = if (isSingleStatementCredit) {
+                                        if (source.isCreditCard) -tx.amountPaise else tx.amountPaise
+                                    } else {
+                                        if (source.isCreditCard) tx.amountPaise else -tx.amountPaise
+                                    }
                                     db.updateSyncedAccount(source.copy(balancePaise = source.balancePaise + srcDelta))
                                 }
-                                if (destAccountId != null) {
-                                    val dest = db.accounts().getById(destAccountId)
-                                    if (dest != null) {
-                                        val dstDelta = if (dest.isCreditCard) -tx.amountPaise else tx.amountPaise
-                                        db.updateSyncedAccount(dest.copy(balancePaise = dest.balancePaise + dstDelta))
+                                if (dest != null) {
+                                    require(SliceAccountPolicy.canReceiveTransaction(dest, TransactionType.TRANSFER, source)) {
+                                        "Slice Atom pocket cannot receive transfers from ${source?.name ?: "this account"}"
                                     }
+                                    val dstDelta = if (dest.isCreditCard) -tx.amountPaise else tx.amountPaise
+                                    db.updateSyncedAccount(dest.copy(balancePaise = dest.balancePaise + dstDelta))
                                 }
                             }
                             trackAffected(tx.sourceAccountId, tx.dateEpochDay)

@@ -81,7 +81,8 @@ class SliceCreditCardParser : StatementParser {
                         val direction = if (isRepayment) Direction.CREDIT else Direction.DEBIT
 
                         val txType = when {
-                            merchant.contains("Repayment", ignoreCase = true) || merchant.contains("Payment", ignoreCase = true) ->
+                            direction == Direction.CREDIT &&
+                                (merchant.contains("Repayment", ignoreCase = true) || merchant.contains("Payment", ignoreCase = true)) ->
                                 ImporterTransactionType.CARD_PAYMENT
                             direction == Direction.CREDIT ->
                                 ImporterTransactionType.REFUND

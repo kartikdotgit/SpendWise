@@ -88,21 +88,33 @@ internal class FixedDepositAndRecurringManager(
         require(fd.maturityDateEpochDay > fd.startDateEpochDay) { "Maturity date must be after start date" }
         require(fd.maturityAmountPaise >= fd.principalPaise) { "Maturity amount must be at least principal" }
 
-        if (!previous.isExisting && !fd.isExisting) {
-            if (previous.linkedAccountId == fd.linkedAccountId) {
-                val account = database.accounts().getById(fd.linkedAccountId) ?: error("Account not found")
-                require(!account.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
-                val diff = fd.principalPaise - previous.principalPaise
-                if (diff > 0) {
-                    require(account.balancePaise >= diff) { "Insufficient account balance" }
+        when {
+            !previous.isExisting && !fd.isExisting -> {
+                if (previous.linkedAccountId == fd.linkedAccountId) {
+                    val account = database.accounts().getById(fd.linkedAccountId) ?: error("Account not found")
+                    require(!account.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
+                    val diff = fd.principalPaise - previous.principalPaise
+                    if (diff > 0) {
+                        require(account.balancePaise >= diff) { "Insufficient account balance" }
+                    }
+                    database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise - diff))
+                } else {
+                    val oldAccount = database.accounts().getById(previous.linkedAccountId) ?: error("Previous account not found")
+                    val newAccount = database.accounts().getById(fd.linkedAccountId) ?: error("New account not found")
+                    require(!newAccount.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
+                    require(newAccount.balancePaise >= fd.principalPaise) { "Insufficient account balance in new account" }
+                    database.updateSyncedAccount(oldAccount.copy(balancePaise = oldAccount.balancePaise + previous.principalPaise))
+                    database.updateSyncedAccount(newAccount.copy(balancePaise = newAccount.balancePaise - fd.principalPaise))
                 }
-                database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise - diff))
-            } else {
+            }
+            !previous.isExisting && fd.isExisting -> {
                 val oldAccount = database.accounts().getById(previous.linkedAccountId) ?: error("Previous account not found")
-                val newAccount = database.accounts().getById(fd.linkedAccountId) ?: error("New account not found")
-                require(!newAccount.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
-                require(newAccount.balancePaise >= fd.principalPaise) { "Insufficient account balance in new account" }
                 database.updateSyncedAccount(oldAccount.copy(balancePaise = oldAccount.balancePaise + previous.principalPaise))
+            }
+            previous.isExisting && !fd.isExisting -> {
+                val newAccount = database.accounts().getById(fd.linkedAccountId) ?: error("Account not found")
+                require(!newAccount.isCreditCard) { "Fixed deposits cannot be linked to credit cards" }
+                require(newAccount.balancePaise >= fd.principalPaise) { "Insufficient account balance" }
                 database.updateSyncedAccount(newAccount.copy(balancePaise = newAccount.balancePaise - fd.principalPaise))
             }
         }

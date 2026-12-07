@@ -210,7 +210,15 @@ object NetWorthCalculator {
                 estimateNetOwedCreatedBySharedExpense(tx)
             }
         }
-        val prevOwedPaise = netOwedPaise - sharedOwedCreatedAfterCutoff
+        val settledOwedAfterCutoff = owed.sumOf { entry ->
+            if (!entry.isSettlement || entry.linkedTransactionId == null || (entry.dateEpochDay ?: 0L) <= compareCutoffEpoch) {
+                0L
+            } else when (entry.direction) {
+                OwedDirection.OWED_TO_ME -> entry.amountPaise
+                OwedDirection.I_OWE -> -entry.amountPaise
+            }
+        }
+        val prevOwedPaise = netOwedPaise - sharedOwedCreatedAfterCutoff + settledOwedAfterCutoff
 
         // Reverse FD principal moves between cash and active FD holdings across the cutoff boundary
         val newActiveFdPrincipalAfterCutoff = activeFds.sumOf { fd ->

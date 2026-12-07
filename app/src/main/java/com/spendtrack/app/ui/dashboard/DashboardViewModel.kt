@@ -209,20 +209,25 @@ class DashboardViewModel(
             settlementAllocations = extras.settlementAllocations,
         )
 
-        val compareCutoffEpoch = comparisonDate.toEpochDay()
+        val isCompletedPastMonth = selectedMonth.isBefore(YearMonth.from(todayDate))
+        val prevMonthEndEpoch = if (isCompletedPastMonth) {
+            selectedMonth.minusMonths(1).atEndOfMonth().toEpochDay()
+        } else {
+            comparisonDate.toEpochDay()
+        }
         val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
 
         val prevSpending = transactions.filter {
             it.type == TransactionType.EXPENSE &&
                 !it.isExcludedFromCalculations &&
-                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
+                it.dateEpochDay in prevMonthStartEpoch..prevMonthEndEpoch
         }.sumOf { it.mySharePaise ?: it.amountPaise }
 
         val prevIncome = transactions.filter {
             it.type == TransactionType.INCOME &&
                 !it.isExcludedFromCalculations &&
                 it.recordAsIncome &&
-                it.dateEpochDay in prevMonthStartEpoch..compareCutoffEpoch
+                it.dateEpochDay in prevMonthStartEpoch..prevMonthEndEpoch
         }.sumOf { it.amountPaise }
 
         val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
