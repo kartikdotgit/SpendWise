@@ -1,15 +1,22 @@
 package com.spendtrack.app.sync.remote
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import io.github.jan.supabase.auth.SessionManager
 import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -19,37 +26,54 @@ import javax.crypto.spec.GCMParameterSpec
  * Android Keystore (`AES/GCM/NoPadding`) backed [SessionManager] for Supabase Auth sessions.
  * Never persists plaintext access or refresh tokens to SharedPreferences.
  */
-class KeystoreSessionManager(
-    context: Context,
+class KeystoreSessionManager internal constructor(
+    private val prefsProvider: () -> SharedPreferences,
+    private val cipherEncrypt: ((ByteArray) -> String)? = null,
+    private val cipherDecrypt: ((String) -> ByteArray)? = null,
 ) : SessionManager {
-    private val appContext = context.applicationContext
-    private val prefs by lazy {
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
+    constructor(context: Context) : this(
+        prefsProvider = {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        },
+    )
+
+    private val prefs: SharedPreferences by lazy(prefsProvider)
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun saveSession(session: UserSession) = withContext(Dispatchers.IO) {
-        val raw = json.encodeToString(UserSession.serializer(), session).toByteArray(Charsets.UTF_8)
-        val encrypted = encrypt(raw)
-        prefs.edit().putString(KEY_ENCRYPTED_SESSION, encrypted).apply()
+        sessionMutex.withLock {
+            val raw = json.encodeToString(UserSession.serializer(), session).toByteArray(Charsets.UTF_8)
+            val encrypted = cipherEncrypt?.invoke(raw) ?: encrypt(raw)
+            prefs.edit().putString(KEY_ENCRYPTED_SESSION, encrypted).commit()
+            Unit
+        }
     }
 
     override suspend fun loadSession(): UserSession =
         loadSessionOrNull() ?: error("No encrypted Supabase session stored")
 
     override suspend fun loadSessionOrNull(): UserSession? = withContext(Dispatchers.IO) {
-        val encoded = prefs.getString(KEY_ENCRYPTED_SESSION, null) ?: return@withContext null
-        runCatching {
-            val plaintext = decrypt(encoded)
-            json.decodeFromString(UserSession.serializer(), plaintext.toString(Charsets.UTF_8))
-        }.getOrElse {
-            prefs.edit().remove(KEY_ENCRYPTED_SESSION).apply()
-            null
+        sessionMutex.withLock {
+            val encoded = prefs.getString(KEY_ENCRYPTED_SESSION, null) ?: return@withContext null
+            try {
+                val plaintext = cipherDecrypt?.invoke(encoded) ?: decrypt(encoded)
+                json.decodeFromString(UserSession.serializer(), plaintext.toString(Charsets.UTF_8))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                if (isPermanentSessionCorruption(t)) {
+                    prefs.edit().remove(KEY_ENCRYPTED_SESSION).commit()
+                }
+                null
+            }
         }
     }
 
     override suspend fun deleteSession() = withContext(Dispatchers.IO) {
-        prefs.edit().remove(KEY_ENCRYPTED_SESSION).apply()
+        sessionMutex.withLock {
+            prefs.edit().remove(KEY_ENCRYPTED_SESSION).commit()
+            Unit
+        }
     }
 
     private fun encrypt(plaintext: ByteArray): String {
@@ -95,10 +119,19 @@ class KeystoreSessionManager(
     }
 
     companion object {
+        private val sessionMutex = Mutex()
         private const val PREFS_NAME = "spendtrack_sync_session_enc"
-        private const val KEY_ENCRYPTED_SESSION = "session_v1"
+        internal const val KEY_ENCRYPTED_SESSION = "session_v1"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "spendwise_cloud_session_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+        private fun isPermanentSessionCorruption(error: Throwable): Boolean = when (error) {
+            is AEADBadTagException,
+            is UnrecoverableKeyException,
+            is IllegalArgumentException,
+            is SerializationException -> true
+            else -> error.cause?.let(::isPermanentSessionCorruption) ?: false
+        }
     }
 }

@@ -744,56 +744,11 @@ internal fun SmallMetric(
     modifier: Modifier,
     trend: MetricTrend? = null
 ) {
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val baseValueStyle = MaterialTheme.typography.titleMedium.copy(
+    val valueStyle = MaterialTheme.typography.titleMedium.copy(
         fontSize = 15.5.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.3).sp
     ).tabular()
-    val compactValueStyle = baseValueStyle.copy(
-        fontSize = 14.25.sp,
-        letterSpacing = (-0.35).sp
-    )
-    val tightValueStyle = baseValueStyle.copy(
-        fontSize = 13.sp,
-        letterSpacing = (-0.35).sp
-    )
-    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
-    var innerWidthPx by remember { mutableIntStateOf(0) }
-
-    val gapFullPx = with(density) { 6.dp.roundToPx() }
-    val gapCompactPx = with(density) { 4.dp.roundToPx() }
-    val pillArrowPx = with(density) { 10.dp.roundToPx() }
-    val pillExtraPx = with(density) { 12.dp.roundToPx() } // 5dp*2 horizontal pad + 2dp spacedBy
-    val safetyBufferPx = with(density) { 6.dp.roundToPx() }
-
-    val fullValuePx = remember(value, baseValueStyle, textMeasurer, density) {
-        textMeasurer.measure(value, style = baseValueStyle, maxLines = 1, softWrap = false).size.width
-    }
-    val compactValuePx = remember(value, compactValueStyle, textMeasurer, density) {
-        textMeasurer.measure(value, style = compactValueStyle, maxLines = 1, softWrap = false).size.width
-    }
-    val tightValuePx = remember(value, tightValueStyle, textMeasurer, density) {
-        textMeasurer.measure(value, style = tightValueStyle, maxLines = 1, softWrap = false).size.width
-    }
-    val pillTextPx = remember(trend, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
-        if (trend == null) 0 else {
-            pillArrowPx +
-                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
-                pillExtraPx
-        }
-    }
-
-    val fitsFullInline = trend == null || innerWidthPx <= 0 || (fullValuePx + gapFullPx + pillTextPx + safetyBufferPx) <= innerWidthPx
-    val fitsCompactInline = !fitsFullInline && (compactValuePx + gapCompactPx + pillTextPx + safetyBufferPx) <= innerWidthPx
-    val fitsTightInline = !fitsFullInline && !fitsCompactInline && (tightValuePx + gapCompactPx + pillTextPx + safetyBufferPx) <= innerWidthPx
-    val stackTrendBelow = !fitsFullInline && !fitsCompactInline && !fitsTightInline
-    val activeValueStyle = when {
-        fitsCompactInline -> compactValueStyle
-        fitsTightInline -> tightValueStyle
-        else -> baseValueStyle
-    }
 
     Card(
         modifier = modifier,
@@ -804,60 +759,50 @@ internal fun SmallMetric(
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { innerWidthPx = it.width },
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (fitsCompactInline || fitsTightInline) 4.dp else 6.dp)
-                ) {
-                    val reducedMotion = rememberReducedMotionEnabled()
-                    AnimatedContent(
-                        targetState = value,
-                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                        label = "SmallMetricValue",
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) { targetVal ->
-                        Text(
-                            targetVal,
-                            style = activeValueStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            autoSize = TextAutoSize.StepBased(
-                                minFontSize = 11.sp,
-                                maxFontSize = activeValueStyle.fontSize,
-                                stepSize = 0.25.sp
-                            )
-                        )
-                    }
-                    if (trend != null) {
-                        if (!stackTrendBelow) {
-                            MetricTrendPill(trend)
-                        }
-                    }
-                }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(end = if (trend != null) 6.dp else 0.dp)
+                )
                 if (trend != null) {
-                    if (stackTrendBelow) {
-                        MetricTrendPill(trend)
-                    }
+                    MetricTrendPill(trend)
                 }
+            }
+            val reducedMotion = rememberReducedMotionEnabled()
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
+                label = "SmallMetricValue",
+                modifier = Modifier.fillMaxWidth()
+            ) { targetVal ->
+                Text(
+                    targetVal,
+                    style = valueStyle,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                    autoSize = TextAutoSize.StepBased(
+                        minFontSize = 11.sp,
+                        maxFontSize = valueStyle.fontSize,
+                        stepSize = 0.25.sp
+                    )
+                )
             }
         }
     }

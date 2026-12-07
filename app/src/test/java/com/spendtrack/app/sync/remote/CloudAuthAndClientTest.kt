@@ -2,8 +2,24 @@ package com.spendtrack.app.sync.remote
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.work.ListenableWorker
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.sync.*
+import com.spendtrack.app.sync.engine.SyncOutcome
+import com.spendtrack.app.sync.worker.SyncWorker
+import io.github.jan.supabase.auth.user.UserSession
+import io.github.jan.supabase.exceptions.HttpRequestException
+import io.github.jan.supabase.postgrest.exception.PostgrestRestException
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.statement.HttpResponse
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpProtocolVersion
+import io.ktor.http.HttpStatusCode
+import io.ktor.util.date.GMTDate
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -11,6 +27,9 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import java.lang.reflect.Proxy
+import javax.crypto.AEADBadTagException
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Instant
 
 class CloudAuthAndClientTest {
 
@@ -275,6 +294,164 @@ class CloudAuthAndClientTest {
         assertNull((okRes as CloudActionResult.Success).note)
     }
 
+    @Test
+    fun cloudAuthManager_setCloudSyncEnabledWithoutSession_staysDisabled() = runBlocking {
+        val prefs = fakePrefs(mutableMapOf())
+        val fakeDb = fakeDb(mutableListOf(), mutableListOf())
+        val manager = CloudAuthManager(
+            prefs = prefs,
+            database = fakeDb,
+            gateway = FakeGateway(configured = true, onCurrentUser = { null }),
+        )
+        manager.setCloudSyncEnabled(true)
+        assertEquals(CloudAuthState.Disabled, manager.authState.value)
+        assertFalse(SyncPreferences.isCloudSyncEnabled(prefs))
+    }
+
+    @Test
+    fun keystoreSessionManager_preservesOnTransientError_wipesOnCorruption_andSerializesConcurrency() = runBlocking {
+        val backing = mutableMapOf<String, Any?>()
+        val prefs = fakePrefs(backing)
+        var transientMode = false
+        var corruptMode = false
+
+        val manager = KeystoreSessionManager(
+            prefsProvider = { prefs },
+            cipherEncrypt = { bytes -> "enc:" + String(bytes, Charsets.UTF_8) },
+            cipherDecrypt = { encoded ->
+                if (transientMode) throw RuntimeException("Keystore locked temporarily")
+                if (corruptMode) throw AEADBadTagException("Key invalidated")
+                encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8)
+            },
+        )
+
+        val session = UserSession(
+            accessToken = "tok-acc",
+            refreshToken = "tok-ref",
+            expiresIn = 3600L,
+            tokenType = "bearer",
+            user = null,
+        )
+        manager.saveSession(session)
+        assertEquals("tok-acc", manager.loadSessionOrNull()?.accessToken)
+
+        // Transient error returns null WITHOUT deleting stored ciphertext
+        transientMode = true
+        assertNull(manager.loadSessionOrNull())
+        assertTrue(backing.containsKey(KeystoreSessionManager.KEY_ENCRYPTED_SESSION))
+        transientMode = false
+        assertEquals("tok-ref", manager.loadSessionOrNull()?.refreshToken)
+
+        // Permanent AEADBadTagException wipes stored ciphertext
+        corruptMode = true
+        assertNull(manager.loadSessionOrNull())
+        assertFalse(backing.containsKey(KeystoreSessionManager.KEY_ENCRYPTED_SESSION))
+
+        // Concurrent saves/loads serialize cleanly under shared Mutex
+        corruptMode = false
+        (1..20).map { idx ->
+            async {
+                manager.saveSession(session.copy(accessToken = "tok-$idx"))
+                manager.loadSessionOrNull()
+            }
+        }.awaitAll()
+        assertNotNull(manager.loadSessionOrNull())
+    }
+
+    @Test
+    fun syncRemoteTransport_mapsHttpAndPostgrestErrors_andRethrowsCancellation() = runBlocking {
+        val transport = SupabaseSyncRemoteTransport(unsafeAllocateContext())
+
+        var authCaught = false
+        try {
+            transport.mapExceptions(SyncTables.ACCOUNTS) {
+                throw PostgrestRestException("unauthorized", null, null, "401", fakeHttpResponse(HttpStatusCode.Unauthorized))
+            }
+        } catch (_: SyncAuthException) {
+            authCaught = true
+        }
+        assertTrue(authCaught)
+
+        var uniqueCaught = false
+        try {
+            transport.mapExceptions(SyncTables.BUDGETS) {
+                throw PostgrestRestException("conflict", null, null, "23505", fakeHttpResponse(HttpStatusCode.Conflict))
+            }
+        } catch (_: SyncUniqueConflictException) {
+            uniqueCaught = true
+        }
+        assertTrue(uniqueCaught)
+
+        var transientCaught = false
+        try {
+            transport.mapExceptions(SyncTables.TRANSACTIONS) {
+                throw HttpRequestException("timeout", HttpRequestBuilder())
+            }
+        } catch (_: SyncTransientException) {
+            transientCaught = true
+        }
+        assertTrue(transientCaught)
+
+        var cancelCaught = false
+        try {
+            transport.mapExceptions(SyncTables.ACCOUNTS) {
+                throw CancellationException("job cancelled")
+            }
+        } catch (_: CancellationException) {
+            cancelCaught = true
+        }
+        assertTrue(cancelCaught)
+    }
+
+    @Test
+    fun syncWorker_executeSyncWork_handlesDisabledSkippedSuccessRetryAndPermanent() = runBlocking {
+        var widgetsUpdated = 0
+        assertEquals(
+            ListenableWorker.Result.success(),
+            SyncWorker.executeSyncWork(
+                isEnabled = { false },
+                runSync = { error("Should not run when disabled") },
+                onWidgetUpdate = { widgetsUpdated++ },
+            ),
+        )
+        assertEquals(
+            ListenableWorker.Result.success(),
+            SyncWorker.executeSyncWork(
+                isEnabled = { true },
+                runSync = { SyncOutcome.Skipped },
+                onWidgetUpdate = { widgetsUpdated++ },
+            ),
+        )
+        assertEquals(0, widgetsUpdated)
+
+        assertEquals(
+            ListenableWorker.Result.success(),
+            SyncWorker.executeSyncWork(
+                isEnabled = { true },
+                runSync = { SyncOutcome.Success(widgetTablesMutated = true) },
+                onWidgetUpdate = { widgetsUpdated++ },
+            ),
+        )
+        assertEquals(1, widgetsUpdated)
+
+        assertEquals(
+            ListenableWorker.Result.retry(),
+            SyncWorker.executeSyncWork(
+                isEnabled = { true },
+                runSync = { SyncOutcome.RetryableFailure("network") },
+                onWidgetUpdate = {},
+            ),
+        )
+        assertEquals(
+            ListenableWorker.Result.failure(),
+            SyncWorker.executeSyncWork(
+                isEnabled = { true },
+                runSync = { SyncOutcome.PermanentFailure("auth") },
+                onWidgetUpdate = {},
+            ),
+        )
+    }
+
     private class FakeGateway(
         private val configured: Boolean = true,
         private val onCurrentUser: suspend () -> CloudUserIdentity? = { null },
@@ -392,5 +569,38 @@ class CloudAuthAndClientTest {
                 override fun clearAllTables() {}
             }
         }
+    }
+
+    private fun fakeHttpResponse(status: HttpStatusCode): HttpResponse = object : HttpResponse() {
+        override val call: io.ktor.client.call.HttpClientCall
+            get() {
+                val f = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+                val u = f.get(null) as sun.misc.Unsafe
+                val c = u.allocateInstance(io.ktor.client.call.HttpClientCall::class.java) as io.ktor.client.call.HttpClientCall
+                val reqProxy = Proxy.newProxyInstance(
+                    io.ktor.client.request.HttpRequest::class.java.classLoader,
+                    arrayOf(io.ktor.client.request.HttpRequest::class.java)
+                ) { _, method, _ ->
+                    when (method.name) {
+                        "getUrl" -> io.ktor.http.Url("https://example.supabase.co/rest/v1/test")
+                        "getMethod" -> io.ktor.http.HttpMethod.Get
+                        "getHeaders" -> io.ktor.http.Headers.Empty
+                        else -> null
+                    }
+                }
+                io.ktor.client.call.HttpClientCall::class.java.getDeclaredField("request").apply {
+                    isAccessible = true
+                    set(c, reqProxy)
+                }
+                return c
+            }
+        override val status: HttpStatusCode = status
+        override val version: HttpProtocolVersion = HttpProtocolVersion.HTTP_1_1
+        override val requestTime: GMTDate = GMTDate.START
+        override val responseTime: GMTDate = GMTDate.START
+        @io.ktor.utils.io.InternalAPI
+        override val rawContent: ByteReadChannel = ByteReadChannel.Empty
+        override val headers: io.ktor.http.Headers = io.ktor.http.Headers.Empty
+        override val coroutineContext: kotlin.coroutines.CoroutineContext = kotlin.coroutines.EmptyCoroutineContext
     }
 }

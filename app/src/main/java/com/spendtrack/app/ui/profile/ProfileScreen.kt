@@ -298,7 +298,10 @@ fun ProfileScreen(
         // Cloud Sync (Optional) Card
         item {
             val toggleChecked = authState is CloudAuthState.SignedOut || authState is CloudAuthState.SignedIn
-            val canToggle = authState !is CloudAuthState.Unconfigured && !uiState.isSyncToggleBusy && !uiState.isSigningOut
+            val canToggle = authState !is CloudAuthState.Unconfigured &&
+                !uiState.isSyncToggleBusy &&
+                !uiState.isSigningOut &&
+                !syncState.isSyncing
             val (headerIcon, headerBg, headerTint) = when (authState) {
                 is CloudAuthState.SignedIn -> Triple(Icons.Outlined.CloudDone, colors.primaryContainer, colors.onPrimaryContainer)
                 is CloudAuthState.CrossAccountConflict -> Triple(Icons.Outlined.WarningAmber, colors.errorContainer, colors.onErrorContainer)
@@ -356,7 +359,11 @@ fun ProfileScreen(
                             checked = toggleChecked,
                             enabled = canToggle,
                             onCheckedChange = { checked ->
-                                viewModel.setCloudSyncEnabled(checked)
+                                if (checked && authState !is CloudAuthState.SignedIn) {
+                                    onOpenLogin()
+                                } else {
+                                    viewModel.setCloudSyncEnabled(checked)
+                                }
                             },
                         )
                     }

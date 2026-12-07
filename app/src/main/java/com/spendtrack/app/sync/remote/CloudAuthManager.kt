@@ -13,9 +13,12 @@ import io.github.jan.supabase.auth.OtpVerifyResult
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.user.UserInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -160,6 +163,12 @@ private class SupabaseAuthGateway(
     override suspend fun updateDisplayName(displayName: String) {
         val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = false)
             ?: return
+        try {
+            client.auth.awaitInitialization()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
         client.auth.updateUser {
             data {
                 put("full_name", displayName)
@@ -168,10 +177,27 @@ private class SupabaseAuthGateway(
     }
 
     override suspend fun signOut() {
-        runCatching {
-            SupabaseClientProvider.getOrNull(context, allowWhileDisabled = true)?.auth?.signOut()
+        try {
+            val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = true)
+            if (client != null) {
+                try {
+                    client.auth.awaitInitialization()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                }
+                client.auth.signOut()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
         }
-        runCatching { KeystoreSessionManager(context).deleteSession() }
+        try {
+            KeystoreSessionManager(context).deleteSession()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
         SupabaseClientProvider.clear()
     }
 }
@@ -200,10 +226,19 @@ class CloudAuthManager internal constructor(
         },
     )
 
+    private val stateMutex = Mutex()
     private val _authState = MutableStateFlow<CloudAuthState>(resolveInitialState())
     val authState: StateFlow<CloudAuthState> = _authState.asStateFlow()
 
     fun isConfigured(): Boolean = gateway.isConfigured()
+
+    private inline fun <T> safeCall(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 
     private fun resolveInitialState(): CloudAuthState = when {
         !gateway.isConfigured() -> CloudAuthState.Unconfigured
@@ -211,7 +246,11 @@ class CloudAuthManager internal constructor(
         else -> CloudAuthState.SignedOut
     }
 
-    suspend fun refreshState() {
+    suspend fun refreshState() = stateMutex.withLock {
+        refreshStateLocked()
+    }
+
+    private suspend fun refreshStateLocked() {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
             return
@@ -220,14 +259,18 @@ class CloudAuthManager internal constructor(
             _authState.value = CloudAuthState.Disabled
             return
         }
-        val user = runCatching { gateway.currentUser(allowWhileDisabled = false) }.getOrNull()
+        val user = safeCall { gateway.currentUser(allowWhileDisabled = false) }.getOrNull()
+        if (!SyncPreferences.isCloudSyncEnabled(prefs)) {
+            _authState.value = CloudAuthState.Disabled
+            return
+        }
         if (user == null) {
             _authState.value = CloudAuthState.SignedOut
             return
         }
         val previousUserId = SyncPreferences.getLastSyncedUserId(prefs)
         if (previousUserId != null && previousUserId != user.userId) {
-            runCatching { gateway.signOut() }
+            safeCall { gateway.signOut() }
             SyncPreferences.setCloudSyncEnabled(prefs, false)
             _authState.value = CloudAuthState.CrossAccountConflict(
                 previousUserId = previousUserId,
@@ -240,35 +283,42 @@ class CloudAuthManager internal constructor(
         _authState.value = CloudAuthState.SignedIn(user.userId, user.email)
     }
 
-    suspend fun setCloudSyncEnabled(enabled: Boolean) {
+    suspend fun setCloudSyncEnabled(enabled: Boolean) = stateMutex.withLock {
         if (!gateway.isConfigured()) {
             SyncPreferences.setCloudSyncEnabled(prefs, false)
             SyncCoordinatorProvider.get().cancelAll()
             SyncRuntimeStatus.reset()
             _authState.value = CloudAuthState.Unconfigured
-            return
+            return@withLock
         }
-        SyncPreferences.setCloudSyncEnabled(prefs, enabled)
         if (!enabled) {
+            SyncPreferences.setCloudSyncEnabled(prefs, false)
             SyncCoordinatorProvider.get().cancelAll()
             SyncRuntimeStatus.reset()
             SupabaseClientProvider.clear()
             _authState.value = CloudAuthState.Disabled
         } else {
-            refreshState()
-            if (_authState.value is CloudAuthState.SignedIn) {
-                SyncCoordinatorProvider.get().ensurePeriodicScheduled()
-                SyncCoordinatorProvider.get().requestImmediateSync()
+            val activeUser = safeCall { gateway.currentUser(allowWhileDisabled = true) }.getOrNull()
+            if (activeUser == null) {
+                SyncPreferences.setCloudSyncEnabled(prefs, false)
+                _authState.value = CloudAuthState.Disabled
+            } else {
+                SyncPreferences.setCloudSyncEnabled(prefs, true)
+                refreshStateLocked()
+                if (_authState.value is CloudAuthState.SignedIn) {
+                    SyncCoordinatorProvider.get().ensurePeriodicScheduled()
+                    SyncCoordinatorProvider.get().requestImmediateSync()
+                }
             }
         }
     }
 
-    suspend fun signIn(email: String, password: String): CloudAuthResult {
+    suspend fun signIn(email: String, password: String): CloudAuthResult = stateMutex.withLock {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
-            return CloudAuthResult.Error("Supabase keys are missing in local.properties")
+            return@withLock CloudAuthResult.Error("Supabase keys are missing in local.properties")
         }
-        return runCatching {
+        safeCall {
             val user = gateway.signIn(email.trim(), password)
             handleAuthenticatedUser(user)
         }.getOrElse { err ->
@@ -280,39 +330,37 @@ class CloudAuthManager internal constructor(
         email: String,
         password: String,
         displayName: String? = null,
-    ): CloudAuthResult {
+    ): CloudAuthResult = stateMutex.withLock {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
-            return CloudAuthResult.Error("Supabase keys are missing in local.properties")
+            return@withLock CloudAuthResult.Error("Supabase keys are missing in local.properties")
         }
         val cleanEmail = email.trim()
         val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanName != null) {
-            onSaveLocalDisplayName(cleanName)
-        }
-        return runCatching {
+        safeCall {
             val user = gateway.signUp(cleanEmail, password, cleanName)
             if (user == null) {
+                if (cleanName != null) onSaveLocalDisplayName(cleanName)
                 CloudAuthResult.EmailConfirmationRequired(cleanEmail)
             } else {
-                handleAuthenticatedUser(user)
+                handleAuthenticatedUser(user, pendingDisplayName = cleanName)
             }
         }.getOrElse { err ->
             CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Account creation failed", throwable = err))
         }
     }
 
-    suspend fun verifyEmailOtp(email: String, token: String): CloudAuthResult {
+    suspend fun verifyEmailOtp(email: String, token: String): CloudAuthResult = stateMutex.withLock {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
-            return CloudAuthResult.Error("Supabase keys are missing in local.properties")
+            return@withLock CloudAuthResult.Error("Supabase keys are missing in local.properties")
         }
         val cleanEmail = email.trim()
         val cleanToken = token.filter(Char::isDigit).take(6)
         if (cleanToken.length != 6) {
-            return CloudAuthResult.Error("Enter the 6-digit verification code from your email.")
+            return@withLock CloudAuthResult.Error("Enter the 6-digit verification code from your email.")
         }
-        return runCatching {
+        safeCall {
             val user = gateway.verifyEmailOtp(cleanEmail, cleanToken)
             handleAuthenticatedUser(user)
         }.getOrElse { err ->
@@ -327,7 +375,7 @@ class CloudAuthManager internal constructor(
             _authState.value = CloudAuthState.Unconfigured
             return CloudActionResult.Error("Supabase keys are missing in local.properties")
         }
-        return runCatching {
+        return safeCall {
             gateway.resendSignupOtp(email.trim())
             CloudActionResult.Success("A fresh 6-digit code was sent.")
         }.getOrElse { err ->
@@ -342,7 +390,7 @@ class CloudAuthManager internal constructor(
             _authState.value = CloudAuthState.Unconfigured
             return CloudActionResult.Error("Supabase keys are missing in local.properties")
         }
-        return runCatching {
+        return safeCall {
             gateway.resetPasswordForEmail(email.trim())
             CloudActionResult.Success("Password reset instructions sent if an account exists for that email.")
         }.getOrElse { err ->
@@ -356,24 +404,27 @@ class CloudAuthManager internal constructor(
      * Saves display name locally first and performs a best-effort Supabase Auth `full_name`
      * metadata update whenever the user is currently [CloudAuthState.SignedIn].
      */
-    suspend fun updateDisplayName(name: String): CloudActionResult {
+    suspend fun updateDisplayName(name: String): CloudActionResult = stateMutex.withLock {
         val cleanName = name.trim().replace(Regex("\\s+"), " ").take(60)
         onSaveLocalDisplayName(cleanName)
         if (_authState.value is CloudAuthState.SignedIn && gateway.isConfigured()) {
-            val remoteError = runCatching { gateway.updateDisplayName(cleanName) }.exceptionOrNull()
+            val remoteError = safeCall { gateway.updateDisplayName(cleanName) }.exceptionOrNull()
             if (remoteError != null) {
-                return CloudActionResult.Success(
+                return@withLock CloudActionResult.Success(
                     note = "Saved locally; cloud profile will update when connection is available.",
                 )
             }
         }
-        return CloudActionResult.Success()
+        CloudActionResult.Success()
     }
 
-    private suspend fun handleAuthenticatedUser(user: CloudUserIdentity): CloudAuthResult {
+    private suspend fun handleAuthenticatedUser(
+        user: CloudUserIdentity,
+        pendingDisplayName: String? = null,
+    ): CloudAuthResult {
         val previousUserId = SyncPreferences.getLastSyncedUserId(prefs)
         if (previousUserId != null && previousUserId != user.userId) {
-            runCatching { gateway.signOut() }
+            safeCall { gateway.signOut() }
             SyncPreferences.setCloudSyncEnabled(prefs, false)
             _authState.value = CloudAuthState.CrossAccountConflict(
                 previousUserId = previousUserId,
@@ -387,6 +438,9 @@ class CloudAuthManager internal constructor(
             )
         }
 
+        if (pendingDisplayName != null) {
+            onSaveLocalDisplayName(pendingDisplayName)
+        }
         onSeedLocalDisplayName(user.displayName)
         SyncPreferences.setLastSyncedUserId(prefs, user.userId)
         SyncPreferences.setCloudSyncEnabled(prefs, true)
@@ -400,8 +454,8 @@ class CloudAuthManager internal constructor(
      * Signs out cleanly: clears the Supabase auth session, resets sync cursors in `sync_metadata`,
      * and disables Cloud Sync without touching local offline ledger data.
      */
-    suspend fun signOut() {
-        runCatching { gateway.signOut() }
+    suspend fun signOut() = stateMutex.withLock {
+        safeCall { gateway.signOut() }
         database.syncMetadata().clear()
         SyncPreferences.setCloudSyncEnabled(prefs, false)
         SyncCoordinatorProvider.get().cancelAll()

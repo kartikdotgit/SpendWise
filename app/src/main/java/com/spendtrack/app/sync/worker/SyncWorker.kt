@@ -56,26 +56,38 @@ class SyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result {
-        if (!SyncPreferences.isCloudSyncEnabled(applicationContext) || !SupabaseClientProvider.isConfigured()) {
-            return Result.success()
-        }
+    override suspend fun doWork(): Result = executeSyncWork(
+        isEnabled = { SyncPreferences.isCloudSyncEnabled(applicationContext) && SupabaseClientProvider.isConfigured() },
+        runSync = { SyncEngineProvider.get(applicationContext).syncNow() },
+        onWidgetUpdate = { SpendTrackWidgetUpdater.updateAll(applicationContext) },
+    )
 
-        return when (val outcome = SyncEngineProvider.get(applicationContext).syncNow()) {
-            SyncOutcome.Skipped -> Result.success()
-            is SyncOutcome.Success -> {
-                if (outcome.widgetTablesMutated) {
-                    SpendTrackWidgetUpdater.updateAll(applicationContext)
+    companion object {
+        internal suspend fun executeSyncWork(
+            isEnabled: () -> Boolean,
+            runSync: suspend () -> SyncOutcome,
+            onWidgetUpdate: suspend () -> Unit,
+        ): Result {
+            if (!isEnabled()) {
+                return Result.success()
+            }
+
+            return when (val outcome = runSync()) {
+                SyncOutcome.Skipped -> Result.success()
+                is SyncOutcome.Success -> {
+                    if (outcome.widgetTablesMutated) {
+                        onWidgetUpdate()
+                    }
+                    Result.success()
                 }
-                Result.success()
-            }
-            is SyncOutcome.RetryableFailure -> {
-                runCatching { Log.e("SpendWiseSync", "SyncWorker retrying after failure: ${outcome.message}") }
-                Result.retry()
-            }
-            is SyncOutcome.PermanentFailure -> {
-                runCatching { Log.e("SpendWiseSync", "SyncWorker permanent failure: ${outcome.message}") }
-                Result.failure()
+                is SyncOutcome.RetryableFailure -> {
+                    runCatching { Log.e("SpendWiseSync", "SyncWorker retrying after failure: ${outcome.message}") }
+                    Result.retry()
+                }
+                is SyncOutcome.PermanentFailure -> {
+                    runCatching { Log.e("SpendWiseSync", "SyncWorker permanent failure: ${outcome.message}") }
+                    Result.failure()
+                }
             }
         }
     }

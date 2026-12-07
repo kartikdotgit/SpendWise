@@ -313,9 +313,13 @@ internal object SyncEntityMapper {
         existingId: Long = 0L,
         syncStatus: SyncStatus = SyncStatus.SYNCED,
     ): RecurringTransactionEntity? {
-        val categoryId = dto.categorySyncId?.let { mapper.resolveLocalId(SyncTables.CATEGORIES, it) } ?: 0L
+        val categoryId = dto.categorySyncId?.let {
+            mapper.resolveLocalId(SyncTables.CATEGORIES, it) ?: return null
+        } ?: 0L
         val accountId = mapper.resolveLocalId(SyncTables.ACCOUNTS, dto.accountSyncId) ?: return null
-        val destAccountId = dto.destinationAccountSyncId?.let { mapper.resolveLocalId(SyncTables.ACCOUNTS, it) }
+        val destAccountId = dto.destinationAccountSyncId?.let {
+            mapper.resolveLocalId(SyncTables.ACCOUNTS, it) ?: return null
+        }
         return RecurringTransactionEntity(
             id = existingId,
             description = dto.description,
@@ -392,12 +396,21 @@ internal object SyncEntityMapper {
         mapper: SyncIdMapper,
         existingId: Long = 0L,
         syncStatus: SyncStatus = SyncStatus.SYNCED,
-    ): TransactionEntity {
-        val categoryId = dto.categorySyncId?.let { mapper.resolveLocalId(SyncTables.CATEGORIES, it) } ?: 0L
-        val accountId = dto.accountSyncId?.let { mapper.resolveLocalId(SyncTables.ACCOUNTS, it) } ?: 0L
-        val destAccountId = dto.destinationAccountSyncId?.let { mapper.resolveLocalId(SyncTables.ACCOUNTS, it) }
-        val origTable = if (dto.isLoanRepayment) SyncTables.LOANS else SyncTables.TRANSACTIONS
-        val originalExpenseId = dto.originalExpenseSyncId?.let { mapper.resolveLocalId(origTable, it) }
+    ): TransactionEntity? {
+        val categoryId = dto.categorySyncId?.let {
+            mapper.resolveLocalId(SyncTables.CATEGORIES, it) ?: return null
+        } ?: 0L
+        val accountId = dto.accountSyncId?.let {
+            mapper.resolveLocalId(SyncTables.ACCOUNTS, it) ?: return null
+        } ?: 0L
+        val destAccountId = dto.destinationAccountSyncId?.let {
+            mapper.resolveLocalId(SyncTables.ACCOUNTS, it) ?: return null
+        }
+        val originalExpenseId = if (dto.isLoanRepayment) {
+            dto.originalExpenseSyncId?.let { mapper.resolveLocalId(SyncTables.LOANS, it) ?: return null }
+        } else {
+            dto.originalExpenseSyncId?.let { mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) }
+        }
         return TransactionEntity(
             id = existingId,
             dateEpochDay = dto.dateEpochDay,
@@ -466,24 +479,32 @@ internal object SyncEntityMapper {
         mapper: SyncIdMapper,
         existingId: Long = 0L,
         syncStatus: SyncStatus = SyncStatus.SYNCED,
-    ): OwedEntity = OwedEntity(
-        id = existingId,
-        personName = dto.personName,
-        amountPaise = dto.amountPaise,
-        direction = runCatching { OwedDirection.valueOf(dto.direction) }.getOrDefault(OwedDirection.OWED_TO_ME),
-        note = dto.note,
-        sourceTransactionId = dto.sourceTransactionSyncId?.let { mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) },
-        originalAmountPaise = dto.originalAmountPaise,
-        repaidAmountPaise = dto.repaidAmountPaise,
-        linkedTransactionId = dto.linkedTransactionSyncId?.let { mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) },
-        isSettlement = dto.isSettlement,
-        dateEpochDay = dto.dateEpochDay,
-        syncId = dto.syncId,
-        syncStatus = syncStatus,
-        updatedAt = dto.updatedAt,
-        serverUpdatedAt = dto.serverUpdatedAt,
-        deletedAt = dto.deletedAt,
-    )
+    ): OwedEntity? {
+        val sourceTxId = dto.sourceTransactionSyncId?.let {
+            mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) ?: return null
+        }
+        val linkedTxId = dto.linkedTransactionSyncId?.let {
+            mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) ?: return null
+        }
+        return OwedEntity(
+            id = existingId,
+            personName = dto.personName,
+            amountPaise = dto.amountPaise,
+            direction = runCatching { OwedDirection.valueOf(dto.direction) }.getOrDefault(OwedDirection.OWED_TO_ME),
+            note = dto.note,
+            sourceTransactionId = sourceTxId,
+            originalAmountPaise = dto.originalAmountPaise,
+            repaidAmountPaise = dto.repaidAmountPaise,
+            linkedTransactionId = linkedTxId,
+            isSettlement = dto.isSettlement,
+            dateEpochDay = dto.dateEpochDay,
+            syncId = dto.syncId,
+            syncStatus = syncStatus,
+            updatedAt = dto.updatedAt,
+            serverUpdatedAt = dto.serverUpdatedAt,
+            deletedAt = dto.deletedAt,
+        )
+    }
 
     // ---------- SETTLEMENT ALLOCATIONS ----------
     fun settlementAllocationToDto(
@@ -595,7 +616,9 @@ internal object SyncEntityMapper {
     ): CardPaymentEntity? {
         val cardId = mapper.resolveLocalId(SyncTables.ACCOUNTS, dto.cardAccountSyncId) ?: return null
         val sourceId = mapper.resolveLocalId(SyncTables.ACCOUNTS, dto.sourceAccountSyncId) ?: return null
-        val txId = dto.transactionSyncId?.let { mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) }
+        val txId = dto.transactionSyncId?.let {
+            mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) ?: return null
+        }
         return CardPaymentEntity(
             id = existingId,
             cardAccountId = cardId,
@@ -743,16 +766,21 @@ internal object SyncEntityMapper {
         dto: MerchantRuleRemoteDto,
         mapper: SyncIdMapper,
         syncStatus: SyncStatus = SyncStatus.SYNCED,
-    ): MerchantRuleEntity = MerchantRuleEntity(
-        normalizedMerchant = dto.normalizedMerchant,
-        categoryId = dto.categorySyncId?.let { mapper.resolveLocalId(SyncTables.CATEGORIES, it) } ?: 0L,
-        defaultType = runCatching { TransactionType.valueOf(dto.defaultType) }.getOrDefault(TransactionType.EXPENSE),
-        matchCount = dto.matchCount,
-        lastUpdatedAt = dto.lastUpdatedAt,
-        syncId = dto.syncId,
-        syncStatus = syncStatus,
-        updatedAt = dto.updatedAt,
-        serverUpdatedAt = dto.serverUpdatedAt,
-        deletedAt = dto.deletedAt,
-    )
+    ): MerchantRuleEntity? {
+        val categoryId = dto.categorySyncId?.let {
+            mapper.resolveLocalId(SyncTables.CATEGORIES, it) ?: return null
+        } ?: 0L
+        return MerchantRuleEntity(
+            normalizedMerchant = dto.normalizedMerchant,
+            categoryId = categoryId,
+            defaultType = runCatching { TransactionType.valueOf(dto.defaultType) }.getOrDefault(TransactionType.EXPENSE),
+            matchCount = dto.matchCount,
+            lastUpdatedAt = dto.lastUpdatedAt,
+            syncId = dto.syncId,
+            syncStatus = syncStatus,
+            updatedAt = dto.updatedAt,
+            serverUpdatedAt = dto.serverUpdatedAt,
+            deletedAt = dto.deletedAt,
+        )
+    }
 }

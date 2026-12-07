@@ -528,11 +528,27 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         // 1. Verify text summary like "vs last mo" is no longer generated or displayed in SmallMetric
         assertFalse("Must not have 'vs last mo' text summary", content.contains("vs last mo"))
 
-        // 2. Verify trend arrow pill is inside a Row with the AnimatedContent value (right beside the number)
-        val rowRegex = Regex("Row\\s*\\([\\s\\S]*?AnimatedContent[\\s\\S]*?if \\(trend != null\\)[\\s\\S]*?MetricTrendPill\\(")
+        // 2. Verify SummaryCard keeps trend pill inline to the right of Net Worth amount
+        val rowRegex = Regex("Row\\s*\\([\\s\\S]*?AnimatedContent[\\s\\S]*?if \\(trend != null[\\s\\S]*?\\)[\\s\\S]*?MetricTrendPill\\(")
         assertTrue(
-            "Trend pill with arrow indicator must be placed directly to the right side of the numbers inside the same Row",
+            "Hero SummaryCard must keep trend pill inline beside the Net Worth figure",
             rowRegex.containsMatchIn(content)
+        )
+
+        // 3. Verify SmallMetric places MetricTrendPill in the top header Row opposite title and gives AnimatedContent full width
+        val smallMetricSource = content.substring(content.indexOf("internal fun SmallMetric("))
+        val headerRegex = Regex("Row\\s*\\([\\s\\S]*?Arrangement\\.SpaceBetween[\\s\\S]*?Text\\(\\s*title,[\\s\\S]*?if \\(trend != null\\)[\\s\\S]*?MetricTrendPill\\(trend\\)[\\s\\S]*?\\)[\\s\\S]*?AnimatedContent[\\s\\S]*?label = \"SmallMetricValue\"")
+        assertTrue(
+            "SmallMetric must place MetricTrendPill right-aligned in the title header Row above the full-width amount",
+            headerRegex.containsMatchIn(smallMetricSource)
+        )
+        assertFalse(
+            "SmallMetric must not shrink amount typography tiers inline beside percentage pills",
+            smallMetricSource.contains("compactValueStyle") || smallMetricSource.contains("tightValueStyle")
+        )
+        assertTrue(
+            "SmallMetric value must use tabular numerals on full width with a consistent base style",
+            smallMetricSource.contains(".tabular()") && smallMetricSource.contains("maxLines = 1")
         )
     }
 
@@ -785,7 +801,7 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("MetricTrendPill arrow icon must share trendColor", content.contains("tint = trendColor"))
         assertTrue("SmallMetric must render percentage text", content.contains("\"\${trend.percentage}%\""))
         assertTrue("Arrow and percentage text must share trendColor", content.contains("color = trendColor"))
-        assertTrue("SmallMetric must adapt when 3-digit percentages sit beside amounts", content.contains("rememberTextMeasurer()"))
+        assertTrue("SummaryCard retains inline width adaptation", content.contains("rememberTextMeasurer()"))
         assertTrue("SmallMetric percent pill must disable wrapping", content.contains("softWrap = false"))
     }
 

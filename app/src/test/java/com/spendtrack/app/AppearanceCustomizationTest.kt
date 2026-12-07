@@ -387,7 +387,10 @@ class AppearanceCustomizationTest {
         assertTrue(dashboard.contains("TextAutoSize.StepBased("))
         assertFalse(dashboard.contains("BoxWithConstraints("))
         assertTrue(dashboard.contains("onSizeChanged { innerWidthPx = it.width }"))
-        assertTrue(dashboard.contains("safetyBufferPx"))
+        val smallMetricSection = dashboard.substring(dashboard.indexOf("internal fun SmallMetric("))
+        assertTrue(smallMetricSection.contains("horizontalArrangement = Arrangement.SpaceBetween"))
+        assertTrue(smallMetricSection.contains("MetricTrendPill(trend)"))
+        assertFalse(smallMetricSection.contains("safetyBufferPx"))
 
         // 2. Unified opaque trend pill container across Net Worth & 2x2 KPI cards
         assertTrue(app.contains(".compositeOver(MaterialTheme.colorScheme.surfaceContainerLow)"))

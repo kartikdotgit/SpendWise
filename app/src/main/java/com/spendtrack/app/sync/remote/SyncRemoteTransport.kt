@@ -9,6 +9,7 @@ import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.exception.PostgrestRestException
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.encodeToJsonElement
@@ -183,10 +184,14 @@ class SupabaseSyncRemoteTransport(
 
     override suspend fun refreshSession(): Boolean {
         val client = SupabaseClientProvider.getOrNull(context) ?: return false
-        return runCatching {
+        return try {
             client.auth.refreshCurrentSession()
             client.auth.currentUserOrNull() != null
-        }.getOrDefault(false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun decodeList(table: String, rawJson: String): List<SyncRemoteDto> = when (table) {
@@ -224,7 +229,7 @@ class SupabaseSyncRemoteTransport(
         else -> error("Unsupported sync table: $table")
     }
 
-    private suspend inline fun <T> mapExceptions(table: String, block: suspend () -> T): T {
+    internal suspend inline fun <T> mapExceptions(table: String, block: suspend () -> T): T {
         return try {
             block()
         } catch (e: PostgrestRestException) {
@@ -256,6 +261,8 @@ class SupabaseSyncRemoteTransport(
         } catch (e: SyncAuthException) {
             throw e
         } catch (e: SyncUniqueConflictException) {
+            throw e
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val summary = SyncErrorSanitizer.sanitize(e.localizedMessage ?: e.message, throwable = e, table = table)

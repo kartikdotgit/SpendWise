@@ -1684,6 +1684,231 @@ class SyncEngineTest {
         assertEquals(65_000L, (transport.remoteTables[SyncTables.BUDGETS]!!["bud-int-1"] as BudgetRemoteDto).limitPaise)
     }
 
+    @Test
+    fun freshDevice_persistsDeletedParentTombstone_soActiveChildTransactionKeepsCategory() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 50_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Remote has a deleted parent category + account and an active transaction referencing them
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(
+                syncId = "cat-del-1",
+                userId = "user-1",
+                name = "Legacy Category",
+                updatedAt = 100L,
+                serverUpdatedAt = 1_000L,
+                deletedAt = 150L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(
+                syncId = "acc-del-1",
+                userId = "user-1",
+                name = "Closed Bank",
+                balancePaise = 0L,
+                updatedAt = 100L,
+                serverUpdatedAt = 1_001L,
+                deletedAt = 160L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(
+                syncId = "tx-with-del-parent",
+                userId = "user-1",
+                dateEpochDay = 20_780L,
+                description = "Historical Expense",
+                amountPaise = 1_200L,
+                categorySyncId = "cat-del-1",
+                accountSyncId = "acc-del-1",
+                type = "EXPENSE",
+                updatedAt = 110L,
+                serverUpdatedAt = 1_002L,
+            ),
+        )
+
+        val outcome = engine.syncNow()
+        assertTrue("Expected Success, got $outcome", outcome is SyncOutcome.Success)
+
+        val localCat = db.syncQueries().getCategoryBySyncId("cat-del-1")
+        val localAcc = db.syncQueries().getAccountBySyncId("acc-del-1")
+        assertNotNull("Deleted parent category tombstone must be persisted", localCat)
+        assertNotNull(localCat!!.deletedAt)
+        assertEquals(SyncStatus.SYNCED, localCat.syncStatus)
+        assertNotNull("Deleted parent account tombstone must be persisted", localAcc)
+        assertNotNull(localAcc!!.deletedAt)
+
+        val localTx = db.syncQueries().getTransactionBySyncId("tx-with-del-parent")!!
+        assertEquals(localCat.id, localTx.categoryId)
+        assertEquals(localAcc.id, localTx.accountId)
+        assertEquals(1_002L, db.syncMetadata().getByTable(SyncTables.TRANSACTIONS)?.lastServerUpdatedAt)
+    }
+
+    @Test
+    fun remoteTombstone_doesNotOverwriteActiveLocalRowViaNaturalKeyFallback() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 60_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Local active budget (PENDING_CREATE, updatedAt=200)
+        val catId = db.categories().insert(
+            CategoryEntity(
+                name = "Food",
+                externalKey = "default_expense_food",
+                syncId = "cat-food-sync",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 500L,
+            )
+        )
+        db.budgets().insert(
+            BudgetEntity(
+                categoryId = catId,
+                monthKey = "2026-12",
+                limitPaise = 40_000L,
+                syncId = "bud-local-active",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 200L,
+            )
+        )
+
+        // Remote has category + an older/other soft-deleted budget sharing (cat-food-sync, 2026-12) with newer updatedAt
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(
+                syncId = "cat-food-sync",
+                userId = "user-1",
+                name = "Food",
+                externalKey = "default_expense_food",
+                updatedAt = 100L,
+                serverUpdatedAt = 500L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.BUDGETS,
+            BudgetRemoteDto(
+                syncId = "bud-old-tombstone",
+                userId = "user-1",
+                categorySyncId = "cat-food-sync",
+                monthKey = "2026-12",
+                limitPaise = 20_000L,
+                updatedAt = 500L,
+                serverUpdatedAt = 600L,
+                deletedAt = 500L,
+            ),
+        )
+
+        val outcome = engine.syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        val localBudget = db.syncQueries().getBudgetBySyncId("bud-local-active")
+        assertNotNull("Active local budget must NOT be overwritten by remote tombstone of different syncId", localBudget)
+        assertNull(localBudget!!.deletedAt)
+        assertEquals(40_000L, localBudget.limitPaise)
+        assertEquals(SyncStatus.SYNCED, localBudget.syncStatus)
+    }
+
+    @Test
+    fun unresolvedNonNullRemoteFk_onTransactionAndSelfParent_pausesCursorInsteadOfZeroingOut() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 70_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Remote transaction arrives with non-null categorySyncId & accountSyncId not present locally,
+        // and an active child account whose parent account is missing completely.
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(
+                syncId = "acc-orphan-child",
+                userId = "user-1",
+                name = "Atom Orphan",
+                isSliceAtom = true,
+                parentAccountSyncId = "acc-parent-not-pulled-yet",
+                updatedAt = 100L,
+                serverUpdatedAt = 2_005L,
+            ),
+        )
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(
+                syncId = "tx-missing-cat",
+                userId = "user-1",
+                dateEpochDay = 20_780L,
+                description = "Coffee",
+                amountPaise = 300L,
+                categorySyncId = "cat-not-pulled-yet",
+                accountSyncId = "acc-orphan-child",
+                type = "EXPENSE",
+                updatedAt = 100L,
+                serverUpdatedAt = 2_010L,
+            ),
+        )
+
+        val outcome1 = engine.syncNow()
+        assertTrue(outcome1 is SyncOutcome.Success)
+        assertTrue("Transaction with missing non-null categorySyncId must NOT be inserted with 0L", db.transactionsList.isEmpty())
+        assertTrue(
+            "Transactions cursor must pause before unresolved row (2010)",
+            (db.syncMetadata().getByTable(SyncTables.TRANSACTIONS)?.lastServerUpdatedAt ?: Long.MAX_VALUE) < 2_010L,
+        )
+        assertTrue(
+            "Accounts cursor must clamp before orphan child's self-parent link (2005)",
+            (db.syncMetadata().getByTable(SyncTables.ACCOUNTS)?.lastServerUpdatedAt ?: Long.MAX_VALUE) < 2_005L,
+        )
+
+        // Now both missing parents arrive
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(syncId = "cat-not-pulled-yet", userId = "user-1", name = "Coffee", updatedAt = 200L, serverUpdatedAt = 2_020L),
+        )
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-parent-not-pulled-yet", userId = "user-1", name = "Slice Parent", updatedAt = 200L, serverUpdatedAt = 2_021L),
+        )
+
+        val outcome2 = engine.syncNow()
+        assertTrue(outcome2 is SyncOutcome.Success)
+
+        val tx = db.syncQueries().getTransactionBySyncId("tx-missing-cat")!!
+        val cat = db.syncQueries().getCategoryBySyncId("cat-not-pulled-yet")!!
+        val parentAcc = db.syncQueries().getAccountBySyncId("acc-parent-not-pulled-yet")!!
+        val childAcc = db.syncQueries().getAccountBySyncId("acc-orphan-child")!!
+
+        assertEquals(cat.id, tx.categoryId)
+        assertEquals(parentAcc.id, childAcc.parentAccountId)
+        assertEquals(2_010L, db.syncMetadata().getByTable(SyncTables.TRANSACTIONS)?.lastServerUpdatedAt)
+    }
+
+    @Test
+    fun cancellationException_duringSyncNow_rethrowsWithoutRecordingError() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport().apply {
+            onPullPageHook = { table ->
+                if (table == SyncTables.CATEGORIES) throw kotlinx.coroutines.CancellationException("Work cancelled")
+            }
+        }
+        val env = TestSyncEnvironment(userId = "user-1")
+        val engine = SyncEngine(db, transport, env)
+
+        var caughtCancellation = false
+        try {
+            engine.syncNow()
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue("CancellationException must propagate instead of returning RetryableFailure", caughtCancellation)
+        assertNull("Cancellation must not persist an error into sync_metadata", db.syncMetadata().getByTable(SyncTables.ACCOUNTS)?.lastError)
+    }
+
     private class TestSyncEnvironment(
         private val userId: String?,
         private val lastSyncedUserId: String? = null,
@@ -1722,6 +1947,7 @@ class SyncEngineTest {
         var forceAuthFailure = false
         var refreshSucceeds = false
         var refreshCallCount = 0
+        var onPullPageHook: ((String) -> Unit)? = null
 
         fun seedRemote(table: String, vararg dtos: SyncRemoteDto) {
             val map = remoteTables.getOrPut(table) { linkedMapOf() }
@@ -1741,6 +1967,7 @@ class SyncEngineTest {
             afterSyncId: String?,
             limit: Int,
         ): List<SyncRemoteDto> {
+            onPullPageHook?.invoke(table)
             if (forceAuthFailure) throw SyncAuthException("HTTP 401 Unauthorized")
             val all = remoteTables[table]?.values.orEmpty()
                 .filter { row ->
