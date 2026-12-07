@@ -935,7 +935,7 @@ internal fun DataScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Data Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Nightly backups saved to Documents/SpendWise Backups", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Nightly backups saved in private app storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

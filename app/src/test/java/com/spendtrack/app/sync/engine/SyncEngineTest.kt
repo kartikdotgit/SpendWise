@@ -1293,6 +1293,138 @@ class SyncEngineTest {
         assertNull(SyncRuntimeStatus.state.value.deferredSummary)
     }
 
+    @Test
+    fun backupRestore_preservesSyncIdsAndExternalHashAndClearsCursors_preventingCloudDuplicates() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 12_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        db.categories().insert(
+            CategoryEntity(
+                id = 1L,
+                name = "Food",
+                externalKey = "default_expense_food",
+                syncId = "cat-food-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 100L,
+            )
+        )
+        db.accounts().insert(
+            AccountEntity(
+                id = 2L,
+                name = "HDFC",
+                balancePaise = 50_000L,
+                syncId = "acc-hdfc-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 101L,
+            )
+        )
+        db.transactions().insert(
+            TransactionEntity(
+                id = 3L,
+                dateEpochDay = 20_000L,
+                description = "Lunch",
+                amountPaise = 1_500L,
+                categoryId = 1L,
+                accountId = 2L,
+                type = TransactionType.EXPENSE,
+                externalHash = "ext-hash-lunch-1",
+                syncId = "tx-lunch-1",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 102L,
+            )
+        )
+
+        assertTrue(engine.syncNow() is SyncOutcome.Success)
+        assertEquals(1, transport.remoteTables[SyncTables.ACCOUNTS]?.size)
+        assertEquals(1, transport.remoteTables[SyncTables.TRANSACTIONS]?.size)
+        assertNotNull(db.syncMetadata().getByTable(SyncTables.ACCOUNTS))
+
+        val exported = BackupRepository(db).export()
+
+        // Simulate restoring backup onto device with stale sync_metadata cursors
+        db.syncMetadata().upsert(
+            SyncMetadataEntity(tableName = SyncTables.ACCOUNTS, lastServerUpdatedAt = 99_999L, lastSyncedAtEpochMs = 5_000L)
+        )
+        BackupRepository(db).restore(exported)
+
+        // Cursors cleared and syncId/externalHash preserved
+        assertTrue(db.syncMetadata().getAll().isEmpty())
+        assertEquals("acc-hdfc-1", db.accountsList.single().syncId)
+        assertEquals("tx-lunch-1", db.transactionsList.single().syncId)
+        assertEquals("ext-hash-lunch-1", db.transactionsList.single().externalHash)
+
+        // Sync after restore must reconcile without duplicating accounts or transactions remotely
+        val afterRestoreOutcome = engine.syncNow()
+        assertTrue(afterRestoreOutcome is SyncOutcome.Success)
+        assertEquals(1, transport.remoteTables[SyncTables.ACCOUNTS]?.size)
+        assertEquals(1, transport.remoteTables[SyncTables.TRANSACTIONS]?.size)
+        assertEquals(SyncStatus.SYNCED, db.accountsList.single().syncStatus)
+        assertEquals(SyncStatus.SYNCED, db.transactionsList.single().syncStatus)
+    }
+
+    @Test
+    fun syncErrorLogging_neverPassesRawThrowableToLogE() {
+        val candidates = listOf(
+            java.io.File("src/main/java/com/spendtrack/app/sync/engine/SyncEngine.kt"),
+            java.io.File("app/src/main/java/com/spendtrack/app/sync/engine/SyncEngine.kt"),
+            java.io.File("src/main/java/com/spendtrack/app/sync/remote/SyncRemoteTransport.kt"),
+            java.io.File("app/src/main/java/com/spendtrack/app/sync/remote/SyncRemoteTransport.kt"),
+        ).filter { it.exists() }
+        assertTrue(candidates.size == 2)
+        val logECallWithTrailingArg = Regex("""Log\.e\([^)]*,\s*[^,)]+,\s*[^)]+\)""")
+        for (file in candidates) {
+            val content = file.readText()
+            assertFalse(
+                "${file.name} must never pass raw Throwable to Log.e",
+                logECallWithTrailingArg.containsMatchIn(content),
+            )
+        }
+    }
+
+    @Test
+    fun financeRepository_addSharedTransaction_restoresSoftDeletedPersonInsteadOfCrashing() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val repo = FinanceRepository(db)
+
+        val accountId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 10_000L))
+        val catId = db.categories().insert(CategoryEntity(name = "Food"))
+        db.people().insert(
+            PersonEntity(
+                name = "Alice",
+                normalizedName = "alice",
+                isActive = false,
+                syncId = "person-alice-1",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                updatedAt = 500L,
+                serverUpdatedAt = 400L,
+                deletedAt = 500L,
+            )
+        )
+
+        val txId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = 20_000L,
+                description = "Dinner with Alice",
+                amountPaise = 2_000L,
+                categoryId = catId,
+                accountId = accountId,
+                type = TransactionType.EXPENSE,
+                isShared = true,
+                mySharePaise = 1_000L,
+                sharedWith = "Alice",
+            )
+        )
+        assertTrue(txId > 0L)
+        assertEquals(1, db.peopleList.size)
+        val restored = db.peopleList.single()
+        assertNull(restored.deletedAt)
+        assertTrue(restored.isActive)
+        assertEquals("person-alice-1", restored.syncId)
+    }
+
     private class TestSyncEnvironment(
         private val userId: String?,
         private val lastSyncedUserId: String? = null,
@@ -1675,6 +1807,9 @@ class SyncEngineTest {
                 peopleList.firstOrNull { it.normalizedName == normalizedName && it.deletedAt == null }
             override suspend fun getById(id: Long): PersonEntity? = peopleList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun insert(person: PersonEntity): Long {
+                check(peopleList.none { it.normalizedName == person.normalizedName }) {
+                    "UNIQUE constraint failed: people.normalizedName (${person.normalizedName})"
+                }
                 val id = if (person.id == 0L) (peopleList.maxOfOrNull { it.id } ?: 0L) + 1L else person.id
                 peopleList += person.copy(id = id)
                 recomputePending()
@@ -1865,7 +2000,14 @@ class SyncEngineTest {
 
         @Suppress("UNCHECKED_CAST")
         private inline fun <reified DAO : Any> emptyDao(): DAO =
-            Proxy.newProxyInstance(DAO::class.java.classLoader, arrayOf(DAO::class.java)) { _, _, _ -> null } as DAO
+            Proxy.newProxyInstance(DAO::class.java.classLoader, arrayOf(DAO::class.java)) { _, method, _ ->
+                when (method.name) {
+                    "observeAll" -> flowOf(emptyList<Any>())
+                    "getAll" -> emptyList<Any>()
+                    "insert" -> 0L
+                    else -> null
+                }
+            } as DAO
 
         override fun accounts(): AccountDao = _accountsDao
         override fun categories(): CategoryDao = _categoriesDao

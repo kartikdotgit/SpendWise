@@ -15,7 +15,6 @@ class DailyBackupManagerTest {
     @Test
     fun testBackupPathNamingAndDateParsing() {
         assertEquals("SpendWise Backups", DailyBackupManager.BACKUP_DIR_NAME)
-        assertEquals("Documents/SpendWise Backups", DailyBackupManager.mediaStoreRelativePath())
 
         val date = LocalDate.of(2026, 12, 2)
         val name = DailyBackupManager.backupFileName(date)

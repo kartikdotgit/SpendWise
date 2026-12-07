@@ -68,8 +68,27 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val clean = name.trim().replace(Regex("\\s+"), " ")
         if (clean.isBlank() || clean.equals("you", true) || clean.equals("me", true)) return
         val key = normalizePersonName(clean)
-        val existing = database.people().getByNormalizedName(key)
-        if (existing == null) database.people().insert(PersonEntity(name = clean, normalizedName = key))
+        if (database.people().getByNormalizedName(key) == null) {
+            restoreOrInsertPerson(clean, key)
+        }
+    }
+
+    private suspend fun restoreOrInsertPerson(clean: String, key: String): Long {
+        val softDeleted = runCatching { database.syncQueries().getPersonByNormalizedNameIncludingDeleted(key) }.getOrNull()
+        return if (softDeleted != null) {
+            database.updateSyncedPerson(
+                softDeleted.copy(
+                    name = clean,
+                    isActive = true,
+                    deletedAt = null,
+                )
+            )
+            softDeleted.id
+        } else {
+            database.people().insert(PersonEntity(name = clean, normalizedName = key)).also {
+                notifySyncMutation(SyncTables.PEOPLE)
+            }
+        }
     }
 
     suspend fun syncPeopleFromHistory() = database.withTransaction {
@@ -93,21 +112,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             if (!existing.isActive) database.updateSyncedPerson(existing.copy(isActive = true))
             existing.id
         } else {
-            val softDeleted = runCatching { database.syncQueries().getPersonByNormalizedNameIncludingDeleted(key) }.getOrNull()
-            if (softDeleted != null) {
-                database.updateSyncedPerson(
-                    softDeleted.copy(
-                        name = clean,
-                        isActive = true,
-                        deletedAt = null,
-                    )
-                )
-                softDeleted.id
-            } else {
-                database.people().insert(PersonEntity(name = clean, normalizedName = key)).also {
-                    notifySyncMutation(SyncTables.PEOPLE)
-                }
-            }
+            restoreOrInsertPerson(clean, key)
         }
     }
 

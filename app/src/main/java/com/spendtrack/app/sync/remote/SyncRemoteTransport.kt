@@ -228,8 +228,8 @@ class SupabaseSyncRemoteTransport(
         return try {
             block()
         } catch (e: PostgrestRestException) {
-            runCatching { Log.e("SpendWiseSync", "PostgREST error on $table", e) }
             val summary = SyncErrorSanitizer.summarizePostgrest(e, table = table)
+            runCatching { Log.e("SpendWiseSync", "PostgREST error on $table (${e::class.java.simpleName}): $summary") }
             val isUniqueViolation = e.code == "23505" ||
                 e.statusCode == 409 ||
                 e.error.contains("23505") ||
@@ -243,25 +243,24 @@ class SupabaseSyncRemoteTransport(
                     throw SyncTransientException(summary, e)
             }
         } catch (e: HttpRequestException) {
-            runCatching { Log.e("SpendWiseSync", "HTTP request error on $table", e) }
             val summary = SyncErrorSanitizer.sanitize(e.message, throwable = e, table = table)
+            runCatching { Log.e("SpendWiseSync", "HTTP request error on $table (${e::class.java.simpleName}): $summary") }
             throw SyncTransientException(summary, e)
         } catch (e: RestException) {
-            runCatching { Log.e("SpendWiseSync", "REST error on $table", e) }
+            val summary = SyncErrorSanitizer.summarizeRest(e, table = table)
+            runCatching { Log.e("SpendWiseSync", "REST error on $table (${e::class.java.simpleName}): $summary") }
             if (e.statusCode == 401 || e.statusCode == 403) {
                 throw SyncAuthException("$table: Session expired (${e.statusCode})", e)
             }
-            throw SyncTransientException(SyncErrorSanitizer.summarizeRest(e, table = table), e)
+            throw SyncTransientException(summary, e)
         } catch (e: SyncAuthException) {
             throw e
         } catch (e: SyncUniqueConflictException) {
             throw e
         } catch (e: Exception) {
-            runCatching { Log.e("SpendWiseSync", "Unexpected transport error on $table", e) }
-            throw SyncTransientException(
-                SyncErrorSanitizer.sanitize(e.localizedMessage ?: e.message, throwable = e, table = table),
-                e,
-            )
+            val summary = SyncErrorSanitizer.sanitize(e.localizedMessage ?: e.message, throwable = e, table = table)
+            runCatching { Log.e("SpendWiseSync", "Unexpected transport error on $table (${e::class.java.simpleName}): $summary") }
+            throw SyncTransientException(summary, e)
         }
     }
 }

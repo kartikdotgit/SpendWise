@@ -126,23 +126,23 @@ class SyncEngine(
                 deferredSummary = deferredSummary,
             )
         } catch (authErr: SyncAuthException) {
-            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", authErr) }
             val msg = SyncErrorSanitizer.sanitize(authErr.message ?: "Authentication required to sync", throwable = authErr, table = currentTable)
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"} (${authErr::class.java.simpleName}): $msg") }
             recordGlobalSyncError(msg)
             SyncOutcome.PermanentFailure(msg)
         } catch (transientErr: SyncTransientException) {
-            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", transientErr) }
             val msg = SyncErrorSanitizer.sanitize(transientErr.message ?: "Network error during sync", throwable = transientErr, table = currentTable)
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"} (${transientErr::class.java.simpleName}): $msg") }
             recordGlobalSyncError(msg)
             SyncOutcome.RetryableFailure(msg)
         } catch (conflictErr: SyncUniqueConflictException) {
-            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", conflictErr) }
             val msg = SyncErrorSanitizer.sanitize(conflictErr.message ?: "Sync conflict retry exhausted", throwable = conflictErr, table = currentTable)
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"} (${conflictErr::class.java.simpleName}): $msg") }
             recordGlobalSyncError(msg)
             SyncOutcome.RetryableFailure(msg)
         } catch (unexpected: Exception) {
-            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"}", unexpected) }
             val msg = SyncErrorSanitizer.sanitize(unexpected.localizedMessage ?: unexpected.message ?: "Unexpected sync error", throwable = unexpected, table = currentTable)
+            runCatching { Log.e(TAG, "Sync failed on ${currentTable ?: "unknown"} (${unexpected::class.java.simpleName}): $msg") }
             recordGlobalSyncError(msg)
             SyncOutcome.RetryableFailure(msg)
         } finally {
