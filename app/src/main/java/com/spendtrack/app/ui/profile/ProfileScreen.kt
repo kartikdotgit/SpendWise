@@ -43,7 +43,9 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -92,7 +94,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.remote.SyncErrorSanitizer
-import com.spendtrack.app.sync.ui.formatRelativeSyncTime
 import com.spendtrack.app.ui.ActionIcon
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -112,15 +113,9 @@ import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
-    biometricEnabled: Boolean,
-    onBiometricPreferenceChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenSignUp: () -> Unit,
-    onOpenAccounts: () -> Unit,
-    onOpenAutoDraft: () -> Unit,
-    onImportStatement: () -> Unit,
-    onOpenData: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -262,74 +257,6 @@ fun ProfileScreen(
                         }
                     }
                 }
-            }
-        }
-
-        // 2-Column Bento Row: Accounts + Sync Status
-        item {
-            val syncHeadline = when {
-                authState !is CloudAuthState.SignedIn -> "Local only"
-                syncState.isSyncing -> "Syncing…"
-                syncState.pendingCount > 0 -> "${syncState.pendingCount} pending"
-                else -> "Up to date"
-            }
-            val syncSubtitle = when {
-                authState is CloudAuthState.SignedIn -> formatRelativeSyncTime(syncState.lastSyncedAtEpochMs)
-                authState is CloudAuthState.SignedOut -> "Sign in to sync"
-                else -> "On-device only"
-            }
-            val syncIcon = when (authState) {
-                is CloudAuthState.SignedIn -> Icons.Outlined.CloudDone
-                CloudAuthState.SignedOut -> Icons.Outlined.CloudSync
-                else -> Icons.Outlined.CloudOff
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ProfileBentoTile(
-                    title = "Accounts",
-                    valueText = "${uiState.accountCount}",
-                    subtitle = "Accounts & cards",
-                    icon = Icons.Outlined.AccountBalanceWallet,
-                    iconContainerColor = colors.secondaryContainer,
-                    iconTintColor = colors.onSecondaryContainer,
-                    onClick = {
-                        haptics.click()
-                        onOpenAccounts()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                )
-                ProfileBentoTile(
-                    title = "Sync Status",
-                    valueText = syncHeadline,
-                    subtitle = syncSubtitle,
-                    icon = syncIcon,
-                    iconContainerColor = if (authState is CloudAuthState.SignedIn) {
-                        colors.primaryContainer
-                    } else {
-                        colors.surfaceContainerHigh
-                    },
-                    iconTintColor = if (authState is CloudAuthState.SignedIn) {
-                        colors.onPrimaryContainer
-                    } else {
-                        colors.onSurfaceVariant
-                    },
-                    onClick = if (authState is CloudAuthState.SignedIn && !syncState.isSyncing) {
-                        {
-                            haptics.click()
-                            viewModel.syncNow()
-                        }
-                    } else null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                )
             }
         }
 
@@ -527,41 +454,41 @@ fun ProfileScreen(
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    Text(
+                                        text = authState.email ?: authState.userId,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val badgeText = when {
+                                        syncState.isSyncing -> "Syncing…"
+                                        syncState.pendingCount > 0 -> "${syncState.pendingCount} pending"
+                                        else -> "Up to date"
+                                    }
+                                    val relativeLastSynced = formatRelativeSyncTime(syncState.lastSyncedAtEpochMs)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = authState.email ?: authState.userId,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurface,
+                                            text = if (syncState.isSyncing) {
+                                                "Syncing changes with Supabase…"
+                                            } else {
+                                                "Last synced: $relativeLastSynced"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = colors.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .padding(end = 8.dp),
                                         )
-                                        val badgeText = when {
-                                            syncState.isSyncing -> "Syncing…"
-                                            syncState.pendingCount > 0 -> "${syncState.pendingCount} pending"
-                                            else -> "Up to date"
-                                        }
                                         ExpressiveCountBadge(badgeText)
                                     }
-                                    val relativeLastSynced = formatRelativeSyncTime(syncState.lastSyncedAtEpochMs)
-                                    val statusText = when {
-                                        syncState.isSyncing -> "Syncing changes with Supabase…"
-                                        syncState.pendingCount > 0 ->
-                                            "Last synced: $relativeLastSynced · ${syncState.pendingCount} pending"
-                                        else -> "Last synced: $relativeLastSynced · All local changes synced"
-                                    }
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.bodySmall.tabular(),
-                                        color = colors.onSurfaceVariant,
-                                    )
                                     val syncError = syncState.lastError?.let { SyncErrorSanitizer.sanitize(it) }
                                     val deferredWarning = if (!syncState.isSyncing && syncState.deferredCount > 0) {
                                         syncState.deferredSummary
@@ -657,142 +584,80 @@ fun ProfileScreen(
             }
         }
 
-        // Security & Privacy Grouped Card
+        // Account & Privacy Grouped Card
         item {
             ExpressiveSettingsSectionHeader(
-                text = "Security & Privacy",
+                text = "Account & Privacy",
                 modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 0.dp),
             )
         }
         item {
+            val isSignedIn = authState is CloudAuthState.SignedIn
+            val totalRows = if (isSignedIn) 3 else 2
             ExpressiveSettingsGroupCard {
                 ExpressiveSettingsRow(
-                    title = "Biometric Authentication",
-                    sub = "Require biometrics to open SpendWise",
-                    icon = Icons.Outlined.Fingerprint,
-                    iconContainerColor = colors.secondaryContainer,
-                    iconTintColor = colors.onSecondaryContainer,
-                    shape = expressiveSegmentShape(0, 2),
+                    title = "Edit Display Name",
+                    sub = uiState.resolvedDisplayName,
+                    icon = Icons.Outlined.Edit,
+                    iconContainerColor = colors.primaryContainer,
+                    iconTintColor = colors.onPrimaryContainer,
+                    shape = expressiveSegmentShape(0, totalRows),
                     trailing = {
-                        ExpressiveSwitch(
-                            checked = biometricEnabled,
-                            onCheckedChange = onBiometricPreferenceChange,
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
                         )
                     },
                     onClick = {
-                        haptics.selection()
-                        onBiometricPreferenceChange(!biometricEnabled)
+                        haptics.click()
+                        editNameInput = uiState.displayName
+                        showEditSheet = true
                     },
                 )
-                val autoDraftSub = when {
-                    !uiState.notificationAccessGranted -> "Notification Access: Not Granted · Tap to enable"
-                    !uiState.autoDraftEnabled -> "Notification Access: Granted · Capture paused"
-                    uiState.pendingDraftCount > 0 -> "Notification Access: Granted · ${uiState.pendingDraftCount} pending drafts"
-                    else -> "Notification Access: Granted · Offline UPI & bank alerts"
-                }
-                ExpressiveSettingsRow(
-                    title = "Notification Auto-Draft",
-                    sub = autoDraftSub,
-                    icon = Icons.Outlined.NotificationsActive,
-                    iconContainerColor = if (uiState.notificationAccessGranted) colors.tertiaryContainer else colors.errorContainer,
-                    iconTintColor = if (uiState.notificationAccessGranted) colors.onTertiaryContainer else colors.onErrorContainer,
-                    shape = expressiveSegmentShape(1, 2),
-                    trailing = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (uiState.notificationAccessGranted) colors.primaryContainer else colors.errorContainer,
-                            ) {
-                                Text(
-                                    text = if (uiState.notificationAccessGranted) "Granted" else "Not Granted",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (uiState.notificationAccessGranted) colors.onPrimaryContainer else colors.onErrorContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                if (isSignedIn) {
+                    ExpressiveSettingsRow(
+                        title = "Reset Password",
+                        sub = if (uiState.isSendingPasswordReset) {
+                            "Sending password reset email…"
+                        } else {
+                            "Send a recovery link to ${uiState.signedInEmail ?: "your email"}"
+                        },
+                        icon = Icons.Outlined.LockReset,
+                        iconContainerColor = colors.secondaryContainer,
+                        iconTintColor = colors.onSecondaryContainer,
+                        shape = expressiveSegmentShape(1, totalRows),
+                        trailing = {
+                            if (uiState.isSendingPasswordReset) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    onClick = {
-                        haptics.click()
-                        onOpenAutoDraft()
-                    },
-                )
-            }
-        }
-
-        // Data Card reusing ExpressiveSplitActionBar
-        item {
-            ExpressiveSettingsSectionHeader(
-                text = "Data",
-                modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 0.dp),
-            )
-        }
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = colors.surfaceContainerLow,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .background(colors.primaryContainer, RoundedCornerShape(14.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Storage,
-                                contentDescription = null,
-                                tint = colors.onPrimaryContainer,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Data & Backups",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                            )
-                            Text(
-                                text = "PDF statement import & portable JSON backups",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    ExpressiveSplitActionBar(
-                        leadingLabel = "Import",
-                        leadingIcon = Icons.Default.FileOpen,
-                        onLeadingClick = onImportStatement,
-                        trailingLabel = "Backup and Restore",
-                        trailingIcon = Icons.Default.ChevronRight,
-                        trailingContentDescription = "Open Data & backup",
-                        onTrailingClick = onOpenData,
+                        },
+                        onClick = {
+                            if (!uiState.isSendingPasswordReset) {
+                                haptics.click()
+                                viewModel.sendPasswordReset()
+                            }
+                        },
                     )
                 }
+                ExpressiveSettingsRow(
+                    title = "On-Device Privacy Summary",
+                    sub = "Raw PDFs, SMS, notification drafts & biometric lock stay strictly on-device; optional Cloud Sync encrypts synced ledger rows.",
+                    icon = Icons.Outlined.Shield,
+                    iconContainerColor = colors.tertiaryContainer,
+                    iconTintColor = colors.onTertiaryContainer,
+                    shape = expressiveSegmentShape(totalRows - 1, totalRows),
+                    onClick = {},
+                )
             }
         }
     }
@@ -1020,5 +885,20 @@ private fun ProfileBentoTile(
                 )
             }
         }
+    }
+}
+
+private fun formatRelativeSyncTime(epochMs: Long?): String {
+    if (epochMs == null || epochMs <= 0L) return "Never"
+    val diffMs = (System.currentTimeMillis() - epochMs).coerceAtLeast(0L)
+    val seconds = diffMs / 1_000L
+    val minutes = seconds / 60L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    return when {
+        seconds < 45L -> "Just now"
+        minutes < 60L -> "${minutes}m ago"
+        hours < 24L -> "${hours}h ago"
+        else -> "${days}d ago"
     }
 }

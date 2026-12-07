@@ -620,6 +620,7 @@ fun ExpressiveSplitActionBar(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onPrimaryContainer,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

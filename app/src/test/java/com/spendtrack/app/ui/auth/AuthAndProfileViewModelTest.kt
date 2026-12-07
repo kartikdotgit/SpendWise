@@ -9,7 +9,6 @@ import com.spendtrack.app.sync.remote.CloudAuthManager
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.remote.CloudUserIdentity
 import com.spendtrack.app.sync.worker.SyncUiState
-import com.spendtrack.app.ui.profile.ProfileLocalStatus
 import com.spendtrack.app.ui.profile.ProfileViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -220,15 +219,15 @@ class AuthAndProfileViewModelTest {
         val db = CloudAuthAndClientTest.fakeDb(mutableListOf(), mutableListOf())
         val profileFlow = MutableStateFlow(UserProfile("Kartik", 100L))
         val syncFlow = MutableStateFlow(SyncUiState(pendingCount = 2, lastSyncedAtEpochMs = 5000L))
-        val accountsCountFlow = MutableStateFlow(4)
-        val draftCountFlow = MutableStateFlow(1)
         var syncTriggered = 0
+        val resetEmails = mutableListOf<String>()
 
         val manager = CloudAuthManager(
             prefs = prefs,
             database = db,
             gateway = StubGateway(
                 onSignIn = { email, _ -> CloudUserIdentity("uid-1", email, "Kartik") },
+                onResetPassword = { email -> resetEmails += email },
             ),
             onSaveLocalDisplayName = { name -> profileFlow.value = UserProfile(name, 200L) },
         )
@@ -238,15 +237,6 @@ class AuthAndProfileViewModelTest {
             authManager = manager,
             profileFlow = profileFlow,
             syncUiFlow = syncFlow,
-            accountCountFlow = accountsCountFlow,
-            pendingDraftCountFlow = draftCountFlow,
-            readLocalStatus = {
-                ProfileLocalStatus(
-                    biometricEnabled = true,
-                    notificationAccessGranted = true,
-                    autoDraftEnabled = true,
-                )
-            },
             triggerSyncNow = { syncTriggered += 1 },
         )
 
@@ -257,21 +247,22 @@ class AuthAndProfileViewModelTest {
         val active = vm.uiState.value
         assertEquals("Kartik", active.resolvedDisplayName)
         assertEquals("kartik@example.com", active.signedInEmail)
-        assertEquals(4, active.accountCount)
         assertEquals(2, active.syncUiState.pendingCount)
-        assertTrue(active.biometricEnabled)
-        assertTrue(active.notificationAccessGranted)
 
         vm.syncNow()
         assertEquals(1, syncTriggered)
+
+        vm.sendPasswordReset()
+        advanceUntilIdle()
+        assertEquals(listOf("kartik@example.com"), resetEmails)
+        assertNotNull(vm.uiState.value.feedbackMessage)
 
         vm.signOut()
         advanceUntilIdle()
         assertEquals(CloudAuthState.Disabled, vm.uiState.value.authState)
         assertFalse(SyncPreferences.isCloudSyncEnabled(prefs))
-        // Local profile & account count remain intact
+        // Local profile remains intact
         assertEquals("Kartik", vm.uiState.value.resolvedDisplayName)
-        assertEquals(4, vm.uiState.value.accountCount)
         assertNull(vm.uiState.value.signedInEmail)
 
         collectJob.cancel()

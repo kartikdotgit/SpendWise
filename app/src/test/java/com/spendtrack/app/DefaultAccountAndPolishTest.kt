@@ -295,7 +295,7 @@ class DefaultAccountAndPolishTest {
         assertTrue(appSource.contains("Recurring Transactions"))
         assertTrue(appSource.contains("Alerts and Reminders"))
         assertTrue(appSource.contains("Biometric Authentication"))
-        assertTrue(appSource.contains("Import Statement"))
+        assertTrue(appSource.contains("leadingLabel = \"Import\""))
         assertTrue(appSource.contains("Backup and Restore"))
         assertTrue(appSource.contains("text = \"\$activeFdCount\""))
         assertTrue(appSource.contains("badgeText = \"\$activeRecurringCount\""))

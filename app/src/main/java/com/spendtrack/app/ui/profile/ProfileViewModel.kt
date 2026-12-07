@@ -7,9 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.UserProfile
 import com.spendtrack.app.data.local.UserProfilePreferences
-import com.spendtrack.app.data.repository.FinanceRepository
-import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
-import com.spendtrack.app.notifications.NotificationDraftRepository
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.remote.CloudActionResult
 import com.spendtrack.app.sync.remote.CloudAuthManager
@@ -17,27 +14,20 @@ import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.worker.SyncUiState
 import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
-import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-
-internal data class ProfileLocalStatus(
-    val biometricEnabled: Boolean = false,
-    val notificationAccessGranted: Boolean = false,
-    val autoDraftEnabled: Boolean = true,
-)
 
 private data class ProfileBusyFlags(
     val isSyncToggleBusy: Boolean = false,
     val isSigningOut: Boolean = false,
     val isSavingProfile: Boolean = false,
+    val isSendingPasswordReset: Boolean = false,
     val feedbackMessage: String? = null,
 )
 
@@ -45,35 +35,25 @@ class ProfileViewModel internal constructor(
     private val authManager: CloudAuthManager,
     profileFlow: Flow<UserProfile>,
     syncUiFlow: Flow<SyncUiState>,
-    accountCountFlow: Flow<Int>,
-    pendingDraftCountFlow: Flow<Int>,
-    private val readLocalStatus: () -> ProfileLocalStatus,
     private val triggerSyncNow: () -> Unit,
 ) : ViewModel() {
 
-    private val localStatus = MutableStateFlow(readLocalStatus())
     private val busyFlags = MutableStateFlow(ProfileBusyFlags())
 
     val uiState: StateFlow<ProfileUiState> = combine(
-        combine(profileFlow, authManager.authState, syncUiFlow) { profile, auth, sync ->
-            Triple(profile, auth, sync)
-        },
-        combine(accountCountFlow, pendingDraftCountFlow, localStatus, busyFlags) { accounts, drafts, local, busy ->
-            Quadruple(accounts, drafts, local, busy)
-        },
-    ) { (profile, auth, sync), (accounts, drafts, local, busy) ->
+        profileFlow,
+        authManager.authState,
+        syncUiFlow,
+        busyFlags,
+    ) { profile, auth, sync, busy ->
         ProfileUiState(
             displayName = profile.displayName,
             authState = auth,
             syncUiState = sync,
-            accountCount = accounts,
-            biometricEnabled = local.biometricEnabled,
-            notificationAccessGranted = local.notificationAccessGranted,
-            autoDraftEnabled = local.autoDraftEnabled,
-            pendingDraftCount = drafts,
             isSyncToggleBusy = busy.isSyncToggleBusy,
             isSigningOut = busy.isSigningOut,
             isSavingProfile = busy.isSavingProfile,
+            isSendingPasswordReset = busy.isSendingPasswordReset,
             feedbackMessage = busy.feedbackMessage,
         )
     }.stateIn(
@@ -83,7 +63,6 @@ class ProfileViewModel internal constructor(
     )
 
     fun refresh() {
-        localStatus.value = readLocalStatus()
         viewModelScope.launch {
             authManager.refreshState()
         }
@@ -145,16 +124,35 @@ class ProfileViewModel internal constructor(
         }
     }
 
+    fun sendPasswordReset() {
+        val email = (authManager.authState.value as? CloudAuthState.SignedIn)?.email?.trim()
+        if (email.isNullOrBlank() || busyFlags.value.isSendingPasswordReset) return
+        busyFlags.update { it.copy(isSendingPasswordReset = true, feedbackMessage = null) }
+        viewModelScope.launch {
+            when (val result = authManager.resetPasswordForEmail(email)) {
+                is CloudActionResult.Success -> {
+                    busyFlags.update {
+                        it.copy(
+                            isSendingPasswordReset = false,
+                            feedbackMessage = result.note ?: "Password reset email sent to $email.",
+                        )
+                    }
+                }
+                is CloudActionResult.Error -> {
+                    busyFlags.update {
+                        it.copy(
+                            isSendingPasswordReset = false,
+                            feedbackMessage = result.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun clearFeedback() {
         busyFlags.update { it.copy(feedbackMessage = null) }
     }
-
-    private data class Quadruple<A, B, C, D>(
-        val first: A,
-        val second: B,
-        val third: C,
-        val fourth: D,
-    )
 
     companion object {
         fun provideFactory(context: Context): ViewModelProvider.Factory =
@@ -163,21 +161,10 @@ class ProfileViewModel internal constructor(
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     val appContext = context.applicationContext
                     val database = DatabaseProvider.get(appContext)
-                    val financeRepo = FinanceRepository(database)
-                    val draftRepo = NotificationDraftRepository(appContext, database)
                     return ProfileViewModel(
                         authManager = CloudAuthManagerProvider.get(appContext),
                         profileFlow = UserProfilePreferences.observe(appContext),
                         syncUiFlow = WorkManagerSyncCoordinator.observeUiState(appContext, database),
-                        accountCountFlow = financeRepo.accounts.map { it.size },
-                        pendingDraftCountFlow = draftRepo.pendingCount,
-                        readLocalStatus = {
-                            ProfileLocalStatus(
-                                biometricEnabled = BiometricPreferences.isEnabled(appContext),
-                                notificationAccessGranted = NotificationAutoDraftPreferences.isNotificationAccessGranted(appContext),
-                                autoDraftEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(appContext),
-                            )
-                        },
                         triggerSyncNow = {
                             SyncCoordinatorProvider.get().ensurePeriodicScheduled()
                             SyncCoordinatorProvider.get().requestImmediateSync()

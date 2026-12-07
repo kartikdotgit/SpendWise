@@ -565,8 +565,6 @@ fun SpendTrackApp(
             ) { currentOverlay ->
                 when (currentOverlay) {
                     Overlay.PROFILE -> ProfileScreen(
-                        biometricEnabled = biometricEnabled,
-                        onBiometricPreferenceChange = onBiometricPreferenceChange,
                         onBack = { overlay = profileReturnOverlay },
                         onOpenLogin = {
                             loginReturnOverlay = Overlay.PROFILE
@@ -575,26 +573,6 @@ fun SpendTrackApp(
                         onOpenSignUp = {
                             signUpReturnOverlay = Overlay.PROFILE
                             overlay = Overlay.AUTH_SIGN_UP
-                        },
-                        onOpenAccounts = {
-                            overlay = Overlay.NONE
-                            if (isTopLevelTabRoute(TopLevelDestination.Accounts.route, activeNavDestinations)) {
-                                selectTopLevelTab(TopLevelDestination.Accounts.route)
-                            } else {
-                                jumpToRoute(TopLevelDestination.Accounts.route)
-                            }
-                        },
-                        onOpenAutoDraft = {
-                            autoDraftReturnOverlay = Overlay.PROFILE
-                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                        },
-                        onImportStatement = {
-                            importReturnOverlay = Overlay.PROFILE
-                            overlay = Overlay.IMPORT_STATEMENT
-                        },
-                        onOpenData = {
-                            dataReturnOverlay = Overlay.PROFILE
-                            overlay = Overlay.DATA
                         },
                     )
                     Overlay.AUTH_LOGIN -> LoginScreen(
