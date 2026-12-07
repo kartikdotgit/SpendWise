@@ -99,7 +99,10 @@ object WidgetDataProvider {
 
             val cash = accounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
             val activeFdPrincipal = fds.filter { it.status == FixedDepositStatus.ACTIVE }.sumOf { it.principalPaise }
-            val owedNet = owed.sumOf { if (it.direction == OwedDirection.OWED_TO_ME) it.amountPaise else -it.amountPaise }
+            val personSummaries = com.spendtrack.app.ui.ledger.PersonalLedgerCalculator.consolidateByPerson(owed)
+            val owedNet = personSummaries.sumOf {
+                if (it.netDirection == OwedDirection.OWED_TO_ME) it.netAmountPaise else -it.netAmountPaise
+            }
             val cards = accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
             val totalLoans = loans.filter { it.includeInNetWorth }.sumOf { it.currentOutstandingPaise }
             val netWorth = cash + activeFdPrincipal + owedNet - cards - totalLoans
@@ -124,10 +127,7 @@ object WidgetDataProvider {
                 )
             }
 
-            val recentTxs = db.transactions().getDateRange(
-                startOfMonthEpoch.coerceAtMost(todayEpoch - 30),
-                todayEpoch
-            ).take(3).map { t ->
+            val recentTxs = db.transactions().observeRecent(3).first().map { t ->
                 val cat = categoryMap[t.categoryId]?.name ?: "General"
                 val date = LocalDate.ofEpochDay(t.dateEpochDay)
                 val dateStr = if (t.dateEpochDay == todayEpoch) "Today" else date.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))

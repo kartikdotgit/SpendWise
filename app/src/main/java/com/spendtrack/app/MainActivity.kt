@@ -35,6 +35,7 @@ import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.theme.resolveSpendTrackColorScheme
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -255,7 +256,15 @@ class MainActivity : FragmentActivity() {
             biometricEnabled = false
             isUnlocked = true
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            lifecycleScope.launch { SpendTrackWidgetUpdater.updateAll(applicationContext) }
+            lifecycleScope.launch(Dispatchers.IO) {
+                SpendTrackWidgetUpdater.updateAll(applicationContext)
+                runCatching {
+                    com.spendtrack.app.notifications.DraftNotificationHelper.syncUnifiedDraftQueue(
+                        applicationContext,
+                        BiometricPreferences.isEnabled(applicationContext)
+                    )
+                }
+            }
             return
         }
         if (BiometricAuthHelper.availableEnrollmentAuthenticators(this) == null) {
@@ -267,7 +276,15 @@ class MainActivity : FragmentActivity() {
             biometricEnabled = true
             isUnlocked = true
             window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-            lifecycleScope.launch { SpendTrackWidgetUpdater.updateAll(applicationContext) }
+            lifecycleScope.launch(Dispatchers.IO) {
+                SpendTrackWidgetUpdater.updateAll(applicationContext)
+                runCatching {
+                    com.spendtrack.app.notifications.DraftNotificationHelper.syncUnifiedDraftQueue(
+                        applicationContext,
+                        BiometricPreferences.isEnabled(applicationContext)
+                    )
+                }
+            }
         }
     }
 

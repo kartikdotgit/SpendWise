@@ -11,6 +11,7 @@ import com.spendtrack.app.ui.DefaultAccountPreferences
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 sealed class DraftActionOutcome {
@@ -74,6 +75,11 @@ class DraftActionReceiver : BroadcastReceiver() {
                 when (outcome) {
                     is DraftActionOutcome.Saved -> {
                         shouldSyncOrCancel = true
+                        runCatching {
+                            db.accounts().observeAll().first()
+                                .filter { it.isCreditCard && it.balancePaise <= 0L }
+                                .forEach { com.spendtrack.app.reminders.ReminderWorker.cancelCardReminder(appContext, it.id) }
+                        }
                         runCatching { SpendTrackWidgetUpdater.updateAll(appContext) }
                     }
                     DraftActionOutcome.Dismissed,

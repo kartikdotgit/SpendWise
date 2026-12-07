@@ -610,27 +610,29 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                 (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
         internal fun extractNotificationPayload(extras: Bundle?): ExtractedNotificationPayload? {
             if (extras == null) return null
-            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-                .ifBlank { extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty() }
-            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-            val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-                ?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
-                .orEmpty()
-            val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-            val bigText = rawBigText
-                .ifBlank { text }
-                .ifBlank { textLines.joinToString("\n") }
-            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
-            val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString().orEmpty()
-            return ExtractedNotificationPayload(
-                title = title,
-                text = text,
-                bigText = bigText,
-                subText = subText,
-                summaryText = summaryText,
-                textLines = textLines,
-                hasExplicitBigText = rawBigText.isNotBlank() || textLines.isNotEmpty(),
-            )
+            return runCatching {
+                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+                    .ifBlank { extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty() }
+                val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                    ?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
+                    .orEmpty()
+                val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+                val bigText = rawBigText
+                    .ifBlank { textLines.joinToString("\n") }
+                    .ifBlank { text }
+                val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+                val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString().orEmpty()
+                ExtractedNotificationPayload(
+                    title = title,
+                    text = text,
+                    bigText = bigText,
+                    subText = subText,
+                    summaryText = summaryText,
+                    textLines = textLines,
+                    hasExplicitBigText = rawBigText.isNotBlank() || textLines.isNotEmpty(),
+                )
+            }.getOrNull()
         }
     }
 }

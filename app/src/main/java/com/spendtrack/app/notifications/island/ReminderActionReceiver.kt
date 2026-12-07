@@ -63,9 +63,11 @@ class ReminderActionReceiver : BroadcastReceiver() {
                     val pendingResult = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
-                            val db = DatabaseProvider.get(appContext)
-                            ReminderActionExecutor.pauseRecurring(db, recurringId)
-                            runCatching { SpendTrackWidgetUpdater.updateAll(appContext) }
+                            runCatching {
+                                val db = DatabaseProvider.get(appContext)
+                                ReminderActionExecutor.pauseRecurring(db, recurringId)
+                                SpendTrackWidgetUpdater.updateAll(appContext)
+                            }
                         } finally {
                             pendingResult.finish()
                         }

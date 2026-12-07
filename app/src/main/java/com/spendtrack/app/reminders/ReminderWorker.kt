@@ -72,6 +72,15 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         newlyMaturedFds: List<FixedDepositEntity> = emptyList(),
     ) {
         if (!ReminderPreferences.isNotificationsEnabled(applicationContext)) {
+            runCatching {
+                database.accounts().observeAll().first()
+                    .filter { it.isCreditCard }
+                    .forEach { cancelCardReminder(applicationContext, it.id) }
+            }
+            runCatching {
+                database.loans().observeAll().first()
+                    .forEach { cancelLoanReminder(applicationContext, it.id) }
+            }
             return
         }
         runCatching { ReminderPreferences.pruneOldNotifications(applicationContext) }
@@ -83,23 +92,33 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val isLocked = BiometricPreferences.isEnabled(applicationContext)
         val allAccounts = runCatching { database.accounts().observeAll().first() }.getOrDefault(emptyList())
         val allCategories = runCatching { database.categories().observeAll().first() }.getOrDefault(emptyList())
-        val allTxns = runCatching { database.transactions().observeAll().first() }.getOrDefault(emptyList())
+        val hasCycleCard = allAccounts.any { it.isCreditCard && it.statementCycleDay != null }
+        val recentTxns = if (hasCycleCard) {
+            val startEpoch = today.minusDays(35).toEpochDay()
+            val endEpoch = today.toEpochDay()
+            runCatching { database.transactions().getDateRange(startEpoch, endEpoch) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
 
         runCatching {
-            allAccounts.filter { it.isCreditCard && it.dueDay != null }.forEach { card ->
-                if (card.balancePaise <= 0L) {
+            allAccounts.filter { it.isCreditCard }.forEach { card ->
+                if (card.dueDay == null || card.balancePaise <= 0L) {
                     cancelCardReminder(applicationContext, card.id)
                     return@forEach
                 }
-                val rawDueDay = card.dueDay ?: return@forEach
+                val rawDueDay = card.dueDay
                 val due = computeNextDueDate(rawDueDay, today)
                 val daysUntil = ChronoUnit.DAYS.between(today, due)
                 val isUrgent = urgentDays >= 0 && daysUntil in 0L..urgentDays.toLong()
                 val shouldNotifyByLeadTime = daysUntil in setOf(leadTimesFirst(cardLeadTimes), leadTimesSecond(cardLeadTimes))
-                if (!shouldNotifyByLeadTime && !isUrgent) return@forEach
+                if (!shouldNotifyByLeadTime && !isUrgent) {
+                    cancelCardReminder(applicationContext, card.id)
+                    return@forEach
+                }
 
                 val pendingBill = if (card.statementCycleDay != null) {
-                    CreditCardBillCalculator.calculatePendingBill(card, allTxns, today)
+                    CreditCardBillCalculator.calculatePendingBill(card, recentTxns, today)
                 } else {
                     null
                 }
@@ -173,7 +192,10 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 val daysUntil = ChronoUnit.DAYS.between(today, due)
                 val isUrgent = urgentDays >= 0 && daysUntil in 0L..urgentDays.toLong()
                 val shouldNotifyByLeadTime = daysUntil in setOf(leadTimesFirst(loanLeadTimes), leadTimesSecond(loanLeadTimes))
-                if (!shouldNotifyByLeadTime && !isUrgent) return@forEach
+                if (!shouldNotifyByLeadTime && !isUrgent) {
+                    cancelLoanReminder(applicationContext, loan.id)
+                    return@forEach
+                }
 
                 val notifKey = "loan_${loan.id}_${due}_${daysUntil}"
                 if (ReminderPreferences.hasBeenNotified(applicationContext, notifKey)) return@forEach
