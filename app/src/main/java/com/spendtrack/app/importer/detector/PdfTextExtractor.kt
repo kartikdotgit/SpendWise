@@ -5,8 +5,16 @@ import android.net.Uri
 import com.spendtrack.app.data.local.BoundedFileReader
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayInputStream
+
+sealed interface PdfExtractionResult {
+    data class Success(val text: String) : PdfExtractionResult
+    data object PasswordProtected : PdfExtractionResult
+    data object TooLarge : PdfExtractionResult
+    data object InvalidOrUnreadable : PdfExtractionResult
+}
 
 object PdfTextExtractor {
     const val MAX_PDF_BYTES = 50L * 1024 * 1024
@@ -19,17 +27,37 @@ object PdfTextExtractor {
         }
     }
 
-    fun extractText(context: Context, uri: Uri): String? {
+    internal fun classifyFailure(error: Throwable): PdfExtractionResult = when (error) {
+        is InvalidPasswordException -> PdfExtractionResult.PasswordProtected
+        is IllegalArgumentException -> if (error.message?.contains("exceeds maximum allowed size", ignoreCase = true) == true) {
+            PdfExtractionResult.TooLarge
+        } else {
+            PdfExtractionResult.InvalidOrUnreadable
+        }
+        else -> if (error.cause is InvalidPasswordException) {
+            PdfExtractionResult.PasswordProtected
+        } else {
+            PdfExtractionResult.InvalidOrUnreadable
+        }
+    }
+
+    fun extractTextResult(context: Context, uri: Uri): PdfExtractionResult {
         init(context)
-        return runCatching {
+        return try {
             val bytes = BoundedFileReader.readValidatedPdfBytes(context, uri, MAX_PDF_BYTES)
-            ByteArrayInputStream(bytes).use { pdfStream ->
+            val extracted = ByteArrayInputStream(bytes).use { pdfStream ->
                 PDDocument.load(pdfStream).use { document ->
                     val stripper = PDFTextStripper()
                     stripper.sortByPosition = true
                     stripper.getText(document)
                 }
             }
-        }.getOrNull()
+            PdfExtractionResult.Success(extracted)
+        } catch (t: Throwable) {
+            classifyFailure(t)
+        }
     }
+
+    fun extractText(context: Context, uri: Uri): String? =
+        (extractTextResult(context, uri) as? PdfExtractionResult.Success)?.text
 }

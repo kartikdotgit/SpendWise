@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -94,7 +95,9 @@ import com.spendtrack.app.ui.spending.DateFilterType
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.TransactionDateFilter
 import com.spendtrack.app.ui.spending.TransactionKindFilter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -150,22 +153,32 @@ internal fun Spending(
     var maximumAmountText by rememberSaveable(amountRange.maximumPaise) { mutableStateOf(amountRange.maximumPaise?.let(::formatPaiseInput).orEmpty()) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
-    val linkedSettlementByTxId = remember(owed, settlementAllocations, transactions) {
-        resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions)
+    val linkedSettlementByTxId by produceState(
+        initialValue = emptyMap<Long, String>(),
+        owed, settlementAllocations, transactions
+    ) {
+        value = withContext(Dispatchers.Default) {
+            resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions)
+        }
     }
 
-    val visible = remember(transactions, query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter, categories, accounts) {
-        TransactionDateFilter.filterTransactions(
-            transactions = transactions,
-            categoryFilter = categoryFilter,
-            dateFilter = dateFilter,
-            query = query,
-            categories = categories,
-            accounts = accounts,
-            accountFilter = accountFilter,
-            kindFilter = kindFilter,
-            amountRange = amountRange
-        )
+    val visible by produceState(
+        initialValue = emptyList(),
+        transactions, query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter, categories, accounts
+    ) {
+        value = withContext(Dispatchers.Default) {
+            TransactionDateFilter.filterTransactions(
+                transactions = transactions,
+                categoryFilter = categoryFilter,
+                dateFilter = dateFilter,
+                query = query,
+                categories = categories,
+                accounts = accounts,
+                accountFilter = accountFilter,
+                kindFilter = kindFilter,
+                amountRange = amountRange
+            )
+        }
     }
     val today = remember { LocalDate.now() }
     val currentWeekMondayEpoch = remember(today) {

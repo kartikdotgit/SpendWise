@@ -677,6 +677,10 @@ class SettlementLinkingFeatureTest {
             override suspend fun recurringCount(categoryId: Long): Int = 0
             override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id }
             override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            override suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity? =
+                categoriesList.firstOrNull {
+                    it.deletedAt == null && it.name.trim().equals(name.trim(), ignoreCase = true) && it.isIncomeCategory == isIncomeCategory
+                }
         }
 
         private val _transactionsDao = object : TransactionDao {
@@ -701,6 +705,12 @@ class SettlementLinkingFeatureTest {
             override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> =
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.take(limit))
+            override suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && it.settlementGroupId == groupId }
+            override suspend fun getSharedTransactions(): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && (it.isShared || it.splitDetails.isNotBlank() || it.sharedWith.isNotBlank()) }
+            override suspend fun getEpochDaysByIds(ids: List<Long>): List<TransactionEpochDay> =
+                transactionsList.filter { it.deletedAt == null && it.id in ids }.map { TransactionEpochDay(it.id, it.dateEpochDay) }
             override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {}
         }
 
@@ -730,6 +740,9 @@ class SettlementLinkingFeatureTest {
                 owedList.filter { it.sourceTransactionId == transactionId }
             override suspend fun getByPerson(personName: String): List<OwedEntity> =
                 owedList.filter { it.personName.equals(personName, ignoreCase = true) }
+            override suspend fun getAll(): List<OwedEntity> = owedList.filter { it.deletedAt == null }
+            override suspend fun getByCompactPersonName(compactName: String): List<OwedEntity> =
+                owedList.filter { it.deletedAt == null && it.personName.replace(" ", "").lowercase() == compactName }
             override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? =
                 owedList.firstOrNull { it.linkedTransactionId == transactionId }
             override suspend fun deleteByLinkedTransactionId(transactionId: Long) {

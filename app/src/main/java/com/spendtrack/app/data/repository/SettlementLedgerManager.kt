@@ -235,6 +235,19 @@ internal class SettlementLedgerManager(
         }
     }
 
+    private suspend fun getOwedForNormalizedPerson(normalizedKey: String): List<OwedEntity> {
+        val compactKey = normalizedKey.replace(" ", "")
+        return database.owed().getByCompactPersonName(compactKey).filter {
+            normalizePersonName(it.personName) == normalizedKey
+        }
+    }
+
+    private suspend fun loadSourceTxDates(entries: List<OwedEntity>): Map<Long, Long> {
+        val ids = entries.mapNotNull { it.sourceTransactionId }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return database.transactions().getEpochDaysByIds(ids).associate { it.id to it.dateEpochDay }
+    }
+
     suspend fun settlePersonNet(
         normalizedPersonName: String,
         amountPaise: Long,
@@ -244,10 +257,8 @@ internal class SettlementLedgerManager(
     ): Long = database.withTransaction {
         require(amountPaise > 0L) { "Settlement amount must be positive" }
         val account = database.accounts().getById(accountId) ?: error("Account not found")
-        val targetKey = normalizedPersonName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
-        val allPersonEntries = database.owed().observeAll().first().filter {
-            it.personName.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ") == targetKey
-        }
+        val targetKey = normalizePersonName(normalizedPersonName)
+        val allPersonEntries = getOwedForNormalizedPerson(targetKey)
         val openEntries = allPersonEntries.filter {
             !it.isSettlement && it.linkedTransactionId == null && it.amountPaise > 0L
         }
@@ -294,7 +305,7 @@ internal class SettlementLedgerManager(
 
         val majorityDirection = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
         val minorityDirection = if (isIncoming) OwedDirection.I_OWE else OwedDirection.OWED_TO_ME
-        val txDatesById = database.transactions().observeAll().first().associate { it.id to it.dateEpochDay }
+        val txDatesById = loadSourceTxDates(openEntries)
         val offsetTotal = offsetOpenMinorityEntries(
             openEntries = openEntries,
             minorityDirection = minorityDirection,
@@ -341,10 +352,7 @@ internal class SettlementLedgerManager(
     }
 
     private suspend fun ensureRoundOffCategory(isIncome: Boolean): CategoryEntity {
-        val existing = database.categories().observeAll().first().firstOrNull {
-            it.name.trim().equals(SETTLEMENT_ROUNDOFF_CATEGORY_NAME, ignoreCase = true) &&
-                it.isIncomeCategory == isIncome
-        }
+        val existing = database.categories().findByNameAndType(SETTLEMENT_ROUNDOFF_CATEGORY_NAME, isIncome)
         if (existing != null) {
             val expectedKey = DefaultCategoryKeys.externalKeyFor(SETTLEMENT_ROUNDOFF_CATEGORY_NAME, isIncome)
             return if (!existing.isSystemCategory || existing.isDisabled || existing.externalKey != expectedKey) {
@@ -383,9 +391,7 @@ internal class SettlementLedgerManager(
     ): SettlementRoundOffResult = database.withTransaction {
         require(actualAmountPaise >= 0L) { "Settlement amount cannot be negative" }
         val targetKey = normalizePersonName(normalizedPersonName)
-        val allPersonEntries = database.owed().observeAll().first().filter {
-            normalizePersonName(it.personName) == targetKey
-        }
+        val allPersonEntries = getOwedForNormalizedPerson(targetKey)
         val netSigned = PersonalLedgerCalculator.consolidateByPerson(allPersonEntries)
             .firstOrNull()?.netSignedPaise ?: 0L
         require(netSigned != 0L) { "Person balance is already settled" }
@@ -422,7 +428,7 @@ internal class SettlementLedgerManager(
         val openEntries = allPersonEntries.filter {
             !it.isSettlement && it.linkedTransactionId == null && it.amountPaise > 0L
         }
-        val txDatesById = database.transactions().observeAll().first().associate { it.id to it.dateEpochDay }
+        val txDatesById = loadSourceTxDates(openEntries)
         val majorityDirection = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
         val minorityDirection = if (isIncoming) OwedDirection.I_OWE else OwedDirection.OWED_TO_ME
         val groupId = if (actualAmountPaise > 0L) UUID.randomUUID().toString() else null
@@ -900,10 +906,10 @@ internal class SettlementLedgerManager(
         affectedAccountBalance: Boolean,
     ): Long? {
         val personKey = normalizePersonName(personName)
-        val personEntries = database.owed().observeAll().first().filter {
-            normalizePersonName(it.personName) == personKey && !it.isSettlement && it.linkedTransactionId == null
+        val personEntries = getOwedForNormalizedPerson(personKey).filter {
+            !it.isSettlement && it.linkedTransactionId == null
         }
-        val txDatesById = database.transactions().observeAll().first().associate { it.id to it.dateEpochDay }
+        val txDatesById = loadSourceTxDates(personEntries)
         val minorityDirection = if (targetDirection == OwedDirection.OWED_TO_ME) OwedDirection.I_OWE else OwedDirection.OWED_TO_ME
 
         var offsetTotal = 0L

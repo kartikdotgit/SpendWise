@@ -847,6 +847,41 @@ class ImportWorkflowTest {
         assertEquals(1, fakeDb.cardPaymentsList.size)
     }
 
+    @Test
+    fun pdfExtractionFailureClassification_andErrorMessageFormatting() {
+        val passwordEx = com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException::class.java
+            .getDeclaredConstructor(String::class.java)
+            .apply { isAccessible = true }
+            .newInstance("Encrypted PDF")
+        assertEquals(
+            com.spendtrack.app.importer.detector.PdfExtractionResult.PasswordProtected,
+            com.spendtrack.app.importer.detector.PdfTextExtractor.classifyFailure(passwordEx)
+        )
+        assertEquals(
+            com.spendtrack.app.importer.detector.PdfExtractionResult.TooLarge,
+            com.spendtrack.app.importer.detector.PdfTextExtractor.classifyFailure(
+                IllegalArgumentException("PDF exceeds maximum allowed size of 50 MB")
+            )
+        )
+        assertEquals(
+            com.spendtrack.app.importer.detector.PdfExtractionResult.InvalidOrUnreadable,
+            com.spendtrack.app.importer.detector.PdfTextExtractor.classifyFailure(
+                IllegalArgumentException("Selected file is not a valid PDF document")
+            )
+        )
+
+        val msg = ImportViewModel.buildImportFailureMessage(
+            passwordProtectedCount = 1,
+            tooLargeCount = 1,
+            unreadableCount = 0,
+            alreadyImportedCount = 1,
+            unsupportedCount = 0,
+        )
+        assertTrue(msg.contains("password-protected", ignoreCase = true))
+        assertTrue(msg.contains("50 MB", ignoreCase = true))
+        assertTrue(msg.contains("already imported", ignoreCase = true))
+    }
+
     // -------------------------------------------------------------------------
     // Concrete In-Memory Test Database implementation for Unit Tests
     // -------------------------------------------------------------------------
@@ -940,6 +975,12 @@ class ImportWorkflowTest {
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> =
                 flowOf(transactionsList.sortedByDescending { it.dateEpochDay }.take(limit))
+            override suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && it.settlementGroupId == groupId }
+            override suspend fun getSharedTransactions(): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && (it.isShared || it.splitDetails.isNotBlank() || it.sharedWith.isNotBlank()) }
+            override suspend fun getEpochDaysByIds(ids: List<Long>): List<TransactionEpochDay> =
+                transactionsList.filter { it.deletedAt == null && it.id in ids }.map { TransactionEpochDay(it.id, it.dateEpochDay) }
             override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
                 val updated = transactionsList.map { if (it.categoryId == categoryId) it.copy(recordAsIncome = recordAsIncome) else it }
                 transactionsList.clear()
@@ -1010,6 +1051,10 @@ class ImportWorkflowTest {
             override suspend fun recurringCount(categoryId: Long): Int = 0
             override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id }
             override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            override suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity? =
+                categoriesList.firstOrNull {
+                    it.deletedAt == null && it.name.trim().equals(name.trim(), ignoreCase = true) && it.isIncomeCategory == isIncomeCategory
+                }
         }
 
         override fun accounts(): AccountDao = _accountsDao

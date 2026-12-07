@@ -1609,6 +1609,81 @@ class SyncEngineTest {
         assertEquals("budget-remote", remoteActiveBudgets.single().syncId)
     }
 
+    @Test
+    fun backupAndSyncIntegration_multiTableRestoreAndPostRestoreSyncConvergeCleanly() = runBlocking {
+        val db1 = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 40_000L
+
+        val accId = db1.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 100_000L, syncId = "acc-int-1", updatedAt = 100L))
+        val catId = db1.categories().insert(
+            CategoryEntity(name = "Food", externalKey = "default_expense_food", syncId = "cat-int-1", updatedAt = 100L)
+        )
+        db1.budgets().insert(
+            BudgetEntity(categoryId = catId, monthKey = "2026-12", limitPaise = 50_000L, syncId = "bud-int-1", updatedAt = 100L)
+        )
+        val txId = db1.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Lunch",
+                amountPaise = 1_500L,
+                categoryId = catId,
+                accountId = accId,
+                type = TransactionType.EXPENSE,
+                externalHash = "hash-int-1",
+                syncId = "tx-int-1",
+                updatedAt = 100L,
+            )
+        )
+        db1.owed().insert(
+            OwedEntity(
+                personName = "Bob",
+                amountPaise = 750L,
+                direction = OwedDirection.OWED_TO_ME,
+                sourceTransactionId = txId,
+                syncId = "owed-int-1",
+                updatedAt = 100L,
+            )
+        )
+
+        val firstOutcome = SyncEngine(db1, transport, env, clock = { ++now }).syncNow()
+        assertTrue(firstOutcome is SyncOutcome.Success)
+
+        val backupJson = BackupRepository(db1).export()
+
+        // Wipe & restore into a fresh local database, then run cloud sync again
+        val db2 = InMemorySyncDatabase()
+        BackupRepository(db2).restore(backupJson)
+
+        val secondOutcome = SyncEngine(db2, transport, env, clock = { ++now }).syncNow()
+        assertTrue(secondOutcome is SyncOutcome.Success)
+
+        assertEquals(1, db2.accountsList.count { it.deletedAt == null })
+        assertEquals(1, db2.categoriesList.count { it.deletedAt == null })
+        assertEquals(1, db2.budgetsList.count { it.deletedAt == null })
+        assertEquals(1, db2.transactionsList.count { it.deletedAt == null })
+        assertEquals(1, db2.owedList.count { it.deletedAt == null })
+
+        assertEquals(1, transport.remoteTables[SyncTables.ACCOUNTS]!!.size)
+        assertEquals(1, transport.remoteTables[SyncTables.BUDGETS]!!.size)
+        assertEquals(1, transport.remoteTables[SyncTables.TRANSACTIONS]!!.size)
+        assertEquals(1, transport.remoteTables[SyncTables.OWED]!!.size)
+
+        // Subsequent post-restore mutation pushes cleanly without duplicates
+        val restoredBudget = db2.budgetsList.single()
+        db2.budgets().update(
+            restoredBudget.copy(
+                limitPaise = 65_000L,
+                updatedAt = restoredBudget.updatedAt + 1_000L,
+                syncStatus = restoredBudget.syncStatus.nextOnLocalUpdate(),
+            )
+        )
+        val thirdOutcome = SyncEngine(db2, transport, env, clock = { System.currentTimeMillis() + 2_000L }).syncNow()
+        assertTrue(thirdOutcome is SyncOutcome.Success)
+        assertEquals(65_000L, (transport.remoteTables[SyncTables.BUDGETS]!!["bud-int-1"] as BudgetRemoteDto).limitPaise)
+    }
+
     private class TestSyncEnvironment(
         private val userId: String?,
         private val lastSyncedUserId: String? = null,
@@ -1877,6 +1952,10 @@ class SyncEngineTest {
             override suspend fun recurringCount(categoryId: Long): Int = 0
             override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name == name && it.deletedAt == null }
+            override suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity? =
+                categoriesList.firstOrNull {
+                    it.deletedAt == null && it.name.trim().equals(name.trim(), ignoreCase = true) && it.isIncomeCategory == isIncomeCategory
+                }
         }
 
         private val _transactionsDao = object : TransactionDao {
@@ -1901,6 +1980,12 @@ class SyncEngineTest {
             override fun observeDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<TransactionEntity>> = flowOf(emptyList())
             override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> = emptyList()
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(emptyList())
+            override suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && it.settlementGroupId == groupId }
+            override suspend fun getSharedTransactions(): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && (it.isShared || it.splitDetails.isNotBlank() || it.sharedWith.isNotBlank()) }
+            override suspend fun getEpochDaysByIds(ids: List<Long>): List<TransactionEpochDay> =
+                transactionsList.filter { it.deletedAt == null && it.id in ids }.map { TransactionEpochDay(it.id, it.dateEpochDay) }
             override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) = Unit
         }
 
@@ -1965,6 +2050,9 @@ class SyncEngineTest {
             override suspend fun getById(id: Long): OwedEntity? = owedList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun getBySourceTransactionId(transactionId: Long): List<OwedEntity> = emptyList()
             override suspend fun getByPerson(personName: String): List<OwedEntity> = emptyList()
+            override suspend fun getAll(): List<OwedEntity> = owedList.filter { it.deletedAt == null }
+            override suspend fun getByCompactPersonName(compactName: String): List<OwedEntity> =
+                owedList.filter { it.deletedAt == null && it.personName.replace(" ", "").lowercase() == compactName }
             override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? = null
             override suspend fun deleteByLinkedTransactionId(transactionId: Long) = Unit
             override suspend fun getAllLinkedTransactionIds(): List<Long> = emptyList()
@@ -2066,6 +2154,8 @@ class SyncEngineTest {
             override fun observeAll(): Flow<List<RecurringTransactionEntity>> = flowOf(recurringTransactionsList.filter { it.deletedAt == null })
             override suspend fun getById(id: Long): RecurringTransactionEntity? = recurringTransactionsList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun getDueSchedules(todayEpochDay: Long): List<RecurringTransactionEntity> = emptyList()
+            override suspend fun getSharedSchedules(): List<RecurringTransactionEntity> =
+                recurringTransactionsList.filter { it.deletedAt == null && (it.isShared || it.sharedWith.isNotBlank()) }
             override suspend fun activeCount(): Int = 0
             override suspend fun insert(entity: RecurringTransactionEntity): Long {
                 val id = if (entity.id == 0L) (recurringTransactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id

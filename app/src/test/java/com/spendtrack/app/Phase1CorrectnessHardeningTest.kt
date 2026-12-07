@@ -824,6 +824,27 @@ class Phase1CorrectnessHardeningTest {
                 when (method.name) {
                     "observeAll" -> flowOf(list.toList())
                     "getAll" -> list.toList()
+                    "findByNameAndType" -> list.filterIsInstance<CategoryEntity>().firstOrNull {
+                        it.deletedAt == null && it.name.trim().equals((args!![0] as String).trim(), ignoreCase = true) && it.isIncomeCategory == args[1] as Boolean
+                    }
+                    "getBySettlementGroupId" -> list.filterIsInstance<TransactionEntity>().filter {
+                        it.deletedAt == null && it.settlementGroupId == args!![0] as String
+                    }
+                    "getSharedTransactions" -> list.filterIsInstance<TransactionEntity>().filter {
+                        it.deletedAt == null && (it.isShared || it.splitDetails.isNotBlank() || it.sharedWith.isNotBlank())
+                    }
+                    "getEpochDaysByIds" -> {
+                        val idSet = (args!![0] as List<*>).filterIsInstance<Long>().toSet()
+                        list.filterIsInstance<TransactionEntity>()
+                            .filter { it.deletedAt == null && it.id in idSet }
+                            .map { TransactionEpochDay(it.id, it.dateEpochDay) }
+                    }
+                    "getByCompactPersonName" -> list.filterIsInstance<OwedEntity>().filter {
+                        it.deletedAt == null && it.personName.replace(" ", "").lowercase() == args!![0] as String
+                    }
+                    "getSharedSchedules" -> list.filterIsInstance<RecurringTransactionEntity>().filter {
+                        it.deletedAt == null && (it.isShared || it.sharedWith.isNotBlank())
+                    }
                     "getByTransactionId", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
                     "clear" -> { list.clear(); null }
                     "insertAll" -> {

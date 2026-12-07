@@ -1,13 +1,13 @@
 # SpendWise
 
-**SpendWise** is a native, offline-first personal finance app for Android built with Kotlin, Jetpack Compose, and Material 3 Expressive. It brings together your everyday spending, bank balances, credit card bills, fixed deposits, budgets, loans, and shared expenses in one private place on your phone — with no cloud sign-ins, no tracking, and zero ads.
+**SpendWise** is a native, offline-first personal finance app for Android built with Kotlin, Jetpack Compose, and Material 3 Expressive. It brings together your everyday spending, bank balances, credit card bills, fixed deposits, budgets, loans, and shared expenses in one private place on your phone — offline-first by default with zero tracking and zero ads, plus optional opt-in cloud sync via your own Supabase backend.
 
 <p align="center">
   <a href="https://github.com/kartikdeshpande18/SpendWise/releases/latest">
-    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.5.0)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.5.1)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/100%25%20Offline-Local%20Room%20DB-black?style=for-the-badge" alt="100% Offline" />
+  <img src="https://img.shields.io/badge/Offline--First-Local%20Room%20DB-black?style=for-the-badge" alt="Offline-First Local Room DB" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-orange?style=for-the-badge" alt="License: PolyForm Noncommercial 1.0.0" />
   </a>
@@ -29,7 +29,7 @@ SpendWise adapts naturally to **Light**, **Dark**, and **OLED True Black** modes
 
 Most finance apps either ask you to hand over bank credentials to a remote server or bury simple daily tracking behind cluttered menus. SpendWise takes a quieter approach:
 
-- **Your numbers stay yours:** All accounts, transactions, statements, and backups live locally in an on-device SQLite database. Nothing leaves your phone unless you export a backup file yourself.
+- **Your numbers stay yours:** All accounts, transactions, statements, and backups live locally in an on-device SQLite database. Nothing leaves your phone unless you export a backup file or explicitly sign in and opt in to Cloud Sync in Settings.
 - **Exact to the paisa:** Every rupee amount is stored internally in integer paise (`Long`) so transfers, splits, and running balances never drift from floating-point rounding.
 - **Built for real Indian banking workflows:** Track zero-balance and minimum-balance savings accounts, fixed deposits, credit card billing cycles, Slice Small Finance Bank daily interest schedules, and native PDF statements from Indian banks.
 
@@ -186,9 +186,9 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendWise/releases/latest) page:
 
-1. Download **`SpendWise.v2.5.0.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v2.5.1.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
-3. Launch **SpendWise** — no sign-up or internet connection needed.
+3. Launch **SpendWise** — works completely offline out of the box, with optional Cloud Sync in Settings.
 
 See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 
@@ -214,7 +214,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 app/src/main/java/com/spendtrack/app/
 ├── MainActivity.kt                  # Edge-to-edge host, biometric gate, SAF file pickers
 ├── data/
-│   ├── backup/                      # DailyBackupManager (private filesDir/SpendTrack Backups, 30-day retention)
+│   ├── backup/                      # DailyBackupManager (private filesDir/SpendWise Backups, 30-day retention)
 │   ├── local/                       # Room database (v26), DAOs, entities, interest calculators, splits
 │   └── repository/                  # FinanceRepository, BackupRepository, FD/interest/settlement/audit managers
 ├── importer/                        # PDF statement detection, bank/CC parsers, normalizer, reconciler & UI

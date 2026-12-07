@@ -1,6 +1,7 @@
 package com.spendtrack.app.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.spendtrack.app.data.local.DatabaseProvider
@@ -86,7 +87,11 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             repository.ensureStarterData()
-            repository.syncPeopleFromHistory()
+            val appPrefs = application.getSharedPreferences("spendtrack_app_meta", Context.MODE_PRIVATE)
+            if (!appPrefs.getBoolean("people_history_synced_v1", false)) {
+                repository.syncPeopleFromHistory()
+                appPrefs.edit().putBoolean("people_history_synced_v1", true).apply()
+            }
             val maturedFds = repository.matureDueDepositsWithDetails()
             if (maturedFds.isNotEmpty()) {
                 ReminderWorker.notifyMaturedDeposits(getApplication(), maturedFds)
@@ -98,7 +103,8 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repository.processDueSavingsInterest()
             com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
                 application,
-                DatabaseProvider.get(application)
+                DatabaseProvider.get(application),
+                skipIfTodayExists = true,
             )
             notifyWidgets()
         }

@@ -3,6 +3,7 @@ package com.spendtrack.app.ui.dashboard
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.affectsAccountBalance
 import java.time.LocalDate
 
 /**
@@ -28,7 +29,8 @@ object CreditCardBillCalculator {
     fun calculatePendingBill(
         account: AccountEntity,
         transactions: List<TransactionEntity>,
-        todayDate: LocalDate = LocalDate.now()
+        todayDate: LocalDate = LocalDate.now(),
+        settlementTxIds: Set<Long> = emptySet(),
     ): PendingBill? {
         if (!account.isCreditCard || account.balancePaise <= 0L) return null
         val cycleDay = (account.statementCycleDay ?: 1).coerceAtLeast(1)
@@ -44,20 +46,20 @@ object CreditCardBillCalculator {
         val prevStatementDate = prevStatementMonth.withDayOfMonth(cycleDay.coerceAtMost(prevStatementMonth.lengthOfMonth()))
         val periodEndEpoch = currStatementDate.toEpochDay()
 
-        // Net post-statement charges (expenses minus refunds/cashbacks) on this card.
+        // Net post-statement charges (expenses & outgoing card transfers minus refunds/cashbacks) on this card.
         // Spends made after the statement date are unbilled and belong to the next cycle.
         val postStatementTxns = transactions.filter { tx ->
             tx.accountId == account.id &&
-            tx.dateEpochDay > periodEndEpoch &&
-            !tx.isExcludedFromCalculations
+                tx.dateEpochDay > periodEndEpoch &&
+                affectsAccountBalance(tx, settlementTxIds)
         }
-        val postStatementExpenses = postStatementTxns
-            .filter { it.type == TransactionType.EXPENSE }
+        val postStatementCharges = postStatementTxns
+            .filter { it.type == TransactionType.EXPENSE || it.type == TransactionType.TRANSFER }
             .sumOf { it.amountPaise }
         val postStatementRefunds = postStatementTxns
             .filter { it.type == TransactionType.INCOME }
             .sumOf { it.amountPaise }
-        val netPostStatementSpends = (postStatementExpenses - postStatementRefunds).coerceAtLeast(0L)
+        val netPostStatementSpends = (postStatementCharges - postStatementRefunds).coerceAtLeast(0L)
 
         // The unpaid statement bill is the card's current balance minus any unbilled
         // charges incurred after the statement generation date.
@@ -77,8 +79,9 @@ object CreditCardBillCalculator {
     fun calculateAllPendingBills(
         accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>,
-        todayDate: LocalDate = LocalDate.now()
+        todayDate: LocalDate = LocalDate.now(),
+        settlementTxIds: Set<Long> = emptySet(),
     ): List<PendingBill> {
-        return accounts.mapNotNull { calculatePendingBill(it, transactions, todayDate) }
+        return accounts.mapNotNull { calculatePendingBill(it, transactions, todayDate, settlementTxIds) }
     }
 }

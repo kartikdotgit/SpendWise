@@ -167,4 +167,58 @@ class CreditCardBillCalculatorTest {
         // 4. Button shows exact payment amount
         assertTrue("Pay button must display payment amount", content.contains("\"Pay \${money(amountPaise)}\""))
     }
+
+    @Test
+    fun pendingBill_accountsForOutgoingCardTransferAndSettlementFlagAlignment() {
+        val card = AccountEntity(
+            id = 7L,
+            name = "HDFC Card",
+            isCreditCard = true,
+            balancePaise = 400_000L, // ₹4,000 total debt
+            statementCycleDay = 10,
+        )
+        val today = LocalDate.of(2026, 11, 20)
+        val txns = listOf(
+            // Outgoing transfer from credit card after statement date (₹1,000 unbilled)
+            TransactionEntity(
+                id = 10L,
+                dateEpochDay = LocalDate.of(2026, 11, 12).toEpochDay(),
+                description = "Wallet Top-up",
+                amountPaise = 100_000L,
+                categoryId = 0L,
+                accountId = card.id,
+                destinationAccountId = 2L,
+                type = TransactionType.TRANSFER,
+            ),
+            // Settled shared recovery / keepInAccountBalance expense after statement date (₹500 unbilled)
+            TransactionEntity(
+                id = 11L,
+                dateEpochDay = LocalDate.of(2026, 11, 13).toEpochDay(),
+                description = "Split dinner (kept in balance)",
+                amountPaise = 50_000L,
+                categoryId = 1L,
+                accountId = card.id,
+                type = TransactionType.EXPENSE,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = true,
+            ),
+            // Truly excluded non-balance-affecting entry (must NOT reduce billed statement)
+            TransactionEntity(
+                id = 12L,
+                dateEpochDay = LocalDate.of(2026, 11, 14).toEpochDay(),
+                description = "Excluded memorandum",
+                amountPaise = 80_000L,
+                categoryId = 1L,
+                accountId = card.id,
+                type = TransactionType.EXPENSE,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = false,
+            ),
+        )
+
+        val bill = CreditCardBillCalculator.calculatePendingBill(card, txns, today)
+        assertNotNull(bill)
+        // 400_000 - (100_000 transfer + 50_000 keepInBalance) = 250_000
+        assertEquals(250_000L, bill!!.statementAmountPaise)
+    }
 }

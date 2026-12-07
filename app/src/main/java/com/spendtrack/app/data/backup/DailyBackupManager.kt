@@ -61,19 +61,24 @@ object DailyBackupManager {
         context: Context?,
         database: SpendTrackDatabase,
         today: LocalDate = LocalDate.now(),
-        customBackupDir: File? = null
+        customBackupDir: File? = null,
+        skipIfTodayExists: Boolean = false,
     ): Result<File> = withContext(Dispatchers.IO) {
         backupMutex.withLock {
             runCatching {
-                val backupRepo = BackupRepository(database)
-                val jsonContent = backupRepo.export()
-
                 val fileName = backupFileName(today)
                 val targetDir = customBackupDir ?: (context?.let { getBackupDirectory(it) }
                     ?: File(System.getProperty("java.io.tmpdir"), BACKUP_DIR_NAME))
                 if (!targetDir.exists()) targetDir.mkdirs()
 
                 val backupFile = File(targetDir, fileName)
+                if (skipIfTodayExists && backupFile.exists() && backupFile.length() > 0L) {
+                    return@runCatching backupFile
+                }
+
+                val backupRepo = BackupRepository(database)
+                val jsonContent = backupRepo.export()
+
                 backupFile.writeText(jsonContent, Charsets.UTF_8)
                 logI(TAG, "Daily backup written (${backupFile.length()} bytes)")
 

@@ -1974,6 +1974,10 @@ class NotificationAutoDraftSystemTest {
             override suspend fun recurringCount(categoryId: Long): Int = 0
             override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id }
             override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            override suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity? =
+                categoriesList.firstOrNull {
+                    it.deletedAt == null && it.name.trim().equals(name.trim(), ignoreCase = true) && it.isIncomeCategory == isIncomeCategory
+                }
         }
 
         private val _transactionsDao = object : TransactionDao {
@@ -1998,6 +2002,12 @@ class NotificationAutoDraftSystemTest {
             override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> =
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.take(limit))
+            override suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && it.settlementGroupId == groupId }
+            override suspend fun getSharedTransactions(): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && (it.isShared || it.splitDetails.isNotBlank() || it.sharedWith.isNotBlank()) }
+            override suspend fun getEpochDaysByIds(ids: List<Long>): List<TransactionEpochDay> =
+                transactionsList.filter { it.deletedAt == null && it.id in ids }.map { TransactionEpochDay(it.id, it.dateEpochDay) }
             override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {}
         }
 

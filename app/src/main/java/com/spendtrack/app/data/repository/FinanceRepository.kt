@@ -92,14 +92,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun syncPeopleFromHistory() = database.withTransaction {
-        database.owed().observeAll().first().forEach { ensurePerson(it.personName) }
-        database.transactions().observeAll().first().forEach { transaction ->
+        database.owed().getAll().forEach { ensurePerson(it.personName) }
+        database.transactions().getSharedTransactions().forEach { transaction ->
             val split = SharedExpenseHelper.deserialize(transaction.splitDetails)
             split?.participants?.forEach { ensurePerson(it) }
             split?.shares?.keys?.forEach { ensurePerson(it) }
             transaction.sharedWith.split(",").forEach { ensurePerson(it) }
         }
-        database.recurringTransactions().observeAll().first().filter { it.isShared }
+        database.recurringTransactions().getSharedSchedules().filter { it.isShared }
             .flatMap { it.sharedWith.split(",") }.forEach { ensurePerson(it) }
     }
 
@@ -124,7 +124,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val duplicate = database.people().getByNormalizedName(key)
         require(duplicate == null || duplicate.id == personId) { "A person with this name already exists" }
         if (clean == person.name) return@withTransaction
-        database.transactions().observeAll().first().forEach { tx ->
+        database.transactions().getSharedTransactions().forEach { tx ->
             val split = SharedExpenseHelper.deserialize(tx.splitDetails)
             val updatedSplit = split?.let {
                 it.copy(
@@ -143,9 +143,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 )
             }
         }
-        database.owed().observeAll().first().filter { normalizePersonName(it.personName) == person.normalizedName }
+        database.owed().getByCompactPersonName(person.normalizedName.replace(" ", ""))
+            .filter { normalizePersonName(it.personName) == person.normalizedName }
             .forEach { database.updateSyncedOwed(it.copy(personName = clean)) }
-        database.recurringTransactions().observeAll().first().filter { it.isShared }.forEach { schedule ->
+        database.recurringTransactions().getSharedSchedules().filter { it.isShared }.forEach { schedule ->
             val names = schedule.sharedWith.split(",").map { it.trim().replacePersonName(person.name, clean) }
             if (names.joinToString(", ") != schedule.sharedWith) database.updateSyncedRecurringTransaction(schedule.copy(sharedWith = names.joinToString(", ")))
         }
@@ -161,14 +162,17 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
     suspend fun deletePerson(personId: Long) = database.withTransaction {
         val person = database.people().getById(personId) ?: return@withTransaction
-        val owed = database.owed().observeAll().first().any { normalizePersonName(it.personName) == person.normalizedName }
-        val shared = database.transactions().observeAll().first().any { tx ->
+        val compactName = person.normalizedName.replace(" ", "")
+        val owed = database.owed().getByCompactPersonName(compactName)
+            .any { normalizePersonName(it.personName) == person.normalizedName }
+        val shared = database.transactions().getSharedTransactions().any { tx ->
             val split = SharedExpenseHelper.deserialize(tx.splitDetails)
             listOfNotNull(split?.payer).plus(split?.participants.orEmpty()).plus(split?.shares?.keys.orEmpty())
                 .any { normalizePersonName(it) == person.normalizedName } ||
                 tx.sharedWith.split(",").any { normalizePersonName(it) == person.normalizedName }
         }
-        val recurring = database.recurringTransactions().observeAll().first().any { it.sharedWith.split(",").any { n -> normalizePersonName(n) == person.normalizedName } }
+        val recurring = database.recurringTransactions().getSharedSchedules()
+            .any { it.sharedWith.split(",").any { n -> normalizePersonName(n) == person.normalizedName } }
         require(!owed && !shared && !recurring) { "Person has historical records and cannot be deleted" }
         database.smartDeletePerson(person)
     }
@@ -318,7 +322,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val target = database.transactions().getById(id) ?: return@withTransaction
         val groupId = target.settlementGroupId?.takeIf { it.isNotBlank() }
         val groupTransactions = if (groupId != null) {
-            database.transactions().observeAll().first().filter { it.settlementGroupId == groupId }
+            database.transactions().getBySettlementGroupId(groupId)
         } else {
             emptyList()
         }

@@ -5,6 +5,29 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.1] - 2026-12-07
+
+### Fixed
+- Preserved `syncId`, `externalHash`, and `externalKey` across `BackupRepository` exports and restores while resetting `sync_metadata` cursors, preventing duplicate cloud uploads after restore.
+- Updated `FinanceRepository` person creation and auto-ensure helpers to restore soft-deleted `PersonEntity` records via `getPersonByNormalizedNameIncludingDeleted` instead of colliding on `people.normalizedName`.
+- Updated `NotificationDraftRepository` duplicate alert checks against finalized transactions to require matching normalized `upiReference` or significant merchant token overlap rather than broad time-window matching.
+- Excluded `settlement_allocations`, `owed.linkedTransactionId`, and non-loan refund rows from `TransactionDao.updateRecordAsIncomeForCategory` so category report-toggle updates never corrupt settled ledger state.
+- Rejected self-transfers (`destinationAccountId == accountId`) across `FinanceRepository`, `ImportRepository`, and transfer destination pickers (`SliceAccountPolicy`).
+- Restricted automated FD maturity and savings interest category lookup (`SpendTrackDatabase.ensureIncomeCategory`) strictly to income categories.
+- Prevented `SyncEngine.pullTable` from advancing pull cursors past unresolved child rows with missing parent FKs, and extended two-pass `parentAccountId` / `originalExpenseId` linking across pull pages.
+- Fixed category canonical key assignment during `MIGRATION_25_26` and reconciled cross-device `(categoryId, monthKey)` budget duplicates via `uidx_budgets_user_category_month` and local pre-push deduplication.
+- Aligned `CreditCardBillCalculator.calculatePendingBill` with `affectsAccountBalance()` and outgoing card transfers.
+- Differentiated password-protected, oversized (>50 MB), and unreadable PDF failures via sealed `PdfExtractionResult` in `PdfTextExtractor` and `ImportViewModel`.
+
+### Security
+- Sanitized sync error logging in `SyncRemoteTransport` and `SyncEngine` so raw `Throwable` stack traces or tokens are never written to `Log.e`.
+- Kept automatic nightly JSON backups strictly inside private internal app storage (`filesDir/SpendWise Backups`) instead of shared external storage.
+
+### Performance & Maintenance
+- Skipped redundant startup `performDailyBackup` rewrites when today's backup file already exists, gated historical person backfill behind a one-time flag, hoisted `DateTimeFormatter` constants in `TransactionDateFilter`, and moved `SpendingScreen` search filtering and settlement-label resolution onto `Dispatchers.Default`.
+- Replaced full-table `observeAll().first()` loads in `FinanceRepository` and `SettlementLedgerManager` with targeted Room DAO queries (`TransactionDao`, `OwedDao`, `CategoryDao`, `RecurringTransactionDao`).
+- Updated `README.md` to accurately reflect offline-first defaults with optional opt-in Supabase cloud sync and removed unreferenced scratch files from the repository root.
+
 ## [2.5.0] - 2026-12-07
 
 ### Added

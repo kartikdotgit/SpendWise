@@ -98,6 +98,9 @@ data class TransactionDateFilter(
     }
 
     companion object {
+        private val DD_MM_YYYY_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH)
+        private val D_MMM_YYYY_FORMATTER = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+
         fun isValidCustomRange(startEpochDay: Long?, endEpochDay: Long?): Boolean {
             return startEpochDay != null && endEpochDay != null && startEpochDay <= endEpochDay
         }
@@ -136,10 +139,10 @@ data class TransactionDateFilter(
             // 4. Date matching (ISO, d MMM yyyy, dd/MM/yyyy, month name, day of week)
             val date = LocalDate.ofEpochDay(t.dateEpochDay)
             if (date.toString().contains(q, ignoreCase = true)) return true
-            val ddMmYyyy = date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH))
+            val ddMmYyyy = date.format(DD_MM_YYYY_FORMATTER)
             if (ddMmYyyy.contains(q, ignoreCase = true)) return true
             if (q.length >= 3) {
-                val dMmmYyyy = date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
+                val dMmmYyyy = date.format(D_MMM_YYYY_FORMATTER)
                 val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
                 val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
                 if (dMmmYyyy.contains(q, ignoreCase = true) ||

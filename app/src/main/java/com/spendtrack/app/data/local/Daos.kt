@@ -36,7 +36,14 @@ interface CategoryDao {
     @Query("SELECT COUNT(*) FROM recurring_transactions WHERE deletedAt IS NULL AND categoryId = :categoryId") suspend fun recurringCount(categoryId: Long): Int
     @Query("SELECT * FROM categories WHERE id = :id AND deletedAt IS NULL") suspend fun getById(id: Long): CategoryEntity?
     @Query("SELECT * FROM categories WHERE name = :name AND deletedAt IS NULL LIMIT 1") suspend fun getByName(name: String): CategoryEntity?
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM(:name)) AND isIncomeCategory = :isIncomeCategory LIMIT 1")
+    suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity?
 }
+
+data class TransactionEpochDay(
+    val id: Long,
+    val dateEpochDay: Long,
+)
 
 @Dao
 interface TransactionDao {
@@ -56,6 +63,12 @@ interface TransactionDao {
     suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity>
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL ORDER BY dateEpochDay DESC, id DESC LIMIT :limit")
     fun observeRecent(limit: Int): Flow<List<TransactionEntity>>
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND settlementGroupId = :groupId")
+    suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity>
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND (isShared = 1 OR splitDetails != '' OR sharedWith != '')")
+    suspend fun getSharedTransactions(): List<TransactionEntity>
+    @Query("SELECT id, dateEpochDay FROM transactions WHERE deletedAt IS NULL AND id IN (:ids)")
+    suspend fun getEpochDaysByIds(ids: List<Long>): List<TransactionEpochDay>
     @Query(
         """
         UPDATE transactions
@@ -111,6 +124,10 @@ interface OwedDao {
     @Delete suspend fun delete(entity: OwedEntity)
     @Query("DELETE FROM owed") suspend fun clear()
     @Query("DELETE FROM owed WHERE sourceTransactionId = :transactionId") suspend fun deleteForTransaction(transactionId: Long)
+    @Query("SELECT * FROM owed WHERE deletedAt IS NULL")
+    suspend fun getAll(): List<OwedEntity>
+    @Query("SELECT * FROM owed WHERE deletedAt IS NULL AND LOWER(REPLACE(personName, ' ', '')) = :compactName")
+    suspend fun getByCompactPersonName(compactName: String): List<OwedEntity>
     @Query("SELECT * FROM owed WHERE id = :id AND deletedAt IS NULL") suspend fun getById(id: Long): OwedEntity?
     @Query("SELECT * FROM owed WHERE sourceTransactionId = :transactionId AND deletedAt IS NULL") suspend fun getBySourceTransactionId(transactionId: Long): List<OwedEntity>
     @Query("SELECT * FROM owed WHERE personName = :personName AND deletedAt IS NULL") suspend fun getByPerson(personName: String): List<OwedEntity>
@@ -209,6 +226,9 @@ interface RecurringTransactionDao {
 
     @Query("SELECT COUNT(*) FROM recurring_transactions WHERE isEnabled = 1 AND deletedAt IS NULL")
     suspend fun activeCount(): Int
+
+    @Query("SELECT * FROM recurring_transactions WHERE deletedAt IS NULL AND (isShared = 1 OR sharedWith != '')")
+    suspend fun getSharedSchedules(): List<RecurringTransactionEntity>
 
     @Insert suspend fun insert(entity: RecurringTransactionEntity): Long
     @Insert suspend fun insertAll(entities: List<RecurringTransactionEntity>)

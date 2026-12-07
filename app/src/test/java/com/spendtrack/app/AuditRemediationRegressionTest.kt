@@ -1156,6 +1156,108 @@ class AuditRemediationRegressionTest {
         assertFalse(db.transactions().getById(refundTxId)!!.recordAsIncome)
     }
 
+    @Test
+    fun dailyBackupSkipIfTodayExists_preservesExistingTodayFile() = runBlocking {
+        val db = AuditTestDatabase()
+        db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 10_000L))
+        val dir = java.nio.file.Files.createTempDirectory("sw-backup-skip-test").toFile()
+        try {
+            val today = LocalDate.of(2026, 12, 7)
+            val file = File(dir, com.spendtrack.app.data.backup.DailyBackupManager.backupFileName(today))
+            file.writeText("{\"sentinel\":true}")
+
+            val skipped = com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
+                context = null,
+                database = db,
+                today = today,
+                customBackupDir = dir,
+                skipIfTodayExists = true,
+            )
+            assertTrue(skipped.isSuccess)
+            assertEquals("{\"sentinel\":true}", file.readText())
+
+            val forced = com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
+                context = null,
+                database = db,
+                today = today,
+                customBackupDir = dir,
+                skipIfTodayExists = false,
+            )
+            assertTrue(forced.isSuccess)
+            assertTrue(file.readText().contains("\"accounts\""))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun transactionDateFilter_matchesHoistedFormattedDatesAcrossQueries() {
+        val tx = TransactionEntity(
+            id = 1L,
+            dateEpochDay = LocalDate.of(2026, 12, 7).toEpochDay(),
+            description = "Grocery Run",
+            amountPaise = 42_500L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+        )
+        assertTrue(com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "07/12/2026"))
+        assertTrue(com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "7 Dec 2026"))
+        assertFalse(com.spendtrack.app.ui.spending.TransactionDateFilter.matchesTransactionQuery(tx, "08/12/2026"))
+    }
+
+    @Test
+    fun targetedDaoQueries_supportRenameDeleteGroupDeleteAndRoundOffSettlement() = runBlocking {
+        val db = AuditTestDatabase()
+        val repo = FinanceRepository(db)
+        val accId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 50_000L))
+        val catId = db.categories().insert(CategoryEntity(name = "Food", isIncomeCategory = false))
+        val aliceId = repo.createPerson("Alice")
+
+        val sharedTxId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Dinner",
+                amountPaise = 2_000L,
+                categoryId = catId,
+                accountId = accId,
+                type = TransactionType.EXPENSE,
+                isShared = true,
+                mySharePaise = 1_000L,
+                sharedWith = "Alice",
+            )
+        )
+        // Rename via targeted getSharedTransactions + getByCompactPersonName
+        repo.renamePerson(aliceId, "Alice Cooper")
+        assertTrue(db.owedList.all { it.personName == "Alice Cooper" })
+        assertTrue(db.transactions().getById(sharedTxId)!!.sharedWith.contains("Alice Cooper"))
+
+        // deletePerson rejects while shared history exists
+        var deleteRejected = false
+        try {
+            repo.deletePerson(aliceId)
+        } catch (_: IllegalArgumentException) {
+            deleteRejected = true
+        }
+        assertTrue(deleteRejected)
+
+        // Round-off settlement uses getByCompactPersonName + getEpochDaysByIds + findByNameAndType
+        val result = repo.settlePersonWithRoundOff(
+            normalizedPersonName = "alice   cooper",
+            actualAmountPaise = 800L,
+            accountId = accId,
+            dateEpochDay = 20_781L,
+        )
+        assertNotNull(result.cashTransactionId)
+        assertNotNull(result.roundOffTransactionId)
+        assertNotNull(result.settlementGroupId)
+
+        // Grouped delete uses getBySettlementGroupId
+        repo.deleteTransaction(result.cashTransactionId!!, deleteLinkedSettlementGroup = true)
+        assertNull(db.transactions().getById(result.cashTransactionId))
+        assertNull(db.transactions().getById(result.roundOffTransactionId!!))
+    }
+
     // -------------------------------------------------------------------------
     // Self-Contained In-Memory Database Test Harness
     // -------------------------------------------------------------------------
@@ -1251,6 +1353,10 @@ class AuditRemediationRegressionTest {
             override suspend fun recurringCount(categoryId: Long): Int = 0
             override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id }
             override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            override suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity? =
+                categoriesList.firstOrNull {
+                    it.deletedAt == null && it.name.trim().equals(name.trim(), ignoreCase = true) && it.isIncomeCategory == isIncomeCategory
+                }
         }
 
         private val _transactionsDao = object : TransactionDao {
@@ -1275,6 +1381,12 @@ class AuditRemediationRegressionTest {
             override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> =
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.take(limit))
+            override suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && it.settlementGroupId == groupId }
+            override suspend fun getSharedTransactions(): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && (it.isShared || it.splitDetails.isNotBlank() || it.sharedWith.isNotBlank()) }
+            override suspend fun getEpochDaysByIds(ids: List<Long>): List<TransactionEpochDay> =
+                transactionsList.filter { it.deletedAt == null && it.id in ids }.map { TransactionEpochDay(it.id, it.dateEpochDay) }
             override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
                 val allocTxIds = settlementAllocationsList.filter { it.deletedAt == null }.map { it.settlementTransactionId }.toSet()
                 val owedLinkedTxIds = owedList.filter { it.deletedAt == null }.mapNotNull { it.linkedTransactionId }.toSet()
@@ -1317,6 +1429,9 @@ class AuditRemediationRegressionTest {
             override suspend fun getById(id: Long): OwedEntity? = owedList.firstOrNull { it.id == id }
             override suspend fun getBySourceTransactionId(transactionId: Long): List<OwedEntity> = owedList.filter { it.sourceTransactionId == transactionId }
             override suspend fun getByPerson(personName: String): List<OwedEntity> = owedList.filter { it.personName.equals(personName, ignoreCase = true) }
+            override suspend fun getAll(): List<OwedEntity> = owedList.filter { it.deletedAt == null }
+            override suspend fun getByCompactPersonName(compactName: String): List<OwedEntity> =
+                owedList.filter { it.deletedAt == null && it.personName.replace(" ", "").lowercase() == compactName }
             override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? = owedList.firstOrNull { it.linkedTransactionId == transactionId }
             override suspend fun deleteByLinkedTransactionId(transactionId: Long) { owedList.removeAll { it.linkedTransactionId == transactionId } }
             override suspend fun getAllLinkedTransactionIds(): List<Long> = owedList.mapNotNull { it.linkedTransactionId }
@@ -1502,7 +1617,8 @@ class AuditRemediationRegressionTest {
             Proxy.newProxyInstance(DAO::class.java.classLoader, arrayOf(DAO::class.java)) { _, method, _ ->
                 when (method.name) {
                     "observeAll", "observeRecent" -> flowOf(emptyList<Any>())
-                    "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule" -> emptyList<Any>()
+                    "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule",
+                    "getBySettlementGroupId", "getSharedTransactions", "getEpochDaysByIds", "getByCompactPersonName", "getSharedSchedules" -> emptyList<Any>()
                     "count", "transactionCount", "budgetCount", "recurringCount", "activeCountForAccount", "activeCount" -> 0
                     "hasOccurrence" -> false
                     else -> null

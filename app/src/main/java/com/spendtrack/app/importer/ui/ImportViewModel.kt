@@ -130,6 +130,9 @@ class ImportViewModel(
         scope.launch(Dispatchers.IO) {
             try {
                 val fileEntries = mutableListOf<StatementFileEntry>()
+                var passwordProtectedCount = 0
+                var tooLargeCount = 0
+                var unreadableCount = 0
                 val prefs = context.getSharedPreferences("statement_account_mappings", Context.MODE_PRIVATE)
                 val totalFiles = uris.size
 
@@ -142,7 +145,21 @@ class ImportViewModel(
                         title = "Analyzing PDF statements",
                         detail = "Reading ${index + 1}/$totalFiles: $filename",
                     )
-                    val text = PdfTextExtractor.extractText(context, uri)
+                    val text = when (val extraction = PdfTextExtractor.extractTextResult(context, uri)) {
+                        is com.spendtrack.app.importer.detector.PdfExtractionResult.Success -> extraction.text
+                        com.spendtrack.app.importer.detector.PdfExtractionResult.PasswordProtected -> {
+                            passwordProtectedCount++
+                            null
+                        }
+                        com.spendtrack.app.importer.detector.PdfExtractionResult.TooLarge -> {
+                            tooLargeCount++
+                            null
+                        }
+                        com.spendtrack.app.importer.detector.PdfExtractionResult.InvalidOrUnreadable -> {
+                            unreadableCount++
+                            null
+                        }
+                    }
                     if (text == null) {
                         fileEntries.add(
                             StatementFileEntry(
@@ -176,12 +193,16 @@ class ImportViewModel(
                 val validFiles = fileEntries.filter { it.format != StatementFormat.UNSUPPORTED && !it.isAlreadyImported }
                 if (validFiles.isEmpty()) {
                     val alreadyImportedCount = fileEntries.count { it.isAlreadyImported }
-                    val unsupportedCount = fileEntries.count { it.format == StatementFormat.UNSUPPORTED }
-                    val msg = buildString {
-                        append("Cannot import selected files: ")
-                        if (alreadyImportedCount > 0) append("$alreadyImportedCount file(s) already imported. ")
-                        if (unsupportedCount > 0) append("$unsupportedCount file(s) unsupported format.")
-                    }
+                    val extractionFailedCount = passwordProtectedCount + tooLargeCount + unreadableCount
+                    val unsupportedCount = (fileEntries.count { it.format == StatementFormat.UNSUPPORTED } - extractionFailedCount)
+                        .coerceAtLeast(0)
+                    val msg = buildImportFailureMessage(
+                        passwordProtectedCount = passwordProtectedCount,
+                        tooLargeCount = tooLargeCount,
+                        unreadableCount = unreadableCount,
+                        alreadyImportedCount = alreadyImportedCount,
+                        unsupportedCount = unsupportedCount,
+                    )
                     updateState(ImportState.Error(msg))
                     return@launch
                 }
@@ -624,5 +645,38 @@ class ImportViewModel(
     private fun computeSha256(text: String): String {
         val md = MessageDigest.getInstance("SHA-256")
         return md.digest(text.toByteArray(Charsets.UTF_8)).toHexString()
+    }
+
+    companion object {
+        internal fun buildImportFailureMessage(
+            passwordProtectedCount: Int,
+            tooLargeCount: Int,
+            unreadableCount: Int,
+            alreadyImportedCount: Int,
+            unsupportedCount: Int,
+        ): String {
+            val reasons = buildList {
+                if (passwordProtectedCount > 0) {
+                    add("$passwordProtectedCount password-protected PDF(s) — please unlock and retry")
+                }
+                if (tooLargeCount > 0) {
+                    add("$tooLargeCount file(s) exceed the 50 MB size limit")
+                }
+                if (unreadableCount > 0) {
+                    add("$unreadableCount file(s) could not be read as valid PDFs")
+                }
+                if (alreadyImportedCount > 0) {
+                    add("$alreadyImportedCount file(s) already imported")
+                }
+                if (unsupportedCount > 0) {
+                    add("$unsupportedCount file(s) unsupported format")
+                }
+            }
+            return if (reasons.isEmpty()) {
+                "Cannot import selected files."
+            } else {
+                "Cannot import selected files: ${reasons.joinToString("; ")}."
+            }
+        }
     }
 }
