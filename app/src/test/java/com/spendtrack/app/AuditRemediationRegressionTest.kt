@@ -943,6 +943,219 @@ class AuditRemediationRegressionTest {
         assertEquals(1, legacyRestoredDb.transactionsList.size)
     }
 
+    @Test
+    fun selfTransfer_rejectedInFinanceRepositoryAndImportRepository() = runBlocking {
+        val db = AuditTestDatabase()
+        val repo = FinanceRepository(db)
+        val accId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 50_000L))
+        val acc2Id = db.accounts().insert(AccountEntity(name = "SBI", balancePaise = 20_000L))
+
+        var addFailed = false
+        try {
+            repo.addTransaction(
+                TransactionEntity(
+                    dateEpochDay = 20_780L,
+                    description = "Self transfer",
+                    amountPaise = 5_000L,
+                    categoryId = 0L,
+                    accountId = accId,
+                    destinationAccountId = accId,
+                    type = TransactionType.TRANSFER,
+                )
+            )
+        } catch (_: IllegalArgumentException) {
+            addFailed = true
+        }
+        assertTrue("Expected self-transfer addTransaction to throw IllegalArgumentException", addFailed)
+
+        val validTxId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Valid transfer",
+                amountPaise = 5_000L,
+                categoryId = 0L,
+                accountId = accId,
+                destinationAccountId = acc2Id,
+                type = TransactionType.TRANSFER,
+            )
+        )
+        val existing = db.transactions().getById(validTxId)!!
+
+        var updateFailed = false
+        try {
+            repo.updateTransaction(
+                existing.copy(
+                    description = "Turn into self-transfer",
+                    accountId = accId,
+                    destinationAccountId = accId,
+                    type = TransactionType.TRANSFER,
+                )
+            )
+        } catch (_: IllegalArgumentException) {
+            updateFailed = true
+        }
+        assertTrue("Expected self-transfer updateTransaction to throw IllegalArgumentException", updateFailed)
+
+        val importRepo = ImportRepository(db)
+        val accepted = listOf(
+            NormalizedTransaction(
+                id = "self-1",
+                dateEpochDay = 20_780L,
+                amountPaise = 1_000L,
+                direction = Direction.DEBIT,
+                rawNarration = "SELF XFER",
+                normalizedMerchant = "Self",
+                referenceNumber = null,
+                transactionType = ImporterTransactionType.TRANSFER,
+                sourceAccountId = accId,
+                destinationAccountId = accId,
+                sourceFilename = "stmt.pdf",
+                parserIdentifier = "hdfc",
+                duplicateFingerprint = "fp-self-1",
+                status = ImportStatus.NEW,
+                reviewStatus = ReviewStatus.ACCEPTED,
+            )
+        )
+        val batch = ImportBatch(
+            files = emptyList(),
+            accountMappings = mapOf("stmt.pdf" to accId),
+            transactions = accepted,
+        )
+        val importResult = importRepo.commitAcceptedBatch(batch, accepted)
+        assertTrue(
+            "Expected self-transfer commitAcceptedBatch to fail with IllegalArgumentException, got $importResult",
+            importResult.exceptionOrNull() is IllegalArgumentException,
+        )
+    }
+
+    @Test
+    fun fdMaturity_ignoresExpenseCategoryNamedFdInterest_andUsesIncomeCategory() = runBlocking {
+        val db = AuditTestDatabase()
+        val repo = FinanceRepository(db)
+        val accId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 10_000L))
+        val expenseFdInterestId = db.categories().insert(
+            CategoryEntity(name = "FD Interest", isIncomeCategory = false)
+        )
+        val fdId = repo.addFixedDeposit(
+            name = "Tax Saver FD",
+            linkedAccountId = accId,
+            principalPaise = 5_000L,
+            interestRateBps = 700,
+            startDateEpochDay = 20_400L,
+            maturityDateEpochDay = 20_765L,
+            maturityAmountPaise = 5_350L,
+            isExisting = true,
+        )
+
+        val matured = repo.matureFixedDeposit(fdId)
+        assertTrue(matured)
+        val creditTx = db.transactionsList.single { it.type == TransactionType.INCOME }
+        assertNotEquals(expenseFdInterestId, creditTx.categoryId)
+        val pickedCat = db.categoriesList.first { it.id == creditTx.categoryId }
+        assertTrue("FD maturity category must be an INCOME category", pickedCat.isIncomeCategory)
+    }
+
+    @Test
+    fun updateCategory_preservesLinkedSettlementAndNonLoanRefundTransactions() = runBlocking {
+        val db = AuditTestDatabase()
+        val repo = FinanceRepository(db)
+        val accId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 10_000L))
+        val incomeCatId = db.categories().insert(
+            CategoryEntity(name = "Other Income", isIncomeCategory = true, recordAsIncome = true)
+        )
+        val cat = db.categories().getById(incomeCatId)!!
+
+        val normalIncomeId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Bonus",
+                amountPaise = 5_000L,
+                categoryId = incomeCatId,
+                accountId = accId,
+                type = TransactionType.INCOME,
+                recordAsIncome = true,
+            )
+        )
+        val settlementAllocTxId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Alice settled",
+                amountPaise = 1_000L,
+                categoryId = incomeCatId,
+                accountId = accId,
+                type = TransactionType.INCOME,
+                recordAsIncome = false,
+            )
+        )
+        val owedId = db.owed().insert(OwedEntity(personName = "Alice", amountPaise = 0L, direction = OwedDirection.OWED_TO_ME))
+        db.settlementAllocations().insert(
+            SettlementAllocationEntity(
+                settlementTransactionId = settlementAllocTxId,
+                owedId = owedId,
+                appliedPaise = 1_000L,
+                personName = "Alice",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = 20_780L,
+            )
+        )
+        val linkedOwedTxId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Bob settled direct",
+                amountPaise = 800L,
+                categoryId = incomeCatId,
+                accountId = accId,
+                type = TransactionType.INCOME,
+                recordAsIncome = false,
+            )
+        )
+        db.owed().insert(
+            OwedEntity(
+                personName = "Bob",
+                amountPaise = 0L,
+                direction = OwedDirection.OWED_TO_ME,
+                linkedTransactionId = linkedOwedTxId,
+            )
+        )
+        val originalExpenseId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = 20_779L,
+                description = "Amazon",
+                amountPaise = 2_000L,
+                categoryId = 1L,
+                accountId = accId,
+                type = TransactionType.EXPENSE,
+            )
+        )
+        val refundTxId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = 20_780L,
+                description = "Amazon Refund",
+                amountPaise = 2_000L,
+                categoryId = incomeCatId,
+                accountId = accId,
+                type = TransactionType.INCOME,
+                originalExpenseId = originalExpenseId,
+                isLoanRepayment = false,
+                recordAsIncome = false,
+            )
+        )
+
+        repo.updateCategory(cat.copy(recordAsIncome = false))
+
+        assertFalse(db.transactions().getById(normalIncomeId)!!.recordAsIncome)
+        assertFalse(db.transactions().getById(settlementAllocTxId)!!.recordAsIncome)
+        assertFalse(db.transactions().getById(linkedOwedTxId)!!.recordAsIncome)
+        assertFalse(db.transactions().getById(refundTxId)!!.recordAsIncome)
+
+        // Flip back to true -> settlement & non-loan refund MUST stay false
+        repo.updateCategory(cat.copy(recordAsIncome = true))
+        assertTrue(db.transactions().getById(normalIncomeId)!!.recordAsIncome)
+        assertFalse(db.transactions().getById(settlementAllocTxId)!!.recordAsIncome)
+        assertFalse(db.transactions().getById(linkedOwedTxId)!!.recordAsIncome)
+        assertFalse(db.transactions().getById(refundTxId)!!.recordAsIncome)
+    }
+
     // -------------------------------------------------------------------------
     // Self-Contained In-Memory Database Test Harness
     // -------------------------------------------------------------------------
@@ -954,6 +1167,7 @@ class AuditRemediationRegressionTest {
         val owedList = mutableListOf<OwedEntity>()
         val settlementAllocationsList = mutableListOf<SettlementAllocationEntity>()
         val cardPaymentsList = mutableListOf<CardPaymentEntity>()
+        val fixedDepositsList = mutableListOf<FixedDepositEntity>()
         val recurringOccurrencesList = mutableListOf<RecurringOccurrenceEntity>()
         val importHistoryList = mutableListOf<ImportHistoryEntity>()
         val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
@@ -1062,7 +1276,21 @@ class AuditRemediationRegressionTest {
                 transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
             override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.take(limit))
             override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
-                val updated = transactionsList.map { if (it.categoryId == categoryId) it.copy(recordAsIncome = recordAsIncome) else it }
+                val allocTxIds = settlementAllocationsList.filter { it.deletedAt == null }.map { it.settlementTransactionId }.toSet()
+                val owedLinkedTxIds = owedList.filter { it.deletedAt == null }.mapNotNull { it.linkedTransactionId }.toSet()
+                val updated = transactionsList.map {
+                    if (
+                        it.categoryId == categoryId &&
+                        it.deletedAt == null &&
+                        it.id !in allocTxIds &&
+                        it.id !in owedLinkedTxIds &&
+                        (it.originalExpenseId == null || it.isLoanRepayment)
+                    ) {
+                        it.copy(recordAsIncome = recordAsIncome)
+                    } else {
+                        it
+                    }
+                }
                 transactionsList.clear()
                 transactionsList.addAll(updated)
             }
@@ -1153,6 +1381,27 @@ class AuditRemediationRegressionTest {
                 cardPaymentsList.removeAll { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
             }
             override suspend fun clear() { cardPaymentsList.clear() }
+        }
+
+        private val _fixedDepositsDao = object : FixedDepositDao {
+            override fun observeAll(): Flow<List<FixedDepositEntity>> = flowOf(fixedDepositsList.filter { it.deletedAt == null })
+            override suspend fun getById(id: Long): FixedDepositEntity? = fixedDepositsList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getDueActiveDeposits(todayEpochDay: Long): List<FixedDepositEntity> =
+                fixedDepositsList.filter { it.deletedAt == null && it.status == FixedDepositStatus.ACTIVE && it.maturityDateEpochDay <= todayEpochDay }
+            override suspend fun activeCountForAccount(accountId: Long): Int =
+                fixedDepositsList.count { it.deletedAt == null && it.linkedAccountId == accountId && it.status == FixedDepositStatus.ACTIVE }
+            override suspend fun insert(entity: FixedDepositEntity): Long {
+                val id = if (entity.id == 0L) (fixedDepositsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
+                fixedDepositsList.add(entity.copy(id = id))
+                return id
+            }
+            override suspend fun insertAll(entities: List<FixedDepositEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: FixedDepositEntity) {
+                val idx = fixedDepositsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) fixedDepositsList[idx] = entity
+            }
+            override suspend fun delete(entity: FixedDepositEntity) { fixedDepositsList.removeAll { it.id == entity.id } }
+            override suspend fun clear() { fixedDepositsList.clear() }
         }
 
         private val _recurringOccurrencesDao = object : RecurringOccurrenceDao {
@@ -1268,7 +1517,7 @@ class AuditRemediationRegressionTest {
         override fun owed(): OwedDao = _owedDao
         override fun settlementAllocations(): SettlementAllocationDao = _settlementAllocationsDao
         override fun cardPayments(): CardPaymentDao = _cardPaymentsDao
-        override fun fixedDeposits(): FixedDepositDao = emptyDao()
+        override fun fixedDeposits(): FixedDepositDao = _fixedDepositsDao
         override fun recurringTransactions(): RecurringTransactionDao = emptyDao()
         override fun recurringOccurrences(): RecurringOccurrenceDao = _recurringOccurrencesDao
         override fun importHistory(): ImportHistoryDao = _importHistoryDao

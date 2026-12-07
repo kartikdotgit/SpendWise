@@ -120,6 +120,9 @@ CREATE TABLE IF NOT EXISTS public.budgets (
     deleted_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_budgets_category_sync_id ON public.budgets (user_id, category_sync_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_budgets_user_category_month
+    ON public.budgets (user_id, category_sync_id, month_key)
+    WHERE deleted_at IS NULL;
 
 -- 5. loans
 CREATE TABLE IF NOT EXISTS public.loans (

@@ -1425,6 +1425,190 @@ class SyncEngineTest {
         assertEquals("person-alice-1", restored.syncId)
     }
 
+    @Test
+    fun pullTable_unresolvedChildFkDoesNotAdvanceCursor_andInsertsOnceParentArrives() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 20_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Seed parent account 1 + two FDs: fd-1 references acc-1, fd-2 references acc-missing (higher serverUpdatedAt)
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-1", userId = "user-1", name = "HDFC", balancePaise = 100_000L, updatedAt = 100L, serverUpdatedAt = 1_000L),
+        )
+        transport.seedRemote(
+            SyncTables.FIXED_DEPOSITS,
+            FixedDepositRemoteDto(
+                syncId = "fd-1",
+                userId = "user-1",
+                name = "FD 1",
+                linkedAccountSyncId = "acc-1",
+                principalPaise = 50_000L,
+                interestRateBps = 700,
+                startDateEpochDay = 20_000L,
+                maturityDateEpochDay = 20_365L,
+                maturityAmountPaise = 53_500L,
+                updatedAt = 100L,
+                serverUpdatedAt = 1_001L,
+            ),
+            FixedDepositRemoteDto(
+                syncId = "fd-2",
+                userId = "user-1",
+                name = "FD 2",
+                linkedAccountSyncId = "acc-missing",
+                principalPaise = 60_000L,
+                interestRateBps = 700,
+                startDateEpochDay = 20_000L,
+                maturityDateEpochDay = 20_365L,
+                maturityAmountPaise = 64_200L,
+                updatedAt = 101L,
+                serverUpdatedAt = 1_005L,
+            ),
+        )
+
+        val firstOutcome = engine.syncNow()
+        assertTrue(firstOutcome is SyncOutcome.Success)
+        assertEquals(listOf("fd-1"), db.fixedDepositsList.map { it.syncId })
+        val cursorAfterFirst = db.syncMetadata().getByTable(SyncTables.FIXED_DEPOSITS)?.lastServerUpdatedAt
+        assertNotNull(cursorAfterFirst)
+        assertTrue("Expected cursor ($cursorAfterFirst) < unresolved ts (1005)", cursorAfterFirst!! < 1_005L)
+
+        // Now parent acc-missing arrives on remote
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-missing", userId = "user-1", name = "ICICI", balancePaise = 200_000L, updatedAt = 200L, serverUpdatedAt = 1_010L),
+        )
+
+        val secondOutcome = engine.syncNow()
+        assertTrue(secondOutcome is SyncOutcome.Success)
+        assertEquals(listOf("fd-1", "fd-2"), db.fixedDepositsList.sortedBy { it.syncId }.map { it.syncId })
+        assertEquals(1_005L, db.syncMetadata().getByTable(SyncTables.FIXED_DEPOSITS)?.lastServerUpdatedAt)
+    }
+
+    @Test
+    fun pullTable_crossPageSelfReferentialParentLinks_accountsAndTransactions() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 20_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Seed 505 accounts so child (serverUpdatedAt=1) is on page 1 and parent (serverUpdatedAt=505) is on page 2 (>500)
+        val accountDtos = (1..505).map { idx ->
+            AccountRemoteDto(
+                syncId = "acc-$idx",
+                userId = "user-1",
+                name = "Account $idx",
+                balancePaise = 1_000L,
+                isSliceAtom = idx == 1,
+                parentAccountSyncId = if (idx == 1) "acc-505" else null,
+                updatedAt = 100L + idx,
+                serverUpdatedAt = idx.toLong(),
+            )
+        }
+        transport.seedRemote(SyncTables.ACCOUNTS, *accountDtos.toTypedArray())
+
+        // Seed 505 transactions so refund child (serverUpdatedAt=1, !isLoanRepayment) is on page 1 and original expense (serverUpdatedAt=505) is on page 2
+        val txDtos = (1..505).map { idx ->
+            TransactionRemoteDto(
+                syncId = "tx-$idx",
+                userId = "user-1",
+                dateEpochDay = 20_100L,
+                description = "Tx $idx",
+                amountPaise = 500L,
+                accountSyncId = "acc-1",
+                type = if (idx == 1) "INCOME" else "EXPENSE",
+                originalExpenseSyncId = if (idx == 1) "tx-505" else null,
+                isLoanRepayment = false,
+                updatedAt = 100L + idx,
+                serverUpdatedAt = idx.toLong(),
+            )
+        }
+        transport.seedRemote(SyncTables.TRANSACTIONS, *txDtos.toTypedArray())
+
+        val outcome = engine.syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        val childAcc = db.syncQueries().getAccountBySyncId("acc-1")!!
+        val parentAcc = db.syncQueries().getAccountBySyncId("acc-505")!!
+        assertEquals(parentAcc.id, childAcc.parentAccountId)
+
+        val childTx = db.syncQueries().getTransactionBySyncId("tx-1")!!
+        val parentTx = db.syncQueries().getTransactionBySyncId("tx-505")!!
+        assertEquals(parentTx.id, childTx.originalExpenseId)
+    }
+
+    @Test
+    fun budgets_duplicateCategoryMonthAcrossDevices_reconcilesWithout23505() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 30_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Local device created Food category + budget before pulling remote's existing Food budget for same month
+        val catId = db.categories().insert(
+            CategoryEntity(
+                name = "Food",
+                externalKey = "expense:food",
+                syncId = "cat-food-local",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 500L,
+            )
+        )
+        db.budgets().insert(
+            BudgetEntity(
+                categoryId = catId,
+                monthKey = "2026-12",
+                limitPaise = 50_000L,
+                syncId = "budget-local",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 500L,
+            )
+        )
+
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(
+                syncId = "cat-food-remote",
+                userId = "user-1",
+                name = "Food",
+                externalKey = "expense:food",
+                updatedAt = 1_000L,
+                serverUpdatedAt = 5_000L,
+            )
+        )
+        transport.seedRemote(
+            SyncTables.BUDGETS,
+            BudgetRemoteDto(
+                syncId = "budget-remote",
+                userId = "user-1",
+                categorySyncId = "cat-food-remote",
+                monthKey = "2026-12",
+                limitPaise = 80_000L,
+                updatedAt = 1_000L,
+                serverUpdatedAt = 5_001L,
+            )
+        )
+
+        val outcome = engine.syncNow()
+        assertTrue("Expected Success, got $outcome", outcome is SyncOutcome.Success)
+
+        val activeBudgets = db.budgetsList.filter { it.deletedAt == null }
+        assertEquals(1, activeBudgets.size)
+        assertEquals("budget-remote", activeBudgets.single().syncId)
+        assertEquals(80_000L, activeBudgets.single().limitPaise)
+        assertEquals(SyncStatus.SYNCED, activeBudgets.single().syncStatus)
+
+        val remoteActiveBudgets = transport.remoteTables[SyncTables.BUDGETS]!!.values
+            .map { it as BudgetRemoteDto }
+            .filter { it.deletedAt == null }
+        assertEquals(1, remoteActiveBudgets.size)
+        assertEquals("budget-remote", remoteActiveBudgets.single().syncId)
+    }
+
     private class TestSyncEnvironment(
         private val userId: String?,
         private val lastSyncedUserId: String? = null,
@@ -1531,6 +1715,16 @@ class SyncEngineTest {
                     if (activeHashes.any { it.value.size > 1 }) {
                         throw SyncUniqueConflictException(
                             "duplicate key value violates unique constraint \"uidx_transactions_user_external_hash\" (Code: 23505)"
+                        )
+                    }
+                } else if (table == SyncTables.BUDGETS) {
+                    val activeCategoryMonths = simulated.values
+                        .map { it as BudgetRemoteDto }
+                        .filter { it.deletedAt == null }
+                        .groupBy { it.categorySyncId to it.monthKey }
+                    if (activeCategoryMonths.any { it.value.size > 1 }) {
+                        throw SyncUniqueConflictException(
+                            "duplicate key value violates unique constraint \"uidx_budgets_user_category_month\" (Code: 23505)"
                         )
                     }
                 }
@@ -1960,6 +2154,11 @@ class SyncEngineTest {
             override suspend fun getActiveTransactionsWithExternalHash(): List<TransactionEntity> =
                 transactionsList.filter { it.deletedAt == null && it.externalHash != null }.sortedBy { it.id }
             override suspend fun getBudgetBySyncId(syncId: String): BudgetEntity? = budgetsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getBudgetByCategoryAndMonth(categoryId: Long, monthKey: String): BudgetEntity? =
+                budgetsList.sortedBy { it.id }.firstOrNull { it.deletedAt == null && it.categoryId == categoryId && it.monthKey == monthKey }
+                    ?: budgetsList.sortedBy { it.id }.firstOrNull { it.categoryId == categoryId && it.monthKey == monthKey }
+            override suspend fun getActiveBudgets(): List<BudgetEntity> =
+                budgetsList.filter { it.deletedAt == null }.sortedBy { it.id }
             override suspend fun getLoanBySyncId(syncId: String): LoanEntity? = loansList.firstOrNull { it.syncId == syncId }
             override suspend fun getOwedBySyncId(syncId: String): OwedEntity? = owedList.firstOrNull { it.syncId == syncId }
             override suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity? = owedList.firstOrNull { it.linkedTransactionId == linkedTransactionId }

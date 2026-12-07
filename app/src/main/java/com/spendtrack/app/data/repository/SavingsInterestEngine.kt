@@ -104,17 +104,9 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             return@withTransaction existing.id
         }
 
-        val existingInterestCategory = database.categories().observeAll().first()
-            .firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }
-        val catId = existingInterestCategory?.id
-            ?: database.categories().insert(
-                CategoryEntity(
-                    name = "Interest",
-                    isIncomeCategory = true,
-                    externalKey = DefaultCategoryKeys.externalKeyFor("Interest", isIncomeCategory = true),
-                )
-            ).also { notifySyncMutation(SyncTables.CATEGORIES) }
-        val recordAsIncome = existingInterestCategory?.recordAsIncome ?: true
+        val existingInterestCategory = database.ensureIncomeCategory(name = "Interest")
+        val catId = existingInterestCategory.id
+        val recordAsIncome = existingInterestCategory.recordAsIncome
 
         val updatedCursor = maxOf(account.lastInterestPostingEpochDay ?: Long.MIN_VALUE, calculationPeriodEndEpochDay)
         database.updateSyncedAccount(
@@ -663,21 +655,9 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
 
                     if (interest >= 1L) {
                         if (categoryId == null) {
-                            val existingIncomeInterest = database.categories().observeAll().first()
-                                .firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }
-                            if (existingIncomeInterest != null) {
-                                categoryId = existingIncomeInterest.id
-                                interestRecordAsIncome = existingIncomeInterest.recordAsIncome
-                            } else {
-                                val newCategory = CategoryEntity(
-                                    name = "Interest",
-                                    isIncomeCategory = true,
-                                    externalKey = DefaultCategoryKeys.externalKeyFor("Interest", isIncomeCategory = true),
-                                )
-                                categoryId = database.categories().insert(newCategory)
-                                notifySyncMutation(SyncTables.CATEGORIES)
-                                interestRecordAsIncome = newCategory.recordAsIncome
-                            }
+                            val resolvedCategory = database.ensureIncomeCategory(name = "Interest")
+                            categoryId = resolvedCategory.id
+                            interestRecordAsIncome = resolvedCategory.recordAsIncome
                         } else if (interestRecordAsIncome == null) {
                             interestRecordAsIncome = database.categories().getById(requireNotNull(categoryId))?.recordAsIncome ?: true
                         }

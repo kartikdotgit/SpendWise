@@ -99,7 +99,8 @@ object SliceAccountPolicy {
     ): List<AccountEntity> {
         val allowSliceAtom = sourceAccount != null && isMainSliceSavingsAccount(sourceAccount)
         return accounts.filter { target ->
-            !target.isSliceAtom || allowSliceAtom
+            (sourceAccount == null || target.id != sourceAccount.id) &&
+                (!target.isSliceAtom || allowSliceAtom)
         }
     }
 }

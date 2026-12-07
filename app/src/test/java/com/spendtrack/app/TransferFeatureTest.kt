@@ -302,4 +302,15 @@ class TransferFeatureTest {
         assertEquals(com.spendtrack.app.importer.model.ImporterTransactionType.INCOME, result[1].transactionType)
         assertNotEquals(com.spendtrack.app.importer.model.ImportStatus.EXCLUDED, result[1].status)
     }
+
+    @Test
+    fun filterTransferDestinationAccounts_excludesSourceAccount() {
+        val hdfc = AccountEntity(id = 1L, name = "HDFC", balancePaise = 10_000L)
+        val sbi = AccountEntity(id = 2L, name = "SBI", balancePaise = 20_000L)
+        val filtered = SliceAccountPolicy.filterTransferDestinationAccounts(
+            accounts = listOf(hdfc, sbi),
+            sourceAccount = hdfc,
+        )
+        assertEquals(listOf(sbi), filtered)
+    }
 }

@@ -1077,7 +1077,8 @@ class EmailAndFusionTest {
         assertEquals(PendingTransactionStatus.APPROVED, delayedBankApp.draft.status)
         assertEquals(1, db.pendingTransactionsList.size)
 
-        // Part B: Finalized transaction directly in transactions table (without pending draft) suppresses duplicate secondary alert
+        // Part B: Same-day same-amount alert for a DIFFERENT merchant is NOT dropped as ALREADY_FINALIZED,
+        // while a finalized transaction with a matching merchant/description token suppresses the duplicate alert.
         val t1 = t0 + 7_200_000L
         val epochDay = Instant.ofEpochMilli(t1).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
         financeRepository.addTransaction(
@@ -1091,7 +1092,7 @@ class EmailAndFusionTest {
             )
         )
 
-        val secondaryAfterManual = repository.ingestNotification(
+        val differentMerchantSameAmount = repository.ingestNotification(
             CapturedNotificationInput(
                 sourcePackage = "com.hdfcbank.android.now",
                 postedAt = t1 + 10_000L,
@@ -1100,9 +1101,31 @@ class EmailAndFusionTest {
                 notificationKey = "0|hdfc|7003"
             )
         )
-        assertTrue(secondaryAfterManual is CaptureResult.Ignored)
-        assertEquals(RejectionReason.ALREADY_FINALIZED, (secondaryAfterManual as CaptureResult.Ignored).reason)
-        assertEquals(1, db.pendingTransactionsList.size)
+        assertTrue(differentMerchantSameAmount is CaptureResult.Created)
+        assertEquals(2, db.pendingTransactionsList.size)
+
+        financeRepository.addTransaction(
+            TransactionEntity(
+                dateEpochDay = epochDay,
+                description = "Swiggy Instamart",
+                amountPaise = 845_00L,
+                categoryId = catFood.id,
+                accountId = hdfcSavings4831.id,
+                type = TransactionType.EXPENSE
+            )
+        )
+        val matchingMerchantAlert = repository.ingestNotification(
+            CapturedNotificationInput(
+                sourcePackage = "com.hdfcbank.android.now",
+                postedAt = t1 + 20_000L,
+                title = "HDFC Bank",
+                text = "Rs. 845.00 debited from A/c **4831 to SWIGGY",
+                notificationKey = "0|hdfc|7004"
+            )
+        )
+        assertTrue(matchingMerchantAlert is CaptureResult.Ignored)
+        assertEquals(RejectionReason.ALREADY_FINALIZED, (matchingMerchantAlert as CaptureResult.Ignored).reason)
+        assertEquals(2, db.pendingTransactionsList.size)
     }
 
     // =========================================================================

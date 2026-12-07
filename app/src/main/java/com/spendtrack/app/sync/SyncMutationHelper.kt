@@ -114,6 +114,30 @@ fun notifySyncMutation(table: String) {
     SyncCoordinatorProvider.get().onLocalMutation(table)
 }
 
+/**
+ * Resolves an active income category matching [name] (or [fallbackNames] in order),
+ * creating [name] as an income category if none exists.
+ */
+suspend fun SpendTrackDatabase.ensureIncomeCategory(
+    name: String,
+    fallbackNames: List<String> = emptyList(),
+    existingCategories: List<CategoryEntity>? = null,
+): CategoryEntity {
+    val all = existingCategories ?: categories().observeAll().first()
+    val candidates = listOf(name) + fallbackNames
+    for (candidate in candidates) {
+        all.firstOrNull { it.isIncomeCategory && it.name.equals(candidate, ignoreCase = true) }?.let { return it }
+    }
+    val newCat = CategoryEntity(
+        name = name,
+        isIncomeCategory = true,
+        externalKey = DefaultCategoryKeys.externalKeyFor(name, isIncomeCategory = true),
+    )
+    val id = categories().insert(newCat)
+    notifySyncMutation(SyncTables.CATEGORIES)
+    return newCat.copy(id = id)
+}
+
 suspend fun SpendTrackDatabase.updateSyncedAccount(entity: AccountEntity, now: Long = System.currentTimeMillis()) =
     stampAndUpdateEntity(
         table = SyncTables.ACCOUNTS,

@@ -202,6 +202,48 @@ class SyncFoundationTest {
         assertTrue("sync_metadata" in fakeDb.createdTables)
     }
 
+    @Test
+    fun canonicalKeyFor_preventsExpenseVsIncomeCollision_andMigrationSkipsDuplicateKeys() {
+        val expenseFood = DefaultCategoryKeys.canonicalKeyFor("Food", isIncomeCategory = false, isSystemFallback = false, isSystemCategory = false)
+        val incomeFood = DefaultCategoryKeys.canonicalKeyFor("Food", isIncomeCategory = true, isSystemFallback = false, isSystemCategory = false)
+        val expenseRoundoff = DefaultCategoryKeys.canonicalKeyFor("Net Settlement Round-off", isIncomeCategory = false, isSystemFallback = false, isSystemCategory = true)
+        val incomeRoundoff = DefaultCategoryKeys.canonicalKeyFor("Net Settlement Round-off", isIncomeCategory = true, isSystemFallback = false, isSystemCategory = true)
+        val customRoundoff = DefaultCategoryKeys.canonicalKeyFor("Net Settlement Round-off", isIncomeCategory = false, isSystemFallback = false, isSystemCategory = false)
+        assertEquals("default_expense_food", expenseFood)
+        assertNull(incomeFood)
+        assertEquals("system_roundoff_expense", expenseRoundoff)
+        assertEquals("system_roundoff_income", incomeRoundoff)
+        assertNull(customRoundoff)
+        assertNotEquals(expenseRoundoff, incomeRoundoff)
+        assertEquals(
+            "default_income_salary",
+            DefaultCategoryKeys.canonicalKeyFor("Salary", isIncomeCategory = true, isSystemFallback = false, isSystemCategory = false)
+        )
+
+        // Unknown / empty names return null cleanly
+        assertNull(DefaultCategoryKeys.canonicalKeyFor("   ", isIncomeCategory = false, isSystemFallback = false, isSystemCategory = false))
+        assertNull(DefaultCategoryKeys.canonicalKeyFor("Arbitrary Custom", isIncomeCategory = false, isSystemFallback = false, isSystemCategory = false))
+
+        // Migration deduplicates duplicate categories sharing the same canonical key
+        val fakeDb = StatefulMigration25FakeDb()
+        fakeDb.seedTables()
+        fakeDb.rows[SyncTables.CATEGORIES]!!.add(
+            mutableMapOf(
+                "id" to 5L,
+                "name" to "Food",
+                "isIncomeCategory" to 0,
+                "isSystemFallback" to 0,
+                "isSystemCategory" to 0,
+            )
+        )
+
+        DatabaseProvider.MIGRATION_25_26.migrate(fakeDb.asSupportSQLiteDatabase())
+
+        val cats = fakeDb.rows[SyncTables.CATEGORIES]!!
+        assertEquals("default_expense_food", cats.first { it["id"] == 1L }["externalKey"])
+        assertNull(cats.first { it["id"] == 5L }["externalKey"])
+    }
+
     private class StatefulMigration25FakeDb {
         val columns = linkedMapOf<String, MutableSet<String>>()
         val rows = linkedMapOf<String, MutableList<MutableMap<String, Any?>>>()
@@ -253,12 +295,12 @@ class SyncFoundationTest {
                     mutableMapOf("id" to 2L),
                 )
             }
-            columns[SyncTables.CATEGORIES] = mutableSetOf("id", "name", "isIncomeCategory")
+            columns[SyncTables.CATEGORIES] = mutableSetOf("id", "name", "isIncomeCategory", "isSystemFallback", "isSystemCategory")
             rows[SyncTables.CATEGORIES] = mutableListOf(
-                mutableMapOf("id" to 1L, "name" to "Food", "isIncomeCategory" to 0),
-                mutableMapOf("id" to 2L, "name" to "Interest", "isIncomeCategory" to 1),
-                mutableMapOf("id" to 3L, "name" to "Net Settlement Round-off", "isIncomeCategory" to 0),
-                mutableMapOf("id" to 4L, "name" to "Custom Hobby", "isIncomeCategory" to 0),
+                mutableMapOf("id" to 1L, "name" to "Food", "isIncomeCategory" to 0, "isSystemFallback" to 0, "isSystemCategory" to 0),
+                mutableMapOf("id" to 2L, "name" to "Interest", "isIncomeCategory" to 1, "isSystemFallback" to 0, "isSystemCategory" to 0),
+                mutableMapOf("id" to 3L, "name" to "Net Settlement Round-off", "isIncomeCategory" to 0, "isSystemFallback" to 0, "isSystemCategory" to 1),
+                mutableMapOf("id" to 4L, "name" to "Custom Hobby", "isIncomeCategory" to 0, "isSystemFallback" to 0, "isSystemCategory" to 0),
             )
             columns[SyncTables.MERCHANT_RULES] = mutableSetOf("normalizedMerchant")
             rows[SyncTables.MERCHANT_RULES] = mutableListOf(
@@ -363,11 +405,19 @@ class SyncFoundationTest {
                 val list = rows[SyncTables.MERCHANT_RULES].orEmpty()
                 return createCursor(listOf("normalizedMerchant"), list.map { listOf(it["normalizedMerchant"]) })
             }
-            if (trimmed == "SELECT `id`, `name`, `isIncomeCategory` FROM `categories`") {
+            if (trimmed == "SELECT `id`, `name`, `isIncomeCategory`, `isSystemFallback`, `isSystemCategory` FROM `categories`") {
                 val list = rows[SyncTables.CATEGORIES].orEmpty()
                 return createCursor(
-                    listOf("id", "name", "isIncomeCategory"),
-                    list.map { listOf(it["id"], it["name"], it["isIncomeCategory"]) }
+                    listOf("id", "name", "isIncomeCategory", "isSystemFallback", "isSystemCategory"),
+                    list.map {
+                        listOf(
+                            it["id"],
+                            it["name"],
+                            it["isIncomeCategory"],
+                            it["isSystemFallback"],
+                            it["isSystemCategory"],
+                        )
+                    }
                 )
             }
             Regex("""^SELECT `id` FROM `([^`]+)`$""").matchEntire(trimmed)?.let { m ->

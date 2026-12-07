@@ -155,6 +155,9 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                         }
                         tx.transactionType == ImporterTransactionType.TRANSFER -> {
                             val destAccountId = tx.destinationAccountId
+                            require(destAccountId != tx.sourceAccountId) {
+                                "Source and destination accounts must be different for a transfer"
+                            }
 
                             val dupIdx = preExistingTxns.indexOfFirst {
                                 it.dateEpochDay == tx.dateEpochDay &&
@@ -248,19 +251,15 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             val rawSelectedCat = tx.categoryId?.let { categoriesById[it] }
                             val resolvedCat = when {
                                 isInterestRow -> {
-                                    allCategories.firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }
-                                        ?: CategoryEntity(
-                                            name = "Interest",
-                                            isIncomeCategory = true,
-                                            externalKey = DefaultCategoryKeys.externalKeyFor("Interest", isIncomeCategory = true),
-                                        ).let { newCat ->
-                                            val newId = db.categories().insert(newCat)
-                                            notifySyncMutation(SyncTables.CATEGORIES)
-                                            newCat.copy(id = newId).also { created ->
-                                                allCategories += created
-                                                categoriesById[created.id] = created
-                                            }
+                                    db.ensureIncomeCategory(
+                                        name = "Interest",
+                                        existingCategories = allCategories,
+                                    ).also { cat ->
+                                        if (cat.id !in categoriesById) {
+                                            allCategories += cat
+                                            categoriesById[cat.id] = cat
                                         }
+                                    }
                                 }
                                 rawSelectedCat != null && rawSelectedCat.isIncomeCategory == isIncomeTx -> rawSelectedCat
                                 rawSelectedCat != null -> DataHealthAuditor.resolveSuggestedCategoryForDirection(

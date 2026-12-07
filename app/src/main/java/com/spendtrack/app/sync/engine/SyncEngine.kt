@@ -166,14 +166,29 @@ class SyncEngine(
         }
     }
 
+    private enum class ReconcileOutcome {
+        MUTATED,
+        UNCHANGED,
+        UNRESOLVED,
+    }
+
+    private data class PullPageResult(
+        val mutated: Boolean,
+        val firstUnresolvedServerUpdatedAt: Long? = null,
+    )
+
     private suspend fun pullTable(
         table: String,
         mapper: SyncIdMapper,
     ): Boolean {
         val existingMeta = database.syncMetadata().getByTable(table)
-        var cursorServerUpdatedAt = existingMeta?.lastServerUpdatedAt ?: 0L
+        val initialCursor = existingMeta?.lastServerUpdatedAt ?: 0L
+        var cursorServerUpdatedAt = initialCursor
         var cursorSyncId: String? = null
+        var earliestUnresolvedTs: Long? = null
         var widgetMutated = false
+        val deferredAccountParents = mutableListOf<Pair<String, String>>()
+        val deferredTransactionParents = mutableListOf<Pair<String, String>>()
 
         while (true) {
             val page = transport.pullPage(
@@ -183,7 +198,9 @@ class SyncEngine(
                 limit = PULL_PAGE_SIZE,
             )
             if (page.isEmpty()) {
-                if (existingMeta == null || existingMeta.lastError != null || existingMeta.lastSyncedAtEpochMs == null) {
+                if (earliestUnresolvedTs == null &&
+                    (existingMeta == null || existingMeta.lastError != null || existingMeta.lastSyncedAtEpochMs == null)
+                ) {
                     database.syncMetadata().upsert(
                         SyncMetadataEntity(
                             tableName = table,
@@ -199,14 +216,26 @@ class SyncEngine(
             val hasMore = page.size >= PULL_PAGE_SIZE
             val pageLast = page.last()
             val pageLastTs = pageLast.serverUpdatedAt ?: cursorServerUpdatedAt
-            val nextPersistedCursor = if (hasMore) {
-                (pageLastTs - 1L).coerceAtLeast(cursorServerUpdatedAt)
-            } else {
-                pageLastTs
-            }
 
-            val pageMutated = database.withTransaction {
-                val changed = applyPulledPage(table, page, mapper)
+            val pageResult = database.withTransaction {
+                val result = applyPulledPage(
+                    table = table,
+                    page = page,
+                    mapper = mapper,
+                    deferredAccountParents = deferredAccountParents,
+                    deferredTransactionParents = deferredTransactionParents,
+                )
+                result.firstUnresolvedServerUpdatedAt?.let { unresolvedTs ->
+                    earliestUnresolvedTs = minOf(earliestUnresolvedTs ?: unresolvedTs, unresolvedTs)
+                }
+                val candidateCursor = if (hasMore) {
+                    (pageLastTs - 1L).coerceAtLeast(initialCursor)
+                } else {
+                    pageLastTs
+                }
+                val nextPersistedCursor = earliestUnresolvedTs?.let { unresolvedTs ->
+                    minOf(candidateCursor, (unresolvedTs - 1L).coerceAtLeast(0L)).coerceAtLeast(initialCursor)
+                } ?: candidateCursor
                 database.syncMetadata().upsert(
                     SyncMetadataEntity(
                         tableName = table,
@@ -215,10 +244,10 @@ class SyncEngine(
                         lastError = null,
                     )
                 )
-                changed
+                result
             }
 
-            if (pageMutated && table in WIDGET_TABLES) {
+            if (pageResult.mutated && table in WIDGET_TABLES) {
                 widgetMutated = true
             }
 
@@ -226,6 +255,35 @@ class SyncEngine(
             cursorServerUpdatedAt = pageLastTs
             cursorSyncId = pageLast.syncId
         }
+
+        // Link self-referential parent FKs when parent and child landed on different pull pages.
+        if (deferredAccountParents.isNotEmpty() || deferredTransactionParents.isNotEmpty()) {
+            val linkedAcrossPages = database.withTransaction {
+                val syncQueries = database.syncQueries()
+                var changed = false
+                for ((childSyncId, parentSyncId) in deferredAccountParents) {
+                    val resolvedParentId = mapper.resolveLocalId(SyncTables.ACCOUNTS, parentSyncId) ?: continue
+                    val current = syncQueries.getAccountBySyncId(childSyncId) ?: continue
+                    if (current.syncStatus == SyncStatus.SYNCED && current.parentAccountId != resolvedParentId) {
+                        database.accounts().update(current.copy(parentAccountId = resolvedParentId))
+                        changed = true
+                    }
+                }
+                for ((childSyncId, origSyncId) in deferredTransactionParents) {
+                    val resolvedOrigId = mapper.resolveLocalId(SyncTables.TRANSACTIONS, origSyncId) ?: continue
+                    val current = syncQueries.getTransactionBySyncId(childSyncId) ?: continue
+                    if (current.syncStatus == SyncStatus.SYNCED && current.originalExpenseId != resolvedOrigId) {
+                        database.transactions().update(current.copy(originalExpenseId = resolvedOrigId))
+                        changed = true
+                    }
+                }
+                changed
+            }
+            if (linkedAcrossPages && table in WIDGET_TABLES) {
+                widgetMutated = true
+            }
+        }
+
         return widgetMutated
     }
 
@@ -233,9 +291,22 @@ class SyncEngine(
         table: String,
         page: List<SyncRemoteDto>,
         mapper: SyncIdMapper,
-    ): Boolean {
+        deferredAccountParents: MutableList<Pair<String, String>>,
+        deferredTransactionParents: MutableList<Pair<String, String>>,
+    ): PullPageResult {
         var mutated = false
+        var firstUnresolvedTs: Long? = null
         val syncQueries = database.syncQueries()
+
+        fun trackOutcome(outcome: ReconcileOutcome, remote: SyncRemoteDto) {
+            when (outcome) {
+                ReconcileOutcome.MUTATED -> mutated = true
+                ReconcileOutcome.UNRESOLVED -> remote.serverUpdatedAt?.let { ts ->
+                    firstUnresolvedTs = minOf(firstUnresolvedTs ?: ts, ts)
+                }
+                ReconcileOutcome.UNCHANGED -> Unit
+            }
+        }
 
         when (table) {
             SyncTables.CATEGORIES -> {
@@ -243,7 +314,8 @@ class SyncEngine(
                     val dto = raw as CategoryRemoteDto
                     val local = syncQueries.getCategoryBySyncId(dto.syncId)
                         ?: dto.externalKey.nullIfBlank()?.let { syncQueries.getCategoryByExternalKey(it) }
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -252,6 +324,7 @@ class SyncEngine(
                             insertOp = { database.categories().insert(SyncEntityMapper.categoryFromRemote(dto)) },
                             updateFromRemote = { existing ->
                                 database.categories().update(SyncEntityMapper.categoryFromRemote(dto, existingId = existing.id))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.categories().update(
@@ -262,8 +335,9 @@ class SyncEngine(
                                     )
                                 )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -272,7 +346,8 @@ class SyncEngine(
                 val dtos = page.map { it as AccountRemoteDto }
                 for (dto in dtos) {
                     val local = syncQueries.getAccountBySyncId(dto.syncId)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -281,6 +356,7 @@ class SyncEngine(
                             insertOp = { database.accounts().insert(SyncEntityMapper.accountFromRemote(dto, mapper)) },
                             updateFromRemote = { existing ->
                                 database.accounts().update(SyncEntityMapper.accountFromRemote(dto, mapper, existingId = existing.id))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.accounts().update(
@@ -290,13 +366,20 @@ class SyncEngine(
                                     )
                                 )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
-                // Pass 2: link children whose parentAccountSyncId appeared in this same page
+                // Pass 2: link children whose parentAccountSyncId appeared in this same page; defer cross-page links
                 for (dto in dtos) {
                     val parentSyncId = dto.parentAccountSyncId ?: continue
-                    val resolvedParentId = mapper.resolveLocalId(SyncTables.ACCOUNTS, parentSyncId) ?: continue
+                    val resolvedParentId = mapper.resolveLocalId(SyncTables.ACCOUNTS, parentSyncId)
+                    if (resolvedParentId == null) {
+                        if (dto.deletedAt == null) {
+                            deferredAccountParents += dto.syncId to parentSyncId
+                        }
+                        continue
+                    }
                     val current = syncQueries.getAccountBySyncId(dto.syncId) ?: continue
                     if (current.syncStatus == SyncStatus.SYNCED && current.parentAccountId != resolvedParentId) {
                         database.accounts().update(current.copy(parentAccountId = resolvedParentId))
@@ -310,7 +393,8 @@ class SyncEngine(
                     val dto = raw as PersonRemoteDto
                     val local = syncQueries.getPersonBySyncId(dto.syncId)
                         ?: syncQueries.getPersonByNormalizedNameIncludingDeleted(dto.normalizedName)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -319,6 +403,7 @@ class SyncEngine(
                             insertOp = { database.people().insert(SyncEntityMapper.personFromRemote(dto)) },
                             updateFromRemote = { existing ->
                                 database.people().update(SyncEntityMapper.personFromRemote(dto, existingId = existing.id))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.people().update(
@@ -329,8 +414,9 @@ class SyncEngine(
                                     )
                                 )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -338,7 +424,8 @@ class SyncEngine(
                 for (raw in page) {
                     val dto = raw as LoanRemoteDto
                     val local = syncQueries.getLoanBySyncId(dto.syncId)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -347,12 +434,14 @@ class SyncEngine(
                             insertOp = { database.loans().insert(SyncEntityMapper.loanFromRemote(dto)) },
                             updateFromRemote = { existing ->
                                 database.loans().update(SyncEntityMapper.loanFromRemote(dto, existingId = existing.id))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.loans().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -360,7 +449,8 @@ class SyncEngine(
                 for (raw in page) {
                     val dto = raw as FixedDepositRemoteDto
                     val local = syncQueries.getFixedDepositBySyncId(dto.syncId)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -369,18 +459,20 @@ class SyncEngine(
                             insertOp = {
                                 SyncEntityMapper.fixedDepositFromRemote(dto, mapper)?.let {
                                     database.fixedDeposits().insert(it)
-                                } ?: 0L
+                                } ?: -1L
                             },
                             updateFromRemote = { existing ->
                                 SyncEntityMapper.fixedDepositFromRemote(dto, mapper, existingId = existing.id)?.let {
                                     database.fixedDeposits().update(it)
-                                }
+                                    true
+                                } ?: false
                             },
                             adoptSyncMetadata = { existing ->
                                 database.fixedDeposits().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -388,7 +480,8 @@ class SyncEngine(
                 for (raw in page) {
                     val dto = raw as RecurringTransactionRemoteDto
                     val local = syncQueries.getRecurringTransactionBySyncId(dto.syncId)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -397,18 +490,20 @@ class SyncEngine(
                             insertOp = {
                                 SyncEntityMapper.recurringTransactionFromRemote(dto, mapper)?.let {
                                     database.recurringTransactions().insert(it)
-                                } ?: 0L
+                                } ?: -1L
                             },
                             updateFromRemote = { existing ->
                                 SyncEntityMapper.recurringTransactionFromRemote(dto, mapper, existingId = existing.id)?.let {
                                     database.recurringTransactions().update(it)
-                                }
+                                    true
+                                } ?: false
                             },
                             adoptSyncMetadata = { existing ->
                                 database.recurringTransactions().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -418,7 +513,8 @@ class SyncEngine(
                 for (dto in dtos) {
                     val local = syncQueries.getTransactionBySyncId(dto.syncId)
                         ?: dto.externalHash.nullIfBlank()?.let { syncQueries.getTransactionByExternalHash(it) }
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -427,6 +523,7 @@ class SyncEngine(
                             insertOp = { database.transactions().insert(SyncEntityMapper.transactionFromRemote(dto, mapper)) },
                             updateFromRemote = { existing ->
                                 database.transactions().update(SyncEntityMapper.transactionFromRemote(dto, mapper, existingId = existing.id))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.transactions().update(
@@ -437,13 +534,20 @@ class SyncEngine(
                                     )
                                 )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
                 for (dto in dtos) {
                     if (dto.isLoanRepayment) continue
                     val origSyncId = dto.originalExpenseSyncId ?: continue
-                    val resolvedOrigId = mapper.resolveLocalId(SyncTables.TRANSACTIONS, origSyncId) ?: continue
+                    val resolvedOrigId = mapper.resolveLocalId(SyncTables.TRANSACTIONS, origSyncId)
+                    if (resolvedOrigId == null) {
+                        if (dto.deletedAt == null) {
+                            deferredTransactionParents += dto.syncId to origSyncId
+                        }
+                        continue
+                    }
                     val current = syncQueries.getTransactionBySyncId(dto.syncId) ?: continue
                     if (current.syncStatus == SyncStatus.SYNCED && current.originalExpenseId != resolvedOrigId) {
                         database.transactions().update(current.copy(originalExpenseId = resolvedOrigId))
@@ -458,7 +562,8 @@ class SyncEngine(
                     val linkedLocalTxId = dto.linkedTransactionSyncId?.let { mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) }
                     val local = syncQueries.getOwedBySyncId(dto.syncId)
                         ?: linkedLocalTxId?.let { syncQueries.getOwedByLinkedTransactionIncludingDeleted(it) }
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -467,12 +572,14 @@ class SyncEngine(
                             insertOp = { database.owed().insert(SyncEntityMapper.owedFromRemote(dto, mapper)) },
                             updateFromRemote = { existing ->
                                 database.owed().update(SyncEntityMapper.owedFromRemote(dto, mapper, existingId = existing.id))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.owed().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -483,7 +590,8 @@ class SyncEngine(
                     val owedId = mapper.resolveLocalId(SyncTables.OWED, dto.owedSyncId)
                     val local = syncQueries.getSettlementAllocationBySyncId(dto.syncId)
                         ?: if (txId != null && owedId != null) syncQueries.getSettlementAllocationByTxAndOwed(txId, owedId) else null
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -492,18 +600,20 @@ class SyncEngine(
                             insertOp = {
                                 SyncEntityMapper.settlementAllocationFromRemote(dto, mapper)?.let {
                                     database.settlementAllocations().insert(it)
-                                } ?: 0L
+                                } ?: -1L
                             },
                             updateFromRemote = { existing ->
                                 SyncEntityMapper.settlementAllocationFromRemote(dto, mapper, existingId = existing.id)?.let {
                                     database.settlementAllocations().update(it)
-                                }
+                                    true
+                                } ?: false
                             },
                             adoptSyncMetadata = { existing ->
                                 database.settlementAllocations().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -511,7 +621,8 @@ class SyncEngine(
                 for (raw in page) {
                     val dto = raw as CardPaymentRemoteDto
                     val local = syncQueries.getCardPaymentBySyncId(dto.syncId)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -520,26 +631,31 @@ class SyncEngine(
                             insertOp = {
                                 SyncEntityMapper.cardPaymentFromRemote(dto, mapper)?.let {
                                     database.cardPayments().insert(it)
-                                } ?: 0L
+                                } ?: -1L
                             },
                             updateFromRemote = { existing ->
                                 SyncEntityMapper.cardPaymentFromRemote(dto, mapper, existingId = existing.id)?.let {
                                     database.cardPayments().update(it)
-                                }
+                                    true
+                                } ?: false
                             },
                             adoptSyncMetadata = { existing ->
                                 database.cardPayments().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
             SyncTables.BUDGETS -> {
                 for (raw in page) {
                     val dto = raw as BudgetRemoteDto
+                    val categoryId = mapper.resolveLocalId(SyncTables.CATEGORIES, dto.categorySyncId)
                     val local = syncQueries.getBudgetBySyncId(dto.syncId)
-                    if (reconcileGeneric(
+                        ?: categoryId?.let { syncQueries.getBudgetByCategoryAndMonth(it, dto.monthKey) }
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -548,18 +664,26 @@ class SyncEngine(
                             insertOp = {
                                 SyncEntityMapper.budgetFromRemote(dto, mapper)?.let {
                                     database.budgets().insert(it)
-                                } ?: 0L
+                                } ?: -1L
                             },
                             updateFromRemote = { existing ->
                                 SyncEntityMapper.budgetFromRemote(dto, mapper, existingId = existing.id)?.let {
                                     database.budgets().update(it)
-                                }
+                                    true
+                                } ?: false
                             },
                             adoptSyncMetadata = { existing ->
-                                database.budgets().update(existing.copy(syncId = dto.syncId, serverUpdatedAt = dto.serverUpdatedAt))
+                                database.budgets().update(
+                                    existing.copy(
+                                        syncId = dto.syncId,
+                                        serverUpdatedAt = dto.serverUpdatedAt,
+                                        syncStatus = if (existing.syncStatus == SyncStatus.PENDING_DELETE) SyncStatus.PENDING_DELETE else SyncStatus.PENDING_UPDATE,
+                                    )
+                                )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -569,7 +693,8 @@ class SyncEngine(
                     val scheduleId = mapper.resolveLocalId(SyncTables.RECURRING_TRANSACTIONS, dto.scheduleSyncId)
                     val local = syncQueries.getRecurringOccurrenceBySyncId(dto.syncId)
                         ?: scheduleId?.let { syncQueries.getRecurringOccurrenceByScheduleAndDay(it, dto.occurrenceEpochDay) }
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -578,12 +703,13 @@ class SyncEngine(
                             insertOp = {
                                 SyncEntityMapper.recurringOccurrenceFromRemote(dto, mapper)?.let {
                                     database.recurringOccurrences().insert(it)
-                                } ?: 0L
+                                } ?: -1L
                             },
                             updateFromRemote = { existing ->
                                 SyncEntityMapper.recurringOccurrenceFromRemote(dto, mapper, existingId = existing.id)?.let {
                                     database.recurringOccurrences().update(it)
-                                }
+                                    true
+                                } ?: false
                             },
                             adoptSyncMetadata = { existing ->
                                 database.recurringOccurrences().update(
@@ -594,8 +720,9 @@ class SyncEngine(
                                     )
                                 )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
 
@@ -604,7 +731,8 @@ class SyncEngine(
                     val dto = raw as MerchantRuleRemoteDto
                     val local = syncQueries.getMerchantRuleBySyncId(dto.syncId)
                         ?: syncQueries.getMerchantRuleIncludingDeleted(dto.normalizedMerchant)
-                    if (reconcileGeneric(
+                    trackOutcome(
+                        reconcileGeneric(
                             table = table,
                             local = local,
                             remote = dto,
@@ -616,6 +744,7 @@ class SyncEngine(
                             },
                             updateFromRemote = { _ ->
                                 database.merchantRules().upsert(SyncEntityMapper.merchantRuleFromRemote(dto, mapper))
+                                true
                             },
                             adoptSyncMetadata = { existing ->
                                 database.merchantRules().upsert(
@@ -626,12 +755,13 @@ class SyncEngine(
                                     )
                                 )
                             },
-                        )
-                    ) mutated = true
+                        ),
+                        dto,
+                    )
                 }
             }
         }
-        return mutated
+        return PullPageResult(mutated = mutated, firstUnresolvedServerUpdatedAt = firstUnresolvedTs)
     }
 
     private suspend inline fun <L : SyncableEntity> reconcileGeneric(
@@ -641,16 +771,17 @@ class SyncEngine(
         localIdOf: (L) -> Long,
         mapper: SyncIdMapper,
         crossinline insertOp: suspend () -> Long,
-        crossinline updateFromRemote: suspend (L) -> Unit,
+        crossinline updateFromRemote: suspend (L) -> Boolean,
         crossinline adoptSyncMetadata: suspend (L) -> Unit,
-    ): Boolean {
+    ): ReconcileOutcome {
         if (local == null) {
-            if (remote.deletedAt != null) return false
+            if (remote.deletedAt != null) return ReconcileOutcome.UNCHANGED
             val newId = insertOp()
+            if (newId < 0L) return ReconcileOutcome.UNRESOLVED
             if (newId > 0L) {
                 mapper.register(table, newId, remote.syncId)
             }
-            return true
+            return ReconcileOutcome.MUTATED
         }
 
         val localId = localIdOf(local)
@@ -662,20 +793,21 @@ class SyncEngine(
             local.deletedAt == remote.deletedAt
         ) {
             if (localId > 0L) mapper.register(table, localId, remote.syncId)
-            return false
+            return ReconcileOutcome.UNCHANGED
         }
 
         val remoteWins = local.syncStatus == SyncStatus.SYNCED || remote.updatedAt >= local.updatedAt
         if (remoteWins) {
-            updateFromRemote(local)
+            val applied = updateFromRemote(local)
+            if (!applied) return ReconcileOutcome.UNRESOLVED
             if (localId > 0L) mapper.register(table, localId, remote.syncId)
-            return true
+            return ReconcileOutcome.MUTATED
         }
 
         // Local pending change is strictly newer: adopt remote syncId & serverUpdatedAt, keep dirty status for Push
         adoptSyncMetadata(local)
         if (localId > 0L) mapper.register(table, localId, remote.syncId)
-        return false
+        return ReconcileOutcome.UNCHANGED
     }
 
     private suspend fun pushTableWithConflictRetry(
@@ -797,6 +929,42 @@ class SyncEngine(
                                     syncStatus = dup.syncStatus.nextOnLocalUpdate(),
                                 )
                             )
+                        }
+                    }
+                }
+            }
+
+            SyncTables.BUDGETS -> database.withTransaction {
+                val active = database.syncQueries().getActiveBudgets()
+                val byCategoryMonth = active
+                    .mapNotNull { budget ->
+                        val categorySyncId = mapper.resolveSyncId(SyncTables.CATEGORIES, budget.categoryId)
+                            ?: return@mapNotNull null
+                        (categorySyncId to budget.monthKey) to budget
+                    }
+                    .groupBy({ it.first }, { it.second })
+                for ((_, group) in byCategoryMonth) {
+                    if (group.size <= 1) continue
+                    val winner = group.sortedWith(
+                        compareByDescending<BudgetEntity> { it.syncStatus == SyncStatus.SYNCED }
+                            .thenByDescending { it.serverUpdatedAt != null }
+                            .thenByDescending { it.updatedAt }
+                            .thenBy { it.id }
+                    ).first()
+                    for (dup in group) {
+                        if (dup.id != winner.id) {
+                            if (dup.serverUpdatedAt == null) {
+                                database.budgets().delete(dup)
+                            } else {
+                                val ts = clock()
+                                database.budgets().update(
+                                    dup.copy(
+                                        deletedAt = ts,
+                                        updatedAt = ts,
+                                        syncStatus = SyncStatus.PENDING_DELETE,
+                                    )
+                                )
+                            }
                         }
                     }
                 }

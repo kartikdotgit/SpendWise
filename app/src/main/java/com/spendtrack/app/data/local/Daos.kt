@@ -62,7 +62,11 @@ interface TransactionDao {
         SET recordAsIncome = :recordAsIncome,
             updatedAt = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
             syncStatus = CASE WHEN syncStatus = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END
-        WHERE categoryId = :categoryId AND deletedAt IS NULL
+        WHERE categoryId = :categoryId
+          AND deletedAt IS NULL
+          AND id NOT IN (SELECT settlementTransactionId FROM settlement_allocations WHERE deletedAt IS NULL)
+          AND id NOT IN (SELECT linkedTransactionId FROM owed WHERE linkedTransactionId IS NOT NULL AND deletedAt IS NULL)
+          AND (originalExpenseId IS NULL OR isLoanRepayment = 1)
         """
     )
     suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean)

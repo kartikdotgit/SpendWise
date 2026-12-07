@@ -253,6 +253,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         }
         val account = database.accounts().getById(preparedTx.accountId) ?: error("Choose a valid account")
         if (preparedTx.type == TransactionType.TRANSFER) {
+            require(preparedTx.destinationAccountId != preparedTx.accountId) {
+                "Source and destination accounts must be different for a transfer"
+            }
             val destAccount = preparedTx.destinationAccountId?.let { database.accounts().getById(it) }
             if (destAccount != null) {
                 require(
@@ -522,6 +525,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     error("Choose a valid account")
                 }
             } else if (updated.type == TransactionType.TRANSFER) {
+                require(updated.destinationAccountId != updated.accountId) {
+                    "Source and destination accounts must be different for a transfer"
+                }
                 val targetDest = updated.destinationAccountId?.let { database.accounts().getById(it) }
                 if (targetDest != null) {
                     require(

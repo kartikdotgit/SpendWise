@@ -132,18 +132,10 @@ internal class FixedDepositAndRecurringManager(
 
         val interestPaise = (fd.maturityAmountPaise - fd.principalPaise).coerceAtLeast(0L)
         if (interestPaise > 0L) {
-            val category = (database.categories().getByName("FD Interest")
-                ?: database.categories().getByName("Interest"))
-                ?: run {
-                    val newCat = CategoryEntity(
-                        name = "FD Interest",
-                        isIncomeCategory = true,
-                        externalKey = DefaultCategoryKeys.externalKeyFor("FD Interest", isIncomeCategory = true),
-                    )
-                    val catId = database.categories().insert(newCat)
-                    notifySyncMutation(SyncTables.CATEGORIES)
-                    newCat.copy(id = catId)
-                }
+            val category = database.ensureIncomeCategory(
+                name = "FD Interest",
+                fallbackNames = listOf("Interest"),
+            )
             database.transactions().insert(
                 TransactionEntity(
                     dateEpochDay = maturityEpochDay,

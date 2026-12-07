@@ -92,6 +92,12 @@ interface SyncQueryDao {
     @Query("SELECT * FROM budgets WHERE syncId = :syncId LIMIT 1")
     suspend fun getBudgetBySyncId(syncId: String): BudgetEntity?
 
+    @Query("SELECT * FROM budgets WHERE categoryId = :categoryId AND monthKey = :monthKey ORDER BY (deletedAt IS NULL) DESC, id ASC LIMIT 1")
+    suspend fun getBudgetByCategoryAndMonth(categoryId: Long, monthKey: String): BudgetEntity?
+
+    @Query("SELECT * FROM budgets WHERE deletedAt IS NULL ORDER BY id ASC")
+    suspend fun getActiveBudgets(): List<BudgetEntity>
+
     @Query("SELECT * FROM loans WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyLoans(): List<LoanEntity>
 

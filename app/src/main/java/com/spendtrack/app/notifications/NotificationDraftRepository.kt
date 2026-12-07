@@ -319,11 +319,14 @@ class NotificationDraftRepository(
         val endOfDayMs = localDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val nearMidnightPrev = (candidate.postedAt - startOfDayMs) <= DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
         val nearMidnightNext = (endOfDayMs - candidate.postedAt) <= DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
+        val candidateRef = SignalNormalization.normalizeUpiReference(candidate.upiReference ?: candidate.utrOrRef)
+        val candidateMerchant = candidate.merchantName.trim()
+        val candidateTokens = significantMatchTokens(candidateMerchant)
 
         val finalizedMatches = database.transactions()
             .getDateRange(eventEpochDay - 1L, eventEpochDay + 1L)
             .filter { tx ->
-                tx.amountPaise == candidate.amountPaise &&
+                val matchesBase = tx.amountPaise == candidate.amountPaise &&
                     tx.type == candidate.type &&
                     (tx.dateEpochDay == eventEpochDay ||
                         (nearMidnightPrev && tx.dateEpochDay == eventEpochDay - 1L) ||
@@ -332,6 +335,15 @@ class NotificationDraftRepository(
                     (candidate.type != TransactionType.TRANSFER ||
                         candidate.destinationAccountId == null ||
                         tx.destinationAccountId == candidate.destinationAccountId)
+                if (!matchesBase) return@filter false
+                val refMatches = candidateRef != null && (
+                    tx.externalHash?.equals(candidateRef, ignoreCase = true) == true ||
+                        tx.description.contains(candidateRef, ignoreCase = true)
+                    )
+                val merchantMatches = (candidateMerchant.length >= 3 &&
+                    tx.description.contains(candidateMerchant, ignoreCase = true)) ||
+                    (candidateTokens.isNotEmpty() && significantMatchTokens(tx.description).any { it in candidateTokens })
+                refMatches || merchantMatches
             }
         if (finalizedMatches.isEmpty()) return false
 
@@ -352,6 +364,12 @@ class NotificationDraftRepository(
             txCount > (approvedByBucket[bucket] ?: 0)
         }
     }
+
+    private fun significantMatchTokens(text: String): Set<String> =
+        text.lowercase(java.util.Locale.ROOT)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 && it !in FINALIZED_MATCH_STOPWORDS }
+            .toSet()
 
     private fun parseToSignal(
         input: CapturedNotificationInput,
@@ -914,6 +932,12 @@ class NotificationDraftRepository(
         const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = DraftFusionEngine.SAME_PACKAGE_DEBOUNCE_WINDOW_MS
         const val UTR_APPROVED_WINDOW_MS: Long = DraftFusionEngine.TIER1_REFERENCE_WINDOW_MS
         const val MAX_LISTENER_EVENTS: Int = 20
+
+        private val FINALIZED_MATCH_STOPWORDS = setOf(
+            "upi", "paid", "sent", "received", "payment", "transfer", "debited", "credited",
+            "inr", "bank", "card", "account", "the", "and", "for", "from", "via", "purchase",
+            "spent", "txn", "transaction"
+        )
 
         private val databaseMutexes = Collections.synchronizedMap(WeakHashMap<SpendTrackDatabase, Mutex>())
 

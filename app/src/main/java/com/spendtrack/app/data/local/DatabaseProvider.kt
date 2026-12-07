@@ -333,23 +333,37 @@ object DatabaseProvider {
                         }
                     }
                     SyncTables.CATEGORIES -> {
-                        val rows = mutableListOf<Triple<Long, String, Boolean>>()
-                        db.query("SELECT `id`, `name`, `isIncomeCategory` FROM `categories`").use { cursor ->
+                        data class CategoryMigRow(
+                            val id: Long,
+                            val name: String,
+                            val isIncome: Boolean,
+                            val isFallback: Boolean,
+                            val isSystem: Boolean,
+                        )
+                        val rows = mutableListOf<CategoryMigRow>()
+                        db.query("SELECT `id`, `name`, `isIncomeCategory`, `isSystemFallback`, `isSystemCategory` FROM `categories`").use { cursor ->
                             while (cursor.moveToNext()) {
-                                rows += Triple(
-                                    cursor.getLong(0),
-                                    cursor.getString(1),
-                                    cursor.getInt(2) != 0,
+                                rows += CategoryMigRow(
+                                    id = cursor.getLong(0),
+                                    name = cursor.getString(1),
+                                    isIncome = cursor.getInt(2) != 0,
+                                    isFallback = cursor.getInt(3) != 0,
+                                    isSystem = cursor.getInt(4) != 0,
                                 )
                             }
                         }
                         val usedExternalKeys = HashSet<String>()
-                        for ((id, name, isIncome) in rows.sortedBy { it.first }) {
-                            val candidateKey = DefaultCategoryKeys.externalKeyFor(name, isIncome)
+                        for (row in rows.sortedWith(compareByDescending<CategoryMigRow> { it.isSystem || it.isFallback }.thenBy { it.id })) {
+                            val candidateKey = DefaultCategoryKeys.canonicalKeyFor(
+                                name = row.name,
+                                isIncomeCategory = row.isIncome,
+                                isSystemFallback = row.isFallback,
+                                isSystemCategory = row.isSystem,
+                            )
                             val externalKey = candidateKey?.takeIf { usedExternalKeys.add(it) }
                             db.execSQL(
                                 "UPDATE `categories` SET `syncId` = ?, `updatedAt` = ?, `externalKey` = ? WHERE `id` = ?",
-                                arrayOf<Any?>(UuidV7.generate(now), now, externalKey, id),
+                                arrayOf<Any?>(UuidV7.generate(now), now, externalKey, row.id),
                             )
                         }
                     }
