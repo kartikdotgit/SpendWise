@@ -224,13 +224,15 @@ app/src/main/java/com/spendtrack/app/
 ├── ui/
 │   ├── SpendTrackApp.kt             # Main navigation shell & shared dialog/sheet orchestration
 │   ├── animation/                   # Expressive motion specs & tactile press physics
+│   ├── auth/                        # Optional Log In, Sign Up & 6-digit Email OTP screens + AuthViewModel
 │   ├── charts/                      # Custom Canvas line/area & category donut charts
-│   ├── components/                  # Expressive headers, wavy progress bars, selection fields
+│   ├── components/                  # Expressive headers, wavy progress bars, switches, split bars & auth inputs
 │   ├── dashboard/                   # DashboardViewModel, skeleton screen, net worth, card bills & top budgets
 │   ├── fd/                          # Fixed Deposits management UI
 │   ├── haptics/                     # Haptic feedback helpers
 │   ├── ledger/                      # Personal ledger consolidation, settlement matching & loan repayment history
 │   ├── notifications/               # Notification Auto-Draft queue & listener settings screens
+│   ├── profile/                     # Material 3 Expressive Profile screen & ProfileViewModel
 │   ├── recurring/                   # Recurring transaction schedules UI
 │   ├── screens/                     # Modular Dashboard, Spending, Ledger, Accounts, Settings & Audit screens
 │   ├── security/                    # BiometricPrompt lock helper & preferences

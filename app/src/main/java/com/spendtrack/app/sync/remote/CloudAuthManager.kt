@@ -2,19 +2,29 @@ package com.spendtrack.app.sync.remote
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.SpendTrackDatabase
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncPreferences
 import com.spendtrack.app.sync.engine.SyncRuntimeStatus
+import io.github.jan.supabase.auth.OtpType
+import io.github.jan.supabase.auth.OtpVerifyResult
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.user.UserInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 data class CloudUserIdentity(
     val userId: String,
     val email: String?,
+    val displayName: String? = null,
 )
 
 sealed interface CloudAuthState {
@@ -31,6 +41,7 @@ sealed interface CloudAuthState {
 
 sealed interface CloudAuthResult {
     data class Authenticated(val user: CloudUserIdentity) : CloudAuthResult
+    data class EmailConfirmationRequired(val email: String) : CloudAuthResult
     data class CrossAccountBlocked(
         val previousUserId: String,
         val attemptedUserId: String,
@@ -39,13 +50,25 @@ sealed interface CloudAuthResult {
     data class Error(val message: String) : CloudAuthResult
 }
 
+sealed interface CloudActionResult {
+    data class Success(val note: String? = null) : CloudActionResult
+    data class Error(val message: String) : CloudActionResult
+}
+
 internal interface CloudAuthGateway {
     fun isConfigured(): Boolean
     suspend fun currentUser(allowWhileDisabled: Boolean): CloudUserIdentity?
     suspend fun signIn(email: String, password: String): CloudUserIdentity
-    suspend fun signUp(email: String, password: String): CloudUserIdentity?
+    suspend fun signUp(email: String, password: String, displayName: String? = null): CloudUserIdentity?
+    suspend fun verifyEmailOtp(email: String, token: String): CloudUserIdentity
+    suspend fun resendSignupOtp(email: String)
+    suspend fun resetPasswordForEmail(email: String)
+    suspend fun updateDisplayName(displayName: String)
     suspend fun signOut()
 }
+
+private fun UserInfo.extractFullName(): String? =
+    userMetadata?.get("full_name")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 
 private class SupabaseAuthGateway(
     private val context: Context,
@@ -56,7 +79,11 @@ private class SupabaseAuthGateway(
         val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = allowWhileDisabled) ?: return null
         runCatching { client.auth.awaitInitialization() }
         val user = client.auth.currentUserOrNull() ?: return null
-        return CloudUserIdentity(userId = user.id, email = user.email)
+        return CloudUserIdentity(
+            userId = user.id,
+            email = user.email,
+            displayName = user.extractFullName(),
+        )
     }
 
     override suspend fun signIn(email: String, password: String): CloudUserIdentity {
@@ -68,18 +95,76 @@ private class SupabaseAuthGateway(
         }
         val user = client.auth.currentUserOrNull()
             ?: error("Sign-in succeeded but user session is unavailable")
-        return CloudUserIdentity(userId = user.id, email = user.email)
+        return CloudUserIdentity(
+            userId = user.id,
+            email = user.email,
+            displayName = user.extractFullName(),
+        )
     }
 
-    override suspend fun signUp(email: String, password: String): CloudUserIdentity? {
+    override suspend fun signUp(email: String, password: String, displayName: String?): CloudUserIdentity? {
         val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = true)
             ?: error("Supabase is not configured in local.properties")
+        val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }
         client.auth.signUpWith(Email) {
             this.email = email
             this.password = password
+            if (cleanName != null) {
+                data = buildJsonObject {
+                    put("full_name", cleanName)
+                }
+            }
         }
         val user = client.auth.currentUserOrNull() ?: return null
-        return CloudUserIdentity(userId = user.id, email = user.email)
+        return CloudUserIdentity(
+            userId = user.id,
+            email = user.email,
+            displayName = user.extractFullName() ?: cleanName,
+        )
+    }
+
+    override suspend fun verifyEmailOtp(email: String, token: String): CloudUserIdentity {
+        val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = true)
+            ?: error("Supabase is not configured in local.properties")
+        val result = client.auth.verifyEmailOtp(
+            type = OtpType.Email.SIGNUP,
+            email = email,
+            token = token,
+        )
+        val user = when (result) {
+            is OtpVerifyResult.Authenticated -> result.session.user ?: client.auth.currentUserOrNull()
+            OtpVerifyResult.VerifiedNoSession -> client.auth.currentUserOrNull()
+        } ?: error("Email verified, but no active session was returned. Please log in.")
+        return CloudUserIdentity(
+            userId = user.id,
+            email = user.email,
+            displayName = user.extractFullName(),
+        )
+    }
+
+    override suspend fun resendSignupOtp(email: String) {
+        val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = true)
+            ?: error("Supabase is not configured in local.properties")
+        client.auth.resendEmail(
+            type = OtpType.Email.SIGNUP,
+            email = email,
+        )
+    }
+
+    override suspend fun resetPasswordForEmail(email: String) {
+        val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = true)
+            ?: error("Supabase is not configured in local.properties")
+        client.auth.resetPasswordForEmail(email = email)
+    }
+
+    override suspend fun updateDisplayName(displayName: String) {
+        val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = false)
+            ?: return
+        client.auth.updateUser {
+            data {
+                put("full_name", displayName)
+            }
+        }
     }
 
     override suspend fun signOut() {
@@ -92,7 +177,7 @@ private class SupabaseAuthGateway(
 }
 
 /**
- * Manages optional Supabase Email/Password authentication and cross-account safety guards.
+ * Manages optional Supabase Email/Password + OTP authentication and cross-account safety guards.
  *
  * Sign-out clears auth tokens and `sync_metadata` cursors while preserving all local offline data.
  */
@@ -100,15 +185,25 @@ class CloudAuthManager internal constructor(
     private val prefs: SharedPreferences,
     private val database: SpendTrackDatabase,
     private val gateway: CloudAuthGateway,
+    private val onSaveLocalDisplayName: (String) -> Unit = {},
+    private val onSeedLocalDisplayName: (String?) -> Unit = {},
 ) {
     constructor(context: Context, database: SpendTrackDatabase) : this(
         prefs = context.applicationContext.getSharedPreferences(SyncPreferences.PREFS_NAME, Context.MODE_PRIVATE),
         database = database,
         gateway = SupabaseAuthGateway(context.applicationContext),
+        onSaveLocalDisplayName = { name ->
+            UserProfilePreferences.setDisplayName(context.applicationContext, name)
+        },
+        onSeedLocalDisplayName = { name ->
+            UserProfilePreferences.seedDisplayNameIfBlank(context.applicationContext, name)
+        },
     )
 
     private val _authState = MutableStateFlow<CloudAuthState>(resolveInitialState())
     val authState: StateFlow<CloudAuthState> = _authState.asStateFlow()
+
+    fun isConfigured(): Boolean = gateway.isConfigured()
 
     private fun resolveInitialState(): CloudAuthState = when {
         !gateway.isConfigured() -> CloudAuthState.Unconfigured
@@ -141,6 +236,7 @@ class CloudAuthManager internal constructor(
             )
             return
         }
+        onSeedLocalDisplayName(user.displayName)
         _authState.value = CloudAuthState.SignedIn(user.userId, user.email)
     }
 
@@ -176,27 +272,102 @@ class CloudAuthManager internal constructor(
             val user = gateway.signIn(email.trim(), password)
             handleAuthenticatedUser(user)
         }.getOrElse { err ->
-            CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Sign-in failed"))
+            CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Sign-in failed", throwable = err))
         }
     }
 
-    suspend fun signUp(email: String, password: String): CloudAuthResult {
+    suspend fun signUp(
+        email: String,
+        password: String,
+        displayName: String? = null,
+    ): CloudAuthResult {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
             return CloudAuthResult.Error("Supabase keys are missing in local.properties")
         }
+        val cleanEmail = email.trim()
+        val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanName != null) {
+            onSaveLocalDisplayName(cleanName)
+        }
         return runCatching {
-            val user = gateway.signUp(email.trim(), password)
+            val user = gateway.signUp(cleanEmail, password, cleanName)
             if (user == null) {
-                SyncPreferences.setCloudSyncEnabled(prefs, true)
-                _authState.value = CloudAuthState.SignedOut
-                CloudAuthResult.Error("Account created. Check your email to confirm before signing in.")
+                CloudAuthResult.EmailConfirmationRequired(cleanEmail)
             } else {
                 handleAuthenticatedUser(user)
             }
         }.getOrElse { err ->
-            CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Account creation failed"))
+            CloudAuthResult.Error(SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Account creation failed", throwable = err))
         }
+    }
+
+    suspend fun verifyEmailOtp(email: String, token: String): CloudAuthResult {
+        if (!gateway.isConfigured()) {
+            _authState.value = CloudAuthState.Unconfigured
+            return CloudAuthResult.Error("Supabase keys are missing in local.properties")
+        }
+        val cleanEmail = email.trim()
+        val cleanToken = token.filter(Char::isDigit).take(6)
+        if (cleanToken.length != 6) {
+            return CloudAuthResult.Error("Enter the 6-digit verification code from your email.")
+        }
+        return runCatching {
+            val user = gateway.verifyEmailOtp(cleanEmail, cleanToken)
+            handleAuthenticatedUser(user)
+        }.getOrElse { err ->
+            CloudAuthResult.Error(
+                SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Verification failed. Check the code and try again.", throwable = err),
+            )
+        }
+    }
+
+    suspend fun resendSignupOtp(email: String): CloudActionResult {
+        if (!gateway.isConfigured()) {
+            _authState.value = CloudAuthState.Unconfigured
+            return CloudActionResult.Error("Supabase keys are missing in local.properties")
+        }
+        return runCatching {
+            gateway.resendSignupOtp(email.trim())
+            CloudActionResult.Success("A fresh 6-digit code was sent.")
+        }.getOrElse { err ->
+            CloudActionResult.Error(
+                SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Unable to resend verification code.", throwable = err),
+            )
+        }
+    }
+
+    suspend fun resetPasswordForEmail(email: String): CloudActionResult {
+        if (!gateway.isConfigured()) {
+            _authState.value = CloudAuthState.Unconfigured
+            return CloudActionResult.Error("Supabase keys are missing in local.properties")
+        }
+        return runCatching {
+            gateway.resetPasswordForEmail(email.trim())
+            CloudActionResult.Success("Password reset instructions sent if an account exists for that email.")
+        }.getOrElse { err ->
+            CloudActionResult.Error(
+                SyncErrorSanitizer.sanitize(err.localizedMessage ?: "Unable to send password reset email.", throwable = err),
+            )
+        }
+    }
+
+    /**
+     * Saves display name locally first and performs a best-effort Supabase Auth `full_name`
+     * metadata update whenever the user is currently [CloudAuthState.SignedIn].
+     */
+    suspend fun updateDisplayName(name: String): CloudActionResult {
+        val cleanName = name.trim().replace(Regex("\\s+"), " ").take(60)
+        onSaveLocalDisplayName(cleanName)
+        if (_authState.value is CloudAuthState.SignedIn && gateway.isConfigured()) {
+            val remoteError = runCatching { gateway.updateDisplayName(cleanName) }.exceptionOrNull()
+            if (remoteError != null) {
+                return CloudActionResult.Success(
+                    note = "Saved locally; cloud profile will update when connection is available.",
+                )
+            }
+        }
+        return CloudActionResult.Success()
     }
 
     private suspend fun handleAuthenticatedUser(user: CloudUserIdentity): CloudAuthResult {
@@ -216,6 +387,7 @@ class CloudAuthManager internal constructor(
             )
         }
 
+        onSeedLocalDisplayName(user.displayName)
         SyncPreferences.setLastSyncedUserId(prefs, user.userId)
         SyncPreferences.setCloudSyncEnabled(prefs, true)
         _authState.value = CloudAuthState.SignedIn(user.userId, user.email)
@@ -239,5 +411,19 @@ class CloudAuthManager internal constructor(
 
     fun dismissConflictWarning() {
         _authState.value = if (gateway.isConfigured()) CloudAuthState.Disabled else CloudAuthState.Unconfigured
+    }
+}
+
+object CloudAuthManagerProvider {
+    @Volatile
+    private var instance: CloudAuthManager? = null
+
+    fun get(context: Context): CloudAuthManager {
+        val appContext = context.applicationContext
+        return instance ?: synchronized(this) {
+            instance ?: CloudAuthManager(appContext, DatabaseProvider.get(appContext)).also {
+                instance = it
+            }
+        }
     }
 }

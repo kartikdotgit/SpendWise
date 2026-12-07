@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -64,6 +65,7 @@ import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 @Composable
 fun DashboardSkeleton(
     bottomContentPadding: Dp,
+    onProfile: () -> Unit = {},
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
@@ -100,23 +102,46 @@ fun DashboardSkeleton(
                             shape = RoundedCornerShape(100),
                         )
                     }
-                    val settingsInteraction = remember { MutableInteractionSource() }
-                    FilledTonalIconButton(
-                        onClick = {
-                            haptics.selection()
-                            onSettings()
-                        },
-                        shapes = IconButtonDefaults.shapes(),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                        interactionSource = settingsInteraction,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .pressScale(settingsInteraction),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        val profileInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptics.selection()
+                                onProfile()
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            interactionSource = profileInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(profileInteraction),
+                        ) {
+                            Icon(Icons.Outlined.Person, contentDescription = "Profile")
+                        }
+                        val settingsInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptics.selection()
+                                onSettings()
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            interactionSource = settingsInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(settingsInteraction),
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
                     }
                 }
             }

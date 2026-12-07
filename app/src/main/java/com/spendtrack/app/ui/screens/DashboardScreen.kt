@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -301,6 +302,7 @@ internal fun Dashboard(
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
+    onProfile: () -> Unit = {},
     onSettings: () -> Unit,
     onOpenDrafts: () -> Unit = {},
     onModalVisibilityChange: (Boolean) -> Unit = {}
@@ -319,6 +321,7 @@ internal fun Dashboard(
         if (!ready) {
             DashboardSkeleton(
                 bottomContentPadding = bottomContentPadding,
+                onProfile = onProfile,
                 onSettings = onSettings,
                 reducedMotion = reducedMotion
             )
@@ -331,6 +334,7 @@ internal fun Dashboard(
                 onMonthSelected = onMonthSelected,
                 onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
                 onPayCard = onPayCard,
+                onProfile = onProfile,
                 onSettings = onSettings,
                 onOpenDrafts = onOpenDrafts,
                 onModalVisibilityChange = onModalVisibilityChange,
@@ -348,6 +352,7 @@ private fun DashboardContent(
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
+    onProfile: () -> Unit = {},
     onSettings: () -> Unit,
     onOpenDrafts: () -> Unit = {},
     onModalVisibilityChange: (Boolean) -> Unit = {},
@@ -442,21 +447,42 @@ private fun DashboardContent(
                         }
                     }
                 }
-                val settingsInteraction = remember { MutableInteractionSource() }
-                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                FilledTonalIconButton(
-                    onClick = { haptics.selection(); onSettings() },
-                    shapes = IconButtonDefaults.shapes(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    interactionSource = settingsInteraction,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .pressScale(settingsInteraction)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                    val profileInteraction = remember { MutableInteractionSource() }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    FilledTonalIconButton(
+                        onClick = { haptics.selection(); onProfile() },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        interactionSource = profileInteraction,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pressScale(profileInteraction)
+                    ) {
+                        Icon(Icons.Outlined.Person, contentDescription = "Profile")
+                    }
+                    val settingsInteraction = remember { MutableInteractionSource() }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    FilledTonalIconButton(
+                        onClick = { haptics.selection(); onSettings() },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        interactionSource = settingsInteraction,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pressScale(settingsInteraction)
+                    ) {
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                    }
                 }
             }
         }

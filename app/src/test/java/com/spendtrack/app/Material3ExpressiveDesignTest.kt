@@ -262,4 +262,34 @@ class Material3ExpressiveDesignTest {
         assertTrue(app.contains("!spendingModalOpen"))
         assertTrue(app.contains("!ledgerModalOpen"))
     }
+
+    @Test
+    fun testProfileAndAuthScreensUseExpressiveComponentsAndOverlays() {
+        val profile = readMainSource("ui/profile/ProfileScreen.kt")
+        val login = readMainSource("ui/auth/LoginScreen.kt")
+        val signUp = readMainSource("ui/auth/SignUpScreen.kt")
+        val otp = readMainSource("ui/auth/EmailOtpScreen.kt")
+        val app = readMainSource("ui/SpendTrackApp.kt")
+        val syncCard = readMainSource("sync/ui/CloudSyncSettingsSection.kt")
+
+        assertTrue(profile.contains("ExpressiveScreenHeader("))
+        assertTrue(profile.contains("ExpressiveSwitch("))
+        assertTrue(profile.contains("ExpressiveSplitActionBar("))
+        assertTrue(profile.contains("MaterialShapes.Cookie12Sided"))
+
+        assertTrue(login.contains("ExpressiveAuthTextField("))
+        assertTrue(login.contains("MaterialShapes.Cookie9Sided"))
+        assertTrue(signUp.contains("ExpressiveWavyProgressBar("))
+        assertTrue(signUp.contains("ExpressiveAuthTextField("))
+        assertTrue(otp.contains("ExpressiveWavyProgressBar("))
+        assertTrue(otp.contains("ExpressiveOtpInputRow("))
+        assertTrue(otp.contains("MaterialShapes.Cookie12Sided"))
+
+        assertTrue(app.contains("Overlay.PROFILE"))
+        assertTrue(app.contains("Overlay.AUTH_LOGIN"))
+        assertTrue(app.contains("Overlay.AUTH_SIGN_UP"))
+        assertTrue(app.contains("Overlay.AUTH_EMAIL_OTP"))
+
+        assertFalse(syncCard.contains("PasswordVisualTransformation"))
+    }
 }

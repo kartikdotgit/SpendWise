@@ -1,8 +1,6 @@
 package com.spendtrack.app.sync.ui
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -16,24 +14,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,18 +42,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.sync.SyncCoordinatorProvider
-import com.spendtrack.app.sync.remote.CloudAuthManager
-import com.spendtrack.app.sync.remote.CloudAuthResult
+import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.remote.SyncErrorSanitizer
 import com.spendtrack.app.sync.worker.SyncUiState
@@ -67,6 +57,8 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveCountBadge
+import com.spendtrack.app.ui.components.ExpressiveSwitch
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import kotlinx.coroutines.launch
 
@@ -74,6 +66,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun CloudSyncSettingsSection(
     modifier: Modifier = Modifier,
+    onOpenLogin: () -> Unit = {},
+    onOpenSignUp: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -82,9 +76,7 @@ fun CloudSyncSettingsSection(
     val reducedMotion = rememberReducedMotionEnabled()
 
     val database = remember(context) { DatabaseProvider.get(context.applicationContext) }
-    val authManager = remember(context, database) {
-        CloudAuthManager(context.applicationContext, database)
-    }
+    val authManager = remember(context) { CloudAuthManagerProvider.get(context.applicationContext) }
     val authState by authManager.authState.collectAsState()
     val syncUiState by remember(context, database) {
         WorkManagerSyncCoordinator.observeUiState(context.applicationContext, database)
@@ -94,11 +86,8 @@ fun CloudSyncSettingsSection(
         authManager.refreshState()
     }
 
-    var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var isCreateAccount by rememberSaveable { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
 
     val toggleChecked = authState is CloudAuthState.SignedOut || authState is CloudAuthState.SignedIn
     val canToggle = authState !is CloudAuthState.Unconfigured && !isBusy
@@ -174,32 +163,13 @@ fun CloudSyncSettingsSection(
                     )
                 }
 
-                val thumbScale by animateFloatAsState(
-                    targetValue = if (toggleChecked) 1f else 0.92f,
-                    animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-                    label = "CloudSyncThumbScale",
-                )
-                Switch(
+                ExpressiveSwitch(
                     checked = toggleChecked,
                     enabled = canToggle,
                     onCheckedChange = { checked ->
-                        haptics.selection()
-                        feedbackMessage = null
                         scope.launch {
                             authManager.setCloudSyncEnabled(checked)
                         }
-                    },
-                    thumbContent = {
-                        Icon(
-                            imageVector = if (toggleChecked) Icons.Default.Check else Icons.Default.Close,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(SwitchDefaults.IconSize)
-                                .graphicsLayer {
-                                    scaleX = thumbScale
-                                    scaleY = thumbScale
-                                },
-                        )
                     },
                 )
             }
@@ -256,132 +226,33 @@ fun CloudSyncSettingsSection(
                 }
 
                 CloudAuthState.SignedOut -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it; feedbackMessage = null },
-                            label = { Text("Email") },
-                            singleLine = true,
-                            enabled = !isBusy,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Email,
-                                imeAction = ImeAction.Next,
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = colors.surfaceContainer,
-                                unfocusedContainerColor = colors.surfaceContainer,
-                                focusedBorderColor = colors.primary,
-                                unfocusedBorderColor = Color.Transparent,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it; feedbackMessage = null },
-                            label = { Text("Password") },
-                            singleLine = true,
-                            enabled = !isBusy,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                imeAction = ImeAction.Done,
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = colors.surfaceContainer,
-                                unfocusedContainerColor = colors.surfaceContainer,
-                                focusedBorderColor = colors.primary,
-                                unfocusedBorderColor = Color.Transparent,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        if (!feedbackMessage.isNullOrBlank()) {
-                            Text(
-                                text = feedbackMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.error,
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                haptics.click()
+                                onOpenLogin()
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
                         ) {
-                            val submitInteraction = remember { MutableInteractionSource() }
-                            Surface(
-                                onClick = {
-                                    if (email.isBlank() || password.length < 6) {
-                                        feedbackMessage = "Enter a valid email and a password of at least 6 characters."
-                                        return@Surface
-                                    }
-                                    haptics.click()
-                                    isBusy = true
-                                    feedbackMessage = null
-                                    scope.launch {
-                                        val result = if (isCreateAccount) {
-                                            authManager.signUp(email, password)
-                                        } else {
-                                            authManager.signIn(email, password)
-                                        }
-                                        isBusy = false
-                                        when (result) {
-                                            is CloudAuthResult.Authenticated -> {
-                                                password = ""
-                                            }
-                                            is CloudAuthResult.CrossAccountBlocked -> {
-                                                password = ""
-                                            }
-                                            is CloudAuthResult.Error -> {
-                                                feedbackMessage = result.message
-                                            }
-                                        }
-                                    }
-                                },
-                                enabled = !isBusy,
-                                interactionSource = submitInteraction,
-                                shape = RoundedCornerShape(20.dp),
-                                color = colors.primaryContainer,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .pressScale(submitInteraction, targetScale = SpendTrackMotion.ScaleButton),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    if (isBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.onPrimaryContainer,
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                    }
-                                    Text(
-                                        text = if (isCreateAccount) "Create Account" else "Sign In",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onPrimaryContainer,
-                                    )
-                                }
-                            }
-
-                            TextButton(
-                                enabled = !isBusy,
-                                onClick = {
-                                    haptics.selection()
-                                    isCreateAccount = !isCreateAccount
-                                    feedbackMessage = null
-                                },
-                            ) {
-                                Text(if (isCreateAccount) "Use Sign In" else "Create Account")
-                            }
+                            Text("Log In")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                onOpenSignUp()
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
+                        ) {
+                            Text("Create Account")
                         }
                     }
                 }
@@ -407,7 +278,11 @@ fun CloudSyncSettingsSection(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = colors.onSurface,
-                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                 )
                                 val badgeText = when {
                                     syncUiState.isSyncing -> "Syncing..."
@@ -425,7 +300,7 @@ fun CloudSyncSettingsSection(
                             }
                             Text(
                                 text = statusText,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = colors.onSurfaceVariant,
                             )
                             val syncError = syncUiState.lastError?.let { SyncErrorSanitizer.sanitize(it) }
@@ -509,11 +384,7 @@ fun CloudSyncSettingsSection(
                                     enabled = !isBusy && !syncUiState.isSyncing,
                                     onClick = {
                                         haptics.click()
-                                        isBusy = true
-                                        scope.launch {
-                                            authManager.signOut()
-                                            isBusy = false
-                                        }
+                                        showSignOutDialog = true
                                     },
                                 ) {
                                     Text("Sign Out")
@@ -524,6 +395,50 @@ fun CloudSyncSettingsSection(
                 }
             }
         }
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showSignOutDialog = false },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = colors.surfaceContainerHigh,
+            title = { Text("Sign out of Cloud Sync?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "Your local accounts, transactions, budgets, and settings stay safely on this device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.click()
+                        isBusy = true
+                        showSignOutDialog = false
+                        scope.launch {
+                            authManager.signOut()
+                            isBusy = false
+                        }
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.error,
+                        contentColor = colors.onError,
+                    ),
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutDialog = false },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

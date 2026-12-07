@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
@@ -39,6 +42,8 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.toShape
@@ -499,6 +504,160 @@ fun ExpressiveEmptyStateCard(
                     modifier = Modifier.pressScale(interactionSource)
                 ) {
                     Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
+/** Material 3 Expressive switch with animated Check/Close thumb badge and haptic tick. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ExpressiveSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
+    val thumbScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0.92f,
+        animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "ExpressiveSwitchThumbScale",
+    )
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange?.let { callback ->
+            { next ->
+                haptics.selection()
+                callback(next)
+            }
+        },
+        enabled = enabled,
+        modifier = modifier,
+        thumbContent = {
+            Icon(
+                imageVector = if (checked) Icons.Default.Check else Icons.Default.Close,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(SwitchDefaults.IconSize)
+                    .graphicsLayer {
+                        scaleX = thumbScale
+                        scaleY = thumbScale
+                    },
+            )
+        },
+    )
+}
+
+/** Asymmetric 20.dp / 4.dp paired Material 3 Expressive split-button action bar. */
+@Composable
+fun ExpressiveSplitActionBar(
+    leadingLabel: String,
+    trailingLabel: String,
+    onLeadingClick: () -> Unit,
+    onTrailingClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = null,
+    trailingContentDescription: String? = null,
+    enabled: Boolean = true,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val colors = MaterialTheme.colorScheme
+    val leadingShape = RoundedCornerShape(
+        topStart = 20.dp,
+        bottomStart = 20.dp,
+        topEnd = 4.dp,
+        bottomEnd = 4.dp,
+    )
+    val trailingShape = RoundedCornerShape(
+        topStart = 4.dp,
+        bottomStart = 4.dp,
+        topEnd = 20.dp,
+        bottomEnd = 20.dp,
+    )
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val leadingInteraction = remember { MutableInteractionSource() }
+        Surface(
+            onClick = {
+                haptics.click()
+                onLeadingClick()
+            },
+            enabled = enabled,
+            interactionSource = leadingInteraction,
+            shape = leadingShape,
+            color = colors.primaryContainer,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .pressScale(leadingInteraction, targetScale = SpendTrackMotion.ScaleButton),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = colors.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = leadingLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        val trailingInteraction = remember { MutableInteractionSource() }
+        Surface(
+            onClick = {
+                haptics.click()
+                onTrailingClick()
+            },
+            enabled = enabled,
+            interactionSource = trailingInteraction,
+            shape = trailingShape,
+            color = colors.secondaryContainer,
+            modifier = Modifier
+                .heightIn(min = 44.dp)
+                .pressScale(trailingInteraction, targetScale = SpendTrackMotion.ScaleButton),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = trailingLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (trailingIcon != null) {
+                    Icon(
+                        imageVector = trailingIcon,
+                        contentDescription = trailingContentDescription,
+                        tint = colors.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
