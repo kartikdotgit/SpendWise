@@ -4,6 +4,9 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.spendtrack.app.sync.SyncStatus
+import com.spendtrack.app.sync.SyncableEntity
+import com.spendtrack.app.sync.UuidV7
 import java.math.BigDecimal
 
 enum class PendingTransactionStatus {
@@ -54,14 +57,25 @@ data class PendingTransactionEntity(
 /**
  * Tier-1 user-learned category and transaction type memory per normalized merchant key.
  */
-@Entity(tableName = "merchant_rules")
+@Entity(
+    tableName = "merchant_rules",
+    indices = [
+        Index(value = ["syncId"], unique = true),
+        Index(value = ["syncStatus"]),
+    ]
+)
 data class MerchantRuleEntity(
     @PrimaryKey val normalizedMerchant: String,
     val categoryId: Long,
     val defaultType: TransactionType = TransactionType.EXPENSE,
     val matchCount: Int = 1,
     val lastUpdatedAt: Long = System.currentTimeMillis(),
-)
+    override val syncId: String = UuidV7.generate(),
+    override val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE,
+    override val updatedAt: Long = System.currentTimeMillis(),
+    override val serverUpdatedAt: Long? = null,
+    override val deletedAt: Long? = null,
+) : SyncableEntity
 
 /**
  * Local muted sender / keyword rule created via "Ignore Similar Alerts".

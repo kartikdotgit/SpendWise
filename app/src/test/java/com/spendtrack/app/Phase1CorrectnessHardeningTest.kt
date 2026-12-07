@@ -332,7 +332,11 @@ class Phase1CorrectnessHardeningTest {
         assertEquals(owed.id, destDb.owedList[0].id)
         assertEquals(owed.amountPaise, destDb.owedList[0].amountPaise)
         assertEquals(OwedDirection.OWED_TO_ME, destDb.owedList[0].direction)
-        assertEquals(PersonEntity(60L, "Archived friend", "archived friend", false), destDb.people().getById(60L))
+        val restoredPerson = destDb.people().getById(60L)!!
+        assertEquals(
+            PersonEntity(60L, "Archived friend", "archived friend", false, syncId = restoredPerson.syncId, updatedAt = restoredPerson.updatedAt),
+            restoredPerson
+        )
     }
 
     @Test
@@ -867,6 +871,8 @@ class Phase1CorrectnessHardeningTest {
         override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedSenderRulesDao
         override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventLogsDao
+        override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = createDaoProxy(mutableListOf())
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = createDaoProxy(mutableListOf<Any>())
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

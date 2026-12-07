@@ -623,7 +623,7 @@ class DashboardScrollAndRecurringArtifactRegressionTest {
         assertTrue("Must contain 'Preferences' section header", content.contains("\"Preferences\""))
         assertTrue("Must contain 'Advanced' section header", content.contains("\"Advanced\""))
         assertTrue("Must contain Sculpted Hero Tiles", content.contains("SettingsSculptedHeroTile("))
-        assertTrue("Must contain Data Split Button primary action", content.contains("\"Import Statement\""))
+        assertTrue("Must contain Data Split Button primary action", content.contains("leadingLabel = \"Import\""))
 
         // 4. Hero card must be removed from settings
         assertFalse("Oversized hero card must be removed from Settings", content.contains("// SpendTrack App Overview Hero Card"))

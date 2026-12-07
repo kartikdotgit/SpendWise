@@ -15,6 +15,7 @@ import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImportBatch
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
+import com.spendtrack.app.sync.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -121,7 +122,9 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                     type = TransactionType.TRANSFER,
                                     isExcludedFromCalculations = tx.isExcludedFromCalculations
                                 )
-                                db.transactions().insert(cardTx)
+                                db.transactions().insert(cardTx).also {
+                                    notifySyncMutation(SyncTables.TRANSACTIONS)
+                                }
                             } else null
 
                             val cardPayment = CardPaymentEntity(
@@ -132,16 +135,17 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 transactionId = cardTxId
                             )
                             db.cardPayments().insert(cardPayment)
+                            notifySyncMutation(SyncTables.CARD_PAYMENTS)
 
                             // Update balances only when included in calculations: card dues decrease, source balance decreases (if distinct bank account)
                             if (!tx.isExcludedFromCalculations) {
                                 if (card != null) {
-                                    db.accounts().update(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
+                                    db.updateSyncedAccount(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
                                 }
                                 if (sourceAccountId > 0L && sourceAccountId != cardAccountId) {
                                     val source = db.accounts().getById(sourceAccountId)
                                     if (source != null && !source.isCreditCard) {
-                                        db.accounts().update(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
+                                        db.updateSyncedAccount(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
                                     }
                                 }
                             }
@@ -175,19 +179,20 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 isExcludedFromCalculations = tx.isExcludedFromCalculations
                             )
                             db.transactions().insert(transactionEntity)
+                            notifySyncMutation(SyncTables.TRANSACTIONS)
 
                             if (!tx.isExcludedFromCalculations) {
                                 val source = db.accounts().getById(tx.sourceAccountId)
                                 if (source != null) {
                                     // sourceAccountId is always "From Account", regardless of original statement direction
                                     val srcDelta = if (source.isCreditCard) tx.amountPaise else -tx.amountPaise
-                                    db.accounts().update(source.copy(balancePaise = source.balancePaise + srcDelta))
+                                    db.updateSyncedAccount(source.copy(balancePaise = source.balancePaise + srcDelta))
                                 }
                                 if (destAccountId != null) {
                                     val dest = db.accounts().getById(destAccountId)
                                     if (dest != null) {
                                         val dstDelta = if (dest.isCreditCard) -tx.amountPaise else tx.amountPaise
-                                        db.accounts().update(dest.copy(balancePaise = dest.balancePaise + dstDelta))
+                                        db.updateSyncedAccount(dest.copy(balancePaise = dest.balancePaise + dstDelta))
                                     }
                                 }
                             }
@@ -244,8 +249,13 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             val resolvedCat = when {
                                 isInterestRow -> {
                                     allCategories.firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }
-                                        ?: CategoryEntity(name = "Interest", isIncomeCategory = true).let { newCat ->
+                                        ?: CategoryEntity(
+                                            name = "Interest",
+                                            isIncomeCategory = true,
+                                            externalKey = DefaultCategoryKeys.externalKeyFor("Interest", isIncomeCategory = true),
+                                        ).let { newCat ->
                                             val newId = db.categories().insert(newCat)
+                                            notifySyncMutation(SyncTables.CATEGORIES)
                                             newCat.copy(id = newId).also { created ->
                                                 allCategories += created
                                                 categoriesById[created.id] = created
@@ -280,6 +290,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 isStatementVerified = isInterestRow,
                             )
                             db.transactions().insert(transactionEntity)
+                            notifySyncMutation(SyncTables.TRANSACTIONS)
 
                             if (!tx.isExcludedFromCalculations && account != null) {
                                 val delta = when {
@@ -296,7 +307,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 } else {
                                     account.lastInterestPostingEpochDay
                                 }
-                                db.accounts().update(
+                                db.updateSyncedAccount(
                                     account.copy(
                                         balancePaise = account.balancePaise + delta,
                                         lastInterestPostingEpochDay = nextLastInterestDay,

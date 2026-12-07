@@ -2,6 +2,7 @@ package com.spendtrack.app.widget
 
 import android.content.Context
 import android.content.Intent
+import com.spendtrack.app.BuildConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -68,7 +69,7 @@ class SpendTrackWidget : GlanceAppWidget() {
 
 internal fun buildWidgetLaunchIntent(context: Context, action: String?): Intent {
     return Intent(context, MainActivity::class.java).apply {
-        this.action = "com.spendtrack.app.widget.${action ?: "home"}"
+        this.action = "${BuildConfig.APPLICATION_ID}.widget.${action ?: "home"}"
         if (action != null) {
             putExtra("extra_action", action)
         }

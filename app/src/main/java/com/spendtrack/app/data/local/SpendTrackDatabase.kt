@@ -3,6 +3,9 @@ package com.spendtrack.app.data.local
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import com.spendtrack.app.sync.SyncMetadataDao
+import com.spendtrack.app.sync.SyncMetadataEntity
+import com.spendtrack.app.sync.SyncQueryDao
 
 @Database(
     entities = [
@@ -22,10 +25,11 @@ import androidx.room.TypeConverters
         MerchantRuleEntity::class,
         MutedSenderRuleEntity::class,
         ListenerEventLogEntity::class,
-        SettlementAllocationEntity::class
+        SettlementAllocationEntity::class,
+        SyncMetadataEntity::class
     ],
-    version = 25,
-    exportSchema = false,
+    version = 26,
+    exportSchema = true,
 )
 @TypeConverters(SpendTrackConverters::class)
 abstract class SpendTrackDatabase : RoomDatabase() {
@@ -46,4 +50,6 @@ abstract class SpendTrackDatabase : RoomDatabase() {
     abstract fun merchantRules(): MerchantRuleDao
     abstract fun mutedSenderRules(): MutedSenderRuleDao
     abstract fun listenerEventLogs(): ListenerEventLogDao
+    abstract fun syncMetadata(): SyncMetadataDao
+    abstract fun syncQueries(): SyncQueryDao
 }

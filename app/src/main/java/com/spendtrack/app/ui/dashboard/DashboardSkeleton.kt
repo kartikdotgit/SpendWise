@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -64,6 +66,8 @@ import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 @Composable
 fun DashboardSkeleton(
     bottomContentPadding: Dp,
+    amountsHidden: Boolean = false,
+    onToggleAmountsHidden: () -> Unit = {},
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
@@ -100,23 +104,49 @@ fun DashboardSkeleton(
                             shape = RoundedCornerShape(100),
                         )
                     }
-                    val settingsInteraction = remember { MutableInteractionSource() }
-                    FilledTonalIconButton(
-                        onClick = {
-                            haptics.selection()
-                            onSettings()
-                        },
-                        shapes = IconButtonDefaults.shapes(),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                        interactionSource = settingsInteraction,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .pressScale(settingsInteraction),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        val visibilityInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptics.selection()
+                                onToggleAmountsHidden()
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            interactionSource = visibilityInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(visibilityInteraction),
+                        ) {
+                            Icon(
+                                if (amountsHidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (amountsHidden) "Show amounts" else "Hide amounts",
+                            )
+                        }
+                        val settingsInteraction = remember { MutableInteractionSource() }
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptics.selection()
+                                onSettings()
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            interactionSource = settingsInteraction,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .pressScale(settingsInteraction),
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        }
                     }
                 }
             }

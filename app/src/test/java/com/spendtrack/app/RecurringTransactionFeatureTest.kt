@@ -520,8 +520,14 @@ class RecurringTransactionFeatureTest {
             transactionId = exportedOccurrenceMap["transactionId"] as Long
         )
 
-        assertEquals(originalSchedule, restoredSchedule)
-        assertEquals(originalOccurrence, restoredOccurrence)
+        assertEquals(
+            originalSchedule.copy(syncId = restoredSchedule.syncId, updatedAt = restoredSchedule.updatedAt),
+            restoredSchedule
+        )
+        assertEquals(
+            originalOccurrence.copy(syncId = restoredOccurrence.syncId, updatedAt = restoredOccurrence.updatedAt),
+            restoredOccurrence
+        )
     }
 
     // 18. Minimum balance display and Net Worth treatment

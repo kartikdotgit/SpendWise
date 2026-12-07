@@ -297,7 +297,10 @@ class MinimumBalanceFeatureTest {
             minimumBalancePaise = minBalance
         )
 
-        assertEquals(originalAccount, restoredAccount)
+        assertEquals(
+            originalAccount.copy(syncId = restoredAccount.syncId, updatedAt = restoredAccount.updatedAt),
+            restoredAccount
+        )
     }
 
     // 13. Older backup without minimumBalancePaise key defaults safely to 0L

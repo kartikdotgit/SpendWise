@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.spendtrack.app.BuildConfig
+import com.spendtrack.app.sync.DefaultCategoryKeys
+import com.spendtrack.app.sync.SyncTables
+import com.spendtrack.app.sync.UuidV7
 
 object DatabaseProvider {
     @Volatile private var instance: SpendTrackDatabase? = null
@@ -13,8 +17,8 @@ object DatabaseProvider {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 SpendTrackDatabase::class.java,
-                "spendtrack.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25)
+                BuildConfig.DB_NAME,
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26)
                 .build()
                 .also { instance = it }
         }
@@ -276,6 +280,113 @@ object DatabaseProvider {
     internal val MIGRATION_24_25 = object : Migration(24, 25) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `pending_transactions` ADD COLUMN `notificationKey` TEXT")
+        }
+    }
+    internal val MIGRATION_25_26 = object : Migration(25, 26) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val now = System.currentTimeMillis()
+            val syncedTables = listOf(
+                SyncTables.ACCOUNTS,
+                SyncTables.CATEGORIES,
+                SyncTables.TRANSACTIONS,
+                SyncTables.BUDGETS,
+                SyncTables.LOANS,
+                SyncTables.OWED,
+                SyncTables.SETTLEMENT_ALLOCATIONS,
+                SyncTables.PEOPLE,
+                SyncTables.CARD_PAYMENTS,
+                SyncTables.FIXED_DEPOSITS,
+                SyncTables.RECURRING_TRANSACTIONS,
+                SyncTables.RECURRING_OCCURRENCES,
+                SyncTables.MERCHANT_RULES,
+            )
+
+            for (table in syncedTables) {
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `syncId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `syncStatus` TEXT NOT NULL DEFAULT 'PENDING_CREATE'")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `serverUpdatedAt` INTEGER")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `deletedAt` INTEGER")
+
+                when (table) {
+                    SyncTables.TRANSACTIONS -> {
+                        db.execSQL("ALTER TABLE `transactions` ADD COLUMN `externalHash` TEXT")
+                    }
+                    SyncTables.CATEGORIES -> {
+                        db.execSQL("ALTER TABLE `categories` ADD COLUMN `externalKey` TEXT")
+                    }
+                }
+
+                when (table) {
+                    SyncTables.MERCHANT_RULES -> {
+                        val keys = mutableListOf<String>()
+                        db.query("SELECT `normalizedMerchant` FROM `merchant_rules`").use { cursor ->
+                            while (cursor.moveToNext()) {
+                                keys += cursor.getString(0)
+                            }
+                        }
+                        for (merchantKey in keys) {
+                            db.execSQL(
+                                "UPDATE `merchant_rules` SET `syncId` = ?, `updatedAt` = ? WHERE `normalizedMerchant` = ?",
+                                arrayOf<Any?>(UuidV7.generate(now), now, merchantKey),
+                            )
+                        }
+                    }
+                    SyncTables.CATEGORIES -> {
+                        val rows = mutableListOf<Triple<Long, String, Boolean>>()
+                        db.query("SELECT `id`, `name`, `isIncomeCategory` FROM `categories`").use { cursor ->
+                            while (cursor.moveToNext()) {
+                                rows += Triple(
+                                    cursor.getLong(0),
+                                    cursor.getString(1),
+                                    cursor.getInt(2) != 0,
+                                )
+                            }
+                        }
+                        val usedExternalKeys = HashSet<String>()
+                        for ((id, name, isIncome) in rows.sortedBy { it.first }) {
+                            val candidateKey = DefaultCategoryKeys.externalKeyFor(name, isIncome)
+                            val externalKey = candidateKey?.takeIf { usedExternalKeys.add(it) }
+                            db.execSQL(
+                                "UPDATE `categories` SET `syncId` = ?, `updatedAt` = ?, `externalKey` = ? WHERE `id` = ?",
+                                arrayOf<Any?>(UuidV7.generate(now), now, externalKey, id),
+                            )
+                        }
+                    }
+                    else -> {
+                        val ids = mutableListOf<Long>()
+                        db.query("SELECT `id` FROM `$table`").use { cursor ->
+                            while (cursor.moveToNext()) {
+                                ids += cursor.getLong(0)
+                            }
+                        }
+                        for (id in ids) {
+                            db.execSQL(
+                                "UPDATE `$table` SET `syncId` = ?, `updatedAt` = ? WHERE `id` = ?",
+                                arrayOf<Any?>(UuidV7.generate(now), now, id),
+                            )
+                        }
+                    }
+                }
+
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_${table}_syncId` ON `$table` (`syncId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_syncStatus` ON `$table` (`syncStatus`)")
+                if (table == SyncTables.TRANSACTIONS) {
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_externalHash` ON `transactions` (`externalHash`)")
+                }
+            }
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `sync_metadata` (
+                    `tableName` TEXT NOT NULL,
+                    `lastServerUpdatedAt` INTEGER NOT NULL,
+                    `lastSyncedAtEpochMs` INTEGER,
+                    `lastError` TEXT,
+                    PRIMARY KEY(`tableName`)
+                )
+                """.trimIndent()
+            )
         }
     }
 }

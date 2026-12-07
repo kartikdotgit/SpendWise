@@ -36,11 +36,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
@@ -60,15 +64,17 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +84,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -89,7 +94,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
+import com.spendtrack.app.sync.SyncCoordinatorProvider
+import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
+import com.spendtrack.app.sync.remote.CloudAuthState
+import com.spendtrack.app.sync.worker.SyncUiState
+import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -99,6 +112,8 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSettingsGroupCard
 import com.spendtrack.app.ui.components.ExpressiveSettingsRow
 import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
+import com.spendtrack.app.ui.components.ExpressiveSplitActionBar
+import com.spendtrack.app.ui.components.ExpressiveSwitch
 import com.spendtrack.app.ui.components.expressiveSegmentShape
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
@@ -381,11 +396,24 @@ internal fun Settings(
     trueBlack: Boolean = false,
     pendingDraftCount: Int = 0,
     onNotificationAutoDraft: () -> Unit = {},
+    onProfile: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
+    onOpenSignUp: () -> Unit = {},
     showBackButton: Boolean = true,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val userProfile by UserProfilePreferences.observe(context).collectAsState()
+    val authManager = remember(context) { CloudAuthManagerProvider.get(context.applicationContext) }
+    val authState by authManager.authState.collectAsState()
+    val syncUiState by remember(context) {
+        val appCtx = context.applicationContext
+        WorkManagerSyncCoordinator.observeUiState(appCtx, DatabaseProvider.get(appCtx))
+    }.collectAsState(initial = SyncUiState())
+    LaunchedEffect(authManager) {
+        authManager.refreshState()
+    }
     var hasNotificationAccess by remember {
         mutableStateOf(NotificationAutoDraftPreferences.isNotificationAccessGranted(context))
     }
@@ -554,33 +582,17 @@ internal fun Settings(
             iconContainerColor = colors.secondaryContainer,
             iconTintColor = colors.onSecondaryContainer,
             trailing = {
-                val thumbScale by animateFloatAsState(
-                    targetValue = if (biometricEnabled) 1f else 0.92f,
-                    animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-                    label = "BiometricThumbScale"
-                )
-                Switch(
+                ExpressiveSwitch(
                     checked = biometricEnabled,
-                    onCheckedChange = { haptics.selection(); onBiometricPreferenceChange(it) },
-                    thumbContent = {
-                        Icon(
-                            imageVector = if (biometricEnabled) Icons.Default.Check else Icons.Default.Close,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(SwitchDefaults.IconSize)
-                                .graphicsLayer {
-                                    scaleX = thumbScale
-                                    scaleY = thumbScale
-                                }
-                        )
-                    }
+                    onCheckedChange = onBiometricPreferenceChange,
                 )
             },
             onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) }
         ),
     ).filter { matches(it.title, it.sub) }
 
-    val showDataCard = matches("Data", "Statement import, backup & restore Import Statement Backup and Restore")
+    val showProfileCard = matches("Profile & Sync", "Account identity display name cloud sync offline email sign in")
+    val showDataCard = matches("Data", "Statement import, backup & restore Import Backup and Restore")
     val showDataHealthCard = matches("Data Health & Balance Audit", "Ledger balance daily interest category direction orphan repair")
     val showAboutCard = matches("About", "App version, links & release info")
 
@@ -746,7 +758,9 @@ internal fun Settings(
             }
         }
 
-        if (!hasMoneyContent && !hasPreferencesContent && !hasAdvancedContent) {
+        if (!(effectiveChip == SettingsFilterChip.ALL && showProfileCard) &&
+            !hasMoneyContent && !hasPreferencesContent && !hasAdvancedContent
+        ) {
             item {
                 ExpressiveEmptyStateCard(
                     title = "No settings found",
@@ -756,6 +770,257 @@ internal fun Settings(
                 )
             }
         } else {
+            if (effectiveChip == SettingsFilterChip.ALL && showProfileCard) {
+                item {
+                    val signedInEmail = (authState as? CloudAuthState.SignedIn)?.email
+                    val initials = UserProfilePreferences.initialsFor(userProfile.displayName, signedInEmail)
+                    val semanticColors = SpendTrackThemeTokens.semanticColors
+                    val (statusLabel, statusContainerColor, statusContentColor) = when (authState) {
+                        is CloudAuthState.SignedIn -> Triple(
+                            "Cloud Sync On",
+                            semanticColors.positive.copy(alpha = 0.14f),
+                            semanticColors.positive,
+                        )
+                        is CloudAuthState.CrossAccountConflict -> Triple(
+                            "Sync Paused",
+                            colors.errorContainer,
+                            colors.onErrorContainer,
+                        )
+                        CloudAuthState.SignedOut,
+                        CloudAuthState.Disabled,
+                        CloudAuthState.Unconfigured -> Triple(
+                            "Offline-first",
+                            colors.surfaceContainerHighest,
+                            colors.onSurfaceVariant,
+                        )
+                    }
+                    val metaText = when (authState) {
+                        is CloudAuthState.SignedIn -> when {
+                            syncUiState.isSyncing -> "· Syncing…"
+                            syncUiState.pendingCount > 0 -> "· ${syncUiState.pendingCount} pending"
+                            else -> "· Just now"
+                        }
+                        is CloudAuthState.CrossAccountConflict -> "· Action needed"
+                        CloudAuthState.SignedOut,
+                        CloudAuthState.Disabled,
+                        CloudAuthState.Unconfigured -> "· Raw PDFs on-device"
+                    }
+                    val profileInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .pressScale(profileInteraction, targetScale = SpendTrackMotion.ScaleRow)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable(interactionSource = profileInteraction, indication = LocalIndication.current) {
+                                haptics.click()
+                                onProfile()
+                            },
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.primaryContainer,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            // Tier 1 — Identity Header
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(48.dp),
+                                    shape = MaterialShapes.Cookie12Sided.toShape(),
+                                    color = colors.onPrimaryContainer.copy(alpha = 0.14f),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = initials,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.onPrimaryContainer,
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = userProfile.resolvedDisplayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = signedInEmail ?: "Offline-first on this device",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onPrimaryContainer.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    modifier = Modifier.size(32.dp),
+                                    shape = CircleShape,
+                                    color = colors.onPrimaryContainer.copy(alpha = 0.14f),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = "Open Profile",
+                                            tint = colors.onPrimaryContainer,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Tier 2 — Integrated Sync & Action Strip
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceContainerHigh,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = statusContainerColor,
+                                        ) {
+                                            Text(
+                                                text = statusLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = statusContentColor,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = metaText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    when (authState) {
+                                        is CloudAuthState.SignedIn -> {
+                                            Surface(
+                                                onClick = {
+                                                    if (!syncUiState.isSyncing) {
+                                                        haptics.click()
+                                                        SyncCoordinatorProvider.get().requestImmediateSync()
+                                                    }
+                                                },
+                                                enabled = !syncUiState.isSyncing,
+                                                shape = CircleShape,
+                                                color = colors.primaryContainer,
+                                                modifier = Modifier.height(32.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    if (syncUiState.isSyncing) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(14.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = colors.onPrimaryContainer,
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Sync,
+                                                            contentDescription = null,
+                                                            tint = colors.onPrimaryContainer,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (syncUiState.isSyncing) "Syncing" else "Sync",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.onPrimaryContainer,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        CloudAuthState.SignedOut,
+                                        CloudAuthState.Disabled -> {
+                                            Surface(
+                                                onClick = {
+                                                    haptics.click()
+                                                    onOpenLogin()
+                                                },
+                                                shape = CircleShape,
+                                                color = colors.primaryContainer,
+                                                modifier = Modifier.height(32.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "Log In",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.onPrimaryContainer,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        CloudAuthState.Unconfigured,
+                                        is CloudAuthState.CrossAccountConflict -> {
+                                            Surface(
+                                                onClick = {
+                                                    haptics.click()
+                                                    onProfile()
+                                                },
+                                                shape = CircleShape,
+                                                color = colors.surfaceContainerHighest,
+                                                modifier = Modifier.height(32.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "Profile",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.onSurface,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (hasMoneyContent) {
                 item { ExpressiveSettingsSectionHeader("Money") }
                 if (showAccountsHero || showCategoriesHero) {
@@ -923,89 +1188,15 @@ internal fun Settings(
                                     }
                                 }
 
-                                // Material 3 Expressive Split Button Action Bar
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val leadingShape = RoundedCornerShape(
-                                        topStart = 20.dp,
-                                        bottomStart = 20.dp,
-                                        topEnd = 4.dp,
-                                        bottomEnd = 4.dp
-                                    )
-                                    val trailingShape = RoundedCornerShape(
-                                        topStart = 4.dp,
-                                        bottomStart = 4.dp,
-                                        topEnd = 20.dp,
-                                        bottomEnd = 20.dp
-                                    )
-                                    val importInteraction = remember { MutableInteractionSource() }
-                                    Surface(
-                                        onClick = { haptics.click(); onImportStatement() },
-                                        interactionSource = importInteraction,
-                                        shape = leadingShape,
-                                        color = colors.primaryContainer,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 44.dp)
-                                            .pressScale(importInteraction, targetScale = SpendTrackMotion.ScaleButton)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.FileOpen,
-                                                contentDescription = null,
-                                                tint = colors.onPrimaryContainer,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                text = "Import Statement",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.onPrimaryContainer,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                    val backupInteraction = remember { MutableInteractionSource() }
-                                    Surface(
-                                        onClick = { haptics.click(); onData() },
-                                        interactionSource = backupInteraction,
-                                        shape = trailingShape,
-                                        color = colors.secondaryContainer,
-                                        modifier = Modifier
-                                            .heightIn(min = 44.dp)
-                                            .pressScale(backupInteraction, targetScale = SpendTrackMotion.ScaleButton)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = "Backup and Restore",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.onSecondaryContainer,
-                                                maxLines = 1
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Default.ChevronRight,
-                                                contentDescription = "Open Data & backup",
-                                                tint = colors.onSecondaryContainer,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                                ExpressiveSplitActionBar(
+                                    leadingLabel = "Import",
+                                    leadingIcon = Icons.Default.FileOpen,
+                                    onLeadingClick = onImportStatement,
+                                    trailingLabel = "Backup and Restore",
+                                    trailingIcon = Icons.Default.ChevronRight,
+                                    trailingContentDescription = "Open Data & backup",
+                                    onTrailingClick = onData,
+                                )
                             }
                         }
                     }

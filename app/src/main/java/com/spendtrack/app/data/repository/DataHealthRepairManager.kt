@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.sync.*
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 
@@ -66,7 +67,7 @@ internal class DataHealthRepairManager(
                 isLinkedPeerSettlement -> false
                 else -> targetCat.recordAsIncome
             }
-            database.transactions().update(
+            database.updateSyncedTransaction(
                 tx.copy(
                     categoryId = targetCat.id,
                     recordAsIncome = nextRecordAsIncome,
@@ -90,7 +91,7 @@ internal class DataHealthRepairManager(
             val isSameDirDuplicate = entry.isSettlement && entry.amountPaise > 0L && (key to entry.direction) in openKeysAndDirections
             val isUnallocatedLinked = linkedTxId != null && linkedTxId !in currentAllocTxIds && (key to entry.direction) in openKeysAndDirections
             if (isSameDirDuplicate || isUnallocatedLinked) {
-                database.owed().delete(entry)
+                database.smartDeleteOwed(entry)
                 val tx = linkedTxId?.let { currentTxMap[it] }
                 if (tx != null) {
                     ensurePerson(entry.personName)
@@ -98,14 +99,14 @@ internal class DataHealthRepairManager(
                     if (person != null) {
                         val refreshedTx = database.transactions().getById(tx.id) ?: tx
                         if (refreshedTx.isExcludedFromCalculations && !refreshedTx.keepInAccountBalance) {
-                            database.transactions().update(refreshedTx.copy(keepInAccountBalance = true))
+                            database.updateSyncedTransaction(refreshedTx.copy(keepInAccountBalance = true))
                         }
                         settlementManager.linkTransactionToSettlementInternal(tx.id, person.id, excludeFromCalculations = true)
                     }
                 }
                 malformedOwedFixed++
             } else if (linkedTxId != null && linkedTxId !in currentTxMap) {
-                database.owed().delete(entry)
+                database.smartDeleteOwed(entry)
                 malformedOwedFixed++
             } else {
                 var repairedEntry = entry
@@ -128,7 +129,7 @@ internal class DataHealthRepairManager(
                     changed = true
                 }
                 if (changed) {
-                    database.owed().update(repairedEntry)
+                    database.updateSyncedOwed(repairedEntry)
                     malformedOwedFixed++
                 }
             }
@@ -139,10 +140,10 @@ internal class DataHealthRepairManager(
         val scheduleIds = database.recurringTransactions().observeAll().first().mapTo(HashSet()) { it.id }
         for (occ in database.recurringOccurrences().getAll()) {
             if (occ.transactionId !in txIdsAfter) {
-                database.recurringOccurrences().deleteByTransactionId(occ.transactionId)
+                database.smartDeleteRecurringOccurrencesByTransaction(occ.transactionId)
                 orphanedOccurrencesRemoved++
             } else if (occ.scheduleId !in scheduleIds) {
-                database.recurringOccurrences().deleteForSchedule(occ.scheduleId)
+                database.smartDeleteRecurringOccurrencesForSchedule(occ.scheduleId)
                 orphanedOccurrencesRemoved++
             }
         }
@@ -155,7 +156,7 @@ internal class DataHealthRepairManager(
             if (cp.sourceAccountId <= 0L || cp.sourceAccountId == cp.cardAccountId) continue
             val existingTransfer = DataHealthAuditor.findMatchingTransferForCardPayment(cp, transferTxs)
             if (existingTransfer != null) {
-                database.cardPayments().update(cp.copy(transactionId = existingTransfer.id))
+                database.updateSyncedCardPayment(cp.copy(transactionId = existingTransfer.id))
                 cardPaymentsPaired++
             }
         }
@@ -187,8 +188,7 @@ internal class DataHealthRepairManager(
      * Deletes a single stale [CardPaymentEntity] row without modifying account balances or transactions.
      */
     suspend fun deleteUnpairedCardPayment(cardPaymentId: Long): Boolean = database.withTransaction {
-        database.cardPayments().getById(cardPaymentId) ?: return@withTransaction false
-        database.cardPayments().deleteById(cardPaymentId) > 0
+        database.smartDeleteCardPaymentById(cardPaymentId)
     }
 
     /**
@@ -206,7 +206,7 @@ internal class DataHealthRepairManager(
 
         val matching = DataHealthAuditor.findMatchingTransferForCardPayment(cp, transferTxs)
         if (matching != null) {
-            database.cardPayments().update(cp.copy(transactionId = matching.id))
+            database.updateSyncedCardPayment(cp.copy(transactionId = matching.id))
             return@withTransaction matching.id
         }
 
@@ -223,7 +223,8 @@ internal class DataHealthRepairManager(
                 isExcludedFromCalculations = false,
             )
         )
-        database.cardPayments().update(cp.copy(transactionId = newTransferId))
+        notifySyncMutation(SyncTables.TRANSACTIONS)
+        database.updateSyncedCardPayment(cp.copy(transactionId = newTransferId))
         newTransferId
     }
 }

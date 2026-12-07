@@ -959,6 +959,9 @@ class ImportWorkflowTest {
                 val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) cardPaymentsList[idx] = entity
             }
+            override suspend fun delete(entity: CardPaymentEntity) {
+                cardPaymentsList.removeAll { it.id == entity.id }
+            }
             override suspend fun getById(id: Long): CardPaymentEntity? =
                 cardPaymentsList.firstOrNull { it.id == id }
             override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
@@ -1027,6 +1030,8 @@ class ImportWorkflowTest {
         override fun merchantRules(): MerchantRuleDao = throw NotImplementedError()
         override fun mutedSenderRules(): MutedSenderRuleDao = throw NotImplementedError()
         override fun listenerEventLogs(): ListenerEventLogDao = throw NotImplementedError()
+        override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = throw NotImplementedError()
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = throw NotImplementedError()
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

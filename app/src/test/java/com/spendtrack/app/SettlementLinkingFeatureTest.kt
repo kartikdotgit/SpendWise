@@ -814,6 +814,13 @@ class SettlementLinkingFeatureTest {
                 return id
             }
             override suspend fun insertAll(entities: List<SettlementAllocationEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: SettlementAllocationEntity) {
+                val idx = settlementAllocationsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) settlementAllocationsList[idx] = entity
+            }
+            override suspend fun delete(entity: SettlementAllocationEntity) {
+                settlementAllocationsList.removeAll { it.id == entity.id }
+            }
             override suspend fun deleteByTransactionId(transactionId: Long) {
                 settlementAllocationsList.removeAll { it.settlementTransactionId == transactionId }
             }
@@ -829,7 +836,7 @@ class SettlementLinkingFeatureTest {
                 when (method.name) {
                     "observeAll", "observeRecent" -> flowOf(emptyList<Any>())
                     "getAll", "getRecent", "forMonth", "getDueActiveDeposits", "getDueSchedules", "forSchedule", "getByOwedId", "getAllLinkedTransactionIds" -> emptyList<Any>()
-                    "getByTransactionId" -> if (method.returnType == List::class.java) emptyList<Any>() else null
+                    "getByTransactionId" -> if (DAO::class.java == CardPaymentDao::class.java) null else emptyList<Any>()
                     "count", "transactionCount", "budgetCount", "recurringCount", "activeCountForAccount", "activeCount" -> 0
                     "hasOccurrence" -> false
                     else -> null
@@ -853,6 +860,8 @@ class SettlementLinkingFeatureTest {
         override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedDao
         override fun listenerEventLogs(): ListenerEventLogDao = emptyDao()
+        override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = emptyDao()
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = emptyDao()
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

@@ -35,7 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,11 +54,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -72,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.ui.DailyTransactionBarChart
 import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.ui.MetricTrendPill
@@ -306,6 +313,8 @@ internal fun Dashboard(
     onModalVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
+    val context = LocalContext.current
+    val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsState()
     val isReady = uiState is DashboardUiState.Ready
     Crossfade(
         targetState = isReady,
@@ -319,6 +328,8 @@ internal fun Dashboard(
         if (!ready) {
             DashboardSkeleton(
                 bottomContentPadding = bottomContentPadding,
+                amountsHidden = amountsHidden,
+                onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
                 onSettings = onSettings,
                 reducedMotion = reducedMotion
             )
@@ -328,6 +339,8 @@ internal fun Dashboard(
                 state = readyState,
                 bottomContentPadding = bottomContentPadding,
                 listState = listState,
+                amountsHidden = amountsHidden,
+                onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
                 onMonthSelected = onMonthSelected,
                 onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
                 onPayCard = onPayCard,
@@ -345,6 +358,8 @@ private fun DashboardContent(
     state: DashboardUiState.Ready,
     bottomContentPadding: Dp,
     listState: LazyListState = rememberLazyListState(),
+    amountsHidden: Boolean = false,
+    onToggleAmountsHidden: () -> Unit = {},
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
@@ -442,28 +457,52 @@ private fun DashboardContent(
                         }
                     }
                 }
-                val settingsInteraction = remember { MutableInteractionSource() }
-                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                FilledTonalIconButton(
-                    onClick = { haptics.selection(); onSettings() },
-                    shapes = IconButtonDefaults.shapes(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    interactionSource = settingsInteraction,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .pressScale(settingsInteraction)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                    val visibilityInteraction = remember { MutableInteractionSource() }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    FilledTonalIconButton(
+                        onClick = { haptics.selection(); onToggleAmountsHidden() },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        interactionSource = visibilityInteraction,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pressScale(visibilityInteraction)
+                    ) {
+                        Icon(
+                            if (amountsHidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (amountsHidden) "Show amounts" else "Hide amounts"
+                        )
+                    }
+                    val settingsInteraction = remember { MutableInteractionSource() }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    FilledTonalIconButton(
+                        onClick = { haptics.selection(); onSettings() },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        interactionSource = settingsInteraction,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pressScale(settingsInteraction)
+                    ) {
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                    }
                 }
             }
         }
         item {
             SummaryCard(
                 title = "Net Worth",
-                value = money(state.netWorthBreakdown.netWorthPaise),
+                value = if (amountsHidden) "₹••••" else money(state.netWorthBreakdown.netWorthPaise),
                 sub = "",
                 trend = state.netWorthBreakdown.trend,
                 onClick = onOpenNetWorthBreakdown
@@ -479,14 +518,14 @@ private fun DashboardContent(
         }
         item {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric(if (isCurrentMonth) "This Month" else "Spending", money(state.monthSpendingPaise), Modifier.weight(1f).fillMaxHeight(), state.spendingTrend)
-                SmallMetric("Income", money(state.monthIncomePaise), Modifier.weight(1f).fillMaxHeight(), state.incomeTrend)
+                SmallMetric(if (isCurrentMonth) "This Month" else "Spending", if (amountsHidden) "₹••••" else money(state.monthSpendingPaise), Modifier.weight(1f).fillMaxHeight(), state.spendingTrend)
+                SmallMetric("Income", if (amountsHidden) "₹••••" else money(state.monthIncomePaise), Modifier.weight(1f).fillMaxHeight(), state.incomeTrend)
             }
         }
         item {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric("Savings", money(state.availableSavingsPaise), Modifier.weight(1f).fillMaxHeight(), state.savingsTrend)
-                SmallMetric("Card Dues", money(state.cardDuesPaise), Modifier.weight(1f).fillMaxHeight(), state.cardDuesTrend)
+                SmallMetric("Savings", if (amountsHidden) "₹••••" else money(state.availableSavingsPaise), Modifier.weight(1f).fillMaxHeight(), state.savingsTrend)
+                SmallMetric("Card Dues", if (amountsHidden) "₹••••" else money(state.cardDuesPaise), Modifier.weight(1f).fillMaxHeight(), state.cardDuesTrend)
             }
         }
         if (state.pendingBills.isNotEmpty()) {

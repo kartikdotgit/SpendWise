@@ -1184,6 +1184,8 @@ class SliceAtomFeatureTest {
         override fun merchantRules(): MerchantRuleDao = _merchantRuleDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRuleDao
         override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventLogsDao
+        override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = stubDao()
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = stubDao()
 
         @Deprecated("Deprecated in Java")
         override fun inTransaction(): Boolean = true

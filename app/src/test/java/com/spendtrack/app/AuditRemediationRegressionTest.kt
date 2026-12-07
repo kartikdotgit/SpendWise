@@ -1109,6 +1109,13 @@ class AuditRemediationRegressionTest {
                 return id
             }
             override suspend fun insertAll(entities: List<SettlementAllocationEntity>) { entities.forEach { insert(it) } }
+            override suspend fun update(entity: SettlementAllocationEntity) {
+                val idx = settlementAllocationsList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) settlementAllocationsList[idx] = entity
+            }
+            override suspend fun delete(entity: SettlementAllocationEntity) {
+                settlementAllocationsList.removeAll { it.id == entity.id }
+            }
             override suspend fun deleteByTransactionId(transactionId: Long) {
                 settlementAllocationsList.removeAll { it.settlementTransactionId == transactionId }
             }
@@ -1129,6 +1136,9 @@ class AuditRemediationRegressionTest {
             override suspend fun update(entity: CardPaymentEntity) {
                 val idx = cardPaymentsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) cardPaymentsList[idx] = entity
+            }
+            override suspend fun delete(entity: CardPaymentEntity) {
+                cardPaymentsList.removeAll { it.id == entity.id }
             }
             override suspend fun getById(id: Long): CardPaymentEntity? =
                 cardPaymentsList.firstOrNull { it.id == id }
@@ -1154,6 +1164,13 @@ class AuditRemediationRegressionTest {
                 return id
             }
             override suspend fun insertAll(entities: List<RecurringOccurrenceEntity>) { recurringOccurrencesList.addAll(entities) }
+            override suspend fun update(entity: RecurringOccurrenceEntity) {
+                val idx = recurringOccurrencesList.indexOfFirst { it.id == entity.id }
+                if (idx >= 0) recurringOccurrencesList[idx] = entity
+            }
+            override suspend fun delete(entity: RecurringOccurrenceEntity) {
+                recurringOccurrencesList.removeAll { it.id == entity.id }
+            }
             override suspend fun forSchedule(scheduleId: Long): List<RecurringOccurrenceEntity> =
                 recurringOccurrencesList.filter { it.scheduleId == scheduleId }
             override suspend fun getAll(): List<RecurringOccurrenceEntity> = recurringOccurrencesList.toList()
@@ -1260,6 +1277,8 @@ class AuditRemediationRegressionTest {
         override fun merchantRules(): MerchantRuleDao = _merchantRulesDao
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedDao
         override fun listenerEventLogs(): ListenerEventLogDao = emptyDao()
+        override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = emptyDao()
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = emptyDao()
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

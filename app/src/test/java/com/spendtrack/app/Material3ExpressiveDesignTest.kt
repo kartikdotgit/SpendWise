@@ -262,4 +262,39 @@ class Material3ExpressiveDesignTest {
         assertTrue(app.contains("!spendingModalOpen"))
         assertTrue(app.contains("!ledgerModalOpen"))
     }
+
+    @Test
+    fun testProfileAndAuthScreensUseExpressiveComponentsAndOverlays() {
+        val profile = readMainSource("ui/profile/ProfileScreen.kt")
+        val settings = readMainSource("ui/screens/SettingsHomeScreen.kt")
+        val login = readMainSource("ui/auth/LoginScreen.kt")
+        val signUp = readMainSource("ui/auth/SignUpScreen.kt")
+        val otp = readMainSource("ui/auth/EmailOtpScreen.kt")
+        val app = readMainSource("ui/SpendTrackApp.kt")
+
+        assertTrue(profile.contains("ExpressiveScreenHeader("))
+        assertTrue(profile.contains("ExpressiveSwitch("))
+        assertTrue(profile.contains("MaterialShapes.Cookie12Sided"))
+        assertTrue(profile.contains("Account & Privacy"))
+        assertFalse(profile.contains("Security & Privacy"))
+        assertFalse(profile.contains("Data & Backups"))
+
+        assertTrue(settings.contains("Tier 1 — Identity Header"))
+        assertTrue(settings.contains("Tier 2 — Integrated Sync & Action Strip"))
+        assertTrue(settings.contains("leadingLabel = \"Import\""))
+        assertFalse(settings.contains("CloudSyncSettingsSection("))
+
+        assertTrue(login.contains("ExpressiveAuthTextField("))
+        assertTrue(login.contains("MaterialShapes.Cookie9Sided"))
+        assertTrue(signUp.contains("ExpressiveWavyProgressBar("))
+        assertTrue(signUp.contains("ExpressiveAuthTextField("))
+        assertTrue(otp.contains("ExpressiveWavyProgressBar("))
+        assertTrue(otp.contains("ExpressiveOtpInputRow("))
+        assertTrue(otp.contains("MaterialShapes.Cookie12Sided"))
+
+        assertTrue(app.contains("Overlay.PROFILE"))
+        assertTrue(app.contains("Overlay.AUTH_LOGIN"))
+        assertTrue(app.contains("Overlay.AUTH_SIGN_UP"))
+        assertTrue(app.contains("Overlay.AUTH_EMAIL_OTP"))
+    }
 }

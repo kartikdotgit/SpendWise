@@ -207,7 +207,7 @@ class LoanEditingFeatureTest {
         env.loansDao.clear()
         backupRepo.restore(backupJson)
         val restoredLoan = env.loansDao.observeAll().first().single()
-        assertEquals(editedLoan, restoredLoan)
+        assertEquals(editedLoan.copy(syncId = restoredLoan.syncId, updatedAt = restoredLoan.updatedAt), restoredLoan)
 
         // 3. DataHealthAuditor reports zero anomalies after metadata-only edit
         val auditAfterEdit = DataHealthAuditor.analyze(
@@ -397,6 +397,8 @@ class LoanEditingFeatureTest {
             override fun merchantRules(): MerchantRuleDao = _merchantRuleDao
             override fun mutedSenderRules(): MutedSenderRuleDao = _mutedRuleDao
             override fun listenerEventLogs(): ListenerEventLogDao = _listenerEventDao
+            override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = emptyDaoProxy()
+            override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = emptyDaoProxy()
             override fun inTransaction(): Boolean = true
             override val isOpen: Boolean = true
             @Suppress("OVERRIDE_DEPRECATION")
@@ -624,6 +626,11 @@ class LoanEditingFeatureTest {
             return id
         }
         override suspend fun insertAll(entities: List<RecurringOccurrenceEntity>) { list.addAll(entities) }
+        override suspend fun update(entity: RecurringOccurrenceEntity) {
+            val idx = list.indexOfFirst { it.id == entity.id }
+            if (idx >= 0) list[idx] = entity
+        }
+        override suspend fun delete(entity: RecurringOccurrenceEntity) { list.removeAll { it.id == entity.id } }
         override suspend fun forSchedule(scheduleId: Long): List<RecurringOccurrenceEntity> =
             list.filter { it.scheduleId == scheduleId }
         override suspend fun getAll(): List<RecurringOccurrenceEntity> = list.toList()
@@ -646,6 +653,7 @@ class LoanEditingFeatureTest {
             val idx = list.indexOfFirst { it.id == entity.id }
             if (idx >= 0) list[idx] = entity
         }
+        override suspend fun delete(entity: CardPaymentEntity) { list.removeAll { it.id == entity.id } }
         override suspend fun getById(id: Long): CardPaymentEntity? = list.firstOrNull { it.id == id }
         override suspend fun getByTransactionId(transactionId: Long): CardPaymentEntity? =
             list.firstOrNull { it.transactionId == transactionId }

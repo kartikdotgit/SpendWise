@@ -167,6 +167,12 @@ import com.spendtrack.app.ui.components.ExpressiveSettingsGroupCard
 import com.spendtrack.app.ui.components.ExpressiveSettingsRow
 import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
 import com.spendtrack.app.ui.components.expressiveSegmentShape
+import com.spendtrack.app.ui.auth.AuthNavigationEvent
+import com.spendtrack.app.ui.auth.AuthViewModel
+import com.spendtrack.app.ui.auth.EmailOtpScreen
+import com.spendtrack.app.ui.auth.LoginScreen
+import com.spendtrack.app.ui.auth.SignUpScreen
+import com.spendtrack.app.ui.profile.ProfileScreen
 import com.spendtrack.app.ui.screens.AboutScreen
 import com.spendtrack.app.ui.screens.AccountsScreen
 import com.spendtrack.app.ui.screens.AddLoanScreen
@@ -203,7 +209,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 
-private enum class Overlay { NONE, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, EDIT_ACCOUNT, CATEGORIES, BUDGETS, DATA, DATA_HEALTH_AUDIT, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, EDIT_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
+private enum class Overlay { NONE, PROFILE, AUTH_LOGIN, AUTH_SIGN_UP, AUTH_EMAIL_OTP, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, EDIT_ACCOUNT, CATEGORIES, BUDGETS, DATA, DATA_HEALTH_AUDIT, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, EDIT_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
 
 @Composable
 fun SpendTrackApp(
@@ -313,6 +319,34 @@ fun SpendTrackApp(
     var autoDraftReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
     var accountEditReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
     var cardPaymentReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
+    var dataReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
+    var importReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
+    var profileReturnOverlay by rememberSaveable { mutableStateOf(Overlay.NONE) }
+    var loginReturnOverlay by rememberSaveable { mutableStateOf(Overlay.PROFILE) }
+    var signUpReturnOverlay by rememberSaveable { mutableStateOf(Overlay.PROFILE) }
+    var otpReturnOverlay by rememberSaveable { mutableStateOf(Overlay.AUTH_SIGN_UP) }
+    val authViewModel: AuthViewModel = viewModel(
+        factory = remember(context) {
+            AuthViewModel.provideFactory(context.applicationContext)
+        },
+    )
+    LaunchedEffect(authViewModel) {
+        authViewModel.events.collect { event ->
+            when (event) {
+                is AuthNavigationEvent.OpenEmailOtp -> {
+                    otpReturnOverlay = if (overlay == Overlay.AUTH_LOGIN) Overlay.AUTH_LOGIN else Overlay.AUTH_SIGN_UP
+                    overlay = Overlay.AUTH_EMAIL_OTP
+                }
+                AuthNavigationEvent.ReturnToProfileAfterAuth -> {
+                    overlay = Overlay.PROFILE
+                }
+                is AuthNavigationEvent.ReturnToSignUp -> {
+                    authViewModel.prefillSignUpEmail(event.prefilledEmail)
+                    overlay = Overlay.AUTH_SIGN_UP
+                }
+            }
+        }
+    }
 
     LaunchedEffect(isAppLocked, widgetAction, draftDeepLinkDraftId) {
         if (isAppLocked) return@LaunchedEffect
@@ -474,8 +508,20 @@ fun SpendTrackApp(
     }
     BackHandler(enabled = !isAppLocked && (overlay != Overlay.NONE || route != "home")) {
         when {
+            overlay == Overlay.AUTH_EMAIL_OTP -> overlay = otpReturnOverlay
+            overlay == Overlay.AUTH_SIGN_UP -> {
+                authViewModel.exitAuthFlow()
+                overlay = signUpReturnOverlay
+            }
+            overlay == Overlay.AUTH_LOGIN -> {
+                authViewModel.exitAuthFlow()
+                overlay = loginReturnOverlay
+            }
+            overlay == Overlay.PROFILE -> overlay = profileReturnOverlay
             overlay == Overlay.TEST_PARSER_SANDBOX -> overlay = Overlay.NOTIFICATION_AUTO_DRAFT
             overlay == Overlay.NOTIFICATION_AUTO_DRAFT -> overlay = autoDraftReturnOverlay
+            overlay == Overlay.DATA -> overlay = dataReturnOverlay
+            overlay == Overlay.IMPORT_STATEMENT -> overlay = importReturnOverlay
             overlay == Overlay.EDIT_DRAFT -> {
                 editingDraftLinkPersonId = null
                 editingDraftHasExplicitLinkChoice = false
@@ -518,6 +564,49 @@ fun SpendTrackApp(
                 label = "OverlayTransition",
             ) { currentOverlay ->
                 when (currentOverlay) {
+                    Overlay.PROFILE -> ProfileScreen(
+                        onBack = { overlay = profileReturnOverlay },
+                        onOpenLogin = {
+                            loginReturnOverlay = Overlay.PROFILE
+                            overlay = Overlay.AUTH_LOGIN
+                        },
+                        onOpenSignUp = {
+                            signUpReturnOverlay = Overlay.PROFILE
+                            overlay = Overlay.AUTH_SIGN_UP
+                        },
+                    )
+                    Overlay.AUTH_LOGIN -> LoginScreen(
+                        viewModel = authViewModel,
+                        onBack = {
+                            authViewModel.exitAuthFlow()
+                            overlay = loginReturnOverlay
+                        },
+                        onNavigateToSignUp = {
+                            signUpReturnOverlay = loginReturnOverlay
+                            overlay = Overlay.AUTH_SIGN_UP
+                        },
+                        onContinueOffline = {
+                            authViewModel.exitAuthFlow()
+                            overlay = Overlay.NONE
+                        },
+                    )
+                    Overlay.AUTH_SIGN_UP -> SignUpScreen(
+                        viewModel = authViewModel,
+                        onBack = {
+                            authViewModel.exitAuthFlow()
+                            overlay = signUpReturnOverlay
+                        },
+                        onNavigateToLogin = {
+                            loginReturnOverlay = signUpReturnOverlay
+                            overlay = Overlay.AUTH_LOGIN
+                        },
+                    )
+                    Overlay.AUTH_EMAIL_OTP -> EmailOtpScreen(
+                        viewModel = authViewModel,
+                        onBack = {
+                            overlay = otpReturnOverlay
+                        },
+                    )
                     Overlay.TRANSACTION -> AddTransactionScreen(
                         accounts = accounts,
                         categories = categories,
@@ -644,8 +733,11 @@ fun SpendTrackApp(
                         onRestoreBackupUriConsumed = onRestoreBackupUriConsumed,
                         onPickRestoreBackup = onPickRestoreBackup,
                         onCreateBackup = onCreateBackup,
-                        onBack = { overlay = Overlay.NONE },
-                        onImportStatement = { overlay = Overlay.IMPORT_STATEMENT },
+                        onBack = { overlay = dataReturnOverlay },
+                        onImportStatement = {
+                            importReturnOverlay = Overlay.DATA
+                            overlay = Overlay.IMPORT_STATEMENT
+                        },
                         onOpenDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
                     )
                     Overlay.DATA_HEALTH_AUDIT -> DataHealthAuditScreen(
@@ -741,7 +833,7 @@ fun SpendTrackApp(
                             selectedUris = selectedStatementUris,
                             onSelectedUrisConsumed = onStatementUrisConsumed,
                             onPickFiles = onPickStatementFiles,
-                            onBack = { overlay = Overlay.NONE }
+                            onBack = { overlay = importReturnOverlay }
                         )
                     }
                     Overlay.SHARED_EXPENSES -> SharedExpensesPeopleScreen(
@@ -1383,9 +1475,15 @@ fun SpendTrackApp(
                                                             onFixedDeposits = { overlay = Overlay.FIXED_DEPOSITS },
                                                             onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
                                                             onBudgets = { overlay = Overlay.BUDGETS },
-                                                            onData = { overlay = Overlay.DATA },
+                                                            onData = {
+                                                                dataReturnOverlay = Overlay.NONE
+                                                                overlay = Overlay.DATA
+                                                            },
                                                             onDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
-                                                            onImportStatement = { overlay = Overlay.IMPORT_STATEMENT },
+                                                            onImportStatement = {
+                                                                importReturnOverlay = Overlay.NONE
+                                                                overlay = Overlay.IMPORT_STATEMENT
+                                                            },
                                                             onReminders = { overlay = Overlay.REMINDERS },
                                                             onAppearance = { overlay = Overlay.APPEARANCE },
                                                             onAbout = { overlay = Overlay.ABOUT },
@@ -1398,6 +1496,18 @@ fun SpendTrackApp(
                                                             onNotificationAutoDraft = {
                                                                 autoDraftReturnOverlay = Overlay.NONE
                                                                 overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                                                            },
+                                                            onProfile = {
+                                                                profileReturnOverlay = Overlay.NONE
+                                                                overlay = Overlay.PROFILE
+                                                            },
+                                                            onOpenLogin = {
+                                                                loginReturnOverlay = Overlay.NONE
+                                                                overlay = Overlay.AUTH_LOGIN
+                                                            },
+                                                            onOpenSignUp = {
+                                                                signUpReturnOverlay = Overlay.NONE
+                                                                overlay = Overlay.AUTH_SIGN_UP
                                                             },
                                                             showBackButton = false,
                                                         )
@@ -1450,9 +1560,15 @@ fun SpendTrackApp(
                                                 onFixedDeposits = { overlay = Overlay.FIXED_DEPOSITS },
                                                 onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
                                                 onBudgets = { overlay = Overlay.BUDGETS },
-                                                onData = { overlay = Overlay.DATA },
+                                                onData = {
+                                                    dataReturnOverlay = Overlay.NONE
+                                                    overlay = Overlay.DATA
+                                                },
                                                 onDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
-                                                onImportStatement = { overlay = Overlay.IMPORT_STATEMENT },
+                                                onImportStatement = {
+                                                    importReturnOverlay = Overlay.NONE
+                                                    overlay = Overlay.IMPORT_STATEMENT
+                                                },
                                                 onReminders = { overlay = Overlay.REMINDERS },
                                                 onAppearance = { overlay = Overlay.APPEARANCE },
                                                 onAbout = { overlay = Overlay.ABOUT },
@@ -1465,6 +1581,18 @@ fun SpendTrackApp(
                                                 onNotificationAutoDraft = {
                                                     autoDraftReturnOverlay = Overlay.NONE
                                                     overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                                                },
+                                                onProfile = {
+                                                    profileReturnOverlay = Overlay.NONE
+                                                    overlay = Overlay.PROFILE
+                                                },
+                                                onOpenLogin = {
+                                                    loginReturnOverlay = Overlay.NONE
+                                                    overlay = Overlay.AUTH_LOGIN
+                                                },
+                                                onOpenSignUp = {
+                                                    signUpReturnOverlay = Overlay.NONE
+                                                    overlay = Overlay.AUTH_SIGN_UP
                                                 },
                                                 showBackButton = true,
                                             )

@@ -3,8 +3,19 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+val supabaseUrl = localProps.getProperty("SUPABASE_URL", "").trim()
+val supabaseAnonKey = localProps.getProperty("SUPABASE_ANON_KEY", "").trim()
+fun String.escapeBuildConfig(): String = replace("\\", "\\\\").replace("\"", "\\\"")
 
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
@@ -34,8 +45,12 @@ android {
         applicationId = "com.spendtrack.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "2.4.0"
+        versionCode = 8
+        versionName = "2.5.0"
+        manifestPlaceholders["appLabel"] = "SpendWise"
+        buildConfigField("String", "DB_NAME", "\"spendtrack.db\"")
+        buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.escapeBuildConfig()}\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${supabaseAnonKey.escapeBuildConfig()}\"")
     }
 
     buildFeatures {
@@ -70,7 +85,18 @@ android {
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        create("cloudTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".cloud"
+            manifestPlaceholders["appLabel"] = "SpendWise Cloud"
+            buildConfigField("String", "DB_NAME", "\"spendwise_cloud.db\"")
+            matchingFallbacks += listOf("debug")
+        }
     }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -95,6 +121,12 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.11.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("io.github.d4viddf:hyperisland_kit:0.4.5")
+
+    implementation(platform("io.github.jan-tennert.supabase:bom:3.9.0"))
+    implementation("io.github.jan-tennert.supabase:auth-kt")
+    implementation("io.github.jan-tennert.supabase:postgrest-kt")
+    implementation("io.ktor:ktor-client-okhttp:3.6.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

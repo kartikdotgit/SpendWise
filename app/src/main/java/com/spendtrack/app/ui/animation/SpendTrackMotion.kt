@@ -112,9 +112,12 @@ object SpendTrackMotion {
 
     private fun overlayDepth(overlayName: String): Int = when (overlayName) {
         "NONE" -> 0
+        "AUTH_EMAIL_OTP",
         "TEST_PARSER_SANDBOX",
         "EDIT_DRAFT",
         "CARD_PAYMENT" -> 3
+        "AUTH_LOGIN",
+        "AUTH_SIGN_UP",
         "NOTIFICATION_AUTO_DRAFT",
         "DATA_HEALTH_AUDIT",
         "IMPORT_STATEMENT",

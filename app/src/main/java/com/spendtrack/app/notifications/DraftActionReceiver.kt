@@ -3,6 +3,7 @@ package com.spendtrack.app.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.notifications.island.IslandNotificationIds
 import com.spendtrack.app.notifications.island.IslandNotificationPreferences
@@ -104,8 +105,8 @@ class DraftActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_SAVE_DRAFT = "com.spendtrack.app.notifications.ACTION_SAVE_DRAFT"
-        const val ACTION_DISMISS_DRAFT = "com.spendtrack.app.notifications.ACTION_DISMISS_DRAFT"
+        const val ACTION_SAVE_DRAFT = "${BuildConfig.APPLICATION_ID}.notifications.ACTION_SAVE_DRAFT"
+        const val ACTION_DISMISS_DRAFT = "${BuildConfig.APPLICATION_ID}.notifications.ACTION_DISMISS_DRAFT"
         const val EXTRA_DRAFT_ID = "extra_draft_id"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     }

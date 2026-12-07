@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.room.withTransaction
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.sync.DefaultCategoryKeys
+import com.spendtrack.app.sync.nullIfBlank
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,7 +88,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
         database.withTransaction {
             database.listenerEventLogs().clear(); database.mutedSenderRules().clear(); database.merchantRules().clear(); database.pendingTransactions().clear()
             database.importHistory().clear(); database.recurringOccurrences().clear(); database.recurringTransactions().clear(); database.fixedDeposits().clear(); database.cardPayments().clear(); database.settlementAllocations().clear(); database.transactions().clear(); database.budgets().clear(); database.loans().clear(); database.owed().clear(); database.people().clear(); database.accounts().clear(); database.categories().clear()
-            database.accounts().insertAll(array("accounts").objects { o ->
+            val rawAccounts = array("accounts").objects { o ->
                 val id = o.getLong("id")
                 val isCard = o.getBoolean("card")
                 val minBalance = if (isCard) 0L else o.optLong("minimumBalancePaise", 0L).coerceAtLeast(0L)
@@ -111,58 +113,72 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     isSliceAtom = isSliceAtom,
                     parentAccountId = parentAccountId,
                 )
-            })
-            database.categories().insertAll(array("categories").objects { o ->
-                CategoryEntity(
-                    id = o.getLong("id"),
-                    name = o.getString("name"),
-                    isIncomeCategory = o.getBoolean("income"),
-                    isSystemFallback = o.getBoolean("fallback"),
-                    isSystemCategory = o.optBoolean("isSystemCategory", false),
-                    colorHex = o.optString("colorHex").takeIf { it.isNotBlank() },
-                    iconName = o.optString("iconName").takeIf { it.isNotBlank() },
-                    isDisabled = o.optBoolean("isDisabled", false),
-                    recordAsIncome = o.optBoolean("recordAsIncome", true)
+            }
+            val restoredAccountIds = rawAccounts.mapTo(HashSet()) { it.id }
+            database.accounts().insertAll(
+                rawAccounts.map { acc ->
+                    acc.copy(parentAccountId = acc.parentAccountId?.takeIf { it > 0L && it != acc.id && it in restoredAccountIds })
+                }
+            )
+            val rawCategoryInputs = array("categories").objects { o ->
+                val id = o.getLong("id")
+                val catName = o.getString("name")
+                val isIncome = o.getBoolean("income")
+                val isFallback = o.getBoolean("fallback")
+                val isSystemCategory = o.optBoolean("isSystemCategory", false)
+                val explicitKey = o.optString("externalKey").nullIfBlank()
+                val candidateKey = explicitKey ?: DefaultCategoryKeys.canonicalKeyFor(
+                    name = catName,
+                    isIncomeCategory = isIncome,
+                    isSystemFallback = isFallback,
+                    isSystemCategory = isSystemCategory,
                 )
-            })
-            database.transactions().insertAll(array("transactions").objects { o ->
-                val type = runCatching { TransactionType.valueOf(o.getString("type")) }.getOrDefault(TransactionType.EXPENSE)
-                val amountPaise = o.getLong("amount")
-                require(amountPaise >= 0L) { "Invalid transaction amount" }
-                val isSettlementRoundoff = o.optBoolean("isSettlementRoundoff", false)
-                val affectsWalletBalance = o.optBoolean("affectsWalletBalance", !isSettlementRoundoff)
-                TransactionEntity(
-                    id = o.getLong("id"),
-                    dateEpochDay = o.getLong("date"),
-                    description = o.getString("description"),
-                    amountPaise = amountPaise,
-                    categoryId = o.getLong("category"),
-                    accountId = o.getLong("account"),
-                    type = type,
-                    isShared = o.getBoolean("shared"),
-                    mySharePaise = o.longOrNull("share")?.coerceAtLeast(0L),
-                    sharedWith = o.optString("sharedWith"),
-                    destinationAccountId = o.longOrNull("destAccount"),
-                    isExcludedFromCalculations = o.optBoolean("isExcludedFromCalculations", o.optBoolean("isExcludedFromReports", false)),
-                    originalExpenseId = o.longOrNull("originalExpenseId"),
-                    isLoanRepayment = o.optBoolean("isLoanRepayment", o.optString("description").startsWith("Loan Repayment:")),
-                    splitDetails = o.optString("splitDetails", ""),
-                    recordAsIncome = o.optBoolean("recordAsIncome", true),
-                    keepInAccountBalance = o.optBoolean("keepInAccountBalance", false),
-                    isStatementVerified = o.optBoolean("isStatementVerified", false),
-                    settlementGroupId = o.stringOrNull("settlementGroupId"),
-                    isSettlementRoundoff = isSettlementRoundoff,
-                    affectsWalletBalance = affectsWalletBalance,
-                    originalPendingPaise = o.longOrNull("originalPendingPaise")?.coerceAtLeast(0L),
-                    actualSettledPaise = o.longOrNull("actualSettledPaise")?.coerceAtLeast(0L),
+                Triple(
+                    o,
+                    CategoryEntity(
+                        id = id,
+                        name = catName,
+                        isIncomeCategory = isIncome,
+                        isSystemFallback = isFallback,
+                        isSystemCategory = isSystemCategory,
+                        colorHex = o.optString("colorHex").nullIfBlank(),
+                        iconName = o.optString("iconName").nullIfBlank(),
+                        isDisabled = o.optBoolean("isDisabled", false),
+                        recordAsIncome = o.optBoolean("recordAsIncome", true),
+                        externalKey = null,
+                    ),
+                    candidateKey,
                 )
-            })
-            database.budgets().insertAll(array("budgets").objects { o ->
-                val limit = o.getLong("limit")
-                require(limit >= 0L) { "Invalid budget limit" }
-                BudgetEntity(o.getLong("id"), o.getLong("category"), o.getString("month"), limit)
-            })
-            database.loans().insertAll(array("loans").objects { o ->
+            }
+            val claimedKeys = HashSet<String>()
+            val winningIndexByKey = HashMap<String, Int>()
+            rawCategoryInputs
+                .withIndex()
+                .sortedWith(
+                    compareByDescending<IndexedValue<Triple<JSONObject, CategoryEntity, String?>>> {
+                        val entity = it.value.second
+                        entity.isSystemCategory || entity.isSystemFallback
+                    }.thenBy { it.value.second.id }.thenBy { it.index }
+                )
+                .forEach { indexed ->
+                    val candidateKey = indexed.value.third?.nullIfBlank()
+                    if (candidateKey != null && claimedKeys.add(candidateKey)) {
+                        winningIndexByKey[candidateKey] = indexed.index
+                    }
+                }
+            val restoredCategories = rawCategoryInputs.mapIndexed { idx, (_, entity, candidateKey) ->
+                val normalizedCandidate = candidateKey?.nullIfBlank()
+                val resolvedKey = if (normalizedCandidate != null && winningIndexByKey[normalizedCandidate] == idx) {
+                    normalizedCandidate
+                } else {
+                    null
+                }
+                entity.copy(externalKey = resolvedKey)
+            }
+            val restoredCategoryIds = restoredCategories.mapTo(HashSet()) { it.id }
+            database.categories().insertAll(restoredCategories)
+
+            val rawLoans = array("loans").objects { o ->
                 val principal = o.getLong("principal")
                 val outstanding = o.getLong("outstanding")
                 val rate = o.getInt("rate")
@@ -182,8 +198,70 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     o.getLong("paidInterest").coerceAtLeast(0L),
                     o.getBoolean("netWorth")
                 )
-            })
-            database.owed().insertAll(array("owed").objects { o ->
+            }
+            val restoredLoanIds = rawLoans.mapTo(HashSet()) { it.id }
+
+            val rawTransactions = array("transactions").objects { o ->
+                val type = runCatching { TransactionType.valueOf(o.getString("type")) }.getOrDefault(TransactionType.EXPENSE)
+                val amountPaise = o.getLong("amount")
+                require(amountPaise >= 0L) { "Invalid transaction amount" }
+                val isSettlementRoundoff = o.optBoolean("isSettlementRoundoff", false)
+                val affectsWalletBalance = o.optBoolean("affectsWalletBalance", !isSettlementRoundoff)
+                val rawCatId = o.getLong("category")
+                val rawAccId = o.getLong("account")
+                TransactionEntity(
+                    id = o.getLong("id"),
+                    dateEpochDay = o.getLong("date"),
+                    description = o.getString("description"),
+                    amountPaise = amountPaise,
+                    categoryId = rawCatId.takeIf { it > 0L && it in restoredCategoryIds } ?: 0L,
+                    accountId = rawAccId.takeIf { it > 0L && it in restoredAccountIds } ?: 0L,
+                    type = type,
+                    isShared = o.getBoolean("shared"),
+                    mySharePaise = o.longOrNull("share")?.coerceAtLeast(0L),
+                    sharedWith = o.optString("sharedWith"),
+                    destinationAccountId = o.longOrNull("destAccount")?.takeIf { it > 0L && it in restoredAccountIds },
+                    isExcludedFromCalculations = o.optBoolean("isExcludedFromCalculations", o.optBoolean("isExcludedFromReports", false)),
+                    originalExpenseId = o.longOrNull("originalExpenseId"),
+                    isLoanRepayment = o.optBoolean("isLoanRepayment", o.optString("description").startsWith("Loan Repayment:")),
+                    splitDetails = o.optString("splitDetails", ""),
+                    recordAsIncome = o.optBoolean("recordAsIncome", true),
+                    keepInAccountBalance = o.optBoolean("keepInAccountBalance", false),
+                    isStatementVerified = o.optBoolean("isStatementVerified", false),
+                    settlementGroupId = o.stringOrNull("settlementGroupId").nullIfBlank(),
+                    isSettlementRoundoff = isSettlementRoundoff,
+                    affectsWalletBalance = affectsWalletBalance,
+                    originalPendingPaise = o.longOrNull("originalPendingPaise")?.coerceAtLeast(0L),
+                    actualSettledPaise = o.longOrNull("actualSettledPaise")?.coerceAtLeast(0L),
+                    externalHash = o.stringOrNull("externalHash").nullIfBlank(),
+                )
+            }
+            val restoredTxIds = rawTransactions.mapTo(HashSet()) { it.id }
+            val seenTxHashes = HashSet<String>()
+            database.transactions().insertAll(
+                rawTransactions.map { tx ->
+                    val hash = tx.externalHash.nullIfBlank()
+                    val dedupHash = if (hash != null && seenTxHashes.add(hash)) hash else null
+                    val validOrigId = tx.originalExpenseId?.takeIf { origId ->
+                        origId > 0L && origId != tx.id
+                    }
+                    tx.copy(
+                        externalHash = dedupHash,
+                        originalExpenseId = validOrigId,
+                    )
+                }
+            )
+            database.budgets().insertAll(
+                array("budgets").objects { o ->
+                    val limit = o.getLong("limit")
+                    require(limit >= 0L) { "Invalid budget limit" }
+                    val categoryId = o.getLong("category")
+                    if (categoryId <= 0L || categoryId !in restoredCategoryIds) return@objects null
+                    BudgetEntity(o.getLong("id"), categoryId, o.getString("month"), limit)
+                }.filterNotNull()
+            )
+            database.loans().insertAll(rawLoans)
+            val restoredOwed = array("owed").objects { o ->
                 val direction = runCatching { OwedDirection.valueOf(o.getString("direction")) }.getOrDefault(OwedDirection.OWED_TO_ME)
                 val amount = o.getLong("amount")
                 require(amount >= 0L) { "Invalid owed amount" }
@@ -195,14 +273,16 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     amountPaise = amount,
                     direction = direction,
                     note = o.optString("note"),
-                    sourceTransactionId = o.longOrNull("source"),
+                    sourceTransactionId = o.longOrNull("source")?.takeIf { it > 0L && it in restoredTxIds },
                     originalAmountPaise = originalAmount,
                     repaidAmountPaise = repaidAmount,
-                    linkedTransactionId = o.longOrNull("linkedTransactionId"),
+                    linkedTransactionId = o.longOrNull("linkedTransactionId")?.takeIf { it > 0L && it in restoredTxIds },
                     isSettlement = o.optBoolean("isSettlement", o.longOrNull("linkedTransactionId") != null),
                     dateEpochDay = o.longOrNull("dateEpochDay")
                 )
-            })
+            }
+            val restoredOwedIds = restoredOwed.mapTo(HashSet()) { it.id }
+            database.owed().insertAll(restoredOwed)
             database.people().let { dao ->
                 array("people").objects { o ->
                     val name = o.getString("name").trim().replace(Regex("\\s+"), " ")
@@ -213,65 +293,82 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     )
                 }.forEach { person -> dao.insert(person) }
             }
-            database.cardPayments().insertAll(array("cardPayments").objects { o ->
-                val amount = o.getLong("amount")
-                require(amount > 0L) { "Invalid card payment amount" }
-                CardPaymentEntity(
-                    o.getLong("id"),
-                    o.getLong("card"),
-                    o.getLong("source"),
-                    amount,
-                    o.getLong("date"),
-                    transactionId = o.longOrNull("transactionId")
-                )
-            })
-            database.settlementAllocations().insertAll(array("settlementAllocations").objects { o ->
-                val direction = runCatching { OwedDirection.valueOf(o.getString("direction")) }.getOrDefault(OwedDirection.OWED_TO_ME)
-                SettlementAllocationEntity(
-                    id = o.getLong("id"),
-                    settlementTransactionId = o.getLong("settlementTransactionId"),
-                    owedId = o.getLong("owedId"),
-                    appliedPaise = o.getLong("appliedPaise").coerceAtLeast(0L),
-                    personName = o.optString("personName", ""),
-                    direction = direction,
-                    dateEpochDay = o.getLong("dateEpochDay"),
-                    affectedAccountBalance = o.optBoolean("affectedAccountBalance", true)
-                )
-            })
-            database.fixedDeposits().insertAll(array("fixedDeposits").objects { o ->
-                val freq = runCatching { CompoundingFrequency.valueOf(o.optString("compoundingFrequency", "QUARTERLY")) }.getOrDefault(CompoundingFrequency.QUARTERLY)
-                val status = runCatching { FixedDepositStatus.valueOf(o.optString("status", "ACTIVE")) }.getOrDefault(FixedDepositStatus.ACTIVE)
-                val isExisting = o.optBoolean("isExisting", false)
-                val principal = o.getLong("principal")
-                val rate = o.getInt("rate")
-                val maturityAmount = o.getLong("maturityAmount")
-                require(principal >= 0L && rate >= 0 && maturityAmount >= 0L) { "Invalid fixed deposit field" }
-                FixedDepositEntity(
-                    id = o.getLong("id"),
-                    name = o.getString("name"),
-                    linkedAccountId = o.getLong("accountId"),
-                    principalPaise = principal,
-                    interestRateBps = rate,
-                    startDateEpochDay = o.getLong("startDate"),
-                    maturityDateEpochDay = o.getLong("maturityDate"),
-                    maturityAmountPaise = maturityAmount,
-                    description = o.optString("description", ""),
-                    status = status,
-                    compoundingFrequency = freq,
-                    isExisting = isExisting
-                )
-            })
-            database.recurringTransactions().insertAll(array("recurringTransactions").objects { o ->
+            database.cardPayments().insertAll(
+                array("cardPayments").objects { o ->
+                    val amount = o.getLong("amount")
+                    require(amount > 0L) { "Invalid card payment amount" }
+                    val cardId = o.getLong("card")
+                    val sourceId = o.getLong("source")
+                    if (cardId !in restoredAccountIds || sourceId !in restoredAccountIds) return@objects null
+                    CardPaymentEntity(
+                        o.getLong("id"),
+                        cardId,
+                        sourceId,
+                        amount,
+                        o.getLong("date"),
+                        transactionId = o.longOrNull("transactionId")?.takeIf { it > 0L && it in restoredTxIds },
+                    )
+                }.filterNotNull()
+            )
+            database.settlementAllocations().insertAll(
+                array("settlementAllocations").objects { o ->
+                    val settlementTxId = o.getLong("settlementTransactionId")
+                    val owedId = o.getLong("owedId")
+                    if (settlementTxId !in restoredTxIds || owedId !in restoredOwedIds) return@objects null
+                    val direction = runCatching { OwedDirection.valueOf(o.getString("direction")) }.getOrDefault(OwedDirection.OWED_TO_ME)
+                    SettlementAllocationEntity(
+                        id = o.getLong("id"),
+                        settlementTransactionId = settlementTxId,
+                        owedId = owedId,
+                        appliedPaise = o.getLong("appliedPaise").coerceAtLeast(0L),
+                        personName = o.optString("personName", ""),
+                        direction = direction,
+                        dateEpochDay = o.getLong("dateEpochDay"),
+                        affectedAccountBalance = o.optBoolean("affectedAccountBalance", true)
+                    )
+                }.filterNotNull()
+            )
+            database.fixedDeposits().insertAll(
+                array("fixedDeposits").objects { o ->
+                    val linkedAccountId = o.getLong("accountId")
+                    if (linkedAccountId !in restoredAccountIds) return@objects null
+                    val freq = runCatching { CompoundingFrequency.valueOf(o.optString("compoundingFrequency", "QUARTERLY")) }.getOrDefault(CompoundingFrequency.QUARTERLY)
+                    val status = runCatching { FixedDepositStatus.valueOf(o.optString("status", "ACTIVE")) }.getOrDefault(FixedDepositStatus.ACTIVE)
+                    val isExisting = o.optBoolean("isExisting", false)
+                    val principal = o.getLong("principal")
+                    val rate = o.getInt("rate")
+                    val maturityAmount = o.getLong("maturityAmount")
+                    require(principal >= 0L && rate >= 0 && maturityAmount >= 0L) { "Invalid fixed deposit field" }
+                    FixedDepositEntity(
+                        id = o.getLong("id"),
+                        name = o.getString("name"),
+                        linkedAccountId = linkedAccountId,
+                        principalPaise = principal,
+                        interestRateBps = rate,
+                        startDateEpochDay = o.getLong("startDate"),
+                        maturityDateEpochDay = o.getLong("maturityDate"),
+                        maturityAmountPaise = maturityAmount,
+                        description = o.optString("description", ""),
+                        status = status,
+                        compoundingFrequency = freq,
+                        isExisting = isExisting
+                    )
+                }.filterNotNull()
+            )
+            val restoredRecurring = array("recurringTransactions").objects { o ->
+                val categoryId = o.getLong("category")
+                val accountId = o.getLong("account")
+                if (categoryId !in restoredCategoryIds || accountId !in restoredAccountIds) return@objects null
                 val type = runCatching { TransactionType.valueOf(o.getString("type")) }.getOrDefault(TransactionType.EXPENSE)
-                val frequency = runCatching { RecurrenceFrequency.valueOf(o.getString("frequency")) }.getOrDefault(RecurrenceFrequency.MONTHLY)
+                val frequency = runCatching { RecurrenceFrequency.valueOf(o.optString("frequency")) }.getOrDefault(RecurrenceFrequency.MONTHLY)
                 val amount = o.getLong("amount")
                 require(amount >= 0L) { "Invalid recurring transaction amount" }
                 RecurringTransactionEntity(
                     id = o.getLong("id"),
                     description = o.getString("description"),
                     amountPaise = amount,
-                    categoryId = o.getLong("category"),
-                    accountId = o.getLong("account"),
+                    categoryId = categoryId,
+                    accountId = accountId,
                     type = type,
                     frequency = frequency,
                     startDateEpochDay = o.getLong("startDate"),
@@ -281,17 +378,25 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     isShared = o.optBoolean("isShared", false),
                     mySharePaise = o.longOrNull("share")?.coerceAtLeast(0L),
                     sharedWith = o.optString("sharedWith", ""),
-                    destinationAccountId = o.longOrNull("destAccount")
+                    destinationAccountId = o.longOrNull("destAccount")?.takeIf { it > 0L && it in restoredAccountIds },
                 )
-            })
-            database.recurringOccurrences().insertAll(array("recurringOccurrences").objects { o ->
-                RecurringOccurrenceEntity(
-                    id = o.getLong("id"),
-                    scheduleId = o.getLong("scheduleId"),
-                    occurrenceEpochDay = o.getLong("occurrenceDate"),
-                    transactionId = o.getLong("transactionId")
-                )
-            })
+            }.filterNotNull()
+            val restoredRecurringIds = restoredRecurring.mapTo(HashSet()) { it.id }
+            database.recurringTransactions().insertAll(restoredRecurring)
+            database.recurringOccurrences().insertAll(
+                array("recurringOccurrences").objects { o ->
+                    val scheduleId = o.getLong("scheduleId")
+                    val transactionId = o.getLong("transactionId")
+                    if (scheduleId !in restoredRecurringIds || transactionId !in restoredTxIds) return@objects null
+                    RecurringOccurrenceEntity(
+                        id = o.getLong("id"),
+                        scheduleId = scheduleId,
+                        occurrenceEpochDay = o.getLong("occurrenceDate"),
+                        transactionId = transactionId,
+                    )
+                }.filterNotNull()
+            )
+            val pendingTxIds = restoredTxIds
             database.importHistory().insertAll(array("importHistory").objects { o ->
                 ImportHistoryEntity(
                     id = o.getLong("id"),
@@ -304,8 +409,6 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                     duplicatesSkipped = o.getInt("skipped")
                 )
             })
-            val restoredAccountIds = database.accounts().observeAll().first().mapTo(HashSet()) { it.id }
-            val restoredCategoryIds = database.categories().observeAll().first().mapTo(HashSet()) { it.id }
             database.pendingTransactions().insertAll(array("pendingTransactions").objects { o ->
                 val type = runCatching { TransactionType.valueOf(o.optString("type", "EXPENSE")) }.getOrDefault(TransactionType.EXPENSE)
                 val status = runCatching { PendingTransactionStatus.valueOf(o.optString("status", "PENDING")) }.getOrDefault(PendingTransactionStatus.PENDING)

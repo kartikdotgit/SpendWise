@@ -340,7 +340,7 @@ class FixedDepositFeatureTest {
             isExisting = map["isExisting"] as Boolean
         )
 
-        assertEquals(original, restored)
+        assertEquals(original.copy(syncId = restored.syncId, updatedAt = restored.updatedAt), restored)
         assertEquals(CompoundingFrequency.MONTHLY, restored.compoundingFrequency)
         assertTrue(restored.isExisting)
     }

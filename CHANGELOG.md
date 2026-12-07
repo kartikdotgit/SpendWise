@@ -5,6 +5,21 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-07
+
+### Added
+- **Optional Cloud Sync (Off by default)** via Supabase (`supabase/migrations/001_spendwise_cloud_sync.sql`), Keystore-backed session persistence (`KeystoreSessionManager`), cross-account conflict protection, and Material 3 **Cloud Sync (Optional)** settings card (`CloudSyncSettingsSection`).
+- **Material 3 Expressive Profile & Auth Screens** (`ProfileScreen`, `LoginScreen`, `SignUpScreen`, `EmailOtpScreen`) backed by `AuthViewModel`, `ProfileViewModel`, and local-only `UserProfilePreferences` (`displayName` + initials badge), plus shared `ExpressiveSwitch`, `ExpressiveSplitActionBar`, `ExpressiveAuthTextField`, and `ExpressiveOtpInputRow` components.
+- 6-digit Email Confirmation OTP verification (`OtpType.Email.SIGNUP`), 45s resend cooldown (`resendSignupOtp`), inline email change during signup confirmation, password reset email request (`resetPasswordForEmail`), and local-first display name updates (`updateDisplayName` + best-effort `full_name` metadata sync).
+- Room schema v26 (`MIGRATION_25_26`) adding UUIDv7 `syncId`, `syncStatus`, `updatedAt`, `serverUpdatedAt`, and soft-delete `deletedAt` columns across all 13 synced tables plus local `sync_metadata`, while keeping notification logs, pending drafts, muted sender rules, import history, and raw statement/SMS/notification payloads strictly on-device.
+- Local-first `Pull -> Reconcile -> Push` sync engine (`SyncEngine`) with single-flight `Mutex`, topological push ordering including self-referential `AccountEntity.parentAccountId` and `TransactionEntity.originalExpenseId`, keyset pagination across 500-row pages, natural-key matching preserving local primary keys, LWW conflict resolution, soft-delete tombstones, 150-row batched upserts with in-flight edit protection, `23505` conflict pull-reconcile retry, and single `401` session refresh handling.
+- `WorkManagerSyncCoordinator` and `SyncWorker` providing debounced (`4s`, `REPLACE`) mutation syncs, immediate foreground/manual (`KEEP`) syncs, 6-hour periodic syncs when enabled and connected, live `SyncUiState` status (`isSyncing`, pending count, relative last synced time, error banner, **Sync Now** button), and conditional home widget updates (`SpendTrackWidgetUpdater.updateAll`) when pulled changes touch accounts, transactions, or card payments.
+
+### Fixed
+- Hardened cloud sync natural-key and parent-reference handling: normalized blank `externalKey`, `externalHash`, and `settlementGroupId` values to `null`, prevented custom categories from claiming canonical seeded keys, deduplicated natural keys during `MIGRATION_25_26` and backup restore, and reset per-table pull cursors on `23505` unique conflict retries.
+- Allowed recurring `TRANSFER` schedules without a category (`categoryId = 0`) to sync cleanly via nullable `recurring_transactions.category_sync_id` (`supabase/migrations/002_recurring_transfer_nullable_category.sql` and updated `001_spendwise_cloud_sync.sql`).
+- Added `SyncErrorSanitizer`, 30-second Ktor/OkHttp request timeouts, and UI banner surfacing for sanitized sync errors and deferred rows missing synced parent records.
+
 ## [2.4.0] - 2026-12-06
 
 ### Added
