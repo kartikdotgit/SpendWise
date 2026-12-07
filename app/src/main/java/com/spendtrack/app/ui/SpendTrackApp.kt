@@ -1246,10 +1246,6 @@ fun SpendTrackApp(
                                                             cardPaymentReturnOverlay = Overlay.NONE
                                                             overlay = Overlay.CARD_PAYMENT
                                                         },
-                                                        onProfile = {
-                                                            profileReturnOverlay = Overlay.NONE
-                                                            overlay = Overlay.PROFILE
-                                                        },
                                                         onSettings = { openSettingsFromRoute(TopLevelDestination.Home.route) },
                                                         onOpenDrafts = {
                                                             if (isTopLevelTabRoute(TopLevelDestination.Drafts.route, activeNavDestinations)) {

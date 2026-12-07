@@ -20,8 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -65,7 +66,8 @@ import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 @Composable
 fun DashboardSkeleton(
     bottomContentPadding: Dp,
-    onProfile: () -> Unit = {},
+    amountsHidden: Boolean = false,
+    onToggleAmountsHidden: () -> Unit = {},
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
@@ -106,23 +108,26 @@ fun DashboardSkeleton(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val profileInteraction = remember { MutableInteractionSource() }
+                        val visibilityInteraction = remember { MutableInteractionSource() }
                         FilledTonalIconButton(
                             onClick = {
                                 haptics.selection()
-                                onProfile()
+                                onToggleAmountsHidden()
                             },
                             shapes = IconButtonDefaults.shapes(),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
-                            interactionSource = profileInteraction,
+                            interactionSource = visibilityInteraction,
                             modifier = Modifier
                                 .size(44.dp)
-                                .pressScale(profileInteraction),
+                                .pressScale(visibilityInteraction),
                         ) {
-                            Icon(Icons.Outlined.Person, contentDescription = "Profile")
+                            Icon(
+                                if (amountsHidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (amountsHidden) "Show amounts" else "Hide amounts",
+                            )
                         }
                         val settingsInteraction = remember { MutableInteractionSource() }
                         FilledTonalIconButton(
