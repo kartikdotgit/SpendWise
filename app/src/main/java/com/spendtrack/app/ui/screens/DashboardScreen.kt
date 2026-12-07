@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -76,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.ui.DailyTransactionBarChart
 import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.ui.MetricTrendPill
@@ -310,7 +313,8 @@ internal fun Dashboard(
     onModalVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
-    var amountsHidden by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsState()
     val isReady = uiState is DashboardUiState.Ready
     Crossfade(
         targetState = isReady,
@@ -325,7 +329,7 @@ internal fun Dashboard(
             DashboardSkeleton(
                 bottomContentPadding = bottomContentPadding,
                 amountsHidden = amountsHidden,
-                onToggleAmountsHidden = { amountsHidden = !amountsHidden },
+                onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
                 onSettings = onSettings,
                 reducedMotion = reducedMotion
             )
@@ -336,7 +340,7 @@ internal fun Dashboard(
                 bottomContentPadding = bottomContentPadding,
                 listState = listState,
                 amountsHidden = amountsHidden,
-                onToggleAmountsHidden = { amountsHidden = !amountsHidden },
+                onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
                 onMonthSelected = onMonthSelected,
                 onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
                 onPayCard = onPayCard,

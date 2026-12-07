@@ -45,7 +45,6 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -593,7 +592,7 @@ fun ProfileScreen(
         }
         item {
             val isSignedIn = authState is CloudAuthState.SignedIn
-            val totalRows = if (isSignedIn) 3 else 2
+            val totalRows = if (isSignedIn) 2 else 1
             ExpressiveSettingsGroupCard {
                 ExpressiveSettingsRow(
                     title = "Edit Display Name",
@@ -649,15 +648,6 @@ fun ProfileScreen(
                         },
                     )
                 }
-                ExpressiveSettingsRow(
-                    title = "On-Device Privacy Summary",
-                    sub = "Raw PDFs, SMS, notification drafts & biometric lock stay strictly on-device; optional Cloud Sync encrypts synced ledger rows.",
-                    icon = Icons.Outlined.Shield,
-                    iconContainerColor = colors.tertiaryContainer,
-                    iconTintColor = colors.onTertiaryContainer,
-                    shape = expressiveSegmentShape(totalRows - 1, totalRows),
-                    onClick = {},
-                )
             }
         }
     }

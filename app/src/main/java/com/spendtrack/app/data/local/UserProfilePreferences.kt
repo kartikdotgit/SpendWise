@@ -26,10 +26,38 @@ object UserProfilePreferences {
     internal const val PREFS_NAME = "spendtrack_user_profile"
     private const val KEY_DISPLAY_NAME = "display_name"
     private const val KEY_UPDATED_AT = "updated_at_epoch_ms"
+    private const val KEY_AMOUNTS_HIDDEN = "amounts_hidden"
 
     private val lock = Any()
     @Volatile
     private var cachedFlow: MutableStateFlow<UserProfile>? = null
+    @Volatile
+    private var cachedAmountsHiddenFlow: MutableStateFlow<Boolean>? = null
+
+    fun observeAmountsHidden(context: Context): StateFlow<Boolean> {
+        val existing = cachedAmountsHiddenFlow
+        if (existing != null) return existing.asStateFlow()
+        return synchronized(lock) {
+            cachedAmountsHiddenFlow ?: MutableStateFlow(isAmountsHidden(prefs(context))).also {
+                cachedAmountsHiddenFlow = it
+            }
+        }.asStateFlow()
+    }
+
+    fun isAmountsHidden(context: Context): Boolean =
+        cachedAmountsHiddenFlow?.value ?: isAmountsHidden(prefs(context))
+
+    fun setAmountsHidden(context: Context, hidden: Boolean) {
+        setAmountsHidden(prefs(context), hidden)
+        cachedAmountsHiddenFlow?.value = hidden
+    }
+
+    internal fun isAmountsHidden(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_AMOUNTS_HIDDEN, false)
+
+    internal fun setAmountsHidden(prefs: SharedPreferences, hidden: Boolean) {
+        prefs.edit().putBoolean(KEY_AMOUNTS_HIDDEN, hidden).apply()
+    }
 
     fun observe(context: Context): StateFlow<UserProfile> {
         val existing = cachedFlow
