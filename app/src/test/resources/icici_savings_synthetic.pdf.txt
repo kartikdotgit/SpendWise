@@ -1,0 +1,58 @@
+1
+Statement of Transactions in Saving Account no. 000901000202 in INR for the period September 1, 2026 - September 26, 2026
+SAMPLE HOLDER Your Base Branch: ICICI BANK LIMITED,
+Flat 101 Sample Residency Sample Road, 100 SAMPLE PLAZA, SAMPLE ROAD,
+SAMPLE TOWN, MAHARASHTRA - INDIA - 400001 BENGALURU, KA, IN, 560001
+S No. Transaction
+Date Cheque Number Transaction Remarks Withdrawal Deposit Balance
+Amount (INR) Amount (INR) (INR)
+1 05.09.2026 Fund transfer
+INF/INFT/045758890001/10002210 /ACME 25000.00 25000.00
+LABS/Salary Aug 26
+2 05.09.2026 AARAV MEHTA
+UPI/AARAV MEHTA/sample@slc/Self Trans/SLICE 10000.00 15000.00
+SMAL/624833100001/ICI6abdc2baf70d47a9bc09d
+3 14.09.2026 SWIGGY
+UPI/SWIGGY/swiggy@icici/Dinner Order/ICICI 450.00 14550.00
+SMAL/144048720002/UPI508a9bd1d83f52acb0d9
+4 18.09.2026 ROHAN SHARMA
+UPI/ROHAN SHARMA/rohan@okaxis/Dinner Split 225.00 14775.00
+SMAL/144127650003/UPI07f28214067d532cbeca3
+5 22.09.2026 AARAV MEHTA
+UPI/AARAV MEHTA/sample@okicici/Self Trans/SLICE 14775.00 0.00
+SMAL/144518210004/UPI8803e73b2cd955478d7c
+Sincerly,
+Team ICICI Bank
+This is a system generated statement. Hence, it does not require any signature.
+Legends for transactions in your Account Statement
+INFT - Internal Fund Transfer (Within ICICI Bank) IMPS - Immediate Payment Service
+NEFT - National Electronics Funds Transfer System INF - Internet fund transfer in linked accounts
+www.icici.bank.in Dial your Bank 1800-1080
+
+===POSITIONAL===
+1|418.0|42.0
+Statement of Transactions in Saving Account no. 000901000202 in INR for the period September 1, 2026 - September 26, 2026|46.3|105.0
+SAMPLE HOLDER|20.0|137.0~Your Base Branch: ICICI BANK LIMITED,|400.0|136.0
+Flat 101 Sample Residency Sample Road,|20.0|148.0~100 SAMPLE PLAZA, SAMPLE ROAD,|400.0|146.0
+SAMPLE TOWN, MAHARASHTRA - INDIA - 400001|20.0|160.0~BENGALURU, KA, IN, 560001|400.0|156.1
+S No.|23.5|228.0~Transaction|60.2|223.0
+Date|74.4|233.0~Cheque Number|122.4|228.0~Transaction Remarks|247.1|228.0~Withdrawal|399.0|223.0~Deposit|473.8|223.0~Balance|532.1|223.0
+Amount (INR)|395.6|233.0~Amount (INR)|461.6|233.0~(INR)|537.6|233.0
+1|30.1|253.0~05.09.2026|61.4|253.0~Fund transfer|192.0|248.0
+INF/INFT/045758890001/10002210 /ACME|192.0|258.0~25000.00|483.5|253.0~25000.00|535.5|253.0
+LABS/Salary Aug 26|192.0|268.1
+2|30.1|283.0~05.09.2026|61.4|283.0~AARAV MEHTA|192.0|278.0
+UPI/AARAV MEHTA/sample@slc/Self Trans/SLICE|192.0|288.0~10000.00|417.5|283.0~15000.00|554.7|283.0
+SMAL/624833100001/ICI6abdc2baf70d47a9bc09d|192.0|298.0
+3|30.1|323.0~14.09.2026|61.4|323.0~SWIGGY|192.0|318.0
+UPI/SWIGGY/swiggy@icici/Dinner Order/ICICI|192.0|328.0~450.00|417.5|323.0~14550.00|549.9|323.0
+SMAL/144048720002/UPI508a9bd1d83f52acb0d9|192.0|338.0
+4|30.1|363.0~18.09.2026|61.4|363.0~ROHAN SHARMA|192.0|358.0
+UPI/ROHAN SHARMA/rohan@okaxis/Dinner Split|192.0|368.0~225.00|497.9|363.0~14775.00|549.9|363.0
+SMAL/144127650003/UPI07f28214067d532cbeca3|192.0|378.0
+5|30.1|403.0~22.09.2026|61.4|403.0~AARAV MEHTA|192.0|398.0
+UPI/AARAV MEHTA/sample@okicici/Self Trans/SLICE|192.0|408.0~14775.00|417.5|403.0~0.00|554.7|403.0
+SMAL/144518210004/UPI8803e73b2cd955478d7c|192.0|418.0
+Sincerly,|19.0|461.1
+Team ICICI Bank|19.0|479.4
+Legends for transactions in your Account Statement|195.8|558.0

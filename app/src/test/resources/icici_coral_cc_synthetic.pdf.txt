@@ -1,0 +1,60 @@
+15052026_1
+CREDIT CARD STATEMENT
+MR SAMPLE CARDHOLDER
+Flat 101 Sample Residency
+Sample Road, Sample Town
+MAHARASHTRA, SAMPLECITY 400001
+STATEMENT DATE
+May 15, 2026
+PAYMENT DUE DATE
+June 2, 2026
+STATEMENT SUMMARY
+Total Amount due              Previous Balance Purchases / Charges Cash Advances Payments / Credits
+= + + -
+`141.00
+`0.00 `166.00 `0.00 `25.00
+Minimum Amount due CREDIT SUMMARY
+`100.00
+Credit Limit (Including cash) Available Credit (Including cash) Cash Limit Available Cash
+`90,000.00 `89,859.00 `9,000.00 `9,000.00
+SPENDS OVERVIEW Date SerNo. Transaction Details Reward Intl.# Amount (in`)
+Points amount
+4000XXXXXXXX0002
+24/04/2026 13292410001 BBPS Payment received 0 25.00 CR
+15/05/2026 13416640002 UPI-120033720001-SWIGGY IN 3 166.00
+# International Spends
+100%
+ Dining-100%
+ICICI Bank Rewards
+Total Points earned* 3
+IMPORTANT MESSAGES
+ICICI Bank Credit Card GST Number: 27AAACI1195H3ZK
+Statement period : April 16, 2026 to May 15, 2026
+Place of supply: Maharashtra State Code: 27
+Invoice No: 1574150500000002 Page 1 of 1
+
+===POSITIONAL===
+15052026_1|72.1|87.5
+CREDIT CARD STATEMENT|37.5|56.2
+MR SAMPLE CARDHOLDER|38.3|95.3
+Flat 101 Sample Residency|38.3|103.8
+Sample Road, Sample Town|38.3|112.2
+MAHARASHTRA, SAMPLECITY 400001|38.3|129.2
+STATEMENT DATE|79.5|193.4
+May 15, 2026|80.3|205.3
+PAYMENT DUE DATE|74.9|223.9
+June 2, 2026|81.7|235.6
+STATEMENT SUMMARY|205.5|254.9
+Total Amount due|82.5|274.1~Previous Balance|146.6|274.1~Purchases / Charges|305.9|275.3~Cash Advances|403.7|275.3~Payments / Credits|488.2|275.3
+`141.00|94.1|289.0
+`0.00|238.8|292.5~`166.00|323.9|292.5~`0.00|418.4|292.5~`25.00|504.6|292.4
+Minimum Amount due|75.5|313.9~CREDIT SUMMARY|205.5|315.8
+`100.00|95.8|328.3
+`90,000.00|224.8|354.8~`89,859.00|316.8|354.8~`9,000.00|414.2|354.8~`9,000.00|509.8|354.8
+SPENDS OVERVIEW|89.1|373.9~Date|207.8|376.2~SerNo.|262.4|376.2~Transaction Details|305.3|376.2~Reward|443.2|376.2~Intl.#|485.7|376.2~Amount (in`)|521.9|376.2
+4000XXXXXXXX0002|207.8|398.3
+24/04/2026|207.8|411.7~13292410001|252.3|411.7~BBPS Payment received|305.3|411.7~0|452.2|411.7~25.00 CR|532.0|411.7
+15/05/2026|207.8|424.7~13416640002|252.3|424.7~UPI-120033720001-SWIGGY IN|305.3|424.7~3|452.2|424.7~166.00|538.1|424.7
+ICICI Bank Rewards|66.5|646.3
+Total Points earned*|48.4|664.1~3|161.8|662.9
+Statement period : April 16, 2026 to May 15, 2026|41.0|761.7

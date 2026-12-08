@@ -1,0 +1,42 @@
+01 Sep '26 - 26 Sep '26
+1/1
+SAMPLE ACCOUNT HOLDER
+Customer ID 000900000001 atom name Emergency fund
+Phone 9000000001 Branch Sample Branch, Sample City, Karnataka, INDIA, 560034
+Email sample.user@example.com
+CKYC number 40000000000001 Address 100 Sample Street, Sample Residency, Sample City, MAHARASHTRA, INDIA, 400001
+Nominee Sample Nominee
+Opening balance Total credits Interest earned Total debits Closing balance
++ + - =
+₹4,000.00 ₹1,484 ₹1.98 ₹100 ₹5,385.98
+DATE DETAILS REF NO. AMOUNT BALANCE
+01 Sep '26 Daily interest cr. for 31-Aug-2026 683710001 ₹0.57 ₹4,000.57
+02 Sep '26 Daily interest cr. for 01-Sep-2026 690492002 ₹0.57 ₹4,001.14
+02 Sep '26 Add money 691515003 ₹484 ₹4,485.14
+03 Sep '26 Daily interest cr. for 02-Sep-2026 697323004 ₹0.64 ₹4,485.78
+15 Sep '26 Monthly auto save 902224005 ₹1,000 ₹5,485.78
+16 Sep '26 Transfer to savings 924803006 -₹100 ₹5,385.78
+17 Sep '26 Daily interest cr. for 16-Sep-2026 944957007 ₹0.20 ₹5,385.98
+ Generated on 26 Sep '26
+Need help? Contact our support team at support@example.bank.in or +91-8000009999 slice small finance bank
+
+===POSITIONAL===
+01 Sep '26 - 26 Sep '26|454.9|41.0
+1/1|551.4|55.6
+SAMPLE ACCOUNT HOLDER|32.0|98.4
+Customer ID|32.0|121.4~000900000001|107.0|121.4~atom name|310.0|121.4~Emergency fund|385.0|121.4
+Phone|32.0|141.0~9000000001|107.0|141.0~Branch|310.0|141.0~Sample Branch, Sample City, Karnataka, INDIA, 560034|385.0|141.0
+Email|32.0|160.6~sample.user@example.com|107.0|160.6
+CKYC number|32.0|180.2~40000000000001|107.0|180.2~Address|310.0|182.2~100 Sample Street, Sample Residency, Sample City, MAHARASHTRA, INDIA, 400001|385.0|182.2
+Nominee|32.0|199.8~Sample Nominee|107.0|199.8
+Opening balance|41.1|290.4~Total credits|162.1|290.4~Interest earned|268.9|290.4~Total debits|388.6|290.4~Closing balance|493.3|290.4
+₹4,000.00|49.1|309.1~₹1,484|169.2|309.1~₹1.98|281.5|309.1~₹100|404.8|309.1~₹5,385.98|499.6|309.1
+DATE|32.0|369.0~DETAILS|92.0|369.0~REF NO.|284.0|369.0~AMOUNT|441.7|369.0~BALANCE|535.1|369.0
+01 Sep '26|32.0|400.6~Daily interest cr. for 31-Aug-2026|92.0|400.6~683710001|284.0|400.6~₹0.57|446.5|400.6~₹4,000.57|532.1|400.6
+02 Sep '26|32.0|426.2~Daily interest cr. for 01-Sep-2026|92.0|426.2~690492002|284.0|426.2~₹0.57|446.5|426.2~₹4,001.14|526.8|426.2
+02 Sep '26|32.0|451.8~Add money|92.0|451.8~691515003|284.0|451.8~₹484|447.3|451.8~₹4,485.14|525.9|451.8
+03 Sep '26|32.0|477.4~Daily interest cr. for 02-Sep-2026|92.0|477.4~697323004|284.0|477.4~₹0.64|445.6|477.4~₹4,485.78|527.8|477.4
+15 Sep '26|32.0|503.0~Monthly auto save|92.0|503.0~902224005|284.0|503.0~₹1,000|441.8|503.0~₹5,485.78|527.2|503.0
+16 Sep '26|32.0|528.6~Transfer to savings|92.0|528.6~924803006|284.0|528.6~-₹100|455.0|528.6~₹5,385.78|525.8|528.6
+17 Sep '26|32.0|554.2~Daily interest cr. for 16-Sep-2026|92.0|554.2~944957007|284.0|554.2~₹0.20|445.6|554.2~₹5,385.98|526.3|554.2
+slice small finance bank|467.6|817.9

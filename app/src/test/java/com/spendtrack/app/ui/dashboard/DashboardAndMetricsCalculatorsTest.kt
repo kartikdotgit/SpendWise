@@ -1,0 +1,551 @@
+package com.spendtrack.app.ui.dashboard
+
+import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.BudgetEntity
+import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.FixedDepositEntity
+import com.spendtrack.app.data.local.FixedDepositStatus
+import com.spendtrack.app.data.local.LoanEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
+import com.spendtrack.app.data.local.SplitDetails
+import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.testutil.TestFixtures
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.YearMonth
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DashboardAndMetricsCalculatorsTest {
+
+    private var mainOverridden = false
+
+    @After
+    fun tearDown() {
+        if (mainOverridden) {
+            Dispatchers.resetMain()
+            mainOverridden = false
+        }
+    }
+
+    @Test
+    fun creditCardBillCalculator_handlesCycleBoundariesPostStatementSpendsAndSettlementIds() {
+        val checking = TestFixtures.account(id = 1L, name = "Checking", isCreditCard = false, balancePaise = 25_000_00L)
+        assertNull(CreditCardBillCalculator.calculatePendingBill(checking, emptyList(), TestFixtures.FIXED_TODAY))
+
+        val paidOffCard = TestFixtures.account(id = 2L, name = "Zero Card", isCreditCard = true, balancePaise = 0L)
+        assertNull(CreditCardBillCalculator.calculatePendingBill(paidOffCard, emptyList(), TestFixtures.FIXED_TODAY))
+
+        // Today = 2026-12-08, cycleDay = 15 -> currStatement = 2026-11-15, prevStatement = 2026-10-15
+        val card15 = TestFixtures.account(
+            id = 3L,
+            name = "Coral",
+            isCreditCard = true,
+            balancePaise = 18_000_00L,
+            statementCycleDay = 15,
+        )
+        val afterStmtDay = LocalDate.of(2026, 11, 20).toEpochDay()
+        val afterStmtDay2 = LocalDate.of(2026, 12, 1).toEpochDay()
+        val beforeStmtDay = LocalDate.of(2026, 11, 10).toEpochDay()
+
+        val txns = listOf(
+            // Billed (on or before 2026-11-15) -> NOT subtracted from statement bill
+            TestFixtures.tx(id = 10L, accountId = 3L, type = TransactionType.EXPENSE, amountPaise = 10_000_00L, dateEpochDay = beforeStmtDay),
+            // Unbilled post-statement charge -> subtracted (6,000)
+            TestFixtures.tx(id = 11L, accountId = 3L, type = TransactionType.EXPENSE, amountPaise = 6_000_00L, dateEpochDay = afterStmtDay),
+            // Unbilled post-statement refund -> reduces net post-statement spend by 1,500 (net unbilled = 4,500)
+            TestFixtures.tx(id = 12L, accountId = 3L, type = TransactionType.INCOME, amountPaise = 1_500_00L, dateEpochDay = afterStmtDay2),
+            // Excluded post-statement tx NOT in settlementTxIds -> ignored
+            TestFixtures.tx(
+                id = 13L,
+                accountId = 3L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 2_000_00L,
+                dateEpochDay = afterStmtDay2,
+                isExcludedFromCalculations = true,
+            ),
+            // Excluded post-statement tx whose id IS in settlementTxIds -> counted (+500 net unbilled -> total unbilled 5,000)
+            TestFixtures.tx(
+                id = 14L,
+                accountId = 3L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 500_00L,
+                dateEpochDay = afterStmtDay2,
+                isExcludedFromCalculations = true,
+            ),
+        )
+
+        val bill = CreditCardBillCalculator.calculatePendingBill(
+            account = card15,
+            transactions = txns,
+            todayDate = TestFixtures.FIXED_TODAY,
+            settlementTxIds = setOf(14L),
+        )
+        assertNotNull(bill)
+        assertEquals(LocalDate.of(2026, 10, 15), bill!!.prevStatementDate)
+        assertEquals(LocalDate.of(2026, 11, 15), bill.currStatementDate)
+        assertEquals(13_000_00L, bill.statementAmountPaise)
+
+        // End-of-month clamping (cycleDay = 31 on 2026-03-10 -> 2026-02-28 / 2026-01-31)
+        val card31 = TestFixtures.account(
+            id = 4L,
+            name = "Apex",
+            isCreditCard = true,
+            balancePaise = 5_000_00L,
+            statementCycleDay = 31,
+        )
+        val marchBill = CreditCardBillCalculator.calculatePendingBill(
+            account = card31,
+            transactions = emptyList(),
+            todayDate = LocalDate.of(2026, 3, 10),
+        )!!
+        assertEquals(LocalDate.of(2026, 1, 31), marchBill.prevStatementDate)
+        assertEquals(LocalDate.of(2026, 2, 28), marchBill.currStatementDate)
+
+        // All balance is post-statement spend -> unpaid = 0 -> returns null
+        val fullyUnbilledCard = card31.copy(id = 5L, balancePaise = 2_000_00L)
+        val unbilledOnlyTx = TestFixtures.tx(
+            id = 20L,
+            accountId = 5L,
+            type = TransactionType.EXPENSE,
+            amountPaise = 2_500_00L,
+            dateEpochDay = LocalDate.of(2026, 3, 5).toEpochDay(),
+        )
+        assertNull(
+            CreditCardBillCalculator.calculatePendingBill(
+                fullyUnbilledCard,
+                listOf(unbilledOnlyTx),
+                todayDate = LocalDate.of(2026, 3, 10),
+            )
+        )
+
+        val allBills = CreditCardBillCalculator.calculateAllPendingBills(
+            accounts = listOf(checking, paidOffCard, card31, fullyUnbilledCard),
+            transactions = listOf(unbilledOnlyTx),
+            todayDate = LocalDate.of(2026, 3, 10),
+        )
+        assertEquals(listOf(4L), allBills.map { it.card.id })
+    }
+
+    @Test
+    fun creditCardUsageAndSavingsCalculators_enforceThirtyPercentThresholdAndMinBalanceFloor() {
+        val noLimit = CreditCardUsageCalculator.calculate(usedPaise = 5_000L, limitPaise = 0L)
+        assertFalse(noLimit.hasConfiguredLimit)
+        assertFalse(noLimit.isOverRecommended)
+        assertEquals(0f, noLimit.progress, 0.0001f)
+
+        val exactThirty = CreditCardUsageCalculator.calculate(usedPaise = 30_000L, limitPaise = 100_000L)
+        assertTrue(exactThirty.hasConfiguredLimit)
+        assertEquals(30_000L, exactThirty.recommendedLimitPaise)
+        assertEquals(30, exactThirty.utilizationPercentRounded)
+        assertFalse(exactThirty.isOverRecommended)
+        assertEquals(0.30f, exactThirty.progress, 0.0001f)
+
+        val onePaiseOver = CreditCardUsageCalculator.calculate(usedPaise = 30_001L, limitPaise = 100_000L)
+        assertTrue(onePaiseOver.isOverRecommended)
+
+        val overLimit = CreditCardUsageCalculator.calculate(usedPaise = 150_000L, limitPaise = 100_000L)
+        assertEquals(1.0f, overLimit.progress, 0.0001f)
+        assertEquals(150, overLimit.utilizationPercentRounded)
+
+        val accounts = listOf(
+            TestFixtures.account(id = 1L, name = "Bank A", balancePaise = 50_000_00L, minimumBalancePaise = 10_000_00L),
+            // Below minimum balance -> contributes 0, must NOT subtract from Bank A
+            TestFixtures.account(id = 2L, name = "Bank B", balancePaise = 2_000_00L, minimumBalancePaise = 5_000_00L),
+            TestFixtures.account(id = 3L, name = "CC 1", isCreditCard = true, balancePaise = 25_000_00L, creditLimitPaise = 100_000_00L),
+            // Negative balance (overpaid credit card) clamped to 0 for combined used
+            TestFixtures.account(id = 4L, name = "CC 2", isCreditCard = true, balancePaise = -5_000_00L, creditLimitPaise = 50_000_00L),
+        )
+
+        assertEquals(40_000_00L, SavingsCalculator.calculateAvailableSavingsPaise(accounts))
+
+        val combined = CreditCardUsageCalculator.calculateCombined(accounts)
+        assertEquals(2, combined.cardCount)
+        assertEquals(25_000_00L, combined.usedPaise)
+        assertEquals(150_000_00L, combined.limitPaise)
+        assertFalse(combined.isOverRecommended)
+
+        val single = CreditCardUsageCalculator.calculateForCard(accounts[2])
+        assertEquals(1, single.cardCount)
+        assertEquals(25_000_00L, single.usedPaise)
+        assertEquals(100_000_00L, single.limitPaise)
+    }
+
+    @Test
+    fun topBudgetsCalculator_ranksByUtilizationSpentAndNameWithSharedAndExcludedHandling() {
+        val month = "2026-12"
+        val inMonthDay = LocalDate.of(2026, 12, 5).toEpochDay()
+        val prevMonthDay = LocalDate.of(2026, 11, 25).toEpochDay()
+
+        val categories = listOf(
+            CategoryEntity(id = 1L, name = "Dining"),
+            CategoryEntity(id = 2L, name = "Groceries"),
+            CategoryEntity(id = 3L, name = "AlphaTie"),
+            CategoryEntity(id = 4L, name = "BetaTie"),
+            CategoryEntity(id = 5L, name = "ZeroLimit"),
+        )
+        val budgets = listOf(
+            BudgetEntity(id = 1L, categoryId = 1L, monthKey = month, limitPaise = 1_000_00L),
+            BudgetEntity(id = 2L, categoryId = 2L, monthKey = month, limitPaise = 2_000_00L),
+            BudgetEntity(id = 3L, categoryId = 3L, monthKey = month, limitPaise = 500_00L),
+            BudgetEntity(id = 4L, categoryId = 4L, monthKey = month, limitPaise = 500_00L),
+            BudgetEntity(id = 5L, categoryId = 5L, monthKey = month, limitPaise = 0L),
+            BudgetEntity(id = 6L, categoryId = 99L, monthKey = month, limitPaise = 500_00L), // missing category
+        )
+        val txns = listOf(
+            // Category 1 (Dining): 1,200 myShare -> 120%
+            TestFixtures.tx(
+                id = 1L,
+                categoryId = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 2_400_00L,
+                isShared = true,
+                mySharePaise = 1_200_00L,
+                dateEpochDay = inMonthDay,
+            ),
+            // Excluded -> ignored
+            TestFixtures.tx(
+                id = 2L,
+                categoryId = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 500_00L,
+                dateEpochDay = inMonthDay,
+                isExcludedFromCalculations = true,
+            ),
+            // Previous month -> ignored
+            TestFixtures.tx(id = 3L, categoryId = 2L, type = TransactionType.EXPENSE, amountPaise = 5_000_00L, dateEpochDay = prevMonthDay),
+            // Category 2 (Groceries): 1,000 / 2,000 -> 50% (higher spent than AlphaTie/BetaTie which are also 50%)
+            TestFixtures.tx(id = 4L, categoryId = 2L, type = TransactionType.EXPENSE, amountPaise = 1_000_00L, dateEpochDay = inMonthDay),
+            // Category 4 (BetaTie): 250 / 500 -> 50%
+            TestFixtures.tx(id = 5L, categoryId = 4L, type = TransactionType.EXPENSE, amountPaise = 250_00L, dateEpochDay = inMonthDay),
+            // Category 3 (AlphaTie): 250 / 500 -> 50% (alphabetical tie-breaker beats BetaTie)
+            TestFixtures.tx(id = 6L, categoryId = 3L, type = TransactionType.EXPENSE, amountPaise = 250_00L, dateEpochDay = inMonthDay),
+            // Income in Dining -> ignored
+            TestFixtures.tx(id = 7L, categoryId = 1L, type = TransactionType.INCOME, amountPaise = 300_00L, dateEpochDay = inMonthDay),
+        )
+
+        assertEquals(1_200_00L, TopBudgetsCalculator.calculateCategorySpendingPaise(txns, 1L, month))
+
+        val top3 = TopBudgetsCalculator.calculateTopBudgetCategories(budgets, categories, txns, monthKey = month, limit = 3)
+        assertEquals(listOf("Dining", "Groceries", "AlphaTie"), top3.map { it.categoryName })
+        assertEquals("120%", top3[0].utilizationPercentageFormatted)
+        assertEquals(1.0f, top3[0].visualProgress, 0.0001f)
+        assertEquals(1.2, top3[0].utilization, 0.0001)
+        assertEquals("₹2,450", TopBudgetsCalculator.formatCompactMoney(2_450_00L))
+        assertEquals("₹2,450.50", TopBudgetsCalculator.formatCompactMoney(2_450_50L))
+    }
+
+    @Test
+    fun netWorthCalculator_computesAssetsLiabilitiesAndHistoricalRollbackContinuously() {
+        val today = LocalDate.of(2026, 3, 31)
+        // Current month -> comparison = 2026-02-28
+        assertEquals(LocalDate.of(2026, 2, 28), NetWorthCalculator.resolveComparisonDate(YearMonth.of(2026, 3), today))
+        // Past selected month with 28-day prev month clamping
+        assertEquals(LocalDate.of(2026, 2, 28), NetWorthCalculator.resolveComparisonDate(YearMonth.of(2026, 3), LocalDate.of(2026, 5, 31)))
+
+        val afterCutoff = LocalDate.of(2026, 3, 10).toEpochDay()
+        val beforeCutoff = LocalDate.of(2026, 2, 15).toEpochDay()
+
+        val splitJson = SharedExpenseHelper.serialize(
+            SplitDetails(payer = "You", shares = mapOf("You" to 400_00L, "Rohan" to 600_00L))
+        )
+
+        val accounts = listOf(
+            // Current cash = 90,000 (started with 100k before cutoff: spent 1,000 shared + 10,000 FD lock + 5,000 loan EMI + 1,000 CC pay; received +6,000 salary + 1,000 settlement? Let's make exact consistent ledger)
+            TestFixtures.account(id = 1L, name = "HDFC", balancePaise = 90_000_00L, minimumBalancePaise = 10_000_00L),
+            // Card due = 4,000 (had 5,000 before cutoff, received 1,000 transfer repayment after cutoff)
+            TestFixtures.account(id = 2L, name = "Coral", isCreditCard = true, balancePaise = 4_000_00L),
+            // Overpaid card (-500) must contribute 0 liability
+            TestFixtures.account(id = 3L, name = "Apex", isCreditCard = true, balancePaise = -500_00L),
+        )
+        val fds = listOf(
+            // New FD created after cutoff from HDFC -> zero net-worth change by itself
+            FixedDepositEntity(
+                id = 1L,
+                name = "New FD",
+                linkedAccountId = 1L,
+                principalPaise = 10_000_00L,
+                interestRateBps = 700,
+                startDateEpochDay = afterCutoff,
+                maturityDateEpochDay = LocalDate.of(2027, 3, 10).toEpochDay(),
+                maturityAmountPaise = 10_700_00L,
+                status = FixedDepositStatus.ACTIVE,
+                isExisting = false,
+            ),
+            // Matured after cutoff (was active on 2026-02-28)
+            FixedDepositEntity(
+                id = 2L,
+                name = "Old FD",
+                linkedAccountId = 1L,
+                principalPaise = 2_000_00L,
+                interestRateBps = 650,
+                startDateEpochDay = beforeCutoff,
+                maturityDateEpochDay = afterCutoff,
+                maturityAmountPaise = 2_100_00L,
+                status = FixedDepositStatus.MATURED,
+            ),
+        )
+        val loans = listOf(
+            LoanEntity(
+                id = 10L,
+                name = "Bike Loan",
+                originalPrincipalPaise = 50_000_00L,
+                currentOutstandingPaise = 20_000_00L,
+                interestRateBps = 900,
+                emiPaise = 5_000_00L,
+                nextDueEpochDay = LocalDate.of(2026, 4, 10).toEpochDay(),
+                remainingTenureMonths = 4,
+                principalPaidPaise = 30_000_00L,
+                interestPaidPaise = 2_000_00L,
+                includeInNetWorth = true,
+            ),
+            LoanEntity(
+                id = 11L,
+                name = "Excluded Education Loan",
+                originalPrincipalPaise = 100_000_00L,
+                currentOutstandingPaise = 80_000_00L,
+                interestRateBps = 800,
+                emiPaise = 3_000_00L,
+                nextDueEpochDay = LocalDate.of(2026, 4, 10).toEpochDay(),
+                remainingTenureMonths = 24,
+                principalPaidPaise = 20_000_00L,
+                interestPaidPaise = 5_000_00L,
+                includeInNetWorth = false,
+            ),
+        )
+        val owed = listOf(
+            // Rohan owed 600 from shared expense after cutoff + 1,000 pre-cutoff
+            OwedEntity(id = 1L, personName = "Rohan", amountPaise = 1_600_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = afterCutoff),
+            // Settlement reducing Meera owed amount after cutoff
+            OwedEntity(id = 2L, personName = "Meera", amountPaise = 500_00L, direction = OwedDirection.I_OWE, dateEpochDay = beforeCutoff),
+            OwedEntity(
+                id = 3L,
+                personName = "Meera",
+                amountPaise = 300_00L,
+                direction = OwedDirection.I_OWE,
+                isSettlement = true,
+                linkedTransactionId = 104L,
+                dateEpochDay = afterCutoff,
+            ),
+        )
+        val txns = listOf(
+            // Shared expense: paid 1,000 out of HDFC, myShare = 400 -> recoverable 600 added to Rohan
+            TestFixtures.tx(
+                id = 101L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 1_000_00L,
+                isShared = true,
+                mySharePaise = 400_00L,
+                sharedWith = "Rohan",
+                splitDetails = splitJson,
+                dateEpochDay = afterCutoff,
+            ),
+            // Transfer from HDFC to Coral (card bill payment 1,000)
+            TestFixtures.tx(
+                id = 102L,
+                accountId = 1L,
+                destinationAccountId = 2L,
+                type = TransactionType.TRANSFER,
+                amountPaise = 1_000_00L,
+                dateEpochDay = afterCutoff,
+            ),
+            // Loan EMI 5,000 against included loan 10
+            TestFixtures.tx(
+                id = 103L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 5_000_00L,
+                dateEpochDay = afterCutoff,
+                isLoanRepayment = true,
+                originalExpenseId = 10L,
+                isExcludedFromCalculations = true,
+            ),
+            // Excluded settlement tx whose allocation says affectedAccountBalance=true (-300 cash)
+            TestFixtures.tx(
+                id = 104L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 300_00L,
+                dateEpochDay = afterCutoff,
+                isExcludedFromCalculations = true,
+            ),
+            // Salary +15,000
+            TestFixtures.tx(
+                id = 105L,
+                accountId = 1L,
+                type = TransactionType.INCOME,
+                amountPaise = 15_000_00L,
+                dateEpochDay = afterCutoff,
+            ),
+        )
+        val allocations = listOf(
+            SettlementAllocationEntity(
+                id = 1L,
+                settlementTransactionId = 104L,
+                owedId = 2L,
+                appliedPaise = 300_00L,
+                personName = "Meera",
+                direction = OwedDirection.I_OWE,
+                dateEpochDay = afterCutoff,
+                affectedAccountBalance = true,
+            ),
+        )
+
+        val nw = NetWorthCalculator.calculate(
+            accounts = accounts,
+            transactions = txns,
+            fixedDeposits = fds,
+            loans = loans,
+            owed = owed,
+            selectedMonth = YearMonth.of(2026, 3),
+            todayDate = today,
+            settlementAllocations = allocations,
+        )
+
+        // Current assets: 90k cash (minBalance NOT subtracted) + 10k active FD + 1,600 owedToMe = 101,600
+        assertEquals(90_000_00L, nw.cashTotalPaise)
+        assertEquals(10_000_00L, nw.activeFdPrincipalPaise)
+        assertEquals(1_600_00L, nw.owedToMeTotalPaise)
+        assertEquals(101_600_00L, nw.totalAssetsPaise)
+
+        // Current liabilities: 4,000 card dues (overpaid ignored) + 20k included loan + 200 net I owe Meera = 24,200
+        assertEquals(4_000_00L, nw.creditCardDuesPaise)
+        assertEquals(20_000_00L, nw.loansOutstandingPaise)
+        assertEquals(listOf(10L), nw.includedLoans.map { it.id })
+        assertEquals(listOf(11L), nw.excludedLoans.map { it.id })
+        assertEquals(200_00L, nw.iOweTotalPaise)
+        assertEquals(24_200_00L, nw.totalLiabilitiesPaise)
+        assertEquals(77_400_00L, nw.netWorthPaise)
+
+        // Historical reconstruction check:
+        // prevCash = 90k + 1k (shared exp) + 1k (transfer out) + 5k (EMI) + 300 (settlement) - 15k (salary) + 10k (new FD) - 2k (matured FD) = 90,300
+        // prevCardDue = 4k + 1k (transfer in) = 5,000
+        // prevFd = 10k - 10k + 2k = 2,000
+        // prevLoans = 20k + 5k = 25,000
+        // prevOwed = 1,400 (netOwed) - 600 (shared created) + (-300 settled I_OWE) = 500 (1,000 owed by Rohan - 500 owed to Meera)
+        // prevNetWorth = 90,300 + 2,000 + 500 - 5,000 - 25,000 = 62,800
+        // delta = 77,400 - 62,800 = +14,600 (which equals +15,000 salary - 400 personal share of shared expense!)
+        assertEquals(62_800_00L, nw.previousNetWorthPaise)
+        assertEquals(14_600_00L, nw.netWorthDeltaPaise)
+        assertTrue(nw.trend.isPositive)
+        assertTrue(nw.trend.isUp)
+        assertEquals(23, nw.trend.percentage)
+    }
+
+    @Test
+    fun dashboardViewModel_hydratesFromFlowsReactivelyAndSwitchesMonthsDeterministically() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mainOverridden = true
+
+        val dec5 = LocalDate.of(2026, 12, 5).toEpochDay()
+        val dec8 = TestFixtures.FIXED_EPOCH_DAY
+        val nov5 = LocalDate.of(2026, 11, 5).toEpochDay()
+        val nov20 = LocalDate.of(2026, 11, 20).toEpochDay()
+
+        val foodCat = CategoryEntity(id = 1L, name = "Food")
+        val salaryCat = CategoryEntity(id = 2L, name = "Salary", isIncomeCategory = true)
+        val bank = TestFixtures.account(id = 1L, name = "HDFC", balancePaise = 50_000_00L, minimumBalancePaise = 5_000_00L)
+        val card = TestFixtures.account(id = 2L, name = "Coral", isCreditCard = true, balancePaise = 3_000_00L, statementCycleDay = 1)
+
+        val initialTxns = listOf(
+            TestFixtures.tx(id = 1L, accountId = 1L, categoryId = 1L, type = TransactionType.EXPENSE, amountPaise = 1_000_00L, isShared = true, mySharePaise = 600_00L, dateEpochDay = dec5),
+            TestFixtures.tx(id = 2L, accountId = 1L, categoryId = 2L, type = TransactionType.INCOME, amountPaise = 20_000_00L, recordAsIncome = true, dateEpochDay = dec8),
+            // Non-income credit -> ignored in monthIncomePaise
+            TestFixtures.tx(id = 3L, accountId = 1L, categoryId = 2L, type = TransactionType.INCOME, amountPaise = 4_000_00L, recordAsIncome = false, dateEpochDay = dec8),
+            // Previous month up to comparison cutoff (nov 8) and after nov 8 (nov 20)
+            TestFixtures.tx(id = 4L, accountId = 1L, categoryId = 1L, type = TransactionType.EXPENSE, amountPaise = 400_00L, dateEpochDay = nov5),
+            TestFixtures.tx(id = 5L, accountId = 1L, categoryId = 1L, type = TransactionType.EXPENSE, amountPaise = 2_000_00L, dateEpochDay = nov20),
+            TestFixtures.tx(id = 6L, accountId = 1L, categoryId = 1L, type = TransactionType.EXPENSE, amountPaise = 100_00L, dateEpochDay = nov5),
+        )
+
+        val dataSource = FakeDashboardDataSource(
+            accountsFlow = MutableStateFlow(listOf(bank, card)),
+            categoriesFlow = MutableStateFlow(listOf(foodCat, salaryCat)),
+            transactionsFlow = MutableStateFlow(initialTxns),
+            budgetsFlow = MutableStateFlow(listOf(BudgetEntity(id = 1L, categoryId = 1L, monthKey = "2026-12", limitPaise = 1_000_00L))),
+            pendingDraftCountFlow = MutableStateFlow(2),
+        )
+
+        val vm = DashboardViewModel(
+            dataSource = dataSource,
+            initialMonth = YearMonth.of(2026, 12),
+            todayProvider = { TestFixtures.FIXED_TODAY },
+            computationDispatcher = dispatcher,
+        )
+
+        assertTrue(vm.uiState.value is DashboardUiState.Loading)
+        advanceUntilIdle()
+
+        val decState = vm.uiState.value as DashboardUiState.Ready
+        assertTrue(decState.isCurrentMonth)
+        assertEquals(600_00L, decState.monthSpendingPaise)
+        assertEquals(20_000_00L, decState.monthIncomePaise)
+        assertEquals(45_000_00L, decState.availableSavingsPaise)
+        assertEquals(3_000_00L, decState.cardDuesPaise)
+        assertEquals(2, decState.pendingDraftCount)
+        assertEquals(5, decState.recentTransactions.size)
+        assertEquals(6, decState.totalTransactionCount)
+        // Prev spending window for current month 2026-12 stops at comparisonDate 2026-11-08 -> 400 + 100 = 500
+        assertEquals(20, decState.spendingTrend.percentage)
+        assertTrue(decState.spendingTrend.isUp)
+        assertFalse(decState.spendingTrend.isPositive)
+        assertEquals(1, decState.topBudgets.size)
+        assertEquals(600_00L, decState.topBudgets[0].spentPaise)
+        assertEquals(1, decState.pendingBills.size)
+
+        // Reactive update: bump pendingDraftCount
+        dataSource.pendingDraftCountFlow.value = 5
+        advanceUntilIdle()
+        assertEquals(5, (vm.uiState.value as DashboardUiState.Ready).pendingDraftCount)
+
+        // Select previous completed month (2026-11): includes both nov5 and nov20 expenses (2,500)
+        vm.selectMonth(YearMonth.of(2026, 11))
+        advanceUntilIdle()
+        val novState = vm.uiState.value as DashboardUiState.Ready
+        assertEquals(YearMonth.of(2026, 11), novState.selectedMonth)
+        assertFalse(novState.isCurrentMonth)
+        assertEquals(2_500_00L, novState.monthSpendingPaise)
+    }
+
+    private class FakeDashboardDataSource(
+        val accountsFlow: MutableStateFlow<List<AccountEntity>>,
+        val categoriesFlow: MutableStateFlow<List<CategoryEntity>>,
+        val transactionsFlow: MutableStateFlow<List<TransactionEntity>>,
+        val budgetsFlow: MutableStateFlow<List<BudgetEntity>>,
+        val fixedDepositsFlow: MutableStateFlow<List<FixedDepositEntity>> = MutableStateFlow(emptyList()),
+        val loansFlow: MutableStateFlow<List<LoanEntity>> = MutableStateFlow(emptyList()),
+        val owedFlow: MutableStateFlow<List<OwedEntity>> = MutableStateFlow(emptyList()),
+        val settlementAllocationsFlow: MutableStateFlow<List<SettlementAllocationEntity>> = MutableStateFlow(emptyList()),
+        val pendingDraftCountFlow: MutableStateFlow<Int> = MutableStateFlow(0),
+    ) : DashboardDataSource {
+        override val accounts: Flow<List<AccountEntity>> = accountsFlow
+        override val categories: Flow<List<CategoryEntity>> = categoriesFlow
+        override val transactions: Flow<List<TransactionEntity>> = transactionsFlow
+        override val budgets: Flow<List<BudgetEntity>> = budgetsFlow
+        override val fixedDeposits: Flow<List<FixedDepositEntity>> = fixedDepositsFlow
+        override val loans: Flow<List<LoanEntity>> = loansFlow
+        override val owed: Flow<List<OwedEntity>> = owedFlow
+        override val settlementAllocations: Flow<List<SettlementAllocationEntity>> = settlementAllocationsFlow
+        override val pendingDraftCount: Flow<Int> = pendingDraftCountFlow
+    }
+}

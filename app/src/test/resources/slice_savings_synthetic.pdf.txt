@@ -1,0 +1,53 @@
+01 Sep '26 - 26 Sep '26
+1/2
+SAMPLE ACCOUNT HOLDER
+Customer ID 000900000001 Account SAVINGS
+Phone 9000000001 A/C number 033300000000001
+Email sample.user@example.com IFSC NESF0000333
+CKYC number 40000000000001 Alternate IFSC NESF0000096
+Nominee Sample Nominee MICR 560773002
+Address 100 Sample Street, Sample Residency Branch Sample Branch, Sample City,
+Sample City, MAHARASHTRA, INDIA, 400001 Karnataka, INDIA, 560034
+Opening date 12 Feb '26
+Opening balance Total credits Interest earned Total debits Closing balance
++ + - =
+₹1,000.00 ₹588.88 ₹0.24 ₹834.00 ₹755.12
+DATE DETAILS REF NO. AMOUNT BALANCE
+01 Sep '26 Interest Cr. for 31-Aug-2026 202609010001 ₹0.14 ₹1,000.14
+02 Sep '26 UPI-Credit-095910000001-AARAV MEHTA-sample@hdfcbank-Self 202609020002 ₹483.88 ₹1,484.02
+Transfer
+02 Sep '26 Add money to Emergency fund atom 691515003 -₹484.00 ₹1,000.02
+02 Sep '26 UPI-Debit-145656570004-slice small finance-NESF0SLCUPI-ccrepayments@slc-CCPayments 202609020004 -₹210.00 ₹790.02
+03 Sep '26 UPI-Debit-624641970005-SWIGGY-swiggy@icici-Lunch 202609030005 -₹140.00 ₹650.02
+Order
+Page 1/2
+01 Sep '26 - 26 Sep '26
+2/2
+03 Sep '26 Account Transfer-Credit-REF 624600050006-monies transfer 202609030006 ₹5.00 ₹655.02
+04 Sep '26 UPI-Refund-113657810007-SAMPLE STORE-store@axisbank-Refund 202609040007 ₹100.00 ₹755.02
+05 Sep '26 Interest Cr. for 04-Sep-2026 202609050008 ₹0.10 ₹755.12
+ Generated on 26 Sep '26
+Need help? Contact our support team at support@example.bank.in or +91-8000009999 slice small finance bank
+
+===POSITIONAL===
+01 Sep '26 - 26 Sep '26|454.9|41.0
+1/2|547.5|55.6
+SAMPLE ACCOUNT HOLDER|32.0|98.4
+Customer ID|32.0|121.4~000900000001|107.0|121.4~Account|310.0|121.4~SAVINGS|385.0|121.4
+Phone|32.0|141.0~9000000001|107.0|141.0~A/C number|310.0|141.0~033300000000001|385.0|141.0
+Email|32.0|160.6~sample.user@example.com|107.0|160.6~IFSC|310.0|160.6~NESF0000333|385.0|160.6
+Opening balance|41.1|347.2~Total credits|162.1|347.2~Interest earned|268.9|347.2~Total debits|388.6|347.2~Closing balance|493.3|347.2
+₹1,000.00|55.7|365.9~₹588.88|157.5|365.9~₹0.24|281.5|365.9~₹834.00|385.1|365.9~₹755.12|502.8|365.9
+DATE|32.0|425.8~DETAILS|92.0|425.8~REF NO.|284.0|425.8~AMOUNT|441.7|425.8~BALANCE|535.1|425.8
+01 Sep '26|32.0|457.4~Interest Cr. for 31-Aug-2026|92.0|457.4~202609010001|284.0|457.4~₹0.14|449.0|457.4~₹1,000.14|534.2|457.4
+02 Sep '26|32.0|483.0~UPI-Credit-095910000001-AARAV MEHTA-sample@hdfcbank-Self|92.0|483.0~202609020002|284.0|483.0~₹483.88|435.3|483.0~₹1,484.02|527.9|483.0
+Transfer|92.0|493.8
+02 Sep '26|32.0|520.0~Add money to Emergency fund atom|92.0|520.0~691515003|284.0|520.0~-₹484.00|443.4|520.0~₹1,000.02|531.8|520.0
+02 Sep '26|32.0|546.0~UPI-Debit-145656570004-slice small finance-NESF0SLCUPI-ccrepayments@slc-CCPayments|92.0|546.0~202609020004|284.0|546.0~-₹210.00|445.2|546.0~₹790.02|533.2|546.0
+03 Sep '26|32.0|572.0~UPI-Debit-624641970005-SWIGGY-swiggy@icici-Lunch|92.0|572.0~202609030005|284.0|572.0~-₹140.00|445.0|572.0~₹650.02|535.0|572.0
+Order|92.0|582.8
+2/2|546.3|55.6
+03 Sep '26|32.0|103.6~Account Transfer-Credit-REF 624600050006-monies transfer|92.0|103.6~202609030006|284.0|103.6~₹5.00|450.5|103.6~₹655.02|535.0|103.6
+04 Sep '26|32.0|130.0~UPI-Refund-113657810007-SAMPLE STORE-store@axisbank-Refund|92.0|130.0~202609040007|284.0|130.0~₹100.00|448.9|130.0~₹755.02|535.0|130.0
+05 Sep '26|32.0|156.0~Interest Cr. for 04-Sep-2026|92.0|156.0~202609050008|284.0|156.0~₹0.10|445.6|156.0~₹755.12|535.0|156.0
+slice small finance bank|467.6|817.9

@@ -1,0 +1,75 @@
+USER's
+Credit card statement
+X X X X  X X X X  X X X X  0 0 0 1
+15 AUG - 14 SEP
+₹390.50 Repay
+Due on 1 Oct
+Statement summary
+Spends ₹650.50
+Refunds & repayments ₹260.00
+Interest ₹0.00
+Surcharge ₹0.00
+Total amount due ₹390.50
+Min amount due ₹100.00
+Spends
+Swiggy ₹250
+S
+13 Sep '26 • UPI
+Metro Transit… ₹80
+M
+12 Sep '26 • UPI
+Zomato ₹120.50
+29 Aug '26 • UPI
+Spends
+Cafe Corner ₹200
+C
+25 Aug '26 • UPI
+Refunds & repayments
+Repayment ₹210.00
+2 Sep '26
+Refund from Zomato ₹50.00
+30 Aug '26
+GST details
+IGST ₹0
+CGST ₹0
+SGST ₹0
+monies
+Earned 150
+15 Aug - 14 Sep
+Glossary
+Payment obligations
+The Total Amount Due (TAD) is the full outstanding balance on your card.
+Issued by slice small finance bank.
+
+===POSITIONAL===
+USER's|18.0|72.8
+Credit card statement|18.0|90.8
+X|18.0|112.5~X|26.2|112.5~X|34.5|112.5~X|42.7|112.5~0|126.5|112.5~0|139.4|112.5~0|147.6|112.5~1|155.4|112.5
+15 AUG - 14 SEP|18.0|133.5
+₹390.50|36.8|190.5~Repay|188.0|195.0
+Due on 1 Oct|36.8|207.0
+Statement summary|18.0|258.0
+Spends|18.0|287.3~₹650.50|205.7|287.3
+Refunds & repayments|18.0|314.3~₹260.00|208.1|314.3
+Interest|18.0|353.3~₹0.00|226.0|353.3
+Surcharge|18.0|380.3~₹0.00|226.0|380.3
+Total amount due|18.0|423.0~₹390.50|197.4|423.0
+Min amount due ₹100.00|18.0|436.5~Spends|18.0|29.3
+Swiggy|57.0|63.8~₹250|228.9|63.8
+S|28.0|72.8
+13 Sep '26 • UPI|57.0|80.3
+Metro Transit…|57.0|120.0~₹80|228.4|120.0
+M|27.9|129.0
+12 Sep '26 • UPI|57.0|136.5
+Zomato|57.0|176.3~₹120.50|208.0|176.3
+29 Aug '26 • UPI|57.0|192.8~Spends|18.0|29.3
+Cafe Corner|57.0|63.8~₹200|228.9|63.8
+C|28.0|72.8
+25 Aug '26 • UPI|57.0|80.3
+Refunds & repayments|18.0|349.5
+Repayment|57.0|384.0~₹210.00|223.6|384.0
+2 Sep '26|57.0|400.5
+Refund from Zomato|57.0|440.3~₹50.00|223.0|440.3
+30 Aug '26|57.0|456.8~GST details|18.0|29.3
+monies|18.0|158.3
+Glossary|18.0|29.3

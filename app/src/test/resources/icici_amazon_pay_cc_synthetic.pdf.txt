@@ -1,0 +1,67 @@
+CREDIT CARD STATEMENT
+15092026_1
+MR SAMPLE CARDHOLDER
+Flat 101 Sample Residency
+Sample Road, Sample Town
+MAHARASHTRA, SAMPLECITY 400001
+STATEMENT DATE
+September 15, 2026
+PAYMENT DUE DATE
+October 3, 2026
+STATEMENT SUMMARY
+Total Amount due             Previous Balance Purchases / Charges Cash Advances Payments / Credits
+= + + -
+`1,543.15
+`0.00 `1,543.15 `0.00 `0.00
+Minimum Amount due CREDIT SUMMARY
+`100.00
+Credit Limit (Including cash) Available Credit (Including cash) Cash Limit Available Cash
+`90,000.00 `88,456.85 `9,000.00 `9,000.00
+Date SerNo. Transaction Details Reward Intl.# Amount (in`)
+SPENDS OVERVIEW
+Points amount
+4000XXXXXXXX0001
+29/08/2026 14073990001 AMAZONGROCERY MUMBAI IN 2 270.00
+06/09/2026 14110010002 SAMPLE SUPERMART SAMPLECITY IN 12 1,273.15
+# International Spends
+100%
+ Apparel/Grocery-100%
+EARNINGS
+Earnings transfered to
+Earned
+Amazon Pay balance*
+For any query, you may write to us on help.amazonpaycc@icicibank.com or call us at 1800 102 0123.
+14 14
+*Earnings will be in the form of Amazon Pay balance.
+IMPORTANT MESSAGES
+ICICI Bank Credit Card GST Number: 27AAACI1195H3ZK
+Statement period : August 16, 2026 to September 15, 2026
+Place of supply: Maharashtra State Code: 27
+Invoice No: 1574150900000001 Page 1 of 1
+
+===POSITIONAL===
+CREDIT CARD STATEMENT|37.5|56.2
+15092026_1|72.1|87.5
+MR SAMPLE CARDHOLDER|38.3|95.3
+Flat 101 Sample Residency|38.3|103.8
+Sample Road, Sample Town|38.3|112.2
+MAHARASHTRA, SAMPLECITY 400001|38.3|137.6
+STATEMENT DATE|79.5|193.4
+September 15, 2026|63.9|205.3
+PAYMENT DUE DATE|74.9|223.9
+October 3, 2026|72.9|235.6
+STATEMENT SUMMARY|205.5|254.9
+Total Amount due             Previous Balance|81.0|274.1~Purchases / Charges|305.9|275.3~Cash Advances|403.7|275.3~Payments / Credits|488.2|275.3
+`1,543.15|89.9|289.0
+`0.00|238.8|292.5~`1,543.15|320.7|292.5~`0.00|418.4|292.5~`0.00|507.1|292.4
+Minimum Amount due|73.2|313.9~CREDIT SUMMARY|205.5|315.8
+`100.00|95.8|328.3
+`90,000.00|224.8|354.8~`88,456.85|316.8|354.8~`9,000.00|411.0|354.8~`9,000.00|509.8|354.8
+Date|207.8|376.2~SerNo.|262.4|376.2~Transaction Details|305.3|376.2~Reward|443.2|376.2~Intl.#|485.7|376.2~Amount (in`)|521.9|376.2
+SPENDS OVERVIEW|89.3|378.7
+4000XXXXXXXX0001|207.8|398.3
+29/08/2026|207.8|411.7~14073990001|252.3|411.7~AMAZONGROCERY MUMBAI IN|305.3|411.7~2|452.2|411.7~270.00|538.1|411.7
+06/09/2026|207.8|424.7~14110010002|252.3|424.7~SAMPLE SUPERMART SAMPLECITY IN|305.3|424.7~12|450.5|424.7~1,273.15|533.3|424.7
+EARNINGS|91.1|661.5
+Amazon Pay balance*|112.6|685.2
+Statement period : August 16, 2026 to September 15, 2026|41.0|761.7
