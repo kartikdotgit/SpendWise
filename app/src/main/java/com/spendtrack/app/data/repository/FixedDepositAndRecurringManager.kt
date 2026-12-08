@@ -121,7 +121,12 @@ internal class FixedDepositAndRecurringManager(
         database.updateSyncedFixedDeposit(
             fd.copy(
                 name = fd.name.trim(),
-                description = fd.description.trim()
+                description = fd.description.trim(),
+                syncId = previous.syncId,
+                syncStatus = previous.syncStatus,
+                updatedAt = previous.updatedAt,
+                serverUpdatedAt = previous.serverUpdatedAt,
+                deletedAt = previous.deletedAt,
             )
         )
     }
@@ -144,22 +149,26 @@ internal class FixedDepositAndRecurringManager(
 
         val interestPaise = (fd.maturityAmountPaise - fd.principalPaise).coerceAtLeast(0L)
         if (interestPaise > 0L) {
-            val category = database.ensureIncomeCategory(
-                name = "FD Interest",
-                fallbackNames = listOf("Interest"),
-            )
-            database.transactions().insert(
-                TransactionEntity(
-                    dateEpochDay = maturityEpochDay,
-                    description = "FD Maturity Interest - ${fd.name}",
-                    amountPaise = interestPaise,
-                    categoryId = category.id,
-                    accountId = account.id,
-                    type = TransactionType.INCOME,
-                    recordAsIncome = category.recordAsIncome
+            val expectedHash = "fd_maturity:${fd.syncId}"
+            val alreadyPosted = runCatching { database.syncQueries().getTransactionByExternalHash(expectedHash) }
+                .getOrNull()
+                ?.takeIf { it.deletedAt == null } != null
+            if (!alreadyPosted) {
+                val category = database.ensureIncomeCategory(name = "Interest")
+                database.transactions().insert(
+                    TransactionEntity(
+                        dateEpochDay = maturityEpochDay,
+                        description = "FD Maturity Interest - ${fd.name}",
+                        amountPaise = interestPaise,
+                        categoryId = category.id,
+                        accountId = account.id,
+                        type = TransactionType.INCOME,
+                        recordAsIncome = category.recordAsIncome,
+                        externalHash = expectedHash,
+                    )
                 )
-            )
-            notifySyncMutation(SyncTables.TRANSACTIONS)
+                notifySyncMutation(SyncTables.TRANSACTIONS)
+            }
         }
 
         database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + fd.maturityAmountPaise))
@@ -194,7 +203,18 @@ internal class FixedDepositAndRecurringManager(
         id
     }
 
-    suspend fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = database.updateSyncedRecurringTransaction(schedule)
+    suspend fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = database.withTransaction {
+        val previous = database.recurringTransactions().getById(schedule.id)
+        database.updateSyncedRecurringTransaction(
+            schedule.copy(
+                syncId = previous?.syncId ?: schedule.syncId,
+                syncStatus = previous?.syncStatus ?: schedule.syncStatus,
+                updatedAt = previous?.updatedAt ?: schedule.updatedAt,
+                serverUpdatedAt = previous?.serverUpdatedAt ?: schedule.serverUpdatedAt,
+                deletedAt = previous?.deletedAt ?: schedule.deletedAt,
+            )
+        )
+    }
 
     suspend fun deleteRecurringTransaction(schedule: RecurringTransactionEntity) = database.withTransaction {
         // Deleting schedule does NOT delete historical transactions that were already generated
@@ -234,8 +254,12 @@ internal class FixedDepositAndRecurringManager(
         var updatedSchedule = schedule
 
         while (currentNext <= todayEpochDay && (schedule.endDateEpochDay == null || currentNext <= schedule.endDateEpochDay)) {
+            val expectedHash = "recurring:${schedule.syncId}:$currentNext"
+            val alreadyByHash = runCatching { database.syncQueries().getTransactionByExternalHash(expectedHash) }
+                .getOrNull()
+                ?.takeIf { it.deletedAt == null }
             val alreadyGenerated = database.recurringOccurrences().hasOccurrence(schedule.id, currentNext)
-            if (!alreadyGenerated) {
+            if (!alreadyGenerated && alreadyByHash == null) {
                 val category = database.categories().getById(schedule.categoryId)
                 val transaction = TransactionEntity(
                     dateEpochDay = currentNext,
@@ -249,6 +273,7 @@ internal class FixedDepositAndRecurringManager(
                     sharedWith = schedule.sharedWith,
                     destinationAccountId = schedule.destinationAccountId,
                     recordAsIncome = category?.recordAsIncome ?: true,
+                    externalHash = expectedHash,
                 )
                 val txId = addTransactionFn(transaction)
                 database.recurringOccurrences().insert(

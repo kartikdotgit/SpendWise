@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
@@ -25,6 +26,138 @@ internal data class ReversedSettlementSummary(
     val hadAffectedBalanceAllocation: Boolean,
     val restoredSourceTransactionIds: Set<Long>,
 )
+
+internal sealed class LegacySettlementTarget {
+    abstract val personName: String
+    abstract val direction: OwedDirection
+
+    data class SourceExpenseTarget(
+        override val personName: String,
+        override val direction: OwedDirection,
+        val sourceTransactionId: Long,
+        val matchedOwedIds: List<Long>,
+    ) : LegacySettlementTarget()
+
+    data class NamedPersonFallbackTarget(
+        override val personName: String,
+        val normalizedPersonName: String,
+        override val direction: OwedDirection,
+    ) : LegacySettlementTarget()
+}
+
+internal object LegacySettlementFallbackResolver {
+    fun resolve(
+        tx: TransactionEntity,
+        allocationsForTx: List<SettlementAllocationEntity>,
+        linkedOwedForTx: OwedEntity?,
+        owed: List<OwedEntity>,
+        people: List<PersonEntity>,
+        normalizePersonName: (String) -> String,
+    ): LegacySettlementTarget? {
+        if (allocationsForTx.any { it.deletedAt == null } || linkedOwedForTx?.takeIf { it.deletedAt == null } != null) {
+            return null
+        }
+        if (!tx.isExcludedFromCalculations || tx.isLoanRepayment || tx.isSettlementRoundoff || tx.amountPaise <= 0L) {
+            return null
+        }
+        if (tx.type != TransactionType.INCOME && tx.type != TransactionType.EXPENSE) {
+            return null
+        }
+
+        val expectedDirection = if (tx.type == TransactionType.INCOME) {
+            OwedDirection.OWED_TO_ME
+        } else {
+            OwedDirection.I_OWE
+        }
+        val activeOwed = owed.filter { it.deletedAt == null }
+
+        // Tier 1: Exact originalExpenseId match against legacy settled IOU rows.
+        val sourceExpenseId = tx.originalExpenseId
+        if (sourceExpenseId != null) {
+            val candidates = activeOwed.filter {
+                !it.isSettlement &&
+                    it.sourceTransactionId == sourceExpenseId &&
+                    it.direction == expectedDirection &&
+                    it.repaidAmountPaise > 0L
+            }
+            if (candidates.isNotEmpty()) {
+                val parsedName = extractPersonNameFromPrefixes(
+                    description = tx.description,
+                    prefixes = if (tx.type == TransactionType.INCOME) TIER1_INCOME_PREFIXES else TIER1_EXPENSE_PREFIXES,
+                )
+                val parsedKey = parsedName?.let(normalizePersonName)?.takeIf { it.isNotBlank() }
+                if (parsedKey != null) {
+                    val matched = candidates.filter { normalizePersonName(it.personName) == parsedKey }
+                    if (matched.isNotEmpty()) {
+                        return LegacySettlementTarget.SourceExpenseTarget(
+                            personName = matched.first().personName,
+                            direction = expectedDirection,
+                            sourceTransactionId = sourceExpenseId,
+                            matchedOwedIds = matched.map { it.id },
+                        )
+                    }
+                }
+                val distinctKeys = candidates.map { normalizePersonName(it.personName) }.distinct()
+                if (distinctKeys.size == 1) {
+                    return LegacySettlementTarget.SourceExpenseTarget(
+                        personName = candidates.first().personName,
+                        direction = expectedDirection,
+                        sourceTransactionId = sourceExpenseId,
+                        matchedOwedIds = candidates.map { it.id },
+                    )
+                }
+            }
+        }
+
+        // Tier 2: Guarded pre-v22 Net / Single settlement prefix matching an existing person in People/Owed.
+        val tier2Name = extractPersonNameFromPrefixes(
+            description = tx.description,
+            prefixes = if (tx.type == TransactionType.INCOME) TIER2_INCOME_PREFIXES else TIER2_EXPENSE_PREFIXES,
+        ) ?: return null
+        val targetKey = normalizePersonName(tier2Name)
+        if (targetKey.isBlank()) return null
+
+        val matchingPeopleNames = people
+            .filter {
+                it.deletedAt == null &&
+                    (it.normalizedName == targetKey || normalizePersonName(it.name) == targetKey) &&
+                    it.name.isNotBlank()
+            }
+            .map { it.name.trim() }
+        val matchingOwedNames = activeOwed
+            .filter { normalizePersonName(it.personName) == targetKey && it.personName.isNotBlank() }
+            .map { it.personName.trim() }
+
+        val canonicalName = matchingPeopleNames.firstOrNull()
+            ?: matchingOwedNames.firstOrNull()
+            ?: return null
+
+        val hasSettledCandidate = activeOwed.any {
+            normalizePersonName(it.personName) == targetKey &&
+                it.direction == expectedDirection &&
+                !it.isSettlement &&
+                it.repaidAmountPaise > 0L
+        }
+        if (!hasSettledCandidate) return null
+
+        return LegacySettlementTarget.NamedPersonFallbackTarget(
+            personName = canonicalName,
+            normalizedPersonName = targetKey,
+            direction = expectedDirection,
+        )
+    }
+
+    private fun extractPersonNameFromPrefixes(description: String, prefixes: List<String>): String? {
+        val trimmed = description.trim()
+        val matchedPrefix = prefixes.firstOrNull { trimmed.startsWith(it, ignoreCase = true) } ?: return null
+        return trimmed.substring(matchedPrefix.length).substringBefore(':').trim().takeIf { it.isNotBlank() }
+    }
+
+    private val TIER1_INCOME_PREFIXES = listOf("Settlement from ", "Payment from ")
+    private val TIER1_EXPENSE_PREFIXES = listOf("Settlement to ", "Payment to ")
+    private val TIER2_INCOME_PREFIXES = listOf("Net Settlement from ", "Settlement from ")
+    private val TIER2_EXPENSE_PREFIXES = listOf("Net Settlement to ", "Settlement to ")
+}
 
 data class SettlementRoundOffResult(
     val cashTransactionId: Long?,
@@ -206,13 +339,25 @@ internal class SettlementLedgerManager(
                 accountId = accountId,
                 type = transactionType,
                 isExcludedFromCalculations = true,
-                originalExpenseId = owed.sourceTransactionId
+                originalExpenseId = owed.sourceTransactionId,
+                keepInAccountBalance = true,
             )
             val newId = database.transactions().insert(transaction)
             notifySyncMutation(SyncTables.TRANSACTIONS)
             database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + delta))
             newId
         }
+
+        upsertSettlementAllocation(
+            settlementTransactionId = txId,
+            owedId = owed.id,
+            appliedPaise = amountPaise,
+            personName = owed.personName,
+            direction = owed.direction,
+            dateEpochDay = dateEpochDay,
+            affectedAccountBalance = true,
+            accumulateIfActive = existingLinked != null,
+        )
 
         val originalAmt = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise else owed.amountPaise
         val newRepaid = owed.repaidAmountPaise + amountPaise
@@ -326,21 +471,14 @@ internal class SettlementLedgerManager(
             txDatesById = txDatesById,
         )
         val remainingReduction = (totalReduction - allocated).coerceAtLeast(0L)
-        if (remainingReduction > 0L) {
-            database.owed().insert(
-                OwedEntity(
-                    personName = displayName,
-                    amountPaise = 0L,
-                    direction = majorityDirection,
-                    note = desc,
-                    originalAmountPaise = remainingReduction,
-                    repaidAmountPaise = remainingReduction,
-                    isSettlement = true,
-                    dateEpochDay = dateEpochDay
-                )
-            )
-            notifySyncMutation(SyncTables.OWED)
-        }
+        recordUnbackedCarryOverReduction(
+            settlementTxId = txId,
+            displayName = displayName,
+            direction = majorityDirection,
+            unbackedPaise = remainingReduction,
+            note = desc,
+            dateEpochDay = dateEpochDay,
+        )
 
         onBalanceHistoryChanged(accountId, dateEpochDay)
         txId
@@ -371,6 +509,7 @@ internal class SettlementLedgerManager(
             isDisabled = false,
             recordAsIncome = true,
             externalKey = DefaultCategoryKeys.externalKeyFor(SETTLEMENT_ROUNDOFF_CATEGORY_NAME, isIncome),
+            updatedAt = 0L,
         )
         val id = database.categories().insert(entity)
         notifySyncMutation(SyncTables.CATEGORIES)
@@ -474,26 +613,20 @@ internal class SettlementLedgerManager(
                 txDatesById = txDatesById,
             )
             remainingToAllocate = (originalPending - cashCoveredNet).coerceAtLeast(0L)
-            if (allocatedMajority < offsetTotal + cashCoveredNet) {
-                val unbacked = (offsetTotal + cashCoveredNet) - allocatedMajority
-                // Fallback only if legacy unlinked settlement rows existed without open IOUs.
-                val existingIouRemaining = openEntries.count { it.direction == majorityDirection }
-                if (existingIouRemaining == 0 && unbacked > 0L) {
-                    database.owed().insert(
-                        OwedEntity(
-                            personName = displayName,
-                            amountPaise = 0L,
-                            direction = majorityDirection,
-                            note = if (settlementNote.isNotBlank()) settlementNote.trim()
-                            else if (isIncoming) "Net Settlement from $displayName"
-                            else "Net Settlement to $displayName",
-                            originalAmountPaise = unbacked,
-                            repaidAmountPaise = unbacked,
-                            isSettlement = true,
-                            dateEpochDay = dateEpochDay,
-                        )
-                    )
-                }
+            val cashReduction = offsetTotal + cashCoveredNet
+            val unbackedCash = (cashReduction - allocatedMajority).coerceAtLeast(0L)
+            if (unbackedCash > 0L) {
+                val cashNote = if (settlementNote.isNotBlank()) settlementNote.trim()
+                else if (isIncoming) "Net Settlement from $displayName"
+                else "Net Settlement to $displayName"
+                recordUnbackedCarryOverReduction(
+                    settlementTxId = insertedCashId,
+                    displayName = displayName,
+                    direction = majorityDirection,
+                    unbackedPaise = unbackedCash,
+                    note = cashNote,
+                    dateEpochDay = dateEpochDay,
+                )
             }
         }
 
@@ -525,16 +658,38 @@ internal class SettlementLedgerManager(
                     it.linkedTransactionId == null &&
                     it.amountPaise > 0L
             }
-            allocateOpenMajorityEntriesFifo(
+            val roundOffBudget = offsetTotal + remainingToAllocate
+            val allocatedRoundOff = allocateOpenMajorityEntriesFifo(
                 openEntries = refreshedEntries,
                 majorityDirection = majorityDirection,
-                budgetPaise = offsetTotal + remainingToAllocate,
+                budgetPaise = roundOffBudget,
                 settlementTxId = roundOffTxId,
                 personName = displayName,
                 dateEpochDay = dateEpochDay,
                 affectedAccountBalance = false,
                 txDatesById = txDatesById,
             )
+            val unbackedRoundOff = (roundOffBudget - allocatedRoundOff).coerceAtLeast(0L)
+            if (unbackedRoundOff > 0L) {
+                val roundOffCarryNote = if (actualAmountPaise == 0L) {
+                    buildZeroCashWriteOffNote(originalPending, displayName)
+                } else {
+                    buildRoundOffNoteWithPayment(
+                        originalPendingPaise = originalPending,
+                        actualSettledPaise = actualAmountPaise,
+                        personName = displayName,
+                        diffPaise = kotlin.math.abs(originalPending - actualAmountPaise),
+                    )
+                }
+                recordUnbackedCarryOverReduction(
+                    settlementTxId = roundOffTxId,
+                    displayName = displayName,
+                    direction = majorityDirection,
+                    unbackedPaise = unbackedRoundOff,
+                    note = roundOffCarryNote,
+                    dateEpochDay = dateEpochDay,
+                )
+            }
         }
 
         if (actualAmountPaise > 0L && accountId != null) {
@@ -605,16 +760,14 @@ internal class SettlementLedgerManager(
             )
             cashTxId = insertedCashId
             val cashApplied = minOf(actualAmountPaise, originalPending)
-            database.settlementAllocations().insert(
-                SettlementAllocationEntity(
-                    settlementTransactionId = insertedCashId,
-                    owedId = owed.id,
-                    appliedPaise = cashApplied,
-                    personName = displayName,
-                    direction = owed.direction,
-                    dateEpochDay = dateEpochDay,
-                    affectedAccountBalance = true,
-                )
+            upsertSettlementAllocation(
+                settlementTransactionId = insertedCashId,
+                owedId = owed.id,
+                appliedPaise = cashApplied,
+                personName = displayName,
+                direction = owed.direction,
+                dateEpochDay = dateEpochDay,
+                affectedAccountBalance = true,
             )
         }
 
@@ -629,16 +782,14 @@ internal class SettlementLedgerManager(
 
         if (actualAmountPaise < originalPending) {
             val roundOffApplied = originalPending - actualAmountPaise
-            database.settlementAllocations().insert(
-                SettlementAllocationEntity(
-                    settlementTransactionId = roundOffTxId,
-                    owedId = owed.id,
-                    appliedPaise = roundOffApplied,
-                    personName = displayName,
-                    direction = owed.direction,
-                    dateEpochDay = dateEpochDay,
-                    affectedAccountBalance = false,
-                )
+            upsertSettlementAllocation(
+                settlementTransactionId = roundOffTxId,
+                owedId = owed.id,
+                appliedPaise = roundOffApplied,
+                personName = displayName,
+                direction = owed.direction,
+                dateEpochDay = dateEpochDay,
+                affectedAccountBalance = false,
             )
         }
 
@@ -765,18 +916,15 @@ internal class SettlementLedgerManager(
                     repaidAmountPaise = entry.repaidAmountPaise + applied,
                 )
             )
-            database.settlementAllocations().insert(
-                SettlementAllocationEntity(
-                    settlementTransactionId = settlementTxId,
-                    owedId = entry.id,
-                    appliedPaise = applied,
-                    personName = personName,
-                    direction = entry.direction,
-                    dateEpochDay = dateEpochDay,
-                    affectedAccountBalance = affectedAccountBalance,
-                )
+            upsertSettlementAllocation(
+                settlementTransactionId = settlementTxId,
+                owedId = entry.id,
+                appliedPaise = applied,
+                personName = personName,
+                direction = entry.direction,
+                dateEpochDay = dateEpochDay,
+                affectedAccountBalance = affectedAccountBalance,
             )
-            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             offsetTotal += applied
         }
         return offsetTotal
@@ -813,22 +961,172 @@ internal class SettlementLedgerManager(
                     repaidAmountPaise = nextRepaid,
                 )
             )
-            database.settlementAllocations().insert(
-                SettlementAllocationEntity(
-                    settlementTransactionId = settlementTxId,
-                    owedId = entry.id,
-                    appliedPaise = deduct,
-                    personName = personName,
-                    direction = majorityDirection,
-                    dateEpochDay = dateEpochDay,
-                    affectedAccountBalance = affectedAccountBalance,
-                )
+            upsertSettlementAllocation(
+                settlementTransactionId = settlementTxId,
+                owedId = entry.id,
+                appliedPaise = deduct,
+                personName = personName,
+                direction = majorityDirection,
+                dateEpochDay = dateEpochDay,
+                affectedAccountBalance = affectedAccountBalance,
             )
-            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             allocated += deduct
             remaining -= deduct
         }
         return allocated
+    }
+
+    private suspend fun upsertSettlementAllocation(
+        settlementTransactionId: Long,
+        owedId: Long,
+        appliedPaise: Long,
+        personName: String,
+        direction: OwedDirection,
+        dateEpochDay: Long,
+        affectedAccountBalance: Boolean,
+        accumulateIfActive: Boolean = false,
+    ) {
+        val activeExisting = database.settlementAllocations()
+            .getByTransactionId(settlementTransactionId)
+            .firstOrNull { it.deletedAt == null && it.owedId == owedId }
+        if (activeExisting != null) {
+            val nextApplied = if (accumulateIfActive) activeExisting.appliedPaise + appliedPaise else appliedPaise
+            database.updateSyncedSettlementAllocation(
+                activeExisting.copy(
+                    appliedPaise = nextApplied,
+                    personName = personName,
+                    direction = direction,
+                    dateEpochDay = dateEpochDay,
+                    affectedAccountBalance = if (accumulateIfActive) {
+                        activeExisting.affectedAccountBalance || affectedAccountBalance
+                    } else {
+                        affectedAccountBalance
+                    },
+                )
+            )
+            return
+        }
+
+        val tombstone = runCatching {
+            database.syncQueries().getSettlementAllocationByTxAndOwed(settlementTransactionId, owedId)
+        }.getOrNull()
+        if (tombstone != null) {
+            val now = System.currentTimeMillis()
+            val nextStatus = if (tombstone.serverUpdatedAt != null) {
+                SyncStatus.PENDING_UPDATE
+            } else {
+                SyncStatus.PENDING_CREATE
+            }
+            database.settlementAllocations().update(
+                tombstone.copy(
+                    appliedPaise = appliedPaise,
+                    personName = personName,
+                    direction = direction,
+                    dateEpochDay = dateEpochDay,
+                    affectedAccountBalance = affectedAccountBalance,
+                    deletedAt = null,
+                    updatedAt = now,
+                    syncStatus = nextStatus,
+                )
+            )
+            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
+            return
+        }
+
+        database.settlementAllocations().insert(
+            SettlementAllocationEntity(
+                settlementTransactionId = settlementTransactionId,
+                owedId = owedId,
+                appliedPaise = appliedPaise,
+                personName = personName,
+                direction = direction,
+                dateEpochDay = dateEpochDay,
+                affectedAccountBalance = affectedAccountBalance,
+            )
+        )
+        notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
+    }
+
+    private suspend fun upsertLinkedSettlementOwed(entry: OwedEntity) {
+        val linkedTxId = requireNotNull(entry.linkedTransactionId) {
+            "linkedTransactionId is required for linked settlement owed rows"
+        }
+        val activeExisting = database.owed().getByLinkedTransactionId(linkedTxId)?.takeIf { it.deletedAt == null }
+        if (activeExisting != null) {
+            database.updateSyncedOwed(
+                activeExisting.copy(
+                    personName = entry.personName,
+                    amountPaise = entry.amountPaise,
+                    direction = entry.direction,
+                    note = entry.note,
+                    sourceTransactionId = entry.sourceTransactionId,
+                    originalAmountPaise = entry.originalAmountPaise,
+                    repaidAmountPaise = entry.repaidAmountPaise,
+                    linkedTransactionId = linkedTxId,
+                    isSettlement = entry.isSettlement,
+                    dateEpochDay = entry.dateEpochDay,
+                )
+            )
+            return
+        }
+
+        val tombstone = runCatching {
+            database.syncQueries().getOwedByLinkedTransactionIncludingDeleted(linkedTxId)
+        }.getOrNull()
+        if (tombstone != null) {
+            val now = System.currentTimeMillis()
+            val nextStatus = if (tombstone.serverUpdatedAt != null) {
+                SyncStatus.PENDING_UPDATE
+            } else {
+                SyncStatus.PENDING_CREATE
+            }
+            database.owed().update(
+                tombstone.copy(
+                    personName = entry.personName,
+                    amountPaise = entry.amountPaise,
+                    direction = entry.direction,
+                    note = entry.note,
+                    sourceTransactionId = entry.sourceTransactionId,
+                    originalAmountPaise = entry.originalAmountPaise,
+                    repaidAmountPaise = entry.repaidAmountPaise,
+                    linkedTransactionId = linkedTxId,
+                    isSettlement = entry.isSettlement,
+                    dateEpochDay = entry.dateEpochDay,
+                    deletedAt = null,
+                    updatedAt = now,
+                    syncStatus = nextStatus,
+                )
+            )
+            notifySyncMutation(SyncTables.OWED)
+            return
+        }
+
+        database.owed().insert(entry)
+        notifySyncMutation(SyncTables.OWED)
+    }
+
+    private suspend fun recordUnbackedCarryOverReduction(
+        settlementTxId: Long,
+        displayName: String,
+        direction: OwedDirection,
+        unbackedPaise: Long,
+        note: String,
+        dateEpochDay: Long,
+    ) {
+        if (unbackedPaise <= 0L) return
+        upsertLinkedSettlementOwed(
+            OwedEntity(
+                personName = displayName,
+                amountPaise = 0L,
+                direction = direction,
+                note = note,
+                originalAmountPaise = unbackedPaise,
+                repaidAmountPaise = unbackedPaise,
+                linkedTransactionId = settlementTxId,
+                isSettlement = true,
+                dateEpochDay = dateEpochDay,
+            )
+        )
     }
 
     suspend fun squareOffPersonBalances(normalizedPersonName: String): Int = database.withTransaction {
@@ -864,38 +1162,100 @@ internal class SettlementLedgerManager(
     internal suspend fun reverseSettlementAllocationsForTransaction(transactionId: Long): ReversedSettlementSummary {
         val allocations = database.settlementAllocations().getByTransactionId(transactionId)
         val legacyLinked = database.owed().getByLinkedTransactionId(transactionId)
+        val tx = database.transactions().getById(transactionId)
         if (allocations.isEmpty() && legacyLinked == null) {
-            return ReversedSettlementSummary(false, false, emptySet())
+            return reverseLegacyUnallocatedSettlement(tx, allocations)
         }
         val restoredSources = hashSetOf<Long>()
         var affectedBalance = false
         for (alloc in allocations) {
             if (alloc.affectedAccountBalance) affectedBalance = true
             database.owed().getById(alloc.owedId)?.let { owed ->
-                owed.sourceTransactionId?.let { restoredSources += it }
-                val nextRepaid = (owed.repaidAmountPaise - alloc.appliedPaise).coerceAtLeast(0L)
-                val orig = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise
-                else (owed.amountPaise + owed.repaidAmountPaise)
-                val nextAmount = (orig - nextRepaid).coerceAtLeast(0L)
-                database.updateSyncedOwed(
-                    owed.copy(
-                        amountPaise = nextAmount,
-                        originalAmountPaise = orig,
-                        repaidAmountPaise = nextRepaid
-                    )
-                )
+                restoreOwedRepayment(owed, alloc.appliedPaise, restoredSources)
             }
         }
         if (allocations.isNotEmpty()) {
             database.smartDeleteSettlementAllocationsByTransaction(transactionId)
         }
         if (legacyLinked != null) {
+            if (tx != null && (tx.keepInAccountBalance || (!tx.isSettlementRoundoff && tx.affectsWalletBalance))) {
+                affectedBalance = true
+            }
             database.smartDeleteOwedByLinkedTransaction(transactionId)
         }
         return ReversedSettlementSummary(
             hadAnyLink = true,
             hadAffectedBalanceAllocation = affectedBalance,
             restoredSourceTransactionIds = restoredSources,
+        )
+    }
+
+    private suspend fun reverseLegacyUnallocatedSettlement(
+        tx: TransactionEntity?,
+        allocations: List<SettlementAllocationEntity>,
+    ): ReversedSettlementSummary {
+        val targetTx = tx ?: return ReversedSettlementSummary(false, false, emptySet())
+        val allOwed = database.owed().observeAll().first()
+        val people = runCatching { database.people().observeAll().first() }.getOrDefault(emptyList())
+        val fallback = LegacySettlementFallbackResolver.resolve(
+            tx = targetTx,
+            allocationsForTx = allocations,
+            linkedOwedForTx = null,
+            owed = allOwed,
+            people = people,
+            normalizePersonName = normalizePersonName,
+        ) ?: return ReversedSettlementSummary(false, false, emptySet())
+
+        val candidateRows = when (fallback) {
+            is LegacySettlementTarget.SourceExpenseTarget -> allOwed.filter {
+                it.deletedAt == null && it.id in fallback.matchedOwedIds && it.repaidAmountPaise > 0L
+            }
+            is LegacySettlementTarget.NamedPersonFallbackTarget -> allOwed.filter {
+                it.deletedAt == null &&
+                    normalizePersonName(it.personName) == fallback.normalizedPersonName &&
+                    it.direction == fallback.direction &&
+                    !it.isSettlement &&
+                    it.repaidAmountPaise > 0L
+            }
+        }.sortedByDescending { it.id }
+
+        val restoredSources = hashSetOf<Long>()
+        var remainingToRestore = targetTx.amountPaise
+        var reversedAny = false
+        for (owed in candidateRows) {
+            if (remainingToRestore <= 0L) break
+            val restorePaise = minOf(owed.repaidAmountPaise, remainingToRestore)
+            if (restorePaise <= 0L) continue
+            restoreOwedRepayment(owed, restorePaise, restoredSources)
+            remainingToRestore -= restorePaise
+            reversedAny = true
+        }
+        if (!reversedAny) {
+            return ReversedSettlementSummary(false, false, emptySet())
+        }
+        return ReversedSettlementSummary(
+            hadAnyLink = true,
+            hadAffectedBalanceAllocation = targetTx.keepInAccountBalance || reversedAny,
+            restoredSourceTransactionIds = restoredSources,
+        )
+    }
+
+    private suspend fun restoreOwedRepayment(
+        owed: OwedEntity,
+        restorePaise: Long,
+        restoredSources: MutableSet<Long>,
+    ) {
+        owed.sourceTransactionId?.let { restoredSources += it }
+        val nextRepaid = (owed.repaidAmountPaise - restorePaise).coerceAtLeast(0L)
+        val orig = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise
+        else (owed.amountPaise + owed.repaidAmountPaise)
+        val nextAmount = (orig - nextRepaid).coerceAtLeast(0L)
+        database.updateSyncedOwed(
+            owed.copy(
+                amountPaise = nextAmount,
+                originalAmountPaise = orig,
+                repaidAmountPaise = nextRepaid,
+            )
         )
     }
 
@@ -923,18 +1283,15 @@ internal class SettlementLedgerManager(
                     repaidAmountPaise = entry.repaidAmountPaise + applied
                 )
             )
-            database.settlementAllocations().insert(
-                SettlementAllocationEntity(
-                    settlementTransactionId = tx.id,
-                    owedId = entry.id,
-                    appliedPaise = applied,
-                    personName = personName,
-                    direction = entry.direction,
-                    dateEpochDay = tx.dateEpochDay,
-                    affectedAccountBalance = affectedAccountBalance,
-                )
+            upsertSettlementAllocation(
+                settlementTransactionId = tx.id,
+                owedId = entry.id,
+                appliedPaise = applied,
+                personName = personName,
+                direction = entry.direction,
+                dateEpochDay = tx.dateEpochDay,
+                affectedAccountBalance = affectedAccountBalance,
             )
-            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             offsetTotal += applied
         }
 
@@ -959,18 +1316,15 @@ internal class SettlementLedgerManager(
                     repaidAmountPaise = nextRepaid
                 )
             )
-            database.settlementAllocations().insert(
-                SettlementAllocationEntity(
-                    settlementTransactionId = tx.id,
-                    owedId = entry.id,
-                    appliedPaise = deduct,
-                    personName = personName,
-                    direction = targetDirection,
-                    dateEpochDay = tx.dateEpochDay,
-                    affectedAccountBalance = affectedAccountBalance,
-                )
+            upsertSettlementAllocation(
+                settlementTransactionId = tx.id,
+                owedId = entry.id,
+                appliedPaise = deduct,
+                personName = personName,
+                direction = targetDirection,
+                dateEpochDay = tx.dateEpochDay,
+                affectedAccountBalance = affectedAccountBalance,
             )
-            notifySyncMutation(SyncTables.SETTLEMENT_ALLOCATIONS)
             entry.sourceTransactionId?.let { allocatedSourceIds += it }
             remaining -= deduct
         }
@@ -980,7 +1334,7 @@ internal class SettlementLedgerManager(
                 if (targetDirection == OwedDirection.OWED_TO_ME) "Excess settlement from $personName"
                 else "Advance settlement to $personName"
             }
-            database.owed().insert(
+            upsertLinkedSettlementOwed(
                 OwedEntity(
                     personName = personName,
                     amountPaise = remaining,

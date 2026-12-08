@@ -31,6 +31,13 @@ private class AndroidSyncEnvironment(
         runCatching { client.auth.awaitInitialization() }
         return client.auth.currentUserOrNull()?.id
     }
+
+    override fun isInitialPullCompleted(): Boolean =
+        SyncPreferences.isInitialPullCompleted(appContext)
+
+    override fun markInitialPullCompleted() {
+        SyncPreferences.setInitialPullCompleted(appContext, true)
+    }
 }
 
 internal object SyncEngineProvider {

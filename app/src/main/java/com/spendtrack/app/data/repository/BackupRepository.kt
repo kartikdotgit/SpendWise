@@ -130,7 +130,7 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 val isIncome = o.getBoolean("income")
                 val isFallback = o.getBoolean("fallback")
                 val isSystemCategory = o.optBoolean("isSystemCategory", false)
-                val explicitKey = o.optString("externalKey").nullIfBlank()
+                val explicitKey = DefaultCategoryKeys.normalizeExternalKey(o.optString("externalKey"))
                 val candidateKey = explicitKey ?: DefaultCategoryKeys.canonicalKeyFor(
                     name = catName,
                     isIncomeCategory = isIncome,
@@ -181,6 +181,8 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 entity.copy(externalKey = resolvedKey)
             }
             val restoredCategoryIds = restoredCategories.mapTo(HashSet()) { it.id }
+            val fallbackExpenseCatId = DataHealthAuditor.resolveFallbackCategory(isIncome = false, allCategories = restoredCategories)?.id ?: 0L
+            val fallbackIncomeCatId = DataHealthAuditor.resolveFallbackCategory(isIncome = true, allCategories = restoredCategories)?.id ?: 0L
             database.categories().insertAll(restoredCategories)
 
             val seenLoanSyncIds = HashSet<String>()
@@ -216,13 +218,19 @@ class BackupRepository(private val database: SpendTrackDatabase) {
                 val isSettlementRoundoff = o.optBoolean("isSettlementRoundoff", false)
                 val affectsWalletBalance = o.optBoolean("affectsWalletBalance", !isSettlementRoundoff)
                 val rawCatId = o.getLong("category")
+                val resolvedCategoryId = when {
+                    type == TransactionType.TRANSFER -> 0L
+                    rawCatId > 0L && rawCatId in restoredCategoryIds -> rawCatId
+                    rawCatId > 0L -> if (type == TransactionType.INCOME) fallbackIncomeCatId else fallbackExpenseCatId
+                    else -> 0L
+                }
                 val rawAccId = o.getLong("account")
                 TransactionEntity(
                     id = o.getLong("id"),
                     dateEpochDay = o.getLong("date"),
                     description = o.getString("description"),
                     amountPaise = amountPaise,
-                    categoryId = rawCatId.takeIf { it > 0L && it in restoredCategoryIds } ?: 0L,
+                    categoryId = resolvedCategoryId,
                     accountId = rawAccId.takeIf { it > 0L && it in restoredAccountIds } ?: 0L,
                     type = type,
                     isShared = o.getBoolean("shared"),
@@ -480,12 +488,18 @@ class BackupRepository(private val database: SpendTrackDatabase) {
             val seenMerchantSyncIds = HashSet<String>()
             database.merchantRules().insertAll(
                 array("merchantRules").objects { o ->
-                    val categoryId = o.getLong("categoryId")
-                    if (categoryId !in restoredCategoryIds) return@objects null
                     val defaultType = runCatching { TransactionType.valueOf(o.optString("defaultType", "EXPENSE")) }.getOrDefault(TransactionType.EXPENSE)
+                    val rawCategoryId = o.getLong("categoryId")
+                    val resolvedRuleCategoryId = when {
+                        defaultType == TransactionType.TRANSFER -> 0L
+                        rawCategoryId > 0L && rawCategoryId in restoredCategoryIds -> rawCategoryId
+                        defaultType == TransactionType.INCOME && fallbackIncomeCatId > 0L -> fallbackIncomeCatId
+                        defaultType == TransactionType.EXPENSE && fallbackExpenseCatId > 0L -> fallbackExpenseCatId
+                        else -> return@objects null
+                    }
                     MerchantRuleEntity(
                         normalizedMerchant = o.getString("normalizedMerchant"),
-                        categoryId = categoryId,
+                        categoryId = resolvedRuleCategoryId,
                         defaultType = defaultType,
                         matchCount = o.optInt("matchCount", 1).coerceAtLeast(1),
                         lastUpdatedAt = o.optLong("lastUpdatedAt", System.currentTimeMillis()),

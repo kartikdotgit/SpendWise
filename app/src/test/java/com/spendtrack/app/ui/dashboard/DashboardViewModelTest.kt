@@ -471,4 +471,122 @@ class DashboardViewModelTest {
         viewModelStore.clear()
         advanceUntilIdle()
     }
+
+    @Test
+    fun editTransactionCategory_updatesTopBudgetsWithoutStaleBillsTotal() = runTest(testDispatcher) {
+        val dataSource = FakeDashboardDataSource()
+        val viewModel = createViewModel(dataSource)
+        val emitted = mutableListOf<DashboardUiState>()
+        val job = viewModel.uiState.onEach { emitted.add(it) }.launchIn(this)
+        runCurrent()
+
+        val account = AccountEntity(id = 1L, name = "Bank", balancePaise = 10_000_00L)
+        val billsCat = CategoryEntity(id = 1L, name = "Bills")
+        val otherCat = CategoryEntity(id = 2L, name = "Other", isSystemFallback = true)
+        val billsBudget = BudgetEntity(id = 1L, categoryId = 1L, monthKey = fixedMonth.toString(), limitPaise = 1_000_00L)
+        val otherBudget = BudgetEntity(id = 2L, categoryId = 2L, monthKey = fixedMonth.toString(), limitPaise = 1_000_00L)
+        val tx = TransactionEntity(
+            id = 10L,
+            dateEpochDay = fixedToday.toEpochDay(),
+            description = "Electric",
+            amountPaise = 600_00L,
+            categoryId = billsCat.id,
+            accountId = account.id,
+            type = TransactionType.EXPENSE,
+        )
+
+        dataSource.accountsFlow.emit(listOf(account))
+        dataSource.categoriesFlow.emit(listOf(billsCat, otherCat))
+        dataSource.transactionsFlow.emit(listOf(tx))
+        dataSource.budgetsFlow.emit(listOf(billsBudget, otherBudget))
+        dataSource.fixedDepositsFlow.emit(emptyList())
+        dataSource.loansFlow.emit(emptyList())
+        dataSource.owedFlow.emit(emptyList())
+        dataSource.pendingDraftCountFlow.emit(0)
+        advanceUntilIdle()
+
+        val beforeEdit = emitted.last() as DashboardUiState.Ready
+        assertEquals(600_00L, beforeEdit.topBudgets.first { it.categoryId == billsCat.id }.spentPaise)
+        assertEquals("60%", beforeEdit.topBudgets.first { it.categoryId == billsCat.id }.utilizationPercentageFormatted)
+        assertEquals(0L, beforeEdit.topBudgets.first { it.categoryId == otherCat.id }.spentPaise)
+
+        // Category edit emission -> Bills drops to 0%, Other becomes 60%
+        dataSource.transactionsFlow.emit(listOf(tx.copy(categoryId = otherCat.id)))
+        advanceUntilIdle()
+
+        val afterEdit = emitted.last() as DashboardUiState.Ready
+        assertEquals(0L, afterEdit.topBudgets.first { it.categoryId == billsCat.id }.spentPaise)
+        assertEquals("0%", afterEdit.topBudgets.first { it.categoryId == billsCat.id }.utilizationPercentageFormatted)
+        assertEquals(600_00L, afterEdit.topBudgets.first { it.categoryId == otherCat.id }.spentPaise)
+        assertEquals("60%", afterEdit.topBudgets.first { it.categoryId == otherCat.id }.utilizationPercentageFormatted)
+        assertEquals(600_00L, afterEdit.monthSpendingPaise)
+
+        job.cancel()
+        viewModelStore.clear()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun deleteBillsTransactionAndReAddUnderOther_recalculatesBudgetsAndDailySeries() = runTest(testDispatcher) {
+        val dataSource = FakeDashboardDataSource()
+        val viewModel = createViewModel(dataSource)
+        val emitted = mutableListOf<DashboardUiState>()
+        val job = viewModel.uiState.onEach { emitted.add(it) }.launchIn(this)
+        runCurrent()
+
+        val account = AccountEntity(id = 1L, name = "Bank", balancePaise = 10_000_00L)
+        val billsCat = CategoryEntity(id = 1L, name = "Bills")
+        val otherCat = CategoryEntity(id = 2L, name = "Other", isSystemFallback = true)
+        val billsBudget = BudgetEntity(id = 1L, categoryId = 1L, monthKey = fixedMonth.toString(), limitPaise = 1_000_00L)
+        val otherBudget = BudgetEntity(id = 2L, categoryId = 2L, monthKey = fixedMonth.toString(), limitPaise = 1_000_00L)
+        val billsTx = TransactionEntity(
+            id = 20L,
+            dateEpochDay = fixedToday.toEpochDay(),
+            description = "Water Bill",
+            amountPaise = 500_00L,
+            categoryId = billsCat.id,
+            accountId = account.id,
+            type = TransactionType.EXPENSE,
+        )
+
+        dataSource.accountsFlow.emit(listOf(account))
+        dataSource.categoriesFlow.emit(listOf(billsCat, otherCat))
+        dataSource.transactionsFlow.emit(listOf(billsTx))
+        dataSource.budgetsFlow.emit(listOf(billsBudget, otherBudget))
+        dataSource.fixedDepositsFlow.emit(emptyList())
+        dataSource.loansFlow.emit(emptyList())
+        dataSource.owedFlow.emit(emptyList())
+        dataSource.pendingDraftCountFlow.emit(0)
+        advanceUntilIdle()
+
+        val initial = emitted.last() as DashboardUiState.Ready
+        assertEquals(500_00L, initial.dailySpendingSeries.totalPaise)
+        assertEquals("50%", initial.topBudgets.first { it.categoryId == billsCat.id }.utilizationPercentageFormatted)
+
+        // Step 1: Delete accidental Bills transaction
+        dataSource.transactionsFlow.emit(emptyList())
+        dataSource.accountsFlow.emit(listOf(account.copy(balancePaise = 10_500_00L)))
+        advanceUntilIdle()
+
+        val afterDelete = emitted.last() as DashboardUiState.Ready
+        assertEquals(0L, afterDelete.dailySpendingSeries.totalPaise)
+        assertEquals(0L, afterDelete.monthSpendingPaise)
+        assertEquals("0%", afterDelete.topBudgets.first { it.categoryId == billsCat.id }.utilizationPercentageFormatted)
+
+        // Step 2: Re-add under Other category
+        val reAddedTx = billsTx.copy(id = 21L, categoryId = otherCat.id)
+        dataSource.transactionsFlow.emit(listOf(reAddedTx))
+        dataSource.accountsFlow.emit(listOf(account))
+        advanceUntilIdle()
+
+        val afterReAdd = emitted.last() as DashboardUiState.Ready
+        assertEquals(500_00L, afterReAdd.dailySpendingSeries.totalPaise)
+        assertEquals(500_00L, afterReAdd.monthSpendingPaise)
+        assertEquals("0%", afterReAdd.topBudgets.first { it.categoryId == billsCat.id }.utilizationPercentageFormatted)
+        assertEquals("50%", afterReAdd.topBudgets.first { it.categoryId == otherCat.id }.utilizationPercentageFormatted)
+
+        job.cancel()
+        viewModelStore.clear()
+        advanceUntilIdle()
+    }
 }

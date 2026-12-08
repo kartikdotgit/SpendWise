@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.repository.SettlementDeleteMode
@@ -110,6 +111,7 @@ internal fun Spending(
     accounts: List<AccountEntity>,
     owed: List<OwedEntity> = emptyList(),
     settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+    people: List<PersonEntity> = emptyList(),
     remove: (Long, Boolean) -> Unit,
     bottomContentPadding: Dp,
     listState: LazyListState,
@@ -155,10 +157,10 @@ internal fun Spending(
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val linkedSettlementByTxId by produceState(
         initialValue = emptyMap<Long, String>(),
-        owed, settlementAllocations, transactions
+        owed, settlementAllocations, transactions, people
     ) {
         value = withContext(Dispatchers.Default) {
-            resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions)
+            resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions, people)
         }
     }
 

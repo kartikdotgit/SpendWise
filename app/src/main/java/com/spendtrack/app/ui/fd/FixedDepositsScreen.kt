@@ -690,7 +690,15 @@ fun FixedDepositFormScreen(
                 val linkedAccount = selectedAccount ?: return@Button
                 haptics.confirm()
                 onSave(
-                    FixedDepositEntity(
+                    (initial ?: FixedDepositEntity(
+                        name = name.trim(),
+                        linkedAccountId = linkedAccount.id,
+                        principalPaise = principalPaise,
+                        interestRateBps = rateBps,
+                        startDateEpochDay = startDateEpochDay,
+                        maturityDateEpochDay = maturityDateEpochDay,
+                        maturityAmountPaise = calculatedMaturityAmountPaise,
+                    )).copy(
                         id = initial?.id ?: 0L,
                         name = name.trim(),
                         linkedAccountId = linkedAccount.id,

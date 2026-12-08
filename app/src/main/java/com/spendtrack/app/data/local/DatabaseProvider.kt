@@ -18,7 +18,7 @@ object DatabaseProvider {
                 context.applicationContext,
                 SpendTrackDatabase::class.java,
                 BuildConfig.DB_NAME,
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27)
                 .build()
                 .also { instance = it }
         }
@@ -401,6 +401,350 @@ object DatabaseProvider {
                 )
                 """.trimIndent()
             )
+        }
+    }
+
+    internal val MIGRATION_26_27 = object : Migration(26, 27) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // 1. Rebuild index_owed_linkedTransactionId and index_settlement_allocations_settlementTransactionId_owedId
+            // non-uniquely so multiple tombstones never collide on re-link.
+            db.execSQL("DROP INDEX IF EXISTS `index_owed_linkedTransactionId`")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_owed_linkedTransactionId` ON `owed` (`linkedTransactionId`)")
+            db.execSQL("DROP INDEX IF EXISTS `index_settlement_allocations_settlementTransactionId_owedId`")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_settlement_allocations_settlementTransactionId_owedId` ON `settlement_allocations` (`settlementTransactionId`, `owedId`)")
+
+            // 2. Standardize onto the 19 canonical categories in strict safe order:
+            // (0) create missing canonical targets temporarily with externalKey = NULL,
+            // (a) remap referencing rows (transactions, budgets, recurring_transactions, merchant_rules),
+            // (b) soft-delete redundant legacy/duplicate categories (clearing externalKey = NULL first),
+            // (c) adopt/update canonical targets with their canonical externalKey and flags.
+            val now = System.currentTimeMillis()
+            data class CategoryMigRow(
+                val id: Long,
+                val name: String,
+                val isIncome: Boolean,
+                val isFallback: Boolean,
+                val isSystem: Boolean,
+                val externalKey: String?,
+                val deletedAt: Long?,
+            )
+
+            val allCategories = mutableListOf<CategoryMigRow>()
+            db.query(
+                "SELECT `id`, `name`, `isIncomeCategory`, `isSystemFallback`, `isSystemCategory`, `externalKey`, `deletedAt` FROM `categories` ORDER BY `id` ASC"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    allCategories += CategoryMigRow(
+                        id = cursor.getLong(0),
+                        name = cursor.getString(1),
+                        isIncome = cursor.getInt(2) != 0,
+                        isFallback = cursor.getInt(3) != 0,
+                        isSystem = cursor.getInt(4) != 0,
+                        externalKey = if (cursor.isNull(5)) null else cursor.getString(5),
+                        deletedAt = if (cursor.isNull(6)) null else cursor.getLong(6),
+                    )
+                }
+            }
+
+            val categoriesById = allCategories.associateBy { it.id }
+            val activeCategories = allCategories.filter { it.deletedAt == null }
+            val claimedWinnerIds = HashSet<Long>()
+            val winnerIdByExternalKey = HashMap<String, Long>()
+
+            // Pick existing active canonical winners strictly by normalized (name, isIncomeCategory)
+            // so legacy rows (e.g. "Food", "Bills", "Refunds", "FD Interest") are never adopted as canonical.
+            for (spec in StandardCategories.ALL) {
+                val targetNormName = StandardCategories.normalizeName(spec.name)
+                val winner = activeCategories
+                    .filter { row ->
+                        row.id !in claimedWinnerIds &&
+                            row.isIncome == spec.isIncomeCategory &&
+                            StandardCategories.normalizeName(row.name) == targetNormName
+                    }
+                    .sortedWith(
+                        compareByDescending<CategoryMigRow> {
+                            DefaultCategoryKeys.normalizeExternalKey(it.externalKey) == spec.externalKey
+                        }
+                            .thenByDescending { it.isSystem == spec.isSystemCategory && it.isFallback == spec.isSystemFallback }
+                            .thenByDescending { it.isSystem || it.isFallback }
+                            .thenBy { it.id }
+                    )
+                    .firstOrNull()
+
+                if (winner != null) {
+                    claimedWinnerIds += winner.id
+                    winnerIdByExternalKey[spec.externalKey] = winner.id
+                }
+            }
+
+            // Step (0): Ensure any missing canonical targets exist temporarily with externalKey = NULL.
+            for (spec in StandardCategories.ALL) {
+                if (spec.externalKey in winnerIdByExternalKey) continue
+                val syncId = UuidV7.generate(now)
+                db.execSQL(
+                    """
+                    INSERT INTO `categories` (
+                        `name`, `isIncomeCategory`, `isSystemFallback`, `isSystemCategory`,
+                        `colorHex`, `iconName`, `isDisabled`, `recordAsIncome`, `externalKey`,
+                        `syncId`, `syncStatus`, `updatedAt`, `serverUpdatedAt`, `deletedAt`
+                    ) VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, NULL, ?, 'PENDING_CREATE', ?, NULL, NULL)
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        spec.name,
+                        if (spec.isIncomeCategory) 1 else 0,
+                        if (spec.isSystemFallback) 1 else 0,
+                        if (spec.isSystemCategory) 1 else 0,
+                        if (spec.recordAsIncome) 1 else 0,
+                        syncId,
+                        now,
+                    ),
+                )
+                val insertedId = db.query("SELECT `id` FROM `categories` WHERE `syncId` = ? LIMIT 1", arrayOf<Any?>(syncId)).use { cursor ->
+                    check(cursor.moveToFirst()) { "Failed to retrieve inserted canonical category for ${spec.externalKey}" }
+                    cursor.getLong(0)
+                }
+                claimedWinnerIds += insertedId
+                winnerIdByExternalKey[spec.externalKey] = insertedId
+            }
+
+            val expenseFallbackId = winnerIdByExternalKey.getValue("default_expense_other")
+            val expenseFoodId = winnerIdByExternalKey.getValue("default_expense_food_dining")
+            val incomeFallbackId = winnerIdByExternalKey.getValue("default_income_transfer")
+
+            // Identify active non-winner rows that must be consolidated/soft-deleted.
+            val remapTargetByOldCatId = HashMap<Long, Long>()
+            for (row in activeCategories) {
+                if (row.id in claimedWinnerIds) continue
+                val normName = StandardCategories.normalizeName(row.name)
+                val legacyTargetKey = StandardCategories.legacyRemovalTargetByNameAndType[normName to row.isIncome]
+                val canonicalTargetKey = StandardCategories.findSpec(row.name, row.isIncome)?.externalKey
+                    ?: StandardCategories.findSpecByExternalKey(row.externalKey)
+                        ?.takeIf { it.isIncomeCategory == row.isIncome }
+                        ?.externalKey
+                val targetKey = legacyTargetKey ?: canonicalTargetKey
+                if (targetKey != null) {
+                    remapTargetByOldCatId[row.id] = winnerIdByExternalKey.getValue(targetKey)
+                }
+            }
+
+            val keptActiveCategoryIds = HashSet<Long>(claimedWinnerIds)
+            for (row in activeCategories) {
+                if (row.id !in remapTargetByOldCatId) {
+                    keptActiveCategoryIds += row.id
+                }
+            }
+
+            fun resolveFallbackTargetId(
+                rawCatId: Long,
+                isIncomeRef: Boolean,
+                cueText: String,
+            ): Long {
+                remapTargetByOldCatId[rawCatId]?.let { return it }
+                val oldRow = categoriesById[rawCatId]
+                if (oldRow != null) {
+                    val normName = StandardCategories.normalizeName(oldRow.name)
+                    val targetKey = StandardCategories.legacyRemovalTargetByNameAndType[normName to oldRow.isIncome]
+                        ?: StandardCategories.findSpec(oldRow.name, oldRow.isIncome)?.externalKey
+                    if (targetKey != null) {
+                        return winnerIdByExternalKey.getValue(targetKey)
+                    }
+                    if (!oldRow.isIncome && StandardCategories.looksLikeFoodDescription(oldRow.name)) {
+                        return expenseFoodId
+                    }
+                }
+                if (!isIncomeRef && StandardCategories.looksLikeFoodDescription(cueText)) {
+                    return expenseFoodId
+                }
+                return if (isIncomeRef) incomeFallbackId else expenseFallbackId
+            }
+
+            // Step (a): Remap all referencing rows (transactions, budgets, recurring_transactions, merchant_rules).
+            data class RefUpdate(val key: Any, val targetCategoryId: Long)
+
+            val txUpdates = mutableListOf<RefUpdate>()
+            db.query(
+                "SELECT `id`, `categoryId`, `type`, `description` FROM `transactions` WHERE `deletedAt` IS NULL AND `type` != 'TRANSFER' AND `categoryId` > 0"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val txId = cursor.getLong(0)
+                    val catId = cursor.getLong(1)
+                    val typeName = cursor.getString(2)
+                    val desc = cursor.getString(3)
+                    if (catId !in keptActiveCategoryIds) {
+                        val targetId = resolveFallbackTargetId(
+                            rawCatId = catId,
+                            isIncomeRef = typeName == "INCOME",
+                            cueText = desc,
+                        )
+                        if (targetId != catId) {
+                            txUpdates += RefUpdate(txId, targetId)
+                        }
+                    }
+                }
+            }
+            for (upd in txUpdates) {
+                db.execSQL(
+                    "UPDATE `transactions` SET `categoryId` = ?, `updatedAt` = ?, `syncStatus` = CASE WHEN `syncStatus` = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END WHERE `id` = ?",
+                    arrayOf<Any?>(upd.targetCategoryId, now, upd.key),
+                )
+            }
+
+            // Budgets: resolve (targetCategoryId, monthKey) collisions safely without duplicate active keys.
+            data class BudgetMigRow(
+                val id: Long,
+                val categoryId: Long,
+                val monthKey: String,
+                val hasServerUpdatedAt: Boolean,
+            )
+            val activeBudgets = mutableListOf<BudgetMigRow>()
+            db.query(
+                "SELECT `id`, `categoryId`, `monthKey`, `serverUpdatedAt` FROM `budgets` WHERE `deletedAt` IS NULL ORDER BY `id` ASC"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    activeBudgets += BudgetMigRow(
+                        id = cursor.getLong(0),
+                        categoryId = cursor.getLong(1),
+                        monthKey = cursor.getString(2),
+                        hasServerUpdatedAt = !cursor.isNull(3),
+                    )
+                }
+            }
+            val occupiedBudgetSlots = HashSet<Pair<Long, String>>()
+            val (keptBudgets, remapBudgets) = activeBudgets.partition { it.categoryId in keptActiveCategoryIds }
+            for (b in keptBudgets) {
+                if (!occupiedBudgetSlots.add(b.categoryId to b.monthKey)) {
+                    if (b.hasServerUpdatedAt) {
+                        db.execSQL(
+                            "UPDATE `budgets` SET `deletedAt` = ?, `updatedAt` = ?, `syncStatus` = 'PENDING_DELETE' WHERE `id` = ?",
+                            arrayOf<Any?>(now, now, b.id),
+                        )
+                    } else {
+                        db.execSQL("DELETE FROM `budgets` WHERE `id` = ?", arrayOf<Any?>(b.id))
+                    }
+                }
+            }
+            for (b in remapBudgets) {
+                val targetCatId = resolveFallbackTargetId(
+                    rawCatId = b.categoryId,
+                    isIncomeRef = categoriesById[b.categoryId]?.isIncome ?: false,
+                    cueText = "",
+                )
+                if (occupiedBudgetSlots.add(targetCatId to b.monthKey)) {
+                    db.execSQL(
+                        "UPDATE `budgets` SET `categoryId` = ?, `updatedAt` = ?, `syncStatus` = CASE WHEN `syncStatus` = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END WHERE `id` = ?",
+                        arrayOf<Any?>(targetCatId, now, b.id),
+                    )
+                } else {
+                    if (b.hasServerUpdatedAt) {
+                        db.execSQL(
+                            "UPDATE `budgets` SET `deletedAt` = ?, `updatedAt` = ?, `syncStatus` = 'PENDING_DELETE' WHERE `id` = ?",
+                            arrayOf<Any?>(now, now, b.id),
+                        )
+                    } else {
+                        db.execSQL("DELETE FROM `budgets` WHERE `id` = ?", arrayOf<Any?>(b.id))
+                    }
+                }
+            }
+
+            // Recurring transactions
+            val recurringUpdates = mutableListOf<RefUpdate>()
+            db.query(
+                "SELECT `id`, `categoryId`, `type`, `description` FROM `recurring_transactions` WHERE `deletedAt` IS NULL AND `type` != 'TRANSFER' AND `categoryId` > 0"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val recId = cursor.getLong(0)
+                    val catId = cursor.getLong(1)
+                    val typeName = cursor.getString(2)
+                    val desc = cursor.getString(3)
+                    if (catId !in keptActiveCategoryIds) {
+                        val targetId = resolveFallbackTargetId(
+                            rawCatId = catId,
+                            isIncomeRef = typeName == "INCOME",
+                            cueText = desc,
+                        )
+                        if (targetId != catId) {
+                            recurringUpdates += RefUpdate(recId, targetId)
+                        }
+                    }
+                }
+            }
+            for (upd in recurringUpdates) {
+                db.execSQL(
+                    "UPDATE `recurring_transactions` SET `categoryId` = ?, `updatedAt` = ?, `syncStatus` = CASE WHEN `syncStatus` = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END WHERE `id` = ?",
+                    arrayOf<Any?>(upd.targetCategoryId, now, upd.key),
+                )
+            }
+
+            // Merchant rules
+            val ruleUpdates = mutableListOf<RefUpdate>()
+            db.query(
+                "SELECT `normalizedMerchant`, `categoryId`, `defaultType` FROM `merchant_rules` WHERE `deletedAt` IS NULL AND `defaultType` != 'TRANSFER' AND `categoryId` > 0"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val merchantKey = cursor.getString(0)
+                    val catId = cursor.getLong(1)
+                    val defaultType = cursor.getString(2)
+                    if (catId !in keptActiveCategoryIds) {
+                        val targetId = resolveFallbackTargetId(
+                            rawCatId = catId,
+                            isIncomeRef = defaultType == "INCOME",
+                            cueText = merchantKey,
+                        )
+                        if (targetId != catId) {
+                            ruleUpdates += RefUpdate(merchantKey, targetId)
+                        }
+                    }
+                }
+            }
+            for (upd in ruleUpdates) {
+                db.execSQL(
+                    "UPDATE `merchant_rules` SET `categoryId` = ?, `updatedAt` = ?, `syncStatus` = CASE WHEN `syncStatus` = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END WHERE `normalizedMerchant` = ?",
+                    arrayOf<Any?>(upd.targetCategoryId, now, upd.key),
+                )
+            }
+
+            // Step (b): Clear externalKey on non-winner rows (including pre-existing tombstones holding legacy keys)
+            // and soft-delete redundant active legacy/duplicate rows BEFORE applying canonical keys in Step (c).
+            for (row in allCategories) {
+                if (row.id !in claimedWinnerIds && DefaultCategoryKeys.isCanonicalExternalKey(row.externalKey)) {
+                    db.execSQL("UPDATE `categories` SET `externalKey` = NULL WHERE `id` = ?", arrayOf<Any?>(row.id))
+                }
+            }
+            for (redundantId in remapTargetByOldCatId.keys) {
+                db.execSQL(
+                    "UPDATE `categories` SET `deletedAt` = ?, `updatedAt` = ?, `syncStatus` = 'PENDING_DELETE', `externalKey` = NULL WHERE `id` = ?",
+                    arrayOf<Any?>(now, now, redundantId),
+                )
+            }
+
+            // Step (c): Backfill canonical metadata & externalKey onto all 19 canonical winners.
+            for (spec in StandardCategories.ALL) {
+                val winnerId = winnerIdByExternalKey.getValue(spec.externalKey)
+                db.execSQL(
+                    """
+                    UPDATE `categories`
+                    SET `name` = ?,
+                        `externalKey` = ?,
+                        `isSystemFallback` = ?,
+                        `isSystemCategory` = ?,
+                        `recordAsIncome` = ?,
+                        `isDisabled` = 0,
+                        `deletedAt` = NULL,
+                        `updatedAt` = ?,
+                        `syncStatus` = CASE WHEN `syncStatus` = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END
+                    WHERE `id` = ?
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        spec.name,
+                        spec.externalKey,
+                        if (spec.isSystemFallback) 1 else 0,
+                        if (spec.isSystemCategory) 1 else 0,
+                        if (spec.recordAsIncome) 1 else 0,
+                        now,
+                        winnerId,
+                    ),
+                )
+            }
         }
     }
 }

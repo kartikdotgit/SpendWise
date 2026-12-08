@@ -308,7 +308,7 @@ class SpendingChartsCalculatorTest {
             locale = Locale.US,
         )
         assertEquals("Other", analytics.expenseCategorySplits.single().name)
-        assertEquals("Other income", analytics.incomeCategorySplits.single().name)
+        assertEquals("Transfer", analytics.incomeCategorySplits.single().name)
     }
 
     @Test

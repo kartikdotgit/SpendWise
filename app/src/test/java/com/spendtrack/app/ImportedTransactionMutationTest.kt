@@ -10,6 +10,10 @@ import com.spendtrack.app.data.repository.DataHealthAuditor
 import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.importer.model.*
 import com.spendtrack.app.importer.repository.ImportRepository
+import com.spendtrack.app.sync.SyncStatus
+import com.spendtrack.app.ui.charts.SpendingChartPeriod
+import com.spendtrack.app.ui.charts.SpendingChartsCalculator
+import com.spendtrack.app.ui.computeDailySpendingSeries
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
 import com.spendtrack.app.ui.spending.DateFilterType
 import com.spendtrack.app.ui.spending.TransactionDateFilter
@@ -468,6 +472,103 @@ class ImportedTransactionMutationTest {
         val repairSummary = financeRepo.repairDataHealth(LocalDate.of(2026, 11, 20))
         assertEquals(0, repairSummary.cardPaymentsPaired)
         assertTrue(fakeDb.transactionsList.none { it.type == TransactionType.TRANSFER && it.accountId == it.destinationAccountId })
+    }
+
+    @Test
+    fun test_updateTransaction_preservesSyncMetadataAndUpdatesBudgetsAndCharts() = runBlocking {
+        val billsCatId = fakeDb.categories().insert(CategoryEntity(name = "Bills", isIncomeCategory = false))
+        val shoppingCatId = 3L
+        val mayDate = LocalDate.of(2026, 5, 15)
+        fakeDb.budgetsList += BudgetEntity(id = 1L, categoryId = billsCatId, monthKey = "2026-05", limitPaise = 50_000L)
+        fakeDb.budgetsList += BudgetEntity(id = 2L, categoryId = shoppingCatId, monthKey = "2026-05", limitPaise = 50_000L)
+
+        val txId = financeRepo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = mayDate.toEpochDay(),
+                description = "Utility Bill",
+                amountPaise = 12_000L,
+                categoryId = billsCatId,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                externalHash = "bills-hash-1",
+                syncId = "orig-tx-sync-id",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 4_000L,
+                serverUpdatedAt = 5_000L,
+            )
+        )
+
+        // Caller constructs a new TransactionEntity without sync metadata
+        financeRepo.updateTransaction(
+            TransactionEntity(
+                id = txId,
+                dateEpochDay = mayDate.toEpochDay(),
+                description = "Reassigned Purchase",
+                amountPaise = 12_000L,
+                categoryId = shoppingCatId,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            )
+        )
+
+        val persisted = fakeDb.transactions().getById(txId)!!
+        assertEquals("orig-tx-sync-id", persisted.syncId)
+        assertEquals(SyncStatus.PENDING_UPDATE, persisted.syncStatus)
+        assertEquals(5_000L, persisted.serverUpdatedAt)
+        assertEquals("bills-hash-1", persisted.externalHash)
+        assertEquals(shoppingCatId, persisted.categoryId)
+
+        assertEquals(0L, TopBudgetsCalculator.calculateCategorySpendingPaise(fakeDb.transactionsList, billsCatId, "2026-05"))
+        assertEquals(12_000L, TopBudgetsCalculator.calculateCategorySpendingPaise(fakeDb.transactionsList, shoppingCatId, "2026-05"))
+
+        val donut = SpendingChartsCalculator.computeCategoryDonutData(
+            transactions = fakeDb.transactionsList,
+            categories = fakeDb.categoriesList,
+            period = SpendingChartPeriod.MONTH,
+            offset = 0,
+            today = mayDate,
+        )
+        assertEquals(12_000L, donut.expenseTotalPaise)
+        assertTrue(donut.expenseSplits.none { it.categoryId == billsCatId })
+        assertEquals(12_000L, donut.expenseSplits.single { it.categoryId == shoppingCatId }.amountPaise)
+    }
+
+    @Test
+    fun test_deleteTransaction_recalculatesBudgetsChartsAndAccountBalance() = runBlocking {
+        val billsCatId = fakeDb.categories().insert(CategoryEntity(name = "Bills", isIncomeCategory = false))
+        val mayDate = LocalDate.of(2026, 5, 15)
+        fakeDb.budgetsList += BudgetEntity(id = 1L, categoryId = billsCatId, monthKey = "2026-05", limitPaise = 50_000L)
+
+        val txId = financeRepo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = mayDate.toEpochDay(),
+                description = "Wrong Bill",
+                amountPaise = 18_000L,
+                categoryId = billsCatId,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            )
+        )
+        assertEquals(82_000L, fakeDb.accounts().getById(1L)!!.balancePaise)
+        assertEquals(18_000L, TopBudgetsCalculator.calculateCategorySpendingPaise(fakeDb.transactionsList, billsCatId, "2026-05"))
+
+        financeRepo.deleteTransaction(txId)
+
+        val activeTxs = fakeDb.transactionsList.filter { it.deletedAt == null }
+        assertTrue(activeTxs.isEmpty())
+        assertEquals(100_000L, fakeDb.accounts().getById(1L)!!.balancePaise)
+        assertEquals(0L, TopBudgetsCalculator.calculateCategorySpendingPaise(activeTxs, billsCatId, "2026-05"))
+        assertEquals(0L, computeDailySpendingSeries(activeTxs, YearMonth.of(2026, 5), mayDate).totalPaise)
+        assertEquals(
+            0L,
+            SpendingChartsCalculator.computeCategoryDonutData(
+                transactions = activeTxs,
+                categories = fakeDb.categoriesList,
+                period = SpendingChartPeriod.MONTH,
+                offset = 0,
+                today = mayDate,
+            ).expenseTotalPaise
+        )
     }
 
     // -------------------------------------------------------------------------

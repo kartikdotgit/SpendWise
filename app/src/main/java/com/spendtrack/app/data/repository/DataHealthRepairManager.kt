@@ -29,6 +29,7 @@ internal class DataHealthRepairManager(
         val fixedDeposits = database.fixedDeposits().observeAll().first()
         val recurringSchedules = database.recurringTransactions().observeAll().first()
         val recurringOccurrences = database.recurringOccurrences().getAll()
+        val merchantRules = runCatching { database.merchantRules().observeAll().first() }.getOrDefault(emptyList())
         return DataHealthAuditor.analyze(
             accounts = accounts,
             categories = categories,
@@ -40,11 +41,13 @@ internal class DataHealthRepairManager(
             recurringOccurrences = recurringOccurrences,
             today = today,
             fixedDeposits = fixedDeposits,
+            merchantRules = merchantRules,
         )
     }
 
     suspend fun repairDataHealth(today: LocalDate = LocalDate.now()): DataHealthRepairSummary = database.withTransaction {
         var categoryFixed = 0
+        var orphanedCategoriesFixed = 0
         var malformedOwedFixed = 0
         var orphanedOccurrencesRemoved = 0
         var cardPaymentsPaired = 0
@@ -76,6 +79,46 @@ internal class DataHealthRepairManager(
             categoryFixed++
         }
 
+        // 1b. Repair orphaned category references on transactions and merchant rules
+        val nowTs = System.currentTimeMillis()
+        var repairedMerchantRule = false
+        for (orphan in initialReport.orphanedCategoryReferences) {
+            val targetCat = orphan.suggestedCategory ?: continue
+            val tx = orphan.transaction
+            val rule = orphan.merchantRule
+            if (tx != null) {
+                val isLinkedPeerSettlement = tx.id in settlementTxIds ||
+                    database.owed().getByLinkedTransactionId(tx.id) != null ||
+                    (tx.originalExpenseId != null && !tx.isLoanRepayment && tx.isExcludedFromCalculations)
+                val nextRecordAsIncome = when {
+                    tx.type != TransactionType.INCOME -> tx.recordAsIncome
+                    isLinkedPeerSettlement -> false
+                    else -> targetCat.recordAsIncome
+                }
+                database.updateSyncedTransaction(
+                    tx.copy(
+                        categoryId = targetCat.id,
+                        recordAsIncome = nextRecordAsIncome,
+                    )
+                )
+                orphanedCategoriesFixed++
+            } else if (rule != null) {
+                database.merchantRules().upsert(
+                    rule.copy(
+                        categoryId = targetCat.id,
+                        lastUpdatedAt = nowTs,
+                        updatedAt = nowTs,
+                        syncStatus = rule.syncStatus.nextOnLocalUpdate(),
+                    )
+                )
+                repairedMerchantRule = true
+                orphanedCategoriesFixed++
+            }
+        }
+        if (repairedMerchantRule) {
+            notifySyncMutation(SyncTables.MERCHANT_RULES)
+        }
+
         // 2. Repair malformed owed & legacy duplicate isSettlement rows -> FIFO allocations
         val currentOwed = database.owed().observeAll().first()
         val currentTxMap = database.transactions().observeAll().first().associateBy { it.id }
@@ -89,7 +132,10 @@ internal class DataHealthRepairManager(
             val linkedTxId = entry.linkedTransactionId
             val key = normalizePersonName(entry.personName)
             val isSameDirDuplicate = entry.isSettlement && entry.amountPaise > 0L && (key to entry.direction) in openKeysAndDirections
-            val isUnallocatedLinked = linkedTxId != null && linkedTxId !in currentAllocTxIds && (key to entry.direction) in openKeysAndDirections
+            val isUnallocatedLinked = linkedTxId != null &&
+                entry.amountPaise > 0L &&
+                linkedTxId !in currentAllocTxIds &&
+                (key to entry.direction) in openKeysAndDirections
             if (isSameDirDuplicate || isUnallocatedLinked) {
                 database.smartDeleteOwed(entry)
                 val tx = linkedTxId?.let { currentTxMap[it] }
@@ -179,6 +225,7 @@ internal class DataHealthRepairManager(
             interestDaysBackfilled = interestDaysBackfilled,
             interestDatesAligned = interestDatesAligned,
             interestAddedPaise = interestAddedPaise,
+            orphanedCategoriesFixed = orphanedCategoriesFixed,
         )
     }
 

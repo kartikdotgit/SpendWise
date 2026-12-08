@@ -2,7 +2,7 @@
   "version": 1,
   "expenseRules": [
     {
-      "categoryCandidates": ["Food", "Food & Dining", "Dining"],
+      "categoryCandidates": ["Food and Dining", "Food", "Food & Dining", "Dining"],
       "keywords": [
         "swiggy",
         "zomato",
@@ -86,7 +86,7 @@
       ]
     },
     {
-      "categoryCandidates": ["Bills", "Utilities", "Bills & Utilities"],
+      "categoryCandidates": ["Bills and Utilities", "Bills", "Utilities", "Bills & Utilities"],
       "keywords": [
         "jio",
         "airtel",
@@ -121,15 +121,52 @@
         "dth",
         "tata play",
         "postpaid",
-        "rent",
-        "maintenance",
         "insurance",
-        "lic",
-        "emi"
+        "lic"
       ]
     },
     {
-      "categoryCandidates": ["Shopping", "Groceries"],
+      "categoryCandidates": ["Rent"],
+      "keywords": [
+        "rent",
+        "nobroker",
+        "maintenance"
+      ]
+    },
+    {
+      "categoryCandidates": ["Loan Repayment"],
+      "keywords": [
+        "emi",
+        "loan repayment"
+      ]
+    },
+    {
+      "categoryCandidates": ["Investment"],
+      "keywords": [
+        "sip",
+        "mutual fund",
+        "zerodha",
+        "groww",
+        "coin",
+        "kuvera",
+        "indmoney"
+      ]
+    },
+    {
+      "categoryCandidates": ["Groceries"],
+      "keywords": [
+        "dmart",
+        "d-mart",
+        "blinkit",
+        "zepto",
+        "instamart",
+        "bigbasket",
+        "supermarket",
+        "grocery"
+      ]
+    },
+    {
+      "categoryCandidates": ["Shopping"],
       "keywords": [
         "amazon",
         "flipkart",
@@ -148,14 +185,6 @@
         "westside",
         "pantaloons",
         "max fashion",
-        "dmart",
-        "d-mart",
-        "blinkit",
-        "zepto",
-        "instamart",
-        "bigbasket",
-        "supermarket",
-        "grocery",
         "store",
         "mart",
         "apollo pharmacy",
@@ -174,12 +203,28 @@
       "keywords": ["salary", "payroll", "stipend", "wages"]
     },
     {
-      "categoryCandidates": ["Interest", "FD Interest"],
+      "categoryCandidates": ["Interest"],
       "keywords": ["interest", "interest cr", "int cr"]
     },
     {
-      "categoryCandidates": ["Refunds", "Refund"],
-      "keywords": ["refund", "cashback", "reimbursement", "reward"]
+      "categoryCandidates": ["Dividend"],
+      "keywords": ["dividend"]
+    },
+    {
+      "categoryCandidates": ["Cashback"],
+      "keywords": ["cashback", "reward"]
+    },
+    {
+      "categoryCandidates": ["Redemption"],
+      "keywords": ["redemption"]
+    },
+    {
+      "categoryCandidates": ["Return"],
+      "keywords": ["return"]
+    },
+    {
+      "categoryCandidates": ["Refund"],
+      "keywords": ["refund", "reimbursement"]
     }
   ]
 }

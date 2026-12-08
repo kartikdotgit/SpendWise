@@ -12,20 +12,37 @@ import com.spendtrack.app.sync.*
 import com.spendtrack.app.sync.remote.*
 import com.spendtrack.app.sync.worker.SyncWorkScheduler
 import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
+import com.spendtrack.app.ui.charts.SpendingChartPeriod
+import com.spendtrack.app.ui.charts.SpendingChartsCalculator
+import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
 import io.github.jan.supabase.exceptions.HttpRequestException
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.url
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import java.lang.reflect.Proxy
+import java.time.LocalDate
 import java.util.concurrent.Executor
 
 class SyncEngineTest {
+
+    @After
+    fun resetSyncCoordinator() {
+        SyncCoordinatorProvider.reset()
+    }
+
+    private fun enabledSyncCoordinator(): SyncCoordinator = object : SyncCoordinator {
+        override fun onLocalMutation(table: String) = Unit
+        override fun requestImmediateSync() = Unit
+        override fun isEnabled(): Boolean = true
+    }
 
     @Test
     fun topologicalPushOrder_parentAccountAndOriginalExpensePushedFirst() = runBlocking {
@@ -139,13 +156,14 @@ class SyncEngineTest {
         val outcome = engine.syncNow()
         assertTrue(outcome is SyncOutcome.Success)
 
-        // Verify table push order follows SyncOrder.TABLES
+        // Verify table push order follows SyncOrder.TABLES (with two-pass TRANSACTIONS push)
         val pushedTables = transport.upsertCalls.map { it.first }
         assertEquals(
             listOf(
                 SyncTables.CATEGORIES,
                 SyncTables.ACCOUNTS,
                 SyncTables.PEOPLE,
+                SyncTables.TRANSACTIONS,
                 SyncTables.TRANSACTIONS,
                 SyncTables.OWED,
                 SyncTables.SETTLEMENT_ALLOCATIONS,
@@ -161,13 +179,14 @@ class SyncEngineTest {
         assertEquals(listOf("acc-parent-sync", "acc-child-sync"), pushedAccounts.map { it.syncId })
         assertEquals("acc-parent-sync", pushedAccounts[1].parentAccountSyncId)
 
-        // Inside TRANSACTIONS push, original expense must precede refund referencing it
-        val pushedTxs = transport.upsertCalls
-            .first { it.first == SyncTables.TRANSACTIONS }
-            .second
-            .map { it as TransactionRemoteDto }
-        assertEquals(listOf("tx-orig-sync", "tx-refund-sync"), pushedTxs.map { it.syncId })
-        assertEquals("tx-orig-sync", pushedTxs[1].originalExpenseSyncId)
+        // Inside TRANSACTIONS push, Pass 1 pushes original expense before Pass 2 pushes child refund
+        val txBatches = transport.upsertCalls
+            .filter { it.first == SyncTables.TRANSACTIONS }
+            .map { batch -> batch.second.map { it as TransactionRemoteDto } }
+        assertEquals(2, txBatches.size)
+        assertEquals(listOf("tx-orig-sync"), txBatches[0].map { it.syncId })
+        assertEquals(listOf("tx-refund-sync"), txBatches[1].map { it.syncId })
+        assertEquals("tx-orig-sync", txBatches[1].single().originalExpenseSyncId)
 
         // Every dirty row should now be marked SYNCED locally
         assertEquals(0, db.syncQueries().getDirtyAccounts().size)
@@ -880,40 +899,45 @@ class SyncEngineTest {
 
     @Test
     fun defaultCategoryKeys_expenseVsIncomeDistinctAndCustomCategoriesStayNull() = runBlocking {
-        // 1. All expense and income default/system names produce strictly disjoint keys
-        val pairs = listOf(
-            "Food" to false,
-            "Transport" to false,
-            "Shopping" to false,
-            "Bills" to false,
-            "Other" to false,
-            "Net Settlement Round-off" to false,
-            "Salary" to true,
-            "Freelance Income" to true,
-            "Interest" to true,
-            "Refunds" to true,
-            "Other income" to true,
-            "Other" to true,
-            "FD Interest" to true,
-            "Net Settlement Round-off" to true,
-        )
-        val keys = pairs.map { (name, income) ->
-            DefaultCategoryKeys.externalKeyFor(name, income)
-                ?: fail("Expected key for ($name, income=$income)")
+        // 1. All 19 canonical categories produce strictly disjoint keys, and legacy aliases normalize cleanly
+        val keys = StandardCategories.ALL.map { spec ->
+            DefaultCategoryKeys.externalKeyFor(spec.name, spec.isIncomeCategory)
+                ?: fail("Expected canonical key for (${spec.name}, income=${spec.isIncomeCategory})")
         }
-        assertEquals(pairs.size, keys.toSet().size)
+        assertEquals(19, keys.size)
+        assertEquals(19, keys.toSet().size)
+
+        // Legacy names consolidate cleanly onto their canonical keys
+        assertEquals("default_expense_food_dining", DefaultCategoryKeys.externalKeyFor("Food", isIncomeCategory = false))
+        assertEquals("default_expense_bills_utilities", DefaultCategoryKeys.externalKeyFor("Bills", isIncomeCategory = false))
+        assertEquals("default_income_refund", DefaultCategoryKeys.externalKeyFor("Refunds", isIncomeCategory = true))
+        assertEquals("default_income_interest", DefaultCategoryKeys.externalKeyFor("FD Interest", isIncomeCategory = true))
+        assertEquals("default_expense_food_dining", DefaultCategoryKeys.normalizeExternalKey("default_expense_food"))
+        assertEquals("default_income_refund", DefaultCategoryKeys.normalizeExternalKey("default_income_refunds"))
+        assertEquals("default_income_interest", DefaultCategoryKeys.normalizeExternalKey("system_income_fd_interest"))
+
+        // Retired legacy-only names and non-canonical pairs return null
+        assertNull(DefaultCategoryKeys.externalKeyFor("Other", isIncomeCategory = true))
+        assertNull(DefaultCategoryKeys.externalKeyFor("Other income", isIncomeCategory = true))
+        assertNull(DefaultCategoryKeys.externalKeyFor("Freelance", isIncomeCategory = true))
+        assertNull(DefaultCategoryKeys.externalKeyFor("Freelance Income", isIncomeCategory = true))
         assertNotEquals(
             DefaultCategoryKeys.externalKeyFor("Other", isIncomeCategory = false),
-            DefaultCategoryKeys.externalKeyFor("Other", isIncomeCategory = true),
+            DefaultCategoryKeys.externalKeyFor("Transfer", isIncomeCategory = true),
         )
-        assertNotEquals(
-            DefaultCategoryKeys.externalKeyFor("Other income", isIncomeCategory = true),
-            DefaultCategoryKeys.externalKeyFor("Other", isIncomeCategory = true),
-        )
+
         // Non-system round-off or non-fallback "Other" must not claim system canonical keys
         assertNull(
             DefaultCategoryKeys.canonicalKeyFor(
                 name = "Net Settlement Round-off",
+                isIncomeCategory = false,
+                isSystemFallback = false,
+                isSystemCategory = false,
+            )
+        )
+        assertNull(
+            DefaultCategoryKeys.canonicalKeyFor(
+                name = "Other",
                 isIncomeCategory = false,
                 isSystemFallback = false,
                 isSystemCategory = false,
@@ -930,13 +954,14 @@ class SyncEngineTest {
         )
 
         // 2. FinanceRepository.addCategory leaves custom categories with externalKey = null,
-        // and BackupRepository.restore deduplicates duplicate categories cleanly
+        // and BackupRepository.restore deduplicates duplicate categories and normalizes keys
         val db = InMemorySyncDatabase()
         val repo = FinanceRepository(db)
         repo.ensureStarterData()
-        repo.addCategory(name = "Food", income = false)
+        assertEquals(19, db.categoriesList.size) // All 19 canonical categories (10 Expense + 9 Income)
+        repo.addCategory(name = "Hobby Club", income = false)
         val addedCustom = db.categoriesList.last()
-        assertEquals("Food", addedCustom.name)
+        assertEquals("Hobby Club", addedCustom.name)
         assertNull(addedCustom.externalKey)
 
         val backupJson = """
@@ -947,7 +972,8 @@ class SyncEngineTest {
               "categories": [
                 {"id": 1, "name": "Other", "income": false, "fallback": false},
                 {"id": 2, "name": "Other", "income": false, "fallback": true},
-                {"id": 3, "name": "Other", "income": true, "fallback": false}
+                {"id": 3, "name": "Transfer", "income": true, "fallback": true},
+                {"id": 4, "name": "Other", "income": true, "fallback": false}
               ],
               "transactions": [], "budgets": [], "loans": [], "owed": [],
               "settlementAllocations": [], "people": [], "cardPayments": [],
@@ -960,9 +986,10 @@ class SyncEngineTest {
         assertNull(restoredOtherExpense.first { !it.isSystemFallback }.externalKey)
         assertEquals("default_expense_other", restoredOtherExpense.first { it.isSystemFallback }.externalKey)
         assertEquals(
-            "default_income_other_fallback",
-            db.categoriesList.first { it.isIncomeCategory && it.name == "Other" }.externalKey,
+            "default_income_transfer",
+            db.categoriesList.first { it.isIncomeCategory && it.name == "Transfer" }.externalKey,
         )
+        assertNull(db.categoriesList.first { it.isIncomeCategory && it.name == "Other" }.externalKey)
     }
 
     @Test
@@ -1085,7 +1112,7 @@ class SyncEngineTest {
     }
 
     @Test
-    fun optionalForeignKeys_missingParentOrNonPositiveMapsToNullAndPushes() = runBlocking {
+    fun failClosedForeignKeys_defersMissingPositiveParentsAndMapsSentinelsToNull() = runBlocking {
         val db = InMemorySyncDatabase()
         val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
         val env = TestSyncEnvironment(userId = "user-1")
@@ -1095,13 +1122,14 @@ class SyncEngineTest {
         db.categories().insert(
             CategoryEntity(
                 id = 5L,
-                name = "Bills",
+                name = "Bills and Utilities",
+                externalKey = "default_expense_bills_utilities",
                 syncId = "cat-valid-5",
                 syncStatus = SyncStatus.PENDING_CREATE,
                 updatedAt = 100L,
             )
         )
-        // Parent account FKs are missing/hard-deleted (999) or sentinel (0)
+        // Account with missing positive parentAccountId (999) defers fail-closed; sentinel 0L maps to null
         db.accounts().insertAll(
             listOf(
                 AccountEntity(
@@ -1115,7 +1143,8 @@ class SyncEngineTest {
                 ),
                 AccountEntity(
                     id = 2L,
-                    name = "Zero Parent",
+                    name = "Credit Card",
+                    isCreditCard = true,
                     parentAccountId = 0L,
                     syncId = "acc-zero-parent",
                     syncStatus = SyncStatus.PENDING_CREATE,
@@ -1123,7 +1152,7 @@ class SyncEngineTest {
                 ),
             )
         )
-        // Transaction referencing sentinel/missing category, account, destAccount, and originalExpense
+        // Missing positive parent FKs defer fail-closed instead of writing nulled FKs to Supabase
         db.transactions().insert(
             TransactionEntity(
                 id = 10L,
@@ -1140,65 +1169,77 @@ class SyncEngineTest {
                 updatedAt = 103L,
             )
         )
-        db.owed().insert(
-            OwedEntity(
-                id = 20L,
-                personName = "Sam",
-                amountPaise = 500L,
-                direction = OwedDirection.OWED_TO_ME,
-                sourceTransactionId = 777L,
-                linkedTransactionId = -1L,
-                syncId = "owed-dangling-tx",
-                syncStatus = SyncStatus.PENDING_CREATE,
-                updatedAt = 104L,
-            )
-        )
-        db.cardPayments().insert(
-            CardPaymentEntity(
-                id = 30L,
-                cardAccountId = 1L,
-                sourceAccountId = 2L,
-                amountPaise = 2_000L,
-                dateEpochDay = 20_050L,
-                transactionId = 777L,
-                syncId = "cp-missing-opt-tx",
-                syncStatus = SyncStatus.PENDING_CREATE,
-                updatedAt = 105L,
-            )
-        )
-        db.recurringTransactions().insertAll(
+        db.owed().insertAll(
             listOf(
-                RecurringTransactionEntity(
-                    id = 40L,
-                    description = "Auto Transfer",
-                    amountPaise = 3_000L,
-                    categoryId = 5L,
-                    accountId = 1L,
-                    type = TransactionType.TRANSFER,
-                    startDateEpochDay = 20_000L,
-                    nextOccurrenceEpochDay = 20_030L,
-                    destinationAccountId = 999L,
-                    syncId = "rec-dangling-dest",
+                OwedEntity(
+                    id = 20L,
+                    personName = "Sam",
+                    amountPaise = 500L,
+                    direction = OwedDirection.OWED_TO_ME,
+                    sourceTransactionId = 777L,
+                    linkedTransactionId = -1L,
+                    syncId = "owed-dangling-tx",
                     syncStatus = SyncStatus.PENDING_CREATE,
-                    updatedAt = 106L,
+                    updatedAt = 104L,
                 ),
-                // Exact Transfer recurring shape from AddTransactionScreen: categoryId = 0L
-                RecurringTransactionEntity(
-                    id = 41L,
-                    description = "Recurring Pocket Transfer",
-                    amountPaise = 5_000L,
-                    categoryId = 0L,
-                    accountId = 1L,
-                    type = TransactionType.TRANSFER,
-                    startDateEpochDay = 20_000L,
-                    nextOccurrenceEpochDay = 20_030L,
-                    destinationAccountId = 2L,
-                    syncId = "rec-transfer-zero-cat",
+                // Standalone owed with no sourceTransactionId and sentinel -1L linkedTransactionId pushes cleanly
+                OwedEntity(
+                    id = 21L,
+                    personName = "Alex",
+                    amountPaise = 600L,
+                    direction = OwedDirection.OWED_TO_ME,
+                    sourceTransactionId = null,
+                    linkedTransactionId = -1L,
+                    syncId = "owed-standalone-valid",
                     syncStatus = SyncStatus.PENDING_CREATE,
-                    updatedAt = 108L,
+                    updatedAt = 104L,
                 ),
             )
         )
+        db.cardPayments().insertAll(
+            listOf(
+                CardPaymentEntity(
+                    id = 30L,
+                    cardAccountId = 2L,
+                    sourceAccountId = 2L,
+                    amountPaise = 2_000L,
+                    dateEpochDay = 20_050L,
+                    transactionId = 777L,
+                    syncId = "cp-missing-opt-tx",
+                    syncStatus = SyncStatus.PENDING_CREATE,
+                    updatedAt = 105L,
+                ),
+                // Standalone imported card payment with sourceAccountId=0L and null transactionId pushes cleanly
+                CardPaymentEntity(
+                    id = 31L,
+                    cardAccountId = 2L,
+                    sourceAccountId = 0L,
+                    amountPaise = 1_500L,
+                    dateEpochDay = 20_050L,
+                    transactionId = null,
+                    syncId = "cp-standalone-valid",
+                    syncStatus = SyncStatus.PENDING_CREATE,
+                    updatedAt = 105L,
+                ),
+            )
+        )
+        db.recurringTransactions().insert(
+            RecurringTransactionEntity(
+                id = 41L,
+                description = "Recurring Pocket Transfer",
+                amountPaise = 5_000L,
+                categoryId = 0L,
+                accountId = 2L,
+                type = TransactionType.TRANSFER,
+                startDateEpochDay = 20_000L,
+                nextOccurrenceEpochDay = 20_030L,
+                destinationAccountId = 2L,
+                syncId = "rec-transfer-zero-cat",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 108L,
+            ),
+        )
+        // Orphaned merchant rule categoryId is healed to fallback categoryId=5L before push
         db.merchantRules().upsert(
             MerchantRuleEntity(
                 normalizedMerchant = "uber",
@@ -1209,34 +1250,34 @@ class SyncEngineTest {
             )
         )
 
-        val outcome = engine.syncNow()
-        assertEquals(SyncOutcome.Success(widgetTablesMutated = false, deferredCount = 0, deferredSummary = null), outcome)
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        // Exactly the 4 rows with missing positive parent FKs are deferred fail-closed (accounts, transactions, owed, card_payments)
+        assertEquals(4, outcome.deferredCount)
+        assertNull(transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-dangling-parent"))
+        assertNull(transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-dangling-fks"))
+        assertNull(transport.remoteTables[SyncTables.OWED]?.get("owed-dangling-tx"))
+        assertNull(transport.remoteTables[SyncTables.CARD_PAYMENTS]?.get("cp-missing-opt-tx"))
 
-        // All rows synced without stalling in deferred state, and missing optional FKs mapped to null
-        val remoteAcc = transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-dangling-parent") as AccountRemoteDto
+        // Valid sentinels pushed cleanly with null remote optional FKs
+        val remoteAcc = transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-zero-parent") as AccountRemoteDto
         assertNull(remoteAcc.parentAccountSyncId)
-        val remoteTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-dangling-fks") as TransactionRemoteDto
-        assertNull(remoteTx.categorySyncId)
-        assertNull(remoteTx.accountSyncId)
-        assertNull(remoteTx.destinationAccountSyncId)
-        assertNull(remoteTx.originalExpenseSyncId)
-        val remoteOwed = transport.remoteTables[SyncTables.OWED]?.get("owed-dangling-tx") as OwedRemoteDto
+        val remoteOwed = transport.remoteTables[SyncTables.OWED]?.get("owed-standalone-valid") as OwedRemoteDto
         assertNull(remoteOwed.sourceTransactionSyncId)
         assertNull(remoteOwed.linkedTransactionSyncId)
-        val remoteCp = transport.remoteTables[SyncTables.CARD_PAYMENTS]?.get("cp-missing-opt-tx") as CardPaymentRemoteDto
+        val remoteCp = transport.remoteTables[SyncTables.CARD_PAYMENTS]?.get("cp-standalone-valid") as CardPaymentRemoteDto
+        assertNull(remoteCp.sourceAccountSyncId)
         assertNull(remoteCp.transactionSyncId)
-        val remoteRec = transport.remoteTables[SyncTables.RECURRING_TRANSACTIONS]?.get("rec-dangling-dest") as RecurringTransactionRemoteDto
-        assertNull(remoteRec.destinationAccountSyncId)
         val remoteRecTransfer = transport.remoteTables[SyncTables.RECURRING_TRANSACTIONS]?.get("rec-transfer-zero-cat") as RecurringTransactionRemoteDto
         assertNull(remoteRecTransfer.categorySyncId)
         assertEquals("acc-zero-parent", remoteRecTransfer.destinationAccountSyncId)
         val remoteMr = transport.remoteTables[SyncTables.MERCHANT_RULES]?.get("mr-dangling-cat") as MerchantRuleRemoteDto
-        assertNull(remoteMr.categorySyncId)
+        assertEquals("cat-valid-5", remoteMr.categorySyncId)
 
-        assertEquals(0, db.syncQueries().getDirtyTransactions().size)
-        assertEquals(0, db.syncQueries().getDirtyAccounts().size)
-        assertEquals(0, db.syncQueries().getDirtyOwed().size)
-        assertEquals(0, db.syncQueries().getDirtyCardPayments().size)
+        // Deferred rows remain dirty locally for retry while valid rows cleared dirty flags
+        assertEquals(1, db.syncQueries().getDirtyAccounts().size)
+        assertEquals(1, db.syncQueries().getDirtyTransactions().size)
+        assertEquals(1, db.syncQueries().getDirtyOwed().size)
+        assertEquals(1, db.syncQueries().getDirtyCardPayments().size)
         assertEquals(0, db.syncQueries().getDirtyRecurringTransactions().size)
         assertEquals(0, db.syncQueries().getDirtyMerchantRules().size)
     }
@@ -1909,16 +1950,883 @@ class SyncEngineTest {
         assertNull("Cancellation must not persist an error into sync_metadata", db.syncMetadata().getByTable(SyncTables.ACCOUNTS)?.lastError)
     }
 
+    @Test
+    fun freshInstallStarterSeeding_initialCloudSync_producesZeroDuplicatesAndConformsTo19Categories() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1", initialPullCompleted = false)
+        var now = 20_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Fresh install seeds starter Cash (updatedAt = 0L) + 17 starter categories (updatedAt = 0L)
+        val repo = FinanceRepository(db)
+        repo.ensureStarterData()
+        repo.ensureStarterData() // Second boot before pull must still leave updatedAt = 0L and single Cash
+        assertEquals(1, db.accountsList.count { it.deletedAt == null })
+        assertTrue(db.accountsList.all { it.updatedAt == 0L })
+        assertTrue(db.categoriesList.all { it.updatedAt == 0L })
+
+        // Remote already holds user's canonical 19 categories (plus cloud Cash wallet + HDFC + shared expense + child settlement)
+        StandardCategories.ALL.forEachIndexed { idx, spec ->
+            transport.seedRemote(
+                SyncTables.CATEGORIES,
+                CategoryRemoteDto(
+                    syncId = "cloud-cat-${idx + 1}",
+                    userId = "user-1",
+                    name = spec.name,
+                    isIncomeCategory = spec.isIncomeCategory,
+                    isSystemFallback = spec.isSystemFallback,
+                    isSystemCategory = spec.isSystemCategory,
+                    recordAsIncome = spec.recordAsIncome,
+                    externalKey = spec.externalKey,
+                    updatedAt = 5_000L,
+                    serverUpdatedAt = 5_000L + idx,
+                ),
+            )
+        }
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(
+                syncId = "cloud-cash-1",
+                userId = "user-1",
+                name = "Cash",
+                balancePaise = 250_000L,
+                updatedAt = 5_050L,
+                serverUpdatedAt = 5_050L,
+            ),
+            AccountRemoteDto(
+                syncId = "cloud-hdfc-2",
+                userId = "user-1",
+                name = "HDFC Savings",
+                balancePaise = 1_500_000L,
+                updatedAt = 5_051L,
+                serverUpdatedAt = 5_051L,
+            ),
+        )
+        val foodCatSyncId = (transport.remoteTables[SyncTables.CATEGORIES]!!.values.first {
+            (it as CategoryRemoteDto).externalKey == "default_expense_food_dining"
+        } as CategoryRemoteDto).syncId
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(
+                syncId = "cloud-tx-dinner",
+                userId = "user-1",
+                dateEpochDay = 20_100L,
+                description = "Team Dinner",
+                amountPaise = 120_000L,
+                categorySyncId = foodCatSyncId,
+                accountSyncId = "cloud-hdfc-2",
+                type = TransactionType.EXPENSE.name,
+                isShared = true,
+                mySharePaise = 60_000L,
+                sharedWith = "Alex",
+                externalHash = "imp-hash-1",
+                updatedAt = 5_100L,
+                serverUpdatedAt = 5_100L,
+            ),
+            TransactionRemoteDto(
+                syncId = "cloud-tx-settle",
+                userId = "user-1",
+                dateEpochDay = 20_101L,
+                description = "Alex paid dinner share",
+                amountPaise = 60_000L,
+                categorySyncId = null,
+                accountSyncId = "cloud-cash-1",
+                type = TransactionType.INCOME.name,
+                isExcludedFromReports = true,
+                originalExpenseSyncId = "cloud-tx-dinner",
+                recordAsIncome = false,
+                keepInAccountBalance = true,
+                updatedAt = 5_101L,
+                serverUpdatedAt = 5_101L,
+            ),
+        )
+
+        assertFalse(env.isInitialPullCompleted())
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome.deferredCount)
+        assertTrue("Initial pull flag must mark completed on sync success", env.isInitialPullCompleted())
+
+        // Zero duplicate Cash accounts & cloud Cash balance adopted
+        val activeAccounts = db.accountsList.filter { it.deletedAt == null }
+        assertEquals(2, activeAccounts.size)
+        val cash = activeAccounts.first { it.syncId == "cloud-cash-1" }
+        assertEquals(250_000L, cash.balancePaise)
+        val hdfc = activeAccounts.first { it.syncId == "cloud-hdfc-2" }
+        assertEquals(1_500_000L, hdfc.balancePaise)
+
+        // Exactly 19 canonical categories with cloud syncIds and zero duplicates
+        val activeCats = db.categoriesList.filter { it.deletedAt == null }
+        assertEquals(19, activeCats.size)
+        assertEquals(StandardCategories.ALL.map { it.externalKey }.toSet(), activeCats.mapNotNull { it.externalKey }.toSet())
+
+        // Zero duplicate transactions; parent originalExpenseId remapped accurately to local ID
+        val activeTxs = db.transactionsList.filter { it.deletedAt == null }
+        assertEquals(2, activeTxs.size)
+        val localDinner = activeTxs.first { it.syncId == "cloud-tx-dinner" }
+        val localSettle = activeTxs.first { it.syncId == "cloud-tx-settle" }
+        assertEquals(localDinner.id, localSettle.originalExpenseId)
+    }
+
+    @Test
+    fun failClosedForeignKeyMapping_defersMissingLoanOrTxParentAndTwoPassPushPreservesLinks() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 30_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        db.categories().insert(
+            CategoryEntity(id = 1L, name = "Food and Dining", externalKey = "default_expense_food_dining", syncId = "cat-food-1", syncStatus = SyncStatus.SYNCED, updatedAt = 1L, serverUpdatedAt = 1L)
+        )
+        db.categories().insert(
+            CategoryEntity(id = 2L, name = "Loan Repayment", externalKey = "default_expense_loan_repayment", syncId = "cat-loan-2", syncStatus = SyncStatus.SYNCED, updatedAt = 1L, serverUpdatedAt = 1L)
+        )
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "HDFC", balancePaise = 100_000L, syncId = "acc-hdfc-1", syncStatus = SyncStatus.SYNCED, updatedAt = 1L, serverUpdatedAt = 1L)
+        )
+        db.loans().insert(
+            LoanEntity(id = 50L, name = "Home Loan", originalPrincipalPaise = 500_000L, currentOutstandingPaise = 400_000L, interestRateBps = 850, emiPaise = 10_000L, nextDueEpochDay = 20_200L, remainingTenureMonths = 24, principalPaidPaise = 0L, interestPaidPaise = 0L, syncId = "loan-50-sync", syncStatus = SyncStatus.PENDING_CREATE, updatedAt = 10L)
+        )
+
+        // Settlement child whose parent originalExpenseId (888L) does NOT exist locally must defer fail-closed
+        db.transactions().insertAll(
+            listOf(
+                TransactionEntity(
+                    id = 10L,
+                    dateEpochDay = 20_100L,
+                    description = "Missing Parent Settlement",
+                    amountPaise = 5_000L,
+                    categoryId = 0L,
+                    accountId = 1L,
+                    type = TransactionType.INCOME,
+                    isExcludedFromCalculations = true,
+                    originalExpenseId = 888L,
+                    isLoanRepayment = false,
+                    syncId = "tx-child-orphan",
+                    syncStatus = SyncStatus.PENDING_CREATE,
+                    updatedAt = 20L,
+                ),
+                // Loan repayment child pointing to loan 50L (resolved in LOANS) AND normal settlement pointing to newly added tx 20L
+                TransactionEntity(
+                    id = 11L,
+                    dateEpochDay = 20_101L,
+                    description = "Home Loan EMI",
+                    amountPaise = 10_000L,
+                    categoryId = 2L,
+                    accountId = 1L,
+                    type = TransactionType.EXPENSE,
+                    isExcludedFromCalculations = false,
+                    originalExpenseId = 50L,
+                    isLoanRepayment = true,
+                    syncId = "tx-loan-repay",
+                    syncStatus = SyncStatus.PENDING_CREATE,
+                    updatedAt = 21L,
+                ),
+            )
+        )
+
+        val firstOutcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(1, firstOutcome.deferredCount)
+        assertNull("Orphan child tx must not be pushed with nulled originalExpenseSyncId", transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-child-orphan"))
+        val pushedLoanTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-loan-repay") as TransactionRemoteDto
+        assertEquals("loan-50-sync", pushedLoanTx.originalExpenseSyncId)
+        assertTrue(pushedLoanTx.isLoanRepayment)
+
+        // Now insert the parent original expense id=888L and sync again: Pass 1 pushes parent, Pass 2 resolves & pushes child
+        db.transactions().insert(
+            TransactionEntity(
+                id = 888L,
+                dateEpochDay = 20_099L,
+                description = "Original Group Expense",
+                amountPaise = 10_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                isShared = true,
+                mySharePaise = 5_000L,
+                syncId = "tx-parent-888",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 30L,
+            )
+        )
+
+        val secondOutcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, secondOutcome.deferredCount)
+        val pushedChild = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-child-orphan") as TransactionRemoteDto
+        assertEquals("tx-parent-888", pushedChild.originalExpenseSyncId)
+    }
+
+    @Test
+    fun accountBalanceIntegrity_appliesPulledTxDeltasOnlyToLocalWinningDirtyAccounts() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 40_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        val foodCatSyncId = "cat-food-sync"
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(syncId = foodCatSyncId, userId = "user-1", name = "Food and Dining", externalKey = "default_expense_food_dining", updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+
+        // Account 1: local dirty account with NEWER updatedAt (500 > remote 100) wins LWW locally!
+        db.accounts().insert(
+            AccountEntity(
+                id = 1L,
+                name = "Slice SFB",
+                balancePaise = 100_000L,
+                syncId = "acc-slice-1",
+                syncStatus = SyncStatus.PENDING_UPDATE,
+                updatedAt = 500L,
+                serverUpdatedAt = 90L,
+            )
+        )
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-slice-1", userId = "user-1", name = "Slice SFB", balancePaise = 80_000L, updatedAt = 100L, serverUpdatedAt = 100L),
+            // Account 2: not present locally -> freshly pulled (remoteWins=true), remote balance already includes tx!
+            AccountRemoteDto(syncId = "acc-hdfc-2", userId = "user-1", name = "HDFC Card", balancePaise = 50_000L, isCreditCard = true, updatedAt = 100L, serverUpdatedAt = 101L),
+        )
+        // Pulled transactions for BOTH accounts
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(syncId = "tx-slice-exp", userId = "user-1", dateEpochDay = 20_100L, description = "UPI Coffee", amountPaise = 15_000L, categorySyncId = foodCatSyncId, accountSyncId = "acc-slice-1", type = TransactionType.EXPENSE.name, updatedAt = 200L, serverUpdatedAt = 200L),
+            TransactionRemoteDto(syncId = "tx-hdfc-exp", userId = "user-1", dateEpochDay = 20_100L, description = "Card Dining", amountPaise = 12_000L, categorySyncId = foodCatSyncId, accountSyncId = "acc-hdfc-2", type = TransactionType.EXPENSE.name, updatedAt = 200L, serverUpdatedAt = 201L),
+        )
+
+        val outcome = engine.syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        val slice = db.syncQueries().getAccountBySyncId("acc-slice-1")!!
+        val hdfc = db.syncQueries().getAccountBySyncId("acc-hdfc-2")!!
+        // Local-winning dirty account received the remote EXPENSE delta (-15_000L -> 85_000L) and pushed updated balance
+        assertEquals(85_000L, slice.balancePaise)
+        assertEquals(85_000L, (transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-slice-1") as AccountRemoteDto).balancePaise)
+        // Fresh/remote-winning account MUST keep exact remote balancePaise without double-applying tx delta
+        assertEquals(50_000L, hdfc.balancePaise)
+    }
+
+    @Test
+    fun settleOwed_standaloneDeletionReversesAccountBalance() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val repo = FinanceRepository(db)
+        repo.ensureStarterData()
+
+        val bankId = db.accounts().insert(
+            AccountEntity(name = "Main Bank", balancePaise = 100_000L, isCreditCard = false)
+        )
+        val owedId = db.owed().insert(
+            OwedEntity(
+                personName = "Riya",
+                amountPaise = 20_000L,
+                originalAmountPaise = 20_000L,
+                direction = OwedDirection.OWED_TO_ME,
+                sourceTransactionId = null, // Standalone owed row
+            )
+        )
+
+        val settleTxId = repo.settleOwed(owedId = owedId, amountPaise = 20_000L, accountId = bankId)
+        val afterSettleBank = db.accounts().getById(bankId)!!
+        assertEquals(120_000L, afterSettleBank.balancePaise)
+        val settleTx = db.transactions().getById(settleTxId)!!
+        assertTrue("settleOwed tx must set keepInAccountBalance=true", settleTx.keepInAccountBalance)
+        val allocs = db.settlementAllocations().getByTransactionId(settleTxId)
+        assertEquals(1, allocs.size)
+        assertTrue("Allocation must record affectedAccountBalance=true", allocs.single().affectedAccountBalance)
+
+        // Deleting the standalone settlement transaction must reverse +20_000L back to 100_000L
+        repo.deleteTransaction(settleTxId)
+        val afterDeleteBank = db.accounts().getById(bankId)!!
+        assertEquals(100_000L, afterDeleteBank.balancePaise)
+    }
+
+    @Test
+    fun pullOrphanedCategoryReference_revivesCanonicalOrRemapsCustomToFallback() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 50_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Active Other fallback exists remotely + locally; tombstoned canonical (Groceries) & tombstoned custom ("Hobby") arrive
+        transport.seedRemote(
+            SyncTables.CATEGORIES,
+            CategoryRemoteDto(syncId = "cat-other-exp", userId = "user-1", name = "Other", isIncomeCategory = false, isSystemFallback = true, externalKey = "default_expense_other", updatedAt = 100L, serverUpdatedAt = 100L),
+            CategoryRemoteDto(syncId = "cat-groceries-tomb", userId = "user-1", name = "Groceries", isIncomeCategory = false, externalKey = "default_expense_groceries", updatedAt = 100L, serverUpdatedAt = 101L, deletedAt = 99L),
+            CategoryRemoteDto(syncId = "cat-custom-tomb", userId = "user-1", name = "Custom Hobby", isIncomeCategory = false, externalKey = null, updatedAt = 100L, serverUpdatedAt = 102L, deletedAt = 99L),
+        )
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-bank-1", userId = "user-1", name = "Bank", balancePaise = 50_000L, updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(syncId = "tx-using-groceries", userId = "user-1", dateEpochDay = 20_100L, description = "Blinkit", amountPaise = 4_000L, categorySyncId = "cat-groceries-tomb", accountSyncId = "acc-bank-1", type = TransactionType.EXPENSE.name, updatedAt = 200L, serverUpdatedAt = 200L),
+            TransactionRemoteDto(syncId = "tx-using-custom", userId = "user-1", dateEpochDay = 20_101L, description = "Paintball", amountPaise = 8_000L, categorySyncId = "cat-custom-tomb", accountSyncId = "acc-bank-1", type = TransactionType.EXPENSE.name, updatedAt = 200L, serverUpdatedAt = 201L),
+        )
+        transport.seedRemote(
+            SyncTables.MERCHANT_RULES,
+            MerchantRuleRemoteDto(syncId = "mr-custom-rule", userId = "user-1", normalizedMerchant = "paintball", categorySyncId = "cat-custom-tomb", defaultType = TransactionType.EXPENSE.name, matchCount = 2, lastUpdatedAt = 200L, updatedAt = 200L, serverUpdatedAt = 200L),
+        )
+
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome.deferredCount)
+
+        // Canonical Groceries revived because an active tx referenced it and no other holder held default_expense_groceries
+        val groceries = db.syncQueries().getCategoryBySyncId("cat-groceries-tomb")!!
+        assertNull("Canonical category referenced by active tx must be revived", groceries.deletedAt)
+        val txGroceries = db.syncQueries().getTransactionBySyncId("tx-using-groceries")!!
+        assertEquals(groceries.id, txGroceries.categoryId)
+
+        // Tombstoned custom category stays tombstoned, while active tx + merchantRule remap cleanly to Other fallback and sync remotely
+        val customCat = db.syncQueries().getCategoryBySyncId("cat-custom-tomb")!!
+        assertNotNull(customCat.deletedAt)
+        val otherCat = db.syncQueries().getCategoryBySyncId("cat-other-exp")!!
+        val txCustom = db.syncQueries().getTransactionBySyncId("tx-using-custom")!!
+        assertEquals(otherCat.id, txCustom.categoryId)
+        val mr = db.syncQueries().getMerchantRuleBySyncId("mr-custom-rule")!!
+        assertEquals(otherCat.id, mr.categoryId)
+        assertEquals("cat-other-exp", (transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-using-custom") as TransactionRemoteDto).categorySyncId)
+        assertEquals("cat-other-exp", (transport.remoteTables[SyncTables.MERCHANT_RULES]?.get("mr-custom-rule") as MerchantRuleRemoteDto).categorySyncId)
+    }
+
+    @Test
+    fun pullOwedTombstones_sharingLinkedTransactionId_reconcilesCleanly() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 60_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-cash-1", userId = "user-1", name = "Cash", balancePaise = 10_000L, updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(syncId = "tx-settle-shared", userId = "user-1", dateEpochDay = 20_100L, description = "Settlement", amountPaise = 5_000L, categorySyncId = null, accountSyncId = "acc-cash-1", type = TransactionType.INCOME.name, updatedAt = 150L, serverUpdatedAt = 150L),
+        )
+        transport.seedRemote(
+            SyncTables.OWED,
+            OwedRemoteDto(syncId = "owed-tomb-1", userId = "user-1", personName = "Alex", amountPaise = 5_000L, direction = OwedDirection.OWED_TO_ME.name, linkedTransactionSyncId = "tx-settle-shared", isSettlement = true, updatedAt = 200L, serverUpdatedAt = 200L, deletedAt = 190L),
+            OwedRemoteDto(syncId = "owed-tomb-2", userId = "user-1", personName = "Alex", amountPaise = 5_000L, direction = OwedDirection.OWED_TO_ME.name, linkedTransactionSyncId = "tx-settle-shared", isSettlement = true, updatedAt = 201L, serverUpdatedAt = 201L, deletedAt = 195L),
+            OwedRemoteDto(syncId = "owed-active-3", userId = "user-1", personName = "Alex", amountPaise = 5_000L, direction = OwedDirection.OWED_TO_ME.name, linkedTransactionSyncId = "tx-settle-shared", isSettlement = true, updatedAt = 202L, serverUpdatedAt = 202L, deletedAt = null),
+        )
+
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome.deferredCount)
+
+        val localSettleTx = db.syncQueries().getTransactionBySyncId("tx-settle-shared")!!
+        val allLinkedOwed = db.owedList.filter { it.linkedTransactionId == localSettleTx.id }
+        assertEquals(3, allLinkedOwed.size)
+        assertEquals(2, allLinkedOwed.count { it.deletedAt != null })
+        assertEquals(1, allLinkedOwed.count { it.deletedAt == null })
+        assertEquals(
+            "owed-active-3",
+            db.syncQueries().getOwedByLinkedTransactionIncludingDeleted(localSettleTx.id)?.syncId,
+        )
+    }
+
+    @Test
+    fun syncExecutionLock_customMutexPreventsConcurrentOverlapWithoutDeadlock() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1", initialPullCompleted = false)
+        val customMutex = kotlinx.coroutines.sync.Mutex()
+        val engine = SyncEngine(db, transport, env, syncMutex = customMutex)
+
+        // Acquiring customMutex externally models a background worker holding SyncExecutionLock;
+        // syncNow() must wait cleanly without deadlocking or corrupting initialPullCompleted state.
+        assertTrue(customMutex.tryLock())
+        customMutex.unlock()
+
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome.deferredCount)
+        assertTrue(env.isInitialPullCompleted())
+    }
+
+    @Test
+    fun adoptSyncMetadata_owedAndSettlementAllocations_preserveDirtyStatusAndPushCleanly() = runBlocking {
+        val db = InMemorySyncDatabase()
+        val transport = FakeRemoteTransport(enforcePartialUniqueIndexes = true)
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 70_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        // Remote has synced account, tx, owed, and settlement allocation created with older updatedAt (100L)
+        transport.seedRemote(
+            SyncTables.ACCOUNTS,
+            AccountRemoteDto(syncId = "acc-1", userId = "user-1", name = "HDFC", balancePaise = 50_000L, updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+        transport.seedRemote(
+            SyncTables.TRANSACTIONS,
+            TransactionRemoteDto(syncId = "tx-settle-1", userId = "user-1", dateEpochDay = 20_100L, description = "Settlement", amountPaise = 5_000L, categorySyncId = null, accountSyncId = "acc-1", type = TransactionType.INCOME.name, isExcludedFromReports = true, keepInAccountBalance = true, updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+        transport.seedRemote(
+            SyncTables.OWED,
+            OwedRemoteDto(syncId = "owed-remote-1", userId = "user-1", personName = "Yash", amountPaise = 5_000L, originalAmountPaise = 5_000L, repaidAmountPaise = 0L, direction = OwedDirection.OWED_TO_ME.name, linkedTransactionSyncId = "tx-settle-1", isSettlement = true, updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+        transport.seedRemote(
+            SyncTables.SETTLEMENT_ALLOCATIONS,
+            SettlementAllocationRemoteDto(syncId = "alloc-remote-1", userId = "user-1", settlementTransactionSyncId = "tx-settle-1", owedSyncId = "owed-remote-1", appliedPaise = 2_000L, personName = "Yash", direction = OwedDirection.OWED_TO_ME.name, dateEpochDay = 20_100L, updatedAt = 100L, serverUpdatedAt = 100L),
+        )
+
+        // Local has newer PENDING_CREATE / PENDING_UPDATE / PENDING_DELETE mutations matching natural keys
+        val accId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 50_000L, syncId = "acc-1", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L))
+        val txId = db.transactions().insert(TransactionEntity(dateEpochDay = 20_100L, description = "Settlement", amountPaise = 5_000L, categoryId = 0L, accountId = accId, type = TransactionType.INCOME, isExcludedFromCalculations = true, keepInAccountBalance = true, syncId = "tx-settle-1", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L))
+        val owedId = db.owed().insert(OwedEntity(personName = "Yash", amountPaise = 0L, originalAmountPaise = 5_000L, repaidAmountPaise = 5_000L, direction = OwedDirection.OWED_TO_ME, linkedTransactionId = txId, isSettlement = true, syncId = "owed-local-new", syncStatus = SyncStatus.PENDING_CREATE, updatedAt = 500L))
+        db.settlementAllocations().insert(SettlementAllocationEntity(settlementTransactionId = txId, owedId = owedId, appliedPaise = 5_000L, personName = "Yash", direction = OwedDirection.OWED_TO_ME, dateEpochDay = 20_100L, syncId = "alloc-local-new", syncStatus = SyncStatus.PENDING_CREATE, updatedAt = 500L))
+
+        // Pull adopts remote syncIds on local LWW winners, transitions to PENDING_UPDATE, and Push uploads local values cleanly
+        val outcome1 = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome1.deferredCount)
+
+        val syncedOwed = db.owed().getById(owedId)!!
+        assertEquals("owed-remote-1", syncedOwed.syncId)
+        assertEquals(SyncStatus.SYNCED, syncedOwed.syncStatus)
+        assertEquals(5_000L, (transport.remoteTables[SyncTables.OWED]?.get("owed-remote-1") as OwedRemoteDto).repaidAmountPaise)
+
+        val syncedAlloc = db.settlementAllocations().getByTransactionId(txId).single()
+        assertEquals("alloc-remote-1", syncedAlloc.syncId)
+        assertEquals(SyncStatus.SYNCED, syncedAlloc.syncStatus)
+        assertEquals(5_000L, (transport.remoteTables[SyncTables.SETTLEMENT_ALLOCATIONS]?.get("alloc-remote-1") as SettlementAllocationRemoteDto).appliedPaise)
+
+        // Now test PENDING_DELETE winning LWW against a remote update (remote updatedAt=600 < local deletedAt/updatedAt=900)
+        transport.seedRemote(
+            SyncTables.SETTLEMENT_ALLOCATIONS,
+            SettlementAllocationRemoteDto(syncId = "alloc-remote-1", userId = "user-1", settlementTransactionSyncId = "tx-settle-1", owedSyncId = "owed-remote-1", appliedPaise = 4_000L, personName = "Yash", direction = OwedDirection.OWED_TO_ME.name, dateEpochDay = 20_100L, updatedAt = 600L, serverUpdatedAt = 600L),
+        )
+        db.settlementAllocations().update(syncedAlloc.copy(deletedAt = 900L, updatedAt = 900L, syncStatus = SyncStatus.PENDING_DELETE))
+
+        val outcome2 = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome2.deferredCount)
+        val remoteDeletedAlloc = transport.remoteTables[SyncTables.SETTLEMENT_ALLOCATIONS]?.get("alloc-remote-1") as SettlementAllocationRemoteDto
+        assertEquals(900L, remoteDeletedAlloc.deletedAt)
+        assertEquals(SyncStatus.SYNCED, db.allocationsList.single { it.id == syncedAlloc.id }.syncStatus)
+    }
+
+    @Test
+    fun inflightSoftDeleteDuringPush_preservesPendingDeleteAndNextSyncPushesTombstone() = runBlocking {
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        val db = InMemorySyncDatabase()
+        db.categories().insert(
+            CategoryEntity(id = 1L, name = "Bills", syncId = "cat-bills", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "Bank", balancePaise = 50_000L, syncId = "acc-bank", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.transactions().insert(
+            TransactionEntity(
+                id = 1L,
+                dateEpochDay = 20_000L,
+                description = "Accidental Bill",
+                amountPaise = 4_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                syncId = "tx-inflight-soft-del",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 1_000L,
+                serverUpdatedAt = null,
+            )
+        )
+
+        var injectedDelete = false
+        val transport = FakeRemoteTransport(
+            onBeforeUpsertAck = { table, rows ->
+                if (table == SyncTables.TRANSACTIONS && !injectedDelete) {
+                    injectedDelete = true
+                    val targetSyncId = rows.first().syncId
+                    val cur = db.transactionsList.first { it.syncId == targetSyncId }
+                    db.smartDeleteTransaction(cur, now = 2_000L)
+                }
+            }
+        )
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 4_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        val first = engine.syncNow()
+        assertTrue(first is SyncOutcome.Success)
+
+        val afterFirst = db.transactionsList.single { it.syncId == "tx-inflight-soft-del" }
+        assertEquals(SyncStatus.PENDING_DELETE, afterFirst.syncStatus)
+        assertNotNull(afterFirst.serverUpdatedAt)
+        assertEquals(2_000L, afterFirst.deletedAt)
+        assertNull(db.transactions().getById(1L))
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+
+        val second = engine.syncNow()
+        assertTrue(second is SyncOutcome.Success)
+
+        val afterSecond = db.transactionsList.single { it.syncId == "tx-inflight-soft-del" }
+        assertEquals(SyncStatus.SYNCED, afterSecond.syncStatus)
+        assertEquals(2_000L, afterSecond.deletedAt)
+        val remoteTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-inflight-soft-del") as TransactionRemoteDto
+        assertEquals(2_000L, remoteTx.deletedAt)
+        assertNull(db.transactions().getById(1L))
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+    }
+
+    @Test
+    fun inflightEditDuringPush_preservesServerUpdatedAt_andSubsequentDeleteDoesNotResurrect() = runBlocking {
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        val db = InMemorySyncDatabase()
+        db.categories().insert(
+            CategoryEntity(id = 1L, name = "Bills", syncId = "cat-bills", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.categories().insert(
+            CategoryEntity(id = 2L, name = "Shopping", syncId = "cat-shop", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "Bank", balancePaise = 50_000L, syncId = "acc-bank", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.transactions().insert(
+            TransactionEntity(
+                id = 1L,
+                dateEpochDay = 20_000L,
+                description = "Bill Expense",
+                amountPaise = 4_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                syncId = "tx-inflight-edit-then-del",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 1_000L,
+                serverUpdatedAt = null,
+            )
+        )
+
+        var injectedEdit = false
+        val transport = FakeRemoteTransport(
+            onBeforeUpsertAck = { table, rows ->
+                if (table == SyncTables.TRANSACTIONS && !injectedEdit) {
+                    injectedEdit = true
+                    val targetSyncId = rows.first().syncId
+                    val cur = db.transactionsList.first { it.syncId == targetSyncId }
+                    db.transactions().update(
+                        cur.copy(
+                            categoryId = 2L,
+                            updatedAt = 2_000L,
+                            syncStatus = SyncStatus.PENDING_UPDATE,
+                        )
+                    )
+                }
+            }
+        )
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 4_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        engine.syncNow()
+
+        val afterFirst = db.transactionsList.single { it.syncId == "tx-inflight-edit-then-del" }
+        assertEquals(2L, afterFirst.categoryId)
+        assertEquals(SyncStatus.PENDING_UPDATE, afterFirst.syncStatus)
+        assertNotNull("In-flight edit must retain serverUpdatedAt once created remotely", afterFirst.serverUpdatedAt)
+
+        // Even if sync is disabled right before deleting, serverUpdatedAt != null forces PENDING_DELETE tombstone
+        SyncCoordinatorProvider.reset()
+        db.smartDeleteTransaction(afterFirst, now = 3_000L)
+        val deletedLocally = db.transactionsList.single { it.syncId == "tx-inflight-edit-then-del" }
+        assertEquals(SyncStatus.PENDING_DELETE, deletedLocally.syncStatus)
+        assertNull(db.transactions().getById(1L))
+
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        engine.syncNow()
+
+        val remoteTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-inflight-edit-then-del") as TransactionRemoteDto
+        assertEquals(3_000L, remoteTx.deletedAt)
+        assertEquals(SyncStatus.SYNCED, db.transactionsList.single().syncStatus)
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+    }
+
+    @Test
+    fun inflightHardDeleteDuringPush_pushesDefensiveTombstoneAndPreventsResurrection() = runBlocking {
+        val db = InMemorySyncDatabase()
+        db.categories().insert(
+            CategoryEntity(id = 1L, name = "Bills", syncId = "cat-bills", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "Bank", balancePaise = 50_000L, syncId = "acc-bank", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.transactions().insert(
+            TransactionEntity(
+                id = 1L,
+                dateEpochDay = 20_000L,
+                description = "Hard Deleted Mid-Push",
+                amountPaise = 2_500L,
+                categoryId = 1L,
+                accountId = 1L,
+                syncId = "tx-inflight-hard-del",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 1_000L,
+                serverUpdatedAt = null,
+            )
+        )
+
+        var injectedHardDelete = false
+        val transport = FakeRemoteTransport(
+            onBeforeUpsertAck = { table, rows ->
+                if (table == SyncTables.TRANSACTIONS && !injectedHardDelete) {
+                    injectedHardDelete = true
+                    val targetSyncId = rows.first().syncId
+                    val cur = db.transactionsList.first { it.syncId == targetSyncId }
+                    db.transactions().delete(cur)
+                }
+            }
+        )
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 4_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        engine.syncNow()
+
+        val remoteTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-inflight-hard-del") as TransactionRemoteDto
+        assertNotNull("Defensive tombstone must be pushed when row disappears during upsertBatch", remoteTx.deletedAt)
+        assertTrue(db.transactionsList.isEmpty())
+
+        // Subsequent pull from cursor 0 must never resurrect an active transaction
+        db.metadataStore[SyncTables.TRANSACTIONS] = SyncMetadataEntity(SyncTables.TRANSACTIONS, lastServerUpdatedAt = 0L)
+        engine.syncNow()
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+        assertTrue(db.transactionsList.all { it.deletedAt != null && it.syncStatus == SyncStatus.SYNCED })
+        assertTrue(db.syncQueries().getDirtyTransactions().isEmpty())
+    }
+
+    @Test
+    fun offlineCreateAndDeleteWithSyncEnabled_pushesTombstoneCleanlyWithoutResurrectionOrLoop() = runBlocking {
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        val db = InMemorySyncDatabase()
+        db.categories().insert(
+            CategoryEntity(id = 1L, name = "Bills", syncId = "cat-bills", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "Bank", balancePaise = 50_000L, syncId = "acc-bank", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+
+        val repo = FinanceRepository(db)
+        val txId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = 20_000L,
+                description = "Created & Deleted Offline",
+                amountPaise = 3_500L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            )
+        )
+        val created = db.transactionsList.single { it.id == txId }
+        assertNull(created.serverUpdatedAt)
+
+        repo.deleteTransaction(txId)
+        val tombstoned = db.transactionsList.single { it.id == txId }
+        assertEquals(SyncStatus.PENDING_DELETE, tombstoned.syncStatus)
+        assertNotNull(tombstoned.deletedAt)
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 5_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome.deferredCount)
+        assertTrue(db.syncQueries().getDirtyTransactions().isEmpty())
+
+        val syncedTombstone = db.transactionsList.single { it.id == txId }
+        assertEquals(SyncStatus.SYNCED, syncedTombstone.syncStatus)
+        assertNotNull(syncedTombstone.serverUpdatedAt)
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+
+        val remoteTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get(created.syncId) as TransactionRemoteDto
+        assertEquals(tombstoned.deletedAt, remoteTx.deletedAt)
+
+        // Next sync & full pull from cursor 0 stays clean without re-pushing or resurrecting
+        val callsBefore = transport.upsertCalls.size
+        db.metadataStore[SyncTables.TRANSACTIONS] = SyncMetadataEntity(SyncTables.TRANSACTIONS, lastServerUpdatedAt = 0L)
+        val second = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, second.deferredCount)
+        assertEquals(callsBefore, transport.upsertCalls.size)
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+        assertEquals(50_000L, db.accounts().getById(1L)!!.balancePaise)
+    }
+
+    @Test
+    fun categoryEditThroughRepository_afterSync_preservesSyncIdAndRecalculatesBudgetsAndCharts() = runBlocking {
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        val db = InMemorySyncDatabase()
+        db.categories().insert(
+            CategoryEntity(id = 1L, name = "Bills", syncId = "cat-bills", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.categories().insert(
+            CategoryEntity(id = 2L, name = "Other", isSystemFallback = true, syncId = "cat-other", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "Bank", balancePaise = 100_000L, syncId = "acc-bank", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.budgets().insert(
+            BudgetEntity(id = 1L, categoryId = 1L, monthKey = "2026-12", limitPaise = 50_000L, syncId = "bgt-bills", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+        db.budgets().insert(
+            BudgetEntity(id = 2L, categoryId = 2L, monthKey = "2026-12", limitPaise = 50_000L, syncId = "bgt-other", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+
+        val today = LocalDate.of(2026, 12, 5)
+        val repo = FinanceRepository(db)
+        val txId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = today.toEpochDay(),
+                description = "Electric Bill",
+                amountPaise = 15_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+                externalHash = "ext-bills-tx",
+            )
+        )
+        val originalSyncId = db.transactionsList.single { it.id == txId }.syncId
+
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 6_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+        engine.syncNow()
+
+        // Simulate caller passing a default-constructed TransactionEntity without sync metadata
+        repo.updateTransaction(
+            TransactionEntity(
+                id = txId,
+                dateEpochDay = today.toEpochDay(),
+                description = "Moved Expense",
+                amountPaise = 15_000L,
+                categoryId = 2L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            )
+        )
+
+        val edited = db.transactions().getById(txId)!!
+        assertEquals(originalSyncId, edited.syncId)
+        assertEquals(SyncStatus.PENDING_UPDATE, edited.syncStatus)
+        assertNotNull(edited.serverUpdatedAt)
+        assertEquals("ext-bills-tx", edited.externalHash)
+
+        // Sync edit + re-pull from 0 to confirm old Bills entry never duplicates/resurrects
+        engine.syncNow()
+        db.metadataStore[SyncTables.TRANSACTIONS] = SyncMetadataEntity(SyncTables.TRANSACTIONS, lastServerUpdatedAt = 0L)
+        engine.syncNow()
+
+        val activeTxs = db.transactions().observeAll().first()
+        assertEquals(1, activeTxs.size)
+        assertEquals(2L, activeTxs.single().categoryId)
+        assertEquals(originalSyncId, activeTxs.single().syncId)
+
+        val remoteTxs = transport.remoteTables[SyncTables.TRANSACTIONS]?.values.orEmpty().map { it as TransactionRemoteDto }
+        assertEquals(1, remoteTxs.size)
+        assertEquals(originalSyncId, remoteTxs.single().syncId)
+        assertEquals("cat-other", remoteTxs.single().categorySyncId)
+
+        val activeCategories = db.categories().observeAll().first()
+        assertEquals(0L, TopBudgetsCalculator.calculateCategorySpendingPaise(activeTxs, 1L, "2026-12"))
+        assertEquals(15_000L, TopBudgetsCalculator.calculateCategorySpendingPaise(activeTxs, 2L, "2026-12"))
+
+        val donut = SpendingChartsCalculator.computeCategoryDonutData(
+            transactions = activeTxs,
+            categories = activeCategories,
+            period = SpendingChartPeriod.MONTH,
+            offset = 0,
+            today = today,
+        )
+        assertEquals(15_000L, donut.expenseTotalPaise)
+        assertEquals(1, donut.expenseSplits.size)
+        assertEquals(2L, donut.expenseSplits.single().categoryId)
+    }
+
+    @Test
+    fun deleteCategory_withPendingDeleteTransaction_disablesInsteadOfStrandingTombstone() = runBlocking {
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        val db = InMemorySyncDatabase()
+        db.categories().insert(
+            CategoryEntity(
+                id = 1L,
+                name = "Other",
+                isSystemFallback = true,
+                externalKey = "default_expense_other",
+                syncId = "cat-other",
+                syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L,
+                serverUpdatedAt = 100L,
+            )
+        )
+        val customCatId = db.categories().insert(
+            CategoryEntity(
+                id = 2L,
+                name = "Temporary Bills",
+                syncId = "cat-temp-bills",
+                syncStatus = SyncStatus.PENDING_CREATE,
+                updatedAt = 200L,
+                serverUpdatedAt = null,
+            )
+        )
+        val customCat = db.categoriesList.single { it.id == customCatId }
+        db.accounts().insert(
+            AccountEntity(id = 1L, name = "Bank", balancePaise = 50_000L, syncId = "acc-bank", syncStatus = SyncStatus.SYNCED, updatedAt = 100L, serverUpdatedAt = 100L)
+        )
+
+        val repo = FinanceRepository(db)
+        val txId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = 20_000L,
+                description = "Temp Bill",
+                amountPaise = 1_200L,
+                categoryId = customCatId,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            )
+        )
+        repo.deleteTransaction(txId)
+
+        // Even if sync is paused right before deleting the custom category, tombstone ref keeps category intact
+        SyncCoordinatorProvider.reset()
+        val removed = repo.deleteCategory(customCat)
+        assertTrue(removed)
+
+        val retainedCat = db.categoriesList.single { it.id == customCatId }
+        assertTrue(retainedCat.isDisabled)
+        assertNull(retainedCat.deletedAt)
+
+        SyncCoordinatorProvider.set(enabledSyncCoordinator())
+        val transport = FakeRemoteTransport()
+        val env = TestSyncEnvironment(userId = "user-1")
+        var now = 7_000L
+        val engine = SyncEngine(db, transport, env, clock = { ++now })
+
+        val outcome = engine.syncNow() as SyncOutcome.Success
+        assertEquals(0, outcome.deferredCount)
+        assertTrue(db.syncQueries().getDirtyTransactions().isEmpty())
+        val pushedTx = db.transactionsList.single { it.id == txId }
+        assertEquals(SyncStatus.SYNCED, pushedTx.syncStatus)
+        assertNotNull(pushedTx.deletedAt)
+        val remoteTx = transport.remoteTables[SyncTables.TRANSACTIONS]?.get(pushedTx.syncId) as TransactionRemoteDto
+        assertNotNull(remoteTx.deletedAt)
+    }
+
     private class TestSyncEnvironment(
         private val userId: String?,
         private val lastSyncedUserId: String? = null,
         private val enabled: Boolean = true,
         private val configured: Boolean = true,
+        var initialPullCompleted: Boolean = true,
     ) : SyncEnvironment {
         override fun isCloudSyncEnabled(): Boolean = enabled
         override fun isSupabaseConfigured(): Boolean = configured
         override fun getLastSyncedUserId(): String? = lastSyncedUserId
         override suspend fun getActiveUserId(): String? = userId
+        override fun isInitialPullCompleted(): Boolean = initialPullCompleted
+        override fun markInitialPullCompleted() {
+            initialPullCompleted = true
+        }
     }
 
     private class RecordingSyncWorkScheduler : SyncWorkScheduler {
@@ -2288,9 +3196,12 @@ class SyncEngineTest {
         private val _allocationsDao = object : SettlementAllocationDao {
             override fun observeAll(): Flow<List<SettlementAllocationEntity>> = flowOf(allocationsList.filter { it.deletedAt == null })
             override suspend fun getAll(): List<SettlementAllocationEntity> = allocationsList.filter { it.deletedAt == null }
-            override suspend fun getByTransactionId(transactionId: Long): List<SettlementAllocationEntity> = emptyList()
-            override suspend fun getByOwedId(owedId: Long): List<SettlementAllocationEntity> = emptyList()
-            override suspend fun getAllLinkedTransactionIds(): List<Long> = emptyList()
+            override suspend fun getByTransactionId(transactionId: Long): List<SettlementAllocationEntity> =
+                allocationsList.filter { it.settlementTransactionId == transactionId && it.deletedAt == null }.sortedBy { it.id }
+            override suspend fun getByOwedId(owedId: Long): List<SettlementAllocationEntity> =
+                allocationsList.filter { it.owedId == owedId && it.deletedAt == null }.sortedBy { it.id }
+            override suspend fun getAllLinkedTransactionIds(): List<Long> =
+                allocationsList.filter { it.deletedAt == null }.map { it.settlementTransactionId }.distinct()
             override suspend fun insert(entity: SettlementAllocationEntity): Long {
                 val id = if (entity.id == 0L) (allocationsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 allocationsList += entity.copy(id = id)
@@ -2304,8 +3215,14 @@ class SyncEngineTest {
                 recomputePending()
             }
             override suspend fun delete(entity: SettlementAllocationEntity) { allocationsList.removeAll { it.id == entity.id }; recomputePending() }
-            override suspend fun deleteByTransactionId(transactionId: Long) = Unit
-            override suspend fun deleteByOwedId(owedId: Long) = Unit
+            override suspend fun deleteByTransactionId(transactionId: Long) {
+                allocationsList.removeAll { it.settlementTransactionId == transactionId }
+                recomputePending()
+            }
+            override suspend fun deleteByOwedId(owedId: Long) {
+                allocationsList.removeAll { it.owedId == owedId }
+                recomputePending()
+            }
             override suspend fun clear() { allocationsList.clear(); recomputePending() }
         }
 
@@ -2458,6 +3375,7 @@ class SyncEngineTest {
             override suspend fun getRecurringTransactionMappings(): List<IdSyncMapping> = recurringTransactionsList.map { IdSyncMapping(it.id, it.syncId) }
 
             override suspend fun getAccountBySyncId(syncId: String): AccountEntity? = accountsList.firstOrNull { it.syncId == syncId }
+            override suspend fun getActiveAccounts(): List<AccountEntity> = accountsList.filter { it.deletedAt == null }.sortedBy { it.id }
             override suspend fun getCategoryBySyncId(syncId: String): CategoryEntity? = categoriesList.firstOrNull { it.syncId == syncId }
             override suspend fun getCategoryByExternalKey(externalKey: String): CategoryEntity? =
                 categoriesList.sortedBy { it.id }.firstOrNull { it.deletedAt == null && it.externalKey == externalKey }
@@ -2470,6 +3388,8 @@ class SyncEngineTest {
                     ?: transactionsList.sortedBy { it.id }.firstOrNull { it.externalHash == externalHash }
             override suspend fun getActiveTransactionsWithExternalHash(): List<TransactionEntity> =
                 transactionsList.filter { it.deletedAt == null && it.externalHash != null }.sortedBy { it.id }
+            override suspend fun getActiveNonTransferCategorizedTransactions(): List<TransactionEntity> =
+                transactionsList.filter { it.deletedAt == null && it.type != TransactionType.TRANSFER && it.categoryId > 0L }.sortedBy { it.id }
             override suspend fun getBudgetBySyncId(syncId: String): BudgetEntity? = budgetsList.firstOrNull { it.syncId == syncId }
             override suspend fun getBudgetByCategoryAndMonth(categoryId: Long, monthKey: String): BudgetEntity? =
                 budgetsList.sortedBy { it.id }.firstOrNull { it.deletedAt == null && it.categoryId == categoryId && it.monthKey == monthKey }
@@ -2478,7 +3398,18 @@ class SyncEngineTest {
                 budgetsList.filter { it.deletedAt == null }.sortedBy { it.id }
             override suspend fun getLoanBySyncId(syncId: String): LoanEntity? = loansList.firstOrNull { it.syncId == syncId }
             override suspend fun getOwedBySyncId(syncId: String): OwedEntity? = owedList.firstOrNull { it.syncId == syncId }
-            override suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity? = owedList.firstOrNull { it.linkedTransactionId == linkedTransactionId }
+            override suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity? =
+                owedList
+                    .filter { it.linkedTransactionId == linkedTransactionId }
+                    .sortedWith(compareByDescending<OwedEntity> { it.deletedAt == null }.thenByDescending { it.updatedAt })
+                    .firstOrNull()
+            override suspend fun getActiveOwedByLinkedTransaction(linkedTransactionId: Long): OwedEntity? =
+                owedList
+                    .filter { it.linkedTransactionId == linkedTransactionId && it.deletedAt == null }
+                    .sortedBy { it.id }
+                    .firstOrNull()
+            override suspend fun getActiveOwedBySourceTransaction(sourceTransactionId: Long): List<OwedEntity> =
+                owedList.filter { it.sourceTransactionId == sourceTransactionId && it.deletedAt == null }
             override suspend fun getSettlementAllocationBySyncId(syncId: String): SettlementAllocationEntity? = allocationsList.firstOrNull { it.syncId == syncId }
             override suspend fun getSettlementAllocationByTxAndOwed(txId: Long, owedId: Long): SettlementAllocationEntity? =
                 allocationsList.firstOrNull { it.settlementTransactionId == txId && it.owedId == owedId }

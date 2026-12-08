@@ -450,8 +450,8 @@ object DraftFusionEngine {
         val existingCategoryIsFallbackOrEmpty = existing.suggestedCategoryId == null ||
             categories.firstOrNull { it.id == existing.suggestedCategoryId }?.let { cat ->
                 cat.isSystemFallback ||
-                    cat.name.equals("Other", ignoreCase = true) ||
-                    cat.name.equals("Other income", ignoreCase = true)
+                    (!cat.isIncomeCategory && cat.name.equals("Other", ignoreCase = true)) ||
+                    (cat.isIncomeCategory && (cat.name.equals("Transfer", ignoreCase = true) || cat.name.equals("Other income", ignoreCase = true)))
             } == true
         val resolvedCategoryId = if (mergedType == TransactionType.TRANSFER) {
             null

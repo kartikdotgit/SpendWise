@@ -221,6 +221,7 @@ internal fun DataHealthAuditScreen(
                                                     summary.interestDaysBackfilled.takeIf { it > 0 }?.let { "$it interest days (+${money(summary.interestAddedPaise)})" },
                                                     summary.interestDatesAligned.takeIf { it > 0 }?.let { "$it date-shifted entries" },
                                                     summary.categoryMismatchesFixed.takeIf { it > 0 }?.let { "$it category mismatches" },
+                                                    summary.orphanedCategoriesFixed.takeIf { it > 0 }?.let { "$it orphaned categories" },
                                                     summary.malformedOwedFixed.takeIf { it > 0 }?.let { "$it settlement links" },
                                                     summary.orphanedOccurrencesRemoved.takeIf { it > 0 }?.let { "$it orphaned occurrences" },
                                                     summary.cardPaymentsPaired.takeIf { it > 0 }?.let { "$it card payments" },
@@ -382,16 +383,17 @@ internal fun DataHealthAuditScreen(
                 }
             }
 
-            // Check 3: Category Direction Mismatches
+            // Check 3: Category Direction Mismatches & Orphaned Categories
             item {
+                val catIssueCount = currentReport.categoryMismatches.size + currentReport.orphanedCategoryReferences.size
                 AuditSectionCard(
-                    title = "3. Category Direction Validation",
+                    title = "3. Category Direction & Reference Validation",
                     icon = Icons.Outlined.Category,
-                    issueCount = currentReport.categoryMismatches.size,
+                    issueCount = catIssueCount,
                 ) {
-                    if (currentReport.categoryMismatches.isEmpty()) {
+                    if (catIssueCount == 0) {
                         Text(
-                            text = "Every Income and Expense transaction matches its category direction.",
+                            text = "Every Income and Expense transaction matches a valid category.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -410,6 +412,23 @@ internal fun DataHealthAuditScreen(
                         if (currentReport.categoryMismatches.size > 6) {
                             Text(
                                 text = "… and ${currentReport.categoryMismatches.size - 6} more mismatches",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        currentReport.orphanedCategoryReferences.take(6).forEach { orphan ->
+                            val targetLabel = orphan.suggestedCategory?.let {
+                                "${it.name} (#${it.id})"
+                            } ?: "Fallback category"
+                            Text(
+                                text = "Orphaned ${orphan.entityType}: ${orphan.description} (#${orphan.orphanedCategoryId}) -> remap to $targetLabel",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (currentReport.orphanedCategoryReferences.size > 6) {
+                            Text(
+                                text = "… and ${currentReport.orphanedCategoryReferences.size - 6} more orphaned categories",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

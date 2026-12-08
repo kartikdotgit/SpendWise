@@ -590,7 +590,7 @@ object SpendingChartsCalculator {
 
             val resolvedCat = categoryMap[tx.categoryId]
             val resolvedId = resolveCategoryId(tx.categoryId, categoryMap, isIncome)
-            val fallbackName = if (isIncome) "Other income" else "Other"
+            val fallbackName = if (isIncome) "Transfer" else "Other"
             val acc = map.getOrPut(resolvedId) {
                 CategoryTotalsAccumulator(
                     name = resolvedCat?.name ?: fallbackName,

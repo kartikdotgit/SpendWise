@@ -189,7 +189,7 @@ data class LoanEntity(
 @Entity(
     tableName = "owed",
     indices = [
-        Index(value = ["linkedTransactionId"], unique = true),
+        Index(value = ["linkedTransactionId"], unique = false),
         Index(value = ["syncId"], unique = true),
         Index(value = ["syncStatus"]),
     ]
@@ -220,7 +220,7 @@ enum class OwedDirection { OWED_TO_ME, I_OWE }
     indices = [
         Index(value = ["settlementTransactionId"]),
         Index(value = ["owedId"]),
-        Index(value = ["settlementTransactionId", "owedId"], unique = true),
+        Index(value = ["settlementTransactionId", "owedId"], unique = false),
         Index(value = ["syncId"], unique = true),
         Index(value = ["syncStatus"]),
     ]

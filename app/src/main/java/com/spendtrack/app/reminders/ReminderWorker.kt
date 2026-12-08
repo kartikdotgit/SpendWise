@@ -32,11 +32,17 @@ import com.spendtrack.app.notifications.island.IslandNotificationPreferences
 import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
 import com.spendtrack.app.notifications.island.ReminderActionReceiver
 import com.spendtrack.app.notifications.island.ReminderPresentationBuilder
+import com.spendtrack.app.sync.SyncPreferences
+import com.spendtrack.app.sync.engine.SyncExecutionLock
+import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
+import com.spendtrack.app.sync.remote.CloudAuthState
+import com.spendtrack.app.sync.remote.SupabaseClientProvider
 import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 import com.spendtrack.app.ui.formatIndianTrimmedMoney
 import com.spendtrack.app.ui.security.BiometricPreferences
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -45,25 +51,39 @@ import java.util.concurrent.TimeUnit
 
 class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        if (SyncPreferences.isCloudSyncEnabled(applicationContext) &&
+            SupabaseClientProvider.isConfigured() &&
+            !SyncPreferences.isInitialPullCompleted(applicationContext)
+        ) {
+            val authManager = CloudAuthManagerProvider.get(applicationContext)
+            runCatching { authManager.refreshState() }
+            if (authManager.authState.value is CloudAuthState.SignedIn &&
+                !SyncPreferences.isInitialPullCompleted(applicationContext)
+            ) {
+                return Result.success()
+            }
+        }
         val today = LocalDate.now()
         val database = DatabaseProvider.get(applicationContext)
         val repository = FinanceRepository(database)
         var newlyMaturedFds: List<FixedDepositEntity> = emptyList()
-        return runDailyTasks(
-            onMatureDeposits = {
-                newlyMaturedFds = repository.matureDueDepositsWithDetails(today.toEpochDay())
-            },
-            onRecurringTransactions = {
-                val recurringResult = repository.processDueRecurringTransactionsWithDetails(today.toEpochDay())
-                recurringResult.processedScheduleIds.forEach { scheduleId ->
-                    cancelRecurringReminder(applicationContext, scheduleId)
-                }
-            },
-            onSavingsInterest = { repository.processDueSavingsInterest(today) },
-            onDailyBackup = { DailyBackupManager.performDailyBackup(applicationContext, database, today).getOrThrow() },
-            onUpdateWidgets = { SpendTrackWidgetUpdater.updateAll(applicationContext) },
-            onSendReminders = { sendDueReminders(database, today, newlyMaturedFds) },
-        )
+        return SyncExecutionLock.mutex.withLock {
+            runDailyTasks(
+                onMatureDeposits = {
+                    newlyMaturedFds = repository.matureDueDepositsWithDetails(today.toEpochDay())
+                },
+                onRecurringTransactions = {
+                    val recurringResult = repository.processDueRecurringTransactionsWithDetails(today.toEpochDay())
+                    recurringResult.processedScheduleIds.forEach { scheduleId ->
+                        cancelRecurringReminder(applicationContext, scheduleId)
+                    }
+                },
+                onSavingsInterest = { repository.processDueSavingsInterest(today) },
+                onDailyBackup = { DailyBackupManager.performDailyBackup(applicationContext, database, today).getOrThrow() },
+                onUpdateWidgets = { SpendTrackWidgetUpdater.updateAll(applicationContext) },
+                onSendReminders = { sendDueReminders(database, today, newlyMaturedFds) },
+            )
+        }
     }
 
     private suspend fun sendDueReminders(

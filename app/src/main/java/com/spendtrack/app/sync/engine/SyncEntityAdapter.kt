@@ -65,7 +65,17 @@ internal object SyncEntityMapper {
 
     // ---------- ACCOUNTS ----------
     fun accountToDto(e: AccountEntity, userId: String, mapper: SyncIdMapper): MappedPushRow<AccountEntity> {
-        val parentSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.parentAccountId)
+        val parentSyncId = if (e.parentAccountId != null && e.parentAccountId > 0L) {
+            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.parentAccountId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.ACCOUNTS,
+                    localId = e.id.toString(),
+                    missingColumn = "parentAccountId",
+                    missingTargetTable = SyncTables.ACCOUNTS,
+                )
+        } else {
+            null
+        }
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -350,11 +360,63 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<TransactionEntity> {
-        val categorySyncId = mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
-        val accountSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.accountId)
-        val destSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.destinationAccountId)
-        val originalExpTable = if (e.isLoanRepayment) SyncTables.LOANS else SyncTables.TRANSACTIONS
-        val originalExpSyncId = mapper.resolveOptionalSyncId(originalExpTable, e.originalExpenseId)
+        val categorySyncId = if (e.categoryId > 0L) {
+            mapper.resolveSyncId(SyncTables.CATEGORIES, e.categoryId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.TRANSACTIONS,
+                    localId = e.id.toString(),
+                    missingColumn = "categoryId",
+                    missingTargetTable = SyncTables.CATEGORIES,
+                )
+        } else {
+            null
+        }
+        val allowZeroSourceAccount = e.accountId <= 0L && (
+            e.isSettlementRoundoff ||
+                !e.affectsWalletBalance ||
+                (e.type == TransactionType.TRANSFER && e.destinationAccountId != null && e.destinationAccountId > 0L)
+            )
+        val accountSyncId = if (allowZeroSourceAccount) {
+            null
+        } else if (e.accountId <= 0L) {
+            return MappedPushRow.Deferred(
+                table = SyncTables.TRANSACTIONS,
+                localId = e.id.toString(),
+                missingColumn = "accountId",
+                missingTargetTable = SyncTables.ACCOUNTS,
+            )
+        } else {
+            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.accountId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.TRANSACTIONS,
+                    localId = e.id.toString(),
+                    missingColumn = "accountId",
+                    missingTargetTable = SyncTables.ACCOUNTS,
+                )
+        }
+        val destSyncId = if (e.destinationAccountId != null && e.destinationAccountId > 0L) {
+            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.destinationAccountId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.TRANSACTIONS,
+                    localId = e.id.toString(),
+                    missingColumn = "destinationAccountId",
+                    missingTargetTable = SyncTables.ACCOUNTS,
+                )
+        } else {
+            null
+        }
+        val originalExpSyncId = if (e.originalExpenseId != null && e.originalExpenseId > 0L) {
+            val originalExpTable = if (e.isLoanRepayment) SyncTables.LOANS else SyncTables.TRANSACTIONS
+            mapper.resolveSyncId(originalExpTable, e.originalExpenseId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.TRANSACTIONS,
+                    localId = e.id.toString(),
+                    missingColumn = "originalExpenseId",
+                    missingTargetTable = originalExpTable,
+                )
+        } else {
+            null
+        }
 
         return MappedPushRow.Ready(
             entity = e,
@@ -450,8 +512,28 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<OwedEntity> {
-        val srcTxSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.sourceTransactionId)
-        val linkedTxSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.linkedTransactionId)
+        val srcTxSyncId = if (e.sourceTransactionId != null && e.sourceTransactionId > 0L) {
+            mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.sourceTransactionId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.OWED,
+                    localId = e.id.toString(),
+                    missingColumn = "sourceTransactionId",
+                    missingTargetTable = SyncTables.TRANSACTIONS,
+                )
+        } else {
+            null
+        }
+        val linkedTxSyncId = if (e.linkedTransactionId != null && e.linkedTransactionId > 0L) {
+            mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.linkedTransactionId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.OWED,
+                    localId = e.id.toString(),
+                    missingColumn = "linkedTransactionId",
+                    missingTargetTable = SyncTables.TRANSACTIONS,
+                )
+        } else {
+            null
+        }
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -583,14 +665,28 @@ internal object SyncEntityMapper {
                 missingColumn = "cardAccountId",
                 missingTargetTable = SyncTables.ACCOUNTS,
             )
-        val sourceSyncId = mapper.resolveOptionalSyncId(SyncTables.ACCOUNTS, e.sourceAccountId)
-            ?: return MappedPushRow.Deferred(
-                table = SyncTables.CARD_PAYMENTS,
-                localId = e.id.toString(),
-                missingColumn = "sourceAccountId",
-                missingTargetTable = SyncTables.ACCOUNTS,
-            )
-        val txSyncId = mapper.resolveOptionalSyncId(SyncTables.TRANSACTIONS, e.transactionId)
+        val sourceSyncId = if (e.sourceAccountId > 0L) {
+            mapper.resolveSyncId(SyncTables.ACCOUNTS, e.sourceAccountId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.CARD_PAYMENTS,
+                    localId = e.id.toString(),
+                    missingColumn = "sourceAccountId",
+                    missingTargetTable = SyncTables.ACCOUNTS,
+                )
+        } else {
+            null
+        }
+        val txSyncId = if (e.transactionId != null && e.transactionId > 0L) {
+            mapper.resolveSyncId(SyncTables.TRANSACTIONS, e.transactionId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.CARD_PAYMENTS,
+                    localId = e.id.toString(),
+                    missingColumn = "transactionId",
+                    missingTargetTable = SyncTables.TRANSACTIONS,
+                )
+        } else {
+            null
+        }
         return MappedPushRow.Ready(
             entity = e,
             localId = e.id,
@@ -615,7 +711,9 @@ internal object SyncEntityMapper {
         syncStatus: SyncStatus = SyncStatus.SYNCED,
     ): CardPaymentEntity? {
         val cardId = mapper.resolveLocalId(SyncTables.ACCOUNTS, dto.cardAccountSyncId) ?: return null
-        val sourceId = mapper.resolveLocalId(SyncTables.ACCOUNTS, dto.sourceAccountSyncId) ?: return null
+        val sourceId = dto.sourceAccountSyncId?.let {
+            mapper.resolveLocalId(SyncTables.ACCOUNTS, it) ?: return null
+        } ?: 0L
         val txId = dto.transactionSyncId?.let {
             mapper.resolveLocalId(SyncTables.TRANSACTIONS, it) ?: return null
         }
@@ -744,7 +842,17 @@ internal object SyncEntityMapper {
         userId: String,
         mapper: SyncIdMapper,
     ): MappedPushRow<MerchantRuleEntity> {
-        val catSyncId = mapper.resolveOptionalSyncId(SyncTables.CATEGORIES, e.categoryId)
+        val catSyncId = if (e.categoryId > 0L) {
+            mapper.resolveSyncId(SyncTables.CATEGORIES, e.categoryId)
+                ?: return MappedPushRow.Deferred(
+                    table = SyncTables.MERCHANT_RULES,
+                    localId = e.normalizedMerchant,
+                    missingColumn = "categoryId",
+                    missingTargetTable = SyncTables.CATEGORIES,
+                )
+        } else {
+            null
+        }
         return MappedPushRow.Ready(
             entity = e,
             localId = 0L,

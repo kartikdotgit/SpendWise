@@ -175,7 +175,7 @@ data class CardPaymentRemoteDto(
     @SerialName("sync_id") override val syncId: String,
     @SerialName("user_id") override val userId: String,
     @SerialName("card_account_sync_id") val cardAccountSyncId: String,
-    @SerialName("source_account_sync_id") val sourceAccountSyncId: String,
+    @SerialName("source_account_sync_id") val sourceAccountSyncId: String? = null,
     @SerialName("amount_paise") val amountPaise: Long,
     @SerialName("date_epoch_day") val dateEpochDay: Long,
     @SerialName("transaction_sync_id") val transactionSyncId: String? = null,

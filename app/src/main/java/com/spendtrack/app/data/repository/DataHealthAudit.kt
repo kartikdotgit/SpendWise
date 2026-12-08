@@ -6,6 +6,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.InterestCreditFrequency
+import com.spendtrack.app.data.local.MerchantRuleEntity
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.RecurringOccurrenceEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
@@ -45,6 +46,15 @@ data class CategoryDirectionMismatchItem(
     val suggestedCategory: CategoryEntity?,
 )
 
+data class OrphanedCategoryReferenceItem(
+    val entityType: String,
+    val description: String,
+    val orphanedCategoryId: Long,
+    val transaction: TransactionEntity? = null,
+    val merchantRule: MerchantRuleEntity? = null,
+    val suggestedCategory: CategoryEntity?,
+)
+
 data class OrphanedRecurringOccurrenceItem(
     val occurrence: RecurringOccurrenceEntity,
     val reason: String,
@@ -69,6 +79,7 @@ data class DataHealthReport(
     val orphanedRecurringOccurrences: List<OrphanedRecurringOccurrenceItem>,
     val unpairedCardPayments: List<UnpairedCardPaymentItem>,
     val malformedOwedRows: List<MalformedOwedItem>,
+    val orphanedCategoryReferences: List<OrphanedCategoryReferenceItem> = emptyList(),
 ) {
     val flaggedBalanceAudits: List<AccountBalanceAuditItem>
         get() = balanceAudits.filter { it.hasAnomaly }
@@ -77,6 +88,7 @@ data class DataHealthReport(
         get() = flaggedBalanceAudits.size +
             interestIssues.size +
             categoryMismatches.size +
+            orphanedCategoryReferences.size +
             orphanedRecurringOccurrences.size +
             unpairedCardPayments.size +
             malformedOwedRows.size
@@ -93,9 +105,11 @@ data class DataHealthRepairSummary(
     val interestDaysBackfilled: Int,
     val interestDatesAligned: Int,
     val interestAddedPaise: Long,
+    val orphanedCategoriesFixed: Int = 0,
 ) {
     val totalRepairedItems: Int
         get() = categoryMismatchesFixed +
+            orphanedCategoriesFixed +
             malformedOwedFixed +
             orphanedOccurrencesRemoved +
             cardPaymentsPaired +
@@ -116,6 +130,7 @@ object DataHealthAuditor {
         recurringOccurrences: List<RecurringOccurrenceEntity>,
         today: LocalDate = LocalDate.now(),
         fixedDeposits: List<FixedDepositEntity> = emptyList(),
+        merchantRules: List<MerchantRuleEntity> = emptyList(),
     ): DataHealthReport {
         val accountMap = accounts.associateBy { it.id }
         val categoriesById = categories.associateBy { it.id }
@@ -177,6 +192,37 @@ object DataHealthAuditor {
             )
         }
 
+        // Check 3b: Orphaned category references (missing or soft-deleted categoryId)
+        val orphanedCategoryTxs = transactions.mapNotNull { tx ->
+            if (tx.type == TransactionType.TRANSFER || tx.categoryId <= 0L) return@mapNotNull null
+            if (categoriesById.containsKey(tx.categoryId)) return@mapNotNull null
+            OrphanedCategoryReferenceItem(
+                entityType = "Transaction",
+                description = tx.description,
+                orphanedCategoryId = tx.categoryId,
+                transaction = tx,
+                suggestedCategory = resolveFallbackCategory(
+                    isIncome = tx.type == TransactionType.INCOME,
+                    allCategories = categories,
+                ),
+            )
+        }
+        val orphanedCategoryRules = merchantRules.mapNotNull { rule ->
+            if (rule.defaultType == TransactionType.TRANSFER || rule.categoryId <= 0L) return@mapNotNull null
+            if (categoriesById.containsKey(rule.categoryId)) return@mapNotNull null
+            OrphanedCategoryReferenceItem(
+                entityType = "Merchant Rule",
+                description = rule.normalizedMerchant,
+                orphanedCategoryId = rule.categoryId,
+                merchantRule = rule,
+                suggestedCategory = resolveFallbackCategory(
+                    isIncome = rule.defaultType == TransactionType.INCOME,
+                    allCategories = categories,
+                ),
+            )
+        }
+        val orphanedCategoryReferences = orphanedCategoryTxs + orphanedCategoryRules
+
         // Check 4a: Orphaned recurring occurrences
         val orphanedOccurrences = recurringOccurrences.mapNotNull { occ ->
             val missingTx = occ.transactionId !in txMap
@@ -230,7 +276,7 @@ object DataHealthAuditor {
                     MalformedOwedItem(entry, "Duplicate same-direction settlement row leaving open debt unsettled")
                 entry.linkedTransactionId != null && entry.linkedTransactionId !in txMap ->
                     MalformedOwedItem(entry, "References deleted linked transaction #${entry.linkedTransactionId}")
-                entry.linkedTransactionId != null && entry.linkedTransactionId !in allSettlementTxIds &&
+                entry.linkedTransactionId != null && entry.amountPaise > 0L && entry.linkedTransactionId !in allSettlementTxIds &&
                     (key to entry.direction) in openKeysAndDirections ->
                     MalformedOwedItem(entry, "Linked settlement #${entry.linkedTransactionId} not allocated against open debt")
                 entry.sourceTransactionId != null && entry.sourceTransactionId !in txMap ->
@@ -312,7 +358,25 @@ object DataHealthAuditor {
             orphanedRecurringOccurrences = orphanedOccurrences,
             unpairedCardPayments = unpairedCardPayments,
             malformedOwedRows = malformedOwedRows,
+            orphanedCategoryReferences = orphanedCategoryReferences,
         )
+    }
+
+    internal fun resolveFallbackCategory(
+        isIncome: Boolean,
+        allCategories: List<CategoryEntity>,
+    ): CategoryEntity? {
+        val matchingDirection = allCategories.filter { it.isIncomeCategory == isIncome }
+        return matchingDirection.firstOrNull { !it.isDisabled && it.isSystemFallback }
+            ?: matchingDirection.firstOrNull {
+                !it.isDisabled && (
+                    if (isIncome) it.name.trim().equals("Transfer", ignoreCase = true) ||
+                        it.name.trim().equals("Other income", ignoreCase = true)
+                    else it.name.trim().equals("Other", ignoreCase = true)
+                    )
+            }
+            ?: matchingDirection.firstOrNull { !it.isDisabled }
+            ?: matchingDirection.firstOrNull()
     }
 
     internal fun resolveSuggestedCategoryForDirection(

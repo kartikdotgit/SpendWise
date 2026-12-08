@@ -111,6 +111,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.activity.compose.BackHandler
 import android.net.Uri
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.data.repository.LegacySettlementFallbackResolver
 import com.spendtrack.app.ui.transactions.AddTransactionScreen
 import com.spendtrack.app.ui.fd.FixedDepositsScreen
 import com.spendtrack.app.ui.recurring.RecurringTransactionsScreen
@@ -1249,6 +1250,7 @@ fun SpendTrackApp(
                                                             accounts = accounts,
                                                             owed = owed,
                                                             settlementAllocations = settlementAllocations,
+                                                            people = people,
                                                             remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
                                                             bottomContentPadding = activeBottomContentPadding,
                                                             listState = spendingListState,
@@ -2017,19 +2019,44 @@ internal fun resolveLinkedSettlementPersonByTxId(
     owed: List<OwedEntity>,
     settlementAllocations: List<SettlementAllocationEntity>,
     transactions: List<TransactionEntity> = emptyList(),
+    people: List<PersonEntity> = emptyList(),
 ): Map<Long, String> = buildMap {
-    settlementAllocations.forEach { alloc ->
+    val activeAllocations = settlementAllocations.filter { it.deletedAt == null }
+    val activeOwed = owed.filter { it.deletedAt == null }
+    val activePeople = people.filter { it.deletedAt == null }
+
+    activeAllocations.forEach { alloc ->
         if (alloc.personName.isNotBlank()) {
             putIfAbsent(alloc.settlementTransactionId, alloc.personName)
         }
     }
-    owed.forEach { entry ->
+    activeOwed.forEach { entry ->
         val txId = entry.linkedTransactionId ?: return@forEach
         if (entry.personName.isNotBlank()) {
             putIfAbsent(txId, entry.personName)
         }
     }
     if (transactions.isNotEmpty()) {
+        val allocsByTxId = activeAllocations.groupBy { it.settlementTransactionId }
+        val owedByLinkedTxId = activeOwed
+            .filter { it.linkedTransactionId != null }
+            .associateBy { it.linkedTransactionId!! }
+        transactions.forEach { tx ->
+            if (tx.id !in this) {
+                val fallback = LegacySettlementFallbackResolver.resolve(
+                    tx = tx,
+                    allocationsForTx = allocsByTxId[tx.id].orEmpty(),
+                    linkedOwedForTx = owedByLinkedTxId[tx.id],
+                    owed = activeOwed,
+                    people = activePeople,
+                    normalizePersonName = PersonalLedgerCalculator::normalizePersonKey,
+                )
+                if (fallback != null && fallback.personName.isNotBlank()) {
+                    putIfAbsent(tx.id, fallback.personName)
+                }
+            }
+        }
+
         val personByGroup = HashMap<String, String>()
         transactions.forEach { tx ->
             val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach

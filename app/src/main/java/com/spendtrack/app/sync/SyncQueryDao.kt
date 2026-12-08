@@ -62,6 +62,9 @@ interface SyncQueryDao {
     @Query("SELECT * FROM accounts WHERE syncId = :syncId LIMIT 1")
     suspend fun getAccountBySyncId(syncId: String): AccountEntity?
 
+    @Query("SELECT * FROM accounts WHERE deletedAt IS NULL ORDER BY id ASC")
+    suspend fun getActiveAccounts(): List<AccountEntity>
+
     @Query("SELECT * FROM categories WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyCategories(): List<CategoryEntity>
 
@@ -85,6 +88,9 @@ interface SyncQueryDao {
 
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND externalHash IS NOT NULL ORDER BY id ASC")
     suspend fun getActiveTransactionsWithExternalHash(): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND type != 'TRANSFER' AND categoryId > 0 ORDER BY id ASC")
+    suspend fun getActiveNonTransferCategorizedTransactions(): List<TransactionEntity>
 
     @Query("SELECT * FROM budgets WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtyBudgets(): List<BudgetEntity>
@@ -110,8 +116,14 @@ interface SyncQueryDao {
     @Query("SELECT * FROM owed WHERE syncId = :syncId LIMIT 1")
     suspend fun getOwedBySyncId(syncId: String): OwedEntity?
 
-    @Query("SELECT * FROM owed WHERE linkedTransactionId = :linkedTransactionId LIMIT 1")
+    @Query("SELECT * FROM owed WHERE linkedTransactionId = :linkedTransactionId ORDER BY (deletedAt IS NULL) DESC, updatedAt DESC LIMIT 1")
     suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity?
+
+    @Query("SELECT * FROM owed WHERE linkedTransactionId = :linkedTransactionId AND deletedAt IS NULL ORDER BY id ASC LIMIT 1")
+    suspend fun getActiveOwedByLinkedTransaction(linkedTransactionId: Long): OwedEntity?
+
+    @Query("SELECT * FROM owed WHERE sourceTransactionId = :sourceTransactionId AND deletedAt IS NULL")
+    suspend fun getActiveOwedBySourceTransaction(sourceTransactionId: Long): List<OwedEntity>
 
     @Query("SELECT * FROM settlement_allocations WHERE syncStatus != 'SYNCED'")
     suspend fun getDirtySettlementAllocations(): List<SettlementAllocationEntity>
@@ -119,7 +131,7 @@ interface SyncQueryDao {
     @Query("SELECT * FROM settlement_allocations WHERE syncId = :syncId LIMIT 1")
     suspend fun getSettlementAllocationBySyncId(syncId: String): SettlementAllocationEntity?
 
-    @Query("SELECT * FROM settlement_allocations WHERE settlementTransactionId = :txId AND owedId = :owedId LIMIT 1")
+    @Query("SELECT * FROM settlement_allocations WHERE settlementTransactionId = :txId AND owedId = :owedId ORDER BY (deletedAt IS NULL) DESC, updatedAt DESC LIMIT 1")
     suspend fun getSettlementAllocationByTxAndOwed(txId: Long, owedId: Long): SettlementAllocationEntity?
 
     @Query("SELECT * FROM people WHERE syncStatus != 'SYNCED'")

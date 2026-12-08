@@ -528,8 +528,11 @@ class Phase1CorrectnessHardeningTest {
         assertNull("Missing foreign account ID must be nulled on restore", destDb.pendingTransactionsList[0].destinationAccountId)
         assertEquals(20L, destDb.pendingTransactionsList[0].suggestedCategoryId)
 
-        assertEquals(1, destDb.merchantRulesList.size)
-        assertEquals("swiggy", destDb.merchantRulesList[0].normalizedMerchant)
+        assertEquals(2, destDb.merchantRulesList.size)
+        val swiggyRule = destDb.merchantRulesList.first { it.normalizedMerchant == "swiggy" }
+        assertEquals(20L, swiggyRule.categoryId)
+        val orphanRule = destDb.merchantRulesList.first { it.normalizedMerchant == "orphan_merchant" }
+        assertEquals(20L, orphanRule.categoryId)
 
         assertEquals(1, destDb.mutedSenderRulesList.size)
         assertEquals("Dream11", destDb.mutedSenderRulesList[0].keyword)

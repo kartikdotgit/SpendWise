@@ -1,6 +1,6 @@
--- SpendWise Cloud Sync Schema (Milestone 3)
+-- SpendWise Cloud Sync Schema
 -- Idempotent migration for Supabase Postgres + Row-Level Security.
--- Matches Room v26 schema (app/schemas/com.spendtrack.app.data.local.SpendTrackDatabase/26.json).
+-- Matches Room v27 schema (app/schemas/com.spendtrack.app.data.local.SpendTrackDatabase/27.json).
 
 CREATE OR REPLACE FUNCTION public.set_server_updated_at()
 RETURNS TRIGGER
@@ -163,6 +163,9 @@ CREATE TABLE IF NOT EXISTS public.owed (
 );
 CREATE INDEX IF NOT EXISTS idx_owed_source_tx_sync_id ON public.owed (user_id, source_transaction_sync_id);
 CREATE INDEX IF NOT EXISTS idx_owed_linked_tx_sync_id ON public.owed (user_id, linked_transaction_sync_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_owed_user_linked_tx
+    ON public.owed (user_id, linked_transaction_sync_id)
+    WHERE linked_transaction_sync_id IS NOT NULL AND deleted_at IS NULL;
 
 -- 7. settlement_allocations
 CREATE TABLE IF NOT EXISTS public.settlement_allocations (
@@ -181,6 +184,9 @@ CREATE TABLE IF NOT EXISTS public.settlement_allocations (
 );
 CREATE INDEX IF NOT EXISTS idx_settlement_alloc_tx_sync_id ON public.settlement_allocations (user_id, settlement_transaction_sync_id);
 CREATE INDEX IF NOT EXISTS idx_settlement_alloc_owed_sync_id ON public.settlement_allocations (user_id, owed_sync_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_settlement_allocations_user_tx_owed
+    ON public.settlement_allocations (user_id, settlement_transaction_sync_id, owed_sync_id)
+    WHERE deleted_at IS NULL;
 
 -- 8. people
 CREATE TABLE IF NOT EXISTS public.people (
@@ -194,13 +200,16 @@ CREATE TABLE IF NOT EXISTS public.people (
     deleted_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_people_normalized_name ON public.people (user_id, normalized_name);
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_people_user_normalized_name
+    ON public.people (user_id, normalized_name)
+    WHERE deleted_at IS NULL;
 
 -- 9. card_payments
 CREATE TABLE IF NOT EXISTS public.card_payments (
     sync_id UUID PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     card_account_sync_id UUID NOT NULL,
-    source_account_sync_id UUID NOT NULL,
+    source_account_sync_id UUID,
     amount_paise BIGINT NOT NULL,
     date_epoch_day BIGINT NOT NULL,
     transaction_sync_id UUID,

@@ -27,68 +27,57 @@ fun String?.nullIfBlank(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
  * multi-device seeding never produces duplicate categories remotely.
  */
 object DefaultCategoryKeys {
-    private val expenseKeys = mapOf(
-        "food" to "default_expense_food",
-        "transport" to "default_expense_transport",
-        "shopping" to "default_expense_shopping",
-        "bills" to "default_expense_bills",
-        "other" to "default_expense_other",
-        "net settlement round-off" to "system_roundoff_expense",
-    )
+    fun externalKeyFor(name: String, isIncomeCategory: Boolean): String? =
+        StandardCategories.externalKeyFor(name, isIncomeCategory)
 
-    private val incomeKeys = mapOf(
-        "salary" to "default_income_salary",
-        "freelance income" to "default_income_freelance",
-        "interest" to "default_income_interest",
-        "refunds" to "default_income_refunds",
-        "other income" to "default_income_other",
-        "other" to "default_income_other_fallback",
-        "fd interest" to "system_income_fd_interest",
-        "net settlement round-off" to "system_roundoff_income",
-    )
-
-    fun externalKeyFor(name: String, isIncomeCategory: Boolean): String? {
-        val normalized = name.trim().lowercase(Locale.ROOT)
-        return if (isIncomeCategory) incomeKeys[normalized] else expenseKeys[normalized]
-    }
+    /**
+     * Normalizes legacy pre-2.6 `externalKey` names (e.g. `default_expense_food` ->
+     * `default_expense_food_dining`, `default_income_refunds` -> `default_income_refund`,
+     * `system_income_fd_interest` -> `default_income_interest`) so cloud rows reconcile cleanly.
+     */
+    fun normalizeExternalKey(externalKey: String?): String? =
+        StandardCategories.normalizeExternalKey(externalKey)
 
     /**
      * Returns an `externalKey` only for canonical default/system categories (for example requiring
-     * `isSystemCategory` for `"Net Settlement Round-off"` and excluding unrelated custom entries).
+     * `isSystemCategory` for `"Net Settlement Round-off"` and `isSystemFallback` for `"Other"`).
      */
     fun canonicalKeyFor(
         name: String,
         isIncomeCategory: Boolean,
         isSystemFallback: Boolean,
         isSystemCategory: Boolean,
-    ): String? {
-        val normalized = name.trim().lowercase(Locale.ROOT)
-        if (normalized == "net settlement round-off" && !isSystemCategory) return null
-        if (normalized == "other" && !isIncomeCategory && !isSystemFallback && !isSystemCategory) {
-            return null
-        }
-        return externalKeyFor(name, isIncomeCategory)
-    }
+    ): String? = StandardCategories.canonicalKeyFor(
+        name = name,
+        isIncomeCategory = isIncomeCategory,
+        isSystemFallback = isSystemFallback,
+        isSystemCategory = isSystemCategory,
+    )
+
+    fun isCanonicalExternalKey(externalKey: String?): Boolean =
+        StandardCategories.isCanonicalExternalKey(externalKey)
 }
 
 /**
  * Executes smart delete:
- * - Never-synced rows (`serverUpdatedAt == null`) are hard-deleted immediately.
- * - Previously-synced rows (`serverUpdatedAt != null`) are soft-deleted as `PENDING_DELETE`
- *   so the cloud tombstone propagates before local cleanup.
+ * - Previously-synced rows (`serverUpdatedAt != null`) or any delete while Cloud Sync is enabled
+ *   (`isSyncEnabled`) are soft-deleted as `PENDING_DELETE` so cloud tombstones propagate cleanly
+ *   and in-flight `PENDING_CREATE` pushes cannot resurrect deleted rows.
+ * - Offline-only never-synced rows (`serverUpdatedAt == null && !isSyncEnabled`) are hard-deleted.
  */
 suspend inline fun <T : SyncableEntity> smartDeleteEntity(
     table: String,
     entity: T,
     nowEpochMs: Long = System.currentTimeMillis(),
+    isSyncEnabled: Boolean = SyncCoordinatorProvider.get().isEnabled(),
     crossinline hardDelete: suspend (T) -> Unit,
     crossinline softDeleteUpdate: suspend (T) -> Unit,
     crossinline withDeletedStamp: (T, Long, SyncStatus) -> T,
 ) {
-    if (entity.serverUpdatedAt == null) {
-        hardDelete(entity)
-    } else {
+    if (entity.serverUpdatedAt != null || isSyncEnabled) {
         softDeleteUpdate(withDeletedStamp(entity, nowEpochMs, SyncStatus.PENDING_DELETE))
+    } else {
+        hardDelete(entity)
     }
     SyncCoordinatorProvider.get().onLocalMutation(table)
 }
@@ -126,12 +115,23 @@ suspend fun SpendTrackDatabase.ensureIncomeCategory(
     val all = existingCategories ?: categories().observeAll().first()
     val candidates = listOf(name) + fallbackNames
     for (candidate in candidates) {
-        all.firstOrNull { it.isIncomeCategory && it.name.equals(candidate, ignoreCase = true) }?.let { return it }
+        val candidateKey = DefaultCategoryKeys.externalKeyFor(candidate, isIncomeCategory = true)
+        all.firstOrNull {
+            it.isIncomeCategory && (
+                it.name.equals(candidate, ignoreCase = true) ||
+                    (candidateKey != null && DefaultCategoryKeys.normalizeExternalKey(it.externalKey) == candidateKey)
+                )
+        }?.let { return it }
     }
+    val canonicalSpec = StandardCategories.findSpec(name, isIncomeCategory = true)
     val newCat = CategoryEntity(
-        name = name,
+        name = canonicalSpec?.name ?: name,
         isIncomeCategory = true,
-        externalKey = DefaultCategoryKeys.externalKeyFor(name, isIncomeCategory = true),
+        isSystemFallback = canonicalSpec?.isSystemFallback ?: false,
+        isSystemCategory = canonicalSpec?.isSystemCategory ?: false,
+        recordAsIncome = canonicalSpec?.recordAsIncome ?: true,
+        externalKey = canonicalSpec?.externalKey ?: DefaultCategoryKeys.externalKeyFor(name, isIncomeCategory = true),
+        updatedAt = if (canonicalSpec != null) 0L else System.currentTimeMillis(),
     )
     val id = categories().insert(newCat)
     notifySyncMutation(SyncTables.CATEGORIES)
@@ -270,8 +270,21 @@ suspend fun SpendTrackDatabase.smartDeleteOwedBySourceTransaction(transactionId:
 }
 
 suspend fun SpendTrackDatabase.smartDeleteOwedByLinkedTransaction(transactionId: Long, now: Long = System.currentTimeMillis()) {
-    owed().getByLinkedTransactionId(transactionId)?.let { smartDeleteOwed(it, now) }
+    owed().observeAll().first()
+        .filter { it.linkedTransactionId == transactionId && it.deletedAt == null }
+        .forEach { smartDeleteOwed(it, now) }
 }
+
+suspend fun SpendTrackDatabase.updateSyncedSettlementAllocation(
+    entity: SettlementAllocationEntity,
+    now: Long = System.currentTimeMillis(),
+) = stampAndUpdateEntity(
+    table = SyncTables.SETTLEMENT_ALLOCATIONS,
+    entity = entity,
+    nowEpochMs = now,
+    updateOp = { settlementAllocations().update(it) },
+    withUpdatedStamp = { e, ts, status -> e.copy(updatedAt = ts, syncStatus = status) },
+)
 
 suspend fun SpendTrackDatabase.smartDeleteSettlementAllocation(
     entity: SettlementAllocationEntity,

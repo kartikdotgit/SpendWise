@@ -5,6 +5,28 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-08
+
+### Added
+- Standardized categories onto 19 canonical Expense and Income definitions (`StandardCategories`) with deterministic `externalKey` mappings, exact `recordAsIncome` flags (`false` for `Redemption` and `Return`), and Room schema v27 (`MIGRATION_26_27`) consolidating legacy categories (`Food`, `Bills`, `Refunds`, `Freelance`, `Freelance Income`, `Other income`, `FD Interest`), budget slot collisions, and orphaned references.
+- Added fail-closed foreign-key serialization (`MappedPushRow.Deferred`) across accounts, transactions, owed rows, card payments, and merchant rules so rows missing a mapped parent defer cleanly instead of pushing null foreign keys remotely.
+- Added `OrphanedCategoryReferenceItem` scanning and one-tap repair in `DataHealthAudit`, `DataHealthRepairManager`, and `DataHealthAuditScreen`.
+- Added read-only audit and verification SQL scripts ([`supabase/sql/01_live_audit_readonly.sql`](supabase/sql/01_live_audit_readonly.sql), [`supabase/sql/03_post_sync_verification.sql`](supabase/sql/03_post_sync_verification.sql)) alongside idempotent Postgres migration [`supabase/migrations/003_sync_integrity.sql`](supabase/migrations/003_sync_integrity.sql).
+
+### Changed
+- Standardized the income fallback category to `Transfer` (`default_income_transfer`) across starter seeding, categorization, notification auto-drafts, spending charts, cloud pull healing, and backup restore.
+- Rebuilt `index_owed_linkedTransactionId` and `index_settlement_allocations_settlementTransactionId_owedId` as non-unique indices in Room schema v27 while enforcing active-row partial unique indexes (`WHERE deleted_at IS NULL`) in Supabase.
+- Made `CardPaymentRemoteDto.sourceAccountSyncId` and Postgres `card_payments.source_account_sync_id` nullable and updated standalone credit card statement imports to persist a paired `TRANSFER` transaction (`accountId = 0`).
+
+### Fixed
+- Prevented cloud sync duplication and startup race conditions using a shared non-reentrant `SyncExecutionLock`, `initialPullCompleted` gating for authenticated startup/worker jobs, debounced work cancellation on immediate sync requests, `updatedAt = 0L` starter rows with natural-key `"Cash"` matching, and deterministic `externalHash` generation across interest, FD maturity, recurring, PDF import, and notification draft writes.
+- Prevented double-applied account balances during initial pull by applying remote transaction balance deltas only to locally dirty accounts that win LWW (`remoteWins == false`), and fixed standalone `settleOwed` deletions to restore both `OwedEntity` and `AccountEntity.balancePaise` (`keepInAccountBalance = true`, `SettlementAllocationEntity` with `affectedAccountBalance = true`).
+- Fixed net and round-off settlement carry-over `isSettlement` rows to link via `linkedTransactionId`, emit `OWED` sync mutations, compute post-allocation remainders even when open majority IOUs exist, and delete cleanly on settlement removal; revived soft-deleted `owed` / `settlement_allocations` tombstones safely on unlink -> re-link.
+- Guarded paired round-off settlement cash transactions against amount, type, account, or unlink mutations in `FinanceRepository`, `AddTransactionScreen`, and `DataHealthRepairManager` while preserving safe metadata and date edits, and added guarded Tier 1 / Tier 2 `LegacySettlementFallbackResolver` detection and LIFO reversal for legacy pre-v22 unallocated settlements.
+- Split `TRANSACTIONS` sync pushes into parent-first and child-second passes, restricted `owed` natural-key fallback matching to active rows (`deletedAt IS NULL`), preserved `PENDING_UPDATE` / `PENDING_DELETE` status across `SyncEngine.adoptSyncMetadata`, and normalized/healed tombstoned category references on active transactions and merchant rules.
+- Preserved sync identity and provenance (`syncId`, `syncStatus`, `updatedAt`, `serverUpdatedAt`, `deletedAt`, `externalHash`) across edits in `AddTransactionScreen`, `FixedDepositsScreen`, `FinanceRepository`, and `FixedDepositAndRecurringManager`, emitted `TRANSACTIONS` sync notifications on non-cash round-off inserts, and keyed `SpendingAnalyticsCard`'s category donut by slice category/amount composition.
+- Hardened `smartDeleteEntity` to write `PENDING_DELETE` tombstones when Cloud Sync is enabled (preventing hard-delete vs. in-flight push resurrections), updated `SyncEngine.markChunkSyncedIfUnchanged` to retain `serverUpdatedAt` while preserving `PENDING_DELETE` on in-flight mutations (plus defensive tombstone pushes if a row vanishes mid-push), and guarded `FinanceRepository.deleteCategory` against deleting categories referenced by dirty tombstones.
+
 ## [2.5.2] - 2026-12-07
 
 ### Fixed

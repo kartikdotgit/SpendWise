@@ -9,8 +9,10 @@ Cloud Sync is strictly **opt-in** (`OFF` by default). Raw PDFs, SMS/notification
 
 ## 2. Apply the Database Migration
 1. Open **SQL Editor** in your Supabase dashboard.
-2. Paste and run the full contents of [`001_spendwise_cloud_sync.sql`](migrations/001_spendwise_cloud_sync.sql).
-3. Verify in **Database -> Tables** that all 13 synced tables (`accounts`, `categories`, `transactions`, `budgets`, `loans`, `owed`, `settlement_allocations`, `people`, `card_payments`, `fixed_deposits`, `recurring_transactions`, `recurring_occurrences`, `merchant_rules`) exist with RLS enabled.
+2. For an existing live project, optionally run the read-only [`01_live_audit_readonly.sql`](sql/01_live_audit_readonly.sql) first to inspect duplicates or orphaned links.
+3. Paste and run [`001_spendwise_cloud_sync.sql`](migrations/001_spendwise_cloud_sync.sql), followed in order by [`002_recurring_transfer_nullable_category.sql`](migrations/002_recurring_transfer_nullable_category.sql) and [`003_sync_integrity.sql`](migrations/003_sync_integrity.sql) (which drops stale `NOT NULL` constraints on `card_payments.source_account_sync_id`, non-destructively soft-deletes duplicate active rows, and adds active partial unique indexes).
+4. After syncing from SpendWise v2.6.0+, run the read-only [`03_post_sync_verification.sql`](sql/03_post_sync_verification.sql) to verify 19 canonical categories, 1 starter Cash wallet, zero duplicate active transactions, and zero orphaned foreign keys.
+5. Verify in **Database -> Tables** that all 13 synced tables (`accounts`, `categories`, `transactions`, `budgets`, `loans`, `owed`, `settlement_allocations`, `people`, `card_payments`, `fixed_deposits`, `recurring_transactions`, `recurring_occurrences`, `merchant_rules`) exist with RLS enabled.
 
 ## 3. Configure Local Keys (`local.properties`)
 Add your Supabase Project URL and **anon / publishable** key to `local.properties` (already gitignored):

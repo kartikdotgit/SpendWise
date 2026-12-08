@@ -45,7 +45,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DonutLarge
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Settings
@@ -885,8 +884,9 @@ private fun CategoryBreakdownDonutSection(
         !reducedMotion && ChartAnimationState.shouldAnimate("SpendingDonutChart")
     }
     val sweepAnimatable = remember(reducedMotion) { Animatable(if (shouldAnimate) 0f else 1f) }
-    val donutKey = remember(splitSide, scopeLabel, totalAmountPaise, splits.size) {
-        "$splitSide-$scopeLabel-$totalAmountPaise-${splits.size}"
+    val donutKey = remember(splitSide, scopeLabel, totalAmountPaise, splits) {
+        val sliceSignature = splits.joinToString(",") { "${it.categoryId}:${it.amountPaise}" }
+        "$splitSide-$scopeLabel-$totalAmountPaise-$sliceSignature"
     }
     LaunchedEffect(donutKey, isEmptyState) {
         if (!isEmptyState && shouldAnimate && sweepAnimatable.value < 1f) {
@@ -1278,58 +1278,6 @@ private fun CategoryHeaderRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AnimatedVisibility(
-                visible = selectedCategoryId != null && onApplyCategoryFilter != null,
-                enter = if (reducedMotion) {
-                    fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut))
-                } else {
-                    fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut)) +
-                        scaleIn(initialScale = 0.94f, animationSpec = tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut))
-                },
-                exit = if (reducedMotion) {
-                    fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut))
-                } else {
-                    fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut)) +
-                        scaleOut(targetScale = 0.96f, animationSpec = tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut))
-                },
-            ) {
-                val filterInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = {
-                        selectedCategoryId?.let { catId ->
-                            if (catId > 0L) {
-                                haptics.selection()
-                                onApplyCategoryFilter?.invoke(catId)
-                            }
-                        }
-                    },
-                    enabled = (selectedCategoryId ?: -1L) > 0L,
-                    interactionSource = filterInteraction,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.pressScale(filterInteraction, targetScale = 0.96f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FilterList,
-                            contentDescription = "Filter transactions",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Filter",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-            }
-
             AnimatedVisibility(
                 visible = isBucketScoped,
                 enter = if (reducedMotion) {

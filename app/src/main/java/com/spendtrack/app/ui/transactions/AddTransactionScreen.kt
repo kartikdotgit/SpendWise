@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
@@ -181,6 +182,8 @@ fun AddTransactionScreen(
     val isEditExisting = initial != null && initial.id > 0L && draftId == null
     val isDraftReview = draftId != null
     val isRoundOffTx = initial?.isSettlementRoundoff == true
+    val isGroupedSettlementCashTx = isEditExisting && !isRoundOffTx && !initial.settlementGroupId.isNullOrBlank()
+    val isAmountOrTypeOrAccountLocked = isRoundOffTx || isGroupedSettlementCashTx
 
     // Account selection for Income/Expense (excludes Slice Atom pockets; pre-selects default non-Atom account)
     val selectableSingleAccounts = remember(accounts, isIncome, isEditExisting, initial?.id, initial?.accountId, initial?.description) {
@@ -473,9 +476,9 @@ fun AddTransactionScreen(
         ExpressiveConnectedButtonGroup(
             options = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER),
             selected = transactionType,
-            enabled = !isRoundOffTx,
+            enabled = !isAmountOrTypeOrAccountLocked,
             onSelect = { selectedType ->
-                if (isRoundOffTx) {
+                if (isAmountOrTypeOrAccountLocked) {
                     haptics.reject()
                     return@ExpressiveConnectedButtonGroup
                 }
@@ -536,9 +539,9 @@ fun AddTransactionScreen(
         }
         OutlinedTextField(
             value = amount,
-            onValueChange = { if (!isRoundOffTx) amount = it },
+            onValueChange = { if (!isAmountOrTypeOrAccountLocked) amount = it },
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isRoundOffTx,
+            enabled = !isAmountOrTypeOrAccountLocked,
             label = { Text("Amount (₹)") },
             shape = MaterialTheme.shapes.medium,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -619,15 +622,38 @@ fun AddTransactionScreen(
             }
         } else {
             // Standard Income/Expense fields
+            if (isGroupedSettlementCashTx) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Paired Round-off Settlement",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "Amount, type, and account are locked because this entry is paired with a settlement round-off. Delete and re-create the grouped settlement entries to change the amount or account.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+            }
             SelectionMenu(
                 if (isIncome) "Credit to" else "Account",
                 account?.name ?: "No eligible account",
                 singleAccountNames,
-                singleAccountNames.isNotEmpty(),
+                !isGroupedSettlementCashTx && singleAccountNames.isNotEmpty(),
                 accountMenuExpanded,
                 { accountMenuExpanded = it }
             ) { idx ->
-                selectedAccountId = selectableSingleAccounts.getOrNull(idx)?.id
+                if (!isGroupedSettlementCashTx) {
+                    selectedAccountId = selectableSingleAccounts.getOrNull(idx)?.id
+                }
             }
             SelectionMenu("Category", category?.name ?: "No matching category", categoryNames, categoryNames.isNotEmpty(), categoryMenuExpanded, { categoryMenuExpanded = it }) { categoryIndex = it }
             if (initial?.isLoanRepayment != true && (isEditExisting || isDraftReview || isSettlementLinked)) {
@@ -681,6 +707,7 @@ fun AddTransactionScreen(
                         linkedSettlementAllocations.sumOf { it.appliedPaise }
                     } else 0L,
                     strongMatch = strongPersonMatch,
+                    allowMutation = !isGroupedSettlementCashTx,
                     onApplyMatch = { personId ->
                         haptics.confirm()
                         stagedLinkPersonId = personId
@@ -704,7 +731,7 @@ fun AddTransactionScreen(
                     }
                 )
             }
-            if (!isIncome && !isRoundOffTx) {
+            if (!isIncome && !isRoundOffTx && !isGroupedSettlementCashTx) {
                 Column(Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -943,6 +970,70 @@ fun AddTransactionScreen(
                 }
             } else null
 
+            fun buildTransferTx(fromId: Long, toId: Long?, keepInBalance: Boolean): TransactionEntity =
+                (initial ?: TransactionEntity(
+                    dateEpochDay = dateEpochDay,
+                    description = description.trim(),
+                    amountPaise = paise,
+                    categoryId = 0L,
+                    accountId = fromId,
+                )).copy(
+                    id = initial?.id ?: 0L,
+                    dateEpochDay = dateEpochDay,
+                    description = description.trim(),
+                    amountPaise = paise,
+                    categoryId = 0L,
+                    accountId = fromId,
+                    type = TransactionType.TRANSFER,
+                    isShared = false,
+                    mySharePaise = null,
+                    sharedWith = "",
+                    destinationAccountId = toId,
+                    isExcludedFromCalculations = isExcludedFromCalculations,
+                    originalExpenseId = null,
+                    isLoanRepayment = false,
+                    splitDetails = "",
+                    recordAsIncome = true,
+                    keepInAccountBalance = keepInBalance,
+                )
+
+            fun buildStandardTx(
+                accId: Long,
+                catId: Long,
+                savedAmount: Long,
+                savedType: TransactionType,
+            ): TransactionEntity =
+                (initial ?: TransactionEntity(
+                    dateEpochDay = dateEpochDay,
+                    description = description.trim(),
+                    amountPaise = savedAmount,
+                    categoryId = catId,
+                    accountId = accId,
+                )).copy(
+                    id = initial?.id ?: 0L,
+                    dateEpochDay = dateEpochDay,
+                    description = description.trim(),
+                    amountPaise = savedAmount,
+                    categoryId = catId,
+                    accountId = accId,
+                    type = savedType,
+                    isShared = shared && !isIncome,
+                    mySharePaise = myShareFinal,
+                    sharedWith = finalSharedWith,
+                    destinationAccountId = null,
+                    isExcludedFromCalculations = isExcludedFromCalculations,
+                    originalExpenseId = initial?.originalExpenseId,
+                    isLoanRepayment = initial?.isLoanRepayment ?: false,
+                    splitDetails = finalSplitDetails,
+                    recordAsIncome = resolvedRecordAsIncome,
+                    keepInAccountBalance = initial?.keepInAccountBalance ?: false,
+                    settlementGroupId = initial?.settlementGroupId,
+                    isSettlementRoundoff = initial?.isSettlementRoundoff ?: false,
+                    affectsWalletBalance = initial?.affectsWalletBalance ?: true,
+                    originalPendingPaise = initial?.originalPendingPaise,
+                    actualSettledPaise = initial?.actualSettledPaise,
+                )
+
             if (isRecurring && onSaveRecurring != null) {
                 val recurringAccountId = if (isTransfer) {
                     fromAccount?.id ?: initial?.accountId
@@ -980,60 +1071,18 @@ fun AddTransactionScreen(
                     if (isTransfer) {
                         val fromId = fromAccount?.id ?: initial.accountId
                         val toId = toAccount?.id ?: initial.destinationAccountId
-                        onSaved(
-                            TransactionEntity(
-                                id = initial.id,
-                                dateEpochDay = dateEpochDay,
-                                description = description.trim(),
-                                amountPaise = paise,
-                                categoryId = 0,
-                                accountId = fromId,
-                                type = TransactionType.TRANSFER,
-                                destinationAccountId = toId,
-                                isExcludedFromCalculations = isExcludedFromCalculations
-                            )
-                        )
+                        onSaved(buildTransferTx(fromId, toId, keepInBalance = false))
                     } else {
                         val accId = account?.id ?: initial.accountId
                         val catId = category?.id ?: initial.categoryId
-                        onSaved(
-                            TransactionEntity(
-                                id = initial.id,
-                                dateEpochDay = dateEpochDay,
-                                description = description.trim(),
-                                amountPaise = paise,
-                                categoryId = catId,
-                                accountId = accId,
-                                type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE,
-                                isShared = shared && !isIncome,
-                                mySharePaise = myShareFinal,
-                                sharedWith = finalSharedWith,
-                                isExcludedFromCalculations = isExcludedFromCalculations,
-                                splitDetails = finalSplitDetails,
-                                recordAsIncome = resolvedRecordAsIncome,
-                                keepInAccountBalance = initial.keepInAccountBalance
-                            )
-                        )
+                        val savedType = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
+                        onSaved(buildStandardTx(accId, catId, paise, savedType))
                     }
                 }
             } else if (isTransfer) {
                 val fromId = fromAccount?.id ?: initial?.accountId ?: 0L
                 val toId = toAccount?.id ?: initial?.destinationAccountId
-                onSaved(
-                    TransactionEntity(
-                        id = initial?.id ?: 0,
-                        dateEpochDay = dateEpochDay,
-                        description = description.trim(),
-                        amountPaise = paise,
-                        categoryId = 0,
-                        accountId = fromId,
-                        type = TransactionType.TRANSFER,
-                        destinationAccountId = toId,
-                        isExcludedFromCalculations = isExcludedFromCalculations,
-                        recordAsIncome = true,
-                        keepInAccountBalance = initial?.keepInAccountBalance ?: false
-                    )
-                )
+                onSaved(buildTransferTx(fromId, toId, keepInBalance = initial?.keepInAccountBalance ?: false))
             } else if (isRoundOffTx) {
                 val previous = initial
                 onSaved(
@@ -1044,31 +1093,11 @@ fun AddTransactionScreen(
                     )
                 )
             } else {
-                val accId = account?.id ?: initial?.accountId ?: 0L
+                val accId = if (isGroupedSettlementCashTx) initial.accountId else (account?.id ?: initial?.accountId ?: 0L)
                 val catId = category?.id ?: initial?.categoryId ?: 0L
-                val txToSave = TransactionEntity(
-                    id = initial?.id ?: 0,
-                    dateEpochDay = dateEpochDay,
-                    description = description.trim(),
-                    amountPaise = paise,
-                    categoryId = catId,
-                    accountId = accId,
-                    type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE,
-                    isShared = shared && !isIncome,
-                    mySharePaise = myShareFinal,
-                    sharedWith = finalSharedWith,
-                    isExcludedFromCalculations = isExcludedFromCalculations,
-                    originalExpenseId = initial?.originalExpenseId,
-                    isLoanRepayment = initial?.isLoanRepayment ?: false,
-                    splitDetails = finalSplitDetails,
-                    recordAsIncome = resolvedRecordAsIncome,
-                    keepInAccountBalance = initial?.keepInAccountBalance ?: false,
-                    settlementGroupId = initial?.settlementGroupId,
-                    isSettlementRoundoff = initial?.isSettlementRoundoff ?: false,
-                    affectsWalletBalance = initial?.affectsWalletBalance ?: true,
-                    originalPendingPaise = initial?.originalPendingPaise,
-                    actualSettledPaise = initial?.actualSettledPaise,
-                )
+                val savedAmount = if (isGroupedSettlementCashTx) initial.amountPaise else paise
+                val savedType = if (isGroupedSettlementCashTx) initial.type else if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
+                val txToSave = buildStandardTx(accId, catId, savedAmount, savedType)
                 if (onSavedWithSettlementLink != null) {
                     onSavedWithSettlementLink(txToSave, activeLinkedPersonId)
                 } else {
@@ -1210,6 +1239,7 @@ private fun PersonalLedgerSettlementCard(
     linkedSummary: com.spendtrack.app.ui.ledger.PersonLedgerSummary?,
     linkedAllocatedPaise: Long = 0L,
     strongMatch: EligibleSettlementPerson?,
+    allowMutation: Boolean = true,
     onApplyMatch: (Long) -> Unit,
     onOpenPicker: () -> Unit,
     onUnlink: () -> Unit,
@@ -1251,48 +1281,50 @@ private fun PersonalLedgerSettlementCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (strongMatch != null) {
-                    val directionText = if (strongMatch.summary.netDirection == OwedDirection.OWED_TO_ME) {
-                        "Owes you"
-                    } else {
-                        "You owe"
-                    }
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                if (allowMutation) {
+                    if (strongMatch != null) {
+                        val directionText = if (strongMatch.summary.netDirection == OwedDirection.OWED_TO_ME) {
+                            "Owes you"
+                        } else {
+                            "You owe"
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
                         ) {
-                            Text(
-                                text = "Suggested match: ${strongMatch.summary.displayName} · $directionText ${money(strongMatch.summary.netAmountPaise)}",
-                                style = MaterialTheme.typography.labelMedium.tabular(),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
-                            FilledTonalButton(
-                                onClick = { onApplyMatch(strongMatch.person.id) },
-                                shapes = ButtonDefaults.shapes(),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Link")
+                                Text(
+                                    text = "Suggested match: ${strongMatch.summary.displayName} · $directionText ${money(strongMatch.summary.netAmountPaise)}",
+                                    style = MaterialTheme.typography.labelMedium.tabular(),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                FilledTonalButton(
+                                    onClick = { onApplyMatch(strongMatch.person.id) },
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Text("Link")
+                                }
                             }
                         }
                     }
-                }
-                FilledTonalButton(
-                    onClick = onOpenPicker,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Choose person...")
+                    FilledTonalButton(
+                        onClick = onOpenPicker,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Choose person...")
+                    }
                 }
             } else {
                 val owedBeforeThisTx = (linkedSummary?.netAmountPaise ?: 0L) + linkedAllocatedPaise
@@ -1334,17 +1366,19 @@ private fun PersonalLedgerSettlementCard(
                             )
                         }
                     }
-                    FilledTonalButton(
-                        onClick = onUnlink,
-                        shape = RoundedCornerShape(100),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text("Unlink")
+                    if (allowMutation) {
+                        FilledTonalButton(
+                            onClick = onUnlink,
+                            shape = RoundedCornerShape(100),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Unlink")
+                        }
                     }
                 }
                 if (isOverSettled) {
@@ -1533,7 +1567,8 @@ private fun LinkPersonBottomSheet(
             label = label,
             value = value,
             expanded = expanded,
-            onClick = { if (enabled) setExpanded(true) }
+            onClick = { if (enabled) setExpanded(true) },
+            modifier = Modifier.alpha(if (enabled) 1f else 0.6f)
         )
         DropdownMenu(expanded, { setExpanded(false) }) {
             options.forEachIndexed { index, option ->

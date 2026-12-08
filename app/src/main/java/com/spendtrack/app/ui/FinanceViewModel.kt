@@ -31,14 +31,23 @@ import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
 import com.spendtrack.app.notifications.NotificationDraftRepository
 import com.spendtrack.app.notifications.SandboxTestResult
 import com.spendtrack.app.reminders.ReminderWorker
+import com.spendtrack.app.sync.SyncCoordinatorProvider
+import com.spendtrack.app.sync.SyncPreferences
+import com.spendtrack.app.sync.engine.SyncExecutionLock
+import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
+import com.spendtrack.app.sync.remote.CloudAuthState
+import com.spendtrack.app.sync.remote.SupabaseClientProvider
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class FinanceViewModel(application: Application) : AndroidViewModel(application) {
@@ -86,28 +95,87 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
+            val app = getApplication<Application>()
+            val wasPullCompletedAtBoot = SyncPreferences.isInitialPullCompleted(app)
+            awaitInitialCloudPullIfNeeded(app)
+            runStartupMaintenanceUnlocked(app)
+
+            // If startup ran offline and user later signs into Cloud Sync in the same session,
+            // run catch-up maintenance once initial cloud pull completes.
+            if (!wasPullCompletedAtBoot && !SyncPreferences.isInitialPullCompleted(app)) {
+                SyncPreferences.stateRevision.first { SyncPreferences.isInitialPullCompleted(app) }
+                runCatchUpMaintenanceUnlocked(app)
+            }
+        }
+    }
+
+    private suspend fun isAuthenticatedAndAwaitingInitialPull(app: Application): Boolean {
+        if (!SyncPreferences.isCloudSyncEnabled(app) || !SupabaseClientProvider.isConfigured()) {
+            return false
+        }
+        if (SyncPreferences.isInitialPullCompleted(app)) {
+            return false
+        }
+        val authManager = CloudAuthManagerProvider.get(app)
+        runCatching { authManager.refreshState() }
+        return authManager.authState.value is CloudAuthState.SignedIn &&
+            !SyncPreferences.isInitialPullCompleted(app)
+    }
+
+    private suspend fun awaitInitialCloudPullIfNeeded(app: Application) {
+        if (!isAuthenticatedAndAwaitingInitialPull(app)) return
+        val authManager = CloudAuthManagerProvider.get(app)
+        SyncCoordinatorProvider.get().requestImmediateSync()
+        combine(
+            SyncPreferences.stateRevision,
+            authManager.authState,
+        ) { _, auth ->
+            SyncPreferences.isInitialPullCompleted(app) ||
+                !SyncPreferences.isCloudSyncEnabled(app) ||
+                auth !is CloudAuthState.SignedIn
+        }.first { it }
+    }
+
+    private suspend fun runStartupMaintenanceUnlocked(app: Application) {
+        SyncExecutionLock.mutex.withLock {
             repository.ensureStarterData()
-            val appPrefs = application.getSharedPreferences("spendtrack_app_meta", Context.MODE_PRIVATE)
+            val appPrefs = app.getSharedPreferences("spendtrack_app_meta", Context.MODE_PRIVATE)
             if (!appPrefs.getBoolean("people_history_synced_v1", false)) {
                 repository.syncPeopleFromHistory()
                 appPrefs.edit().putBoolean("people_history_synced_v1", true).apply()
             }
             val maturedFds = repository.matureDueDepositsWithDetails()
             if (maturedFds.isNotEmpty()) {
-                ReminderWorker.notifyMaturedDeposits(getApplication(), maturedFds)
+                ReminderWorker.notifyMaturedDeposits(app, maturedFds)
             }
             val recurringResult = repository.processDueRecurringTransactionsWithDetails()
             recurringResult.processedScheduleIds.forEach { scheduleId ->
-                ReminderWorker.cancelRecurringReminder(getApplication(), scheduleId)
+                ReminderWorker.cancelRecurringReminder(app, scheduleId)
             }
             repository.processDueSavingsInterest()
-            com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
-                application,
-                DatabaseProvider.get(application),
-                skipIfTodayExists = true,
-            )
-            notifyWidgets()
         }
+        com.spendtrack.app.data.backup.DailyBackupManager.performDailyBackup(
+            app,
+            DatabaseProvider.get(app),
+            skipIfTodayExists = true,
+        )
+        notifyWidgets()
+    }
+
+    private suspend fun runCatchUpMaintenanceUnlocked(app: Application) {
+        SyncExecutionLock.mutex.withLock {
+            repository.ensureStarterData()
+            val maturedFds = repository.matureDueDepositsWithDetails()
+            if (maturedFds.isNotEmpty()) {
+                ReminderWorker.notifyMaturedDeposits(app, maturedFds)
+            }
+            val recurringResult = repository.processDueRecurringTransactionsWithDetails()
+            recurringResult.processedScheduleIds.forEach { scheduleId ->
+                ReminderWorker.cancelRecurringReminder(app, scheduleId)
+            }
+            repository.processDueSavingsInterest()
+        }
+        notifyWidgets()
     }
 
     fun addFixedDeposit(

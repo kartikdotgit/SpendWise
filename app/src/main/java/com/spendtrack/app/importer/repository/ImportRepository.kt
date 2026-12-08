@@ -95,6 +95,9 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 account?.isCreditCard == true -> 0L
                                 else -> tx.sourceAccountId
                             }
+                            if (cardAccountId <= 0L) {
+                                continue
+                            }
 
                             val dupCardIdx = preExistingCardPayments.indexOfFirst {
                                 it.cardAccountId == cardAccountId &&
@@ -107,26 +110,42 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 continue
                             }
 
-                            val card = if (cardAccountId > 0L) db.accounts().getById(cardAccountId) else null
-                            val cardTxId = if (tx.destinationAccountId != null &&
-                                sourceAccountId > 0L &&
-                                cardAccountId > 0L &&
-                                sourceAccountId != cardAccountId
-                            ) {
-                                val cardTx = TransactionEntity(
+                            val card = db.accounts().getById(cardAccountId)
+                            val source = if (sourceAccountId > 0L && sourceAccountId != cardAccountId) {
+                                db.accounts().getById(sourceAccountId)
+                            } else null
+                            val desc = if (tx.normalizedMerchant.isNotBlank()) tx.normalizedMerchant else "Bill Payment: ${card?.name ?: "Credit Card"}"
+                            val cardTxHash = buildImportExternalHash(
+                                accountSyncId = source?.syncId ?: card?.syncId ?: cardAccountId.toString(),
+                                epochDay = tx.dateEpochDay,
+                                amountPaise = tx.amountPaise,
+                                type = TransactionType.TRANSFER,
+                                refOrDesc = tx.referenceNumber ?: desc,
+                            )
+                            val existingCardTransfer = preExistingTxns.indexOfFirst {
+                                (it.externalHash != null && it.externalHash == cardTxHash) ||
+                                    (it.type == TransactionType.TRANSFER &&
+                                        it.dateEpochDay == tx.dateEpochDay &&
+                                        it.accountId == sourceAccountId &&
+                                        it.destinationAccountId == cardAccountId &&
+                                        it.amountPaise == tx.amountPaise)
+                            }.let { idx -> if (idx >= 0) preExistingTxns.removeAt(idx) else null }
+
+                            val cardTxId = existingCardTransfer?.id ?: db.transactions().insert(
+                                TransactionEntity(
                                     dateEpochDay = tx.dateEpochDay,
-                                    description = if (tx.normalizedMerchant.isNotBlank()) tx.normalizedMerchant else "Bill Payment: ${card?.name ?: "Credit Card"}",
+                                    description = desc,
                                     amountPaise = tx.amountPaise,
-                                    categoryId = tx.categoryId ?: 0L,
+                                    categoryId = 0L,
                                     accountId = sourceAccountId,
                                     destinationAccountId = cardAccountId,
                                     type = TransactionType.TRANSFER,
-                                    isExcludedFromCalculations = tx.isExcludedFromCalculations
+                                    isExcludedFromCalculations = tx.isExcludedFromCalculations,
+                                    externalHash = cardTxHash,
                                 )
-                                db.transactions().insert(cardTx).also {
-                                    notifySyncMutation(SyncTables.TRANSACTIONS)
-                                }
-                            } else null
+                            ).also {
+                                notifySyncMutation(SyncTables.TRANSACTIONS)
+                            }
 
                             val cardPayment = CardPaymentEntity(
                                 cardAccountId = cardAccountId,
@@ -138,16 +157,13 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             db.cardPayments().insert(cardPayment)
                             notifySyncMutation(SyncTables.CARD_PAYMENTS)
 
-                            // Update balances only when included in calculations: card dues decrease, source balance decreases (if distinct bank account)
-                            if (!tx.isExcludedFromCalculations) {
+                            // Update balances only when included in calculations and a new transfer was created
+                            if (!tx.isExcludedFromCalculations && existingCardTransfer == null) {
                                 if (card != null) {
-                                    db.updateSyncedAccount(card.copy(balancePaise = card.balancePaise - tx.amountPaise))
+                                    applyAccountBalanceDelta(db, card, -tx.amountPaise)
                                 }
-                                if (sourceAccountId > 0L && sourceAccountId != cardAccountId) {
-                                    val source = db.accounts().getById(sourceAccountId)
-                                    if (source != null && !source.isCreditCard) {
-                                        db.updateSyncedAccount(source.copy(balancePaise = source.balancePaise - tx.amountPaise))
-                                    }
+                                if (source != null && !source.isCreditCard) {
+                                    applyAccountBalanceDelta(db, source, -tx.amountPaise)
                                 }
                             }
                             trackAffected(cardAccountId.takeIf { it > 0L }, tx.dateEpochDay)
@@ -160,12 +176,21 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 "Source and destination accounts must be different for a transfer"
                             }
 
+                            val sourceAccount = db.accounts().getById(tx.sourceAccountId)
+                            val transferHash = buildImportExternalHash(
+                                accountSyncId = sourceAccount?.syncId ?: tx.sourceAccountId.toString(),
+                                epochDay = tx.dateEpochDay,
+                                amountPaise = tx.amountPaise,
+                                type = TransactionType.TRANSFER,
+                                refOrDesc = tx.referenceNumber ?: tx.normalizedMerchant,
+                            )
                             val dupIdx = preExistingTxns.indexOfFirst {
-                                it.dateEpochDay == tx.dateEpochDay &&
-                                    it.accountId == tx.sourceAccountId &&
-                                    it.amountPaise == tx.amountPaise &&
-                                    it.description == tx.normalizedMerchant &&
-                                    it.type == TransactionType.TRANSFER
+                                (it.externalHash != null && it.externalHash == transferHash) ||
+                                    (it.dateEpochDay == tx.dateEpochDay &&
+                                        it.accountId == tx.sourceAccountId &&
+                                        it.amountPaise == tx.amountPaise &&
+                                        it.description == tx.normalizedMerchant &&
+                                        it.type == TransactionType.TRANSFER)
                             }
                             if (dupIdx >= 0) {
                                 preExistingTxns.removeAt(dupIdx)
@@ -180,7 +205,8 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 accountId = tx.sourceAccountId,
                                 type = TransactionType.TRANSFER,
                                 destinationAccountId = destAccountId,
-                                isExcludedFromCalculations = tx.isExcludedFromCalculations
+                                isExcludedFromCalculations = tx.isExcludedFromCalculations,
+                                externalHash = transferHash,
                             )
                             db.transactions().insert(transactionEntity)
                             notifySyncMutation(SyncTables.TRANSACTIONS)
@@ -200,14 +226,14 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                     } else {
                                         if (source.isCreditCard) tx.amountPaise else -tx.amountPaise
                                     }
-                                    db.updateSyncedAccount(source.copy(balancePaise = source.balancePaise + srcDelta))
+                                    applyAccountBalanceDelta(db, source, srcDelta)
                                 }
                                 if (dest != null) {
                                     require(SliceAccountPolicy.canReceiveTransaction(dest, TransactionType.TRANSFER, source)) {
                                         "Slice Atom pocket cannot receive transfers from ${source?.name ?: "this account"}"
                                     }
                                     val dstDelta = if (dest.isCreditCard) -tx.amountPaise else tx.amountPaise
-                                    db.updateSyncedAccount(dest.copy(balancePaise = dest.balancePaise + dstDelta))
+                                    applyAccountBalanceDelta(db, dest, dstDelta)
                                 }
                             }
                             trackAffected(tx.sourceAccountId, tx.dateEpochDay)
@@ -245,12 +271,20 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 continue
                             }
 
+                            val importHash = buildImportExternalHash(
+                                accountSyncId = account?.syncId ?: tx.sourceAccountId.toString(),
+                                epochDay = tx.dateEpochDay,
+                                amountPaise = tx.amountPaise,
+                                type = type,
+                                refOrDesc = tx.referenceNumber ?: tx.normalizedMerchant,
+                            )
                             val dupIdx = preExistingTxns.indexOfFirst {
-                                it.dateEpochDay == tx.dateEpochDay &&
-                                    it.accountId == tx.sourceAccountId &&
-                                    it.amountPaise == tx.amountPaise &&
-                                    it.description == tx.normalizedMerchant &&
-                                    it.type == type
+                                (it.externalHash != null && it.externalHash == importHash) ||
+                                    (it.dateEpochDay == tx.dateEpochDay &&
+                                        it.accountId == tx.sourceAccountId &&
+                                        it.amountPaise == tx.amountPaise &&
+                                        it.description == tx.normalizedMerchant &&
+                                        it.type == type)
                             }
                             if (dupIdx >= 0) {
                                 preExistingTxns.removeAt(dupIdx)
@@ -287,6 +321,17 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             } else {
                                 tx.dateEpochDay
                             }
+                            val finalHash = if (interestAccrualDate != null && account != null) {
+                                buildImportExternalHash(
+                                    accountSyncId = account.syncId,
+                                    epochDay = postingEpochDay,
+                                    amountPaise = tx.amountPaise,
+                                    type = type,
+                                    refOrDesc = tx.referenceNumber ?: tx.normalizedMerchant,
+                                )
+                            } else {
+                                importHash
+                            }
                             val transactionEntity = TransactionEntity(
                                 dateEpochDay = postingEpochDay,
                                 description = tx.normalizedMerchant,
@@ -298,6 +343,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 isExcludedFromCalculations = tx.isExcludedFromCalculations,
                                 recordAsIncome = recordAsIncome,
                                 isStatementVerified = isInterestRow,
+                                externalHash = finalHash,
                             )
                             db.transactions().insert(transactionEntity)
                             notifySyncMutation(SyncTables.TRANSACTIONS)
@@ -317,12 +363,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 } else {
                                     account.lastInterestPostingEpochDay
                                 }
-                                db.updateSyncedAccount(
-                                    account.copy(
-                                        balancePaise = account.balancePaise + delta,
-                                        lastInterestPostingEpochDay = nextLastInterestDay,
-                                    )
-                                )
+                                applyAccountBalanceDelta(db, account, delta, lastInterestPostingEpochDay = nextLastInterestDay)
                             }
                             trackAffected(tx.sourceAccountId, postingEpochDay)
                             trackAffected(tx.destinationAccountId, postingEpochDay)
@@ -359,6 +400,37 @@ class ImportRepository(private val db: SpendTrackDatabase) {
             }.let { Result.success(it) }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private suspend fun applyAccountBalanceDelta(
+        db: SpendTrackDatabase,
+        account: com.spendtrack.app.data.local.AccountEntity,
+        deltaPaise: Long,
+        lastInterestPostingEpochDay: Long? = account.lastInterestPostingEpochDay,
+    ) {
+        if (deltaPaise == 0L && lastInterestPostingEpochDay == account.lastInterestPostingEpochDay) return
+        db.updateSyncedAccount(
+            account.copy(
+                balancePaise = account.balancePaise + deltaPaise,
+                lastInterestPostingEpochDay = lastInterestPostingEpochDay,
+            )
+        )
+    }
+
+    internal companion object {
+        fun buildImportExternalHash(
+            accountSyncId: String,
+            epochDay: Long,
+            amountPaise: Long,
+            type: TransactionType,
+            refOrDesc: String,
+        ): String {
+            val normalizedRefOrDesc = refOrDesc
+                .trim()
+                .replace(Regex("""\s+"""), " ")
+                .lowercase(java.util.Locale.ROOT)
+            return "import:$accountSyncId:$epochDay:$amountPaise:${type.name}:$normalizedRefOrDesc"
         }
     }
 }

@@ -30,6 +30,7 @@ data class SyncUiState(
 internal interface SyncWorkScheduler {
     fun enqueueDebouncedSync()
     fun enqueueImmediateSync()
+    fun cancelDebouncedSync() {}
     fun ensurePeriodicSync()
     fun cancelAll()
 }
@@ -54,6 +55,7 @@ private class WorkManagerSyncScheduler(
     }
 
     override fun enqueueImmediateSync() {
+        cancelDebouncedSync()
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(connectedConstraints())
             .build()
@@ -62,6 +64,10 @@ private class WorkManagerSyncScheduler(
             ExistingWorkPolicy.KEEP,
             request,
         )
+    }
+
+    override fun cancelDebouncedSync() {
+        WorkManager.getInstance(appContext).cancelUniqueWork(WorkManagerSyncCoordinator.UNIQUE_WORK_DEBOUNCED)
     }
 
     override fun ensurePeriodicSync() {
@@ -115,6 +121,7 @@ class WorkManagerSyncCoordinator internal constructor(
 
     override fun requestImmediateSync() {
         if (!isEnabled()) return
+        scheduler.cancelDebouncedSync()
         scheduler.enqueueImmediateSync()
     }
 

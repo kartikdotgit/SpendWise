@@ -13,9 +13,12 @@ import com.spendtrack.app.notifications.CapturedNotificationInput
 import com.spendtrack.app.notifications.CaptureResult
 import com.spendtrack.app.notifications.KeywordDictionary
 import com.spendtrack.app.notifications.NotificationDraftRepository
+import com.spendtrack.app.sync.SyncQueryDao
+import com.spendtrack.app.sync.SyncStatus
 import com.spendtrack.app.ui.dashboard.NetWorthCalculator
 import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
 import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
+import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -585,6 +588,234 @@ class SettlementLinkingFeatureTest {
     }
 
     // -------------------------------------------------------------------------
+    // 10. Unlinking synced settlement (soft-delete tombstones) & re-linking same OwedEntity
+    // -------------------------------------------------------------------------
+    @Test
+    fun unlinkSyncedSettlementAndRelinkSameOwed_softDeletesAndRevivesWithoutConstraintFailure() = runBlocking {
+        val db = SettlementTestDatabase()
+        val repo = FinanceRepository(db)
+        val today = LocalDate.of(2026, 12, 7).toEpochDay()
+
+        val sliceId = db.accounts().insert(AccountEntity(name = "Slice SFB", balancePaise = 100_000L))
+        val catId = db.categories().insert(CategoryEntity(name = "Transfer", isIncomeCategory = true))
+        val yashId = repo.createPerson("Yash M.")
+        val owedId = repo.addOwed(
+            OwedEntity(
+                personName = "Yash M.",
+                amountPaise = 9_000L,
+                direction = OwedDirection.OWED_TO_ME,
+                originalAmountPaise = 9_000L,
+            )
+        )
+        // Over-settlement transaction (₹120 against ₹90 owed) -> creates both allocation & linked excess OwedEntity
+        val txId = repo.addTransaction(
+            TransactionEntity(
+                dateEpochDay = today,
+                description = "Yash Sunil Mhaske",
+                amountPaise = 12_000L,
+                categoryId = catId,
+                accountId = sliceId,
+                type = TransactionType.INCOME,
+            )
+        )
+        repo.linkTransactionToSettlement(txId, yashId, excludeFromCalculations = true)
+
+        // Mark tx, allocation, and linked excess OwedEntity as already synced
+        db.transactions().update(
+            db.transactions().getById(txId)!!.copy(serverUpdatedAt = 1_000L, syncStatus = SyncStatus.SYNCED)
+        )
+        val initialAlloc = db.settlementAllocationsList.single { it.settlementTransactionId == txId }
+        db.settlementAllocations().update(
+            initialAlloc.copy(serverUpdatedAt = 1_000L, syncStatus = SyncStatus.SYNCED)
+        )
+        val initialExcessOwed = db.owedList.single { it.linkedTransactionId == txId }
+        db.owed().update(
+            initialExcessOwed.copy(serverUpdatedAt = 1_000L, syncStatus = SyncStatus.SYNCED)
+        )
+
+        // Unlink -> soft-deletes allocation & linked excess OwedEntity tombstones, restores ₹90 owed
+        assertTrue(repo.unlinkSettlementFromTransaction(txId))
+        val allocTombstone = db.settlementAllocationsList.single { it.id == initialAlloc.id }
+        val excessTombstone = db.owedList.single { it.id == initialExcessOwed.id }
+        assertNotNull(allocTombstone.deletedAt)
+        assertEquals(SyncStatus.PENDING_DELETE, allocTombstone.syncStatus)
+        assertNotNull(excessTombstone.deletedAt)
+        assertEquals(SyncStatus.PENDING_DELETE, excessTombstone.syncStatus)
+        assertEquals(9_000L, db.owed().getById(owedId)!!.amountPaise)
+
+        // Re-link against same OwedEntity -> revives tombstones cleanly without UNIQUE failure
+        repo.linkTransactionToSettlement(txId, yashId, excludeFromCalculations = true)
+        val revivedAlloc = db.settlementAllocations().getByTransactionId(txId).single()
+        val revivedExcess = db.owed().getByLinkedTransactionId(txId)!!
+        assertEquals(initialAlloc.id, revivedAlloc.id)
+        assertNull(revivedAlloc.deletedAt)
+        assertEquals(SyncStatus.PENDING_UPDATE, revivedAlloc.syncStatus)
+        assertEquals(initialExcessOwed.id, revivedExcess.id)
+        assertNull(revivedExcess.deletedAt)
+        assertEquals(SyncStatus.PENDING_UPDATE, revivedExcess.syncStatus)
+        assertEquals(0L, db.owed().getById(owedId)!!.amountPaise)
+
+        // Also verify fresh insert alongside tombstones (non-unique Room v27 index semantics) succeeds
+        db.settlementAllocations().update(revivedAlloc.copy(serverUpdatedAt = 2_000L, syncStatus = SyncStatus.SYNCED))
+        db.owed().update(revivedExcess.copy(serverUpdatedAt = 2_000L, syncStatus = SyncStatus.SYNCED))
+        assertTrue(repo.unlinkSettlementFromTransaction(txId))
+        db.simulateMissingSyncQueryTombstones = true
+        repo.linkTransactionToSettlement(txId, yashId, excludeFromCalculations = true)
+        assertEquals(1, db.settlementAllocations().getByTransactionId(txId).size)
+        assertNotNull(db.owed().getByLinkedTransactionId(txId))
+        assertEquals(0L, db.owed().getById(owedId)!!.amountPaise)
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Legacy pre-v22 unallocated settlement deletion fallback (Tier 1 & Tier 2)
+    // -------------------------------------------------------------------------
+    @Test
+    fun deletingLegacyUnallocatedSettlements_reversesTier1AndTier2AndIgnoresUnrecognizedDescriptions() = runBlocking {
+        val db = SettlementTestDatabase()
+        val repo = FinanceRepository(db)
+        val today = LocalDate.of(2026, 12, 7).toEpochDay()
+
+        val bankId = db.accounts().insert(AccountEntity(name = "HDFC", balancePaise = 200_000L))
+        val expCatId = db.categories().insert(CategoryEntity(name = "Food", isIncomeCategory = false))
+        val incCatId = db.categories().insert(CategoryEntity(name = "Transfer", isIncomeCategory = true))
+
+        repo.createPerson("Yash M.")
+        repo.createPerson("Rohan K.")
+        repo.createPerson("Meera")
+
+        // Tier 2 setup: two settled OWED_TO_ME rows for Yash M. (no settlement_allocations)
+        val yashOlderId = db.owed().insert(
+            OwedEntity(
+                personName = "Yash M.",
+                amountPaise = 0L,
+                originalAmountPaise = 4_000L,
+                repaidAmountPaise = 4_000L,
+                direction = OwedDirection.OWED_TO_ME,
+            )
+        )
+        val yashNewerId = db.owed().insert(
+            OwedEntity(
+                personName = "Yash M.",
+                amountPaise = 0L,
+                originalAmountPaise = 6_000L,
+                repaidAmountPaise = 6_000L,
+                direction = OwedDirection.OWED_TO_ME,
+            )
+        )
+        val legacyNetTxId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = today,
+                description = "Net Settlement from Yash M.",
+                amountPaise = 8_000L,
+                categoryId = 0L,
+                accountId = bankId,
+                type = TransactionType.INCOME,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = true,
+            )
+        )
+
+        // Tier 1 setup: legacy "Settlement from Rohan K.: Dinner" with originalExpenseId & keepInAccountBalance = false
+        val sharedDinnerId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = today - 1,
+                description = "Dinner",
+                amountPaise = 10_000L,
+                categoryId = expCatId,
+                accountId = bankId,
+                type = TransactionType.EXPENSE,
+            )
+        )
+        val rohanOwedId = db.owed().insert(
+            OwedEntity(
+                personName = "Rohan K.",
+                amountPaise = 0L,
+                originalAmountPaise = 5_000L,
+                repaidAmountPaise = 5_000L,
+                direction = OwedDirection.OWED_TO_ME,
+                sourceTransactionId = sharedDinnerId,
+                note = "Dinner",
+            )
+        )
+        val legacySingleTxId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = today,
+                description = "Settlement from Rohan K.: Dinner",
+                amountPaise = 5_000L,
+                categoryId = 0L,
+                accountId = bankId,
+                type = TransactionType.INCOME,
+                isExcludedFromCalculations = true,
+                originalExpenseId = sharedDinnerId,
+                keepInAccountBalance = false,
+            )
+        )
+
+        // Unrecognized excluded transaction must NOT touch any OwedEntity
+        val meeraOwedId = db.owed().insert(
+            OwedEntity(
+                personName = "Meera",
+                amountPaise = 0L,
+                originalAmountPaise = 3_000L,
+                repaidAmountPaise = 3_000L,
+                direction = OwedDirection.OWED_TO_ME,
+            )
+        )
+        val unrecognizedTxId = db.transactions().insert(
+            TransactionEntity(
+                dateEpochDay = today,
+                description = "Misc Cash Deposit",
+                amountPaise = 3_000L,
+                categoryId = incCatId,
+                accountId = bankId,
+                type = TransactionType.INCOME,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = true,
+            )
+        )
+
+        // Confirm zero allocations exist before deletion
+        assertTrue(db.settlementAllocationsList.isEmpty())
+
+        // UI badge / delete-confirmation detection matches Tier 1 & Tier 2, ignores unrecognized
+        val resolvedMap = resolveLinkedSettlementPersonByTxId(
+            owed = db.owedList,
+            settlementAllocations = db.settlementAllocationsList,
+            transactions = db.transactionsList,
+            people = db.people().observeAll().first(),
+        )
+        assertEquals("Yash M.", resolvedMap[legacyNetTxId])
+        assertEquals("Rohan K.", resolvedMap[legacySingleTxId])
+        assertNull(resolvedMap[unrecognizedTxId])
+
+        // Delete Tier 2 Net Settlement (₹80) -> LIFO reversal: newer ₹60 -> 0 repaid, older ₹40 -> ₹20 open / ₹20 repaid
+        repo.deleteTransaction(legacyNetTxId)
+        assertNull(db.transactions().getById(legacyNetTxId))
+        val yashNewer = db.owed().getById(yashNewerId)!!
+        val yashOlder = db.owed().getById(yashOlderId)!!
+        assertEquals(6_000L, yashNewer.amountPaise)
+        assertEquals(0L, yashNewer.repaidAmountPaise)
+        assertEquals(2_000L, yashOlder.amountPaise)
+        assertEquals(2_000L, yashOlder.repaidAmountPaise)
+        assertEquals(192_000L, db.accounts().getById(bankId)!!.balancePaise)
+
+        // Delete Tier 1 single Settlement (₹50, keepInAccountBalance = false) -> restores Rohan + reverses balance
+        repo.deleteTransaction(legacySingleTxId)
+        assertNull(db.transactions().getById(legacySingleTxId))
+        val rohanRestored = db.owed().getById(rohanOwedId)!!
+        assertEquals(5_000L, rohanRestored.amountPaise)
+        assertEquals(0L, rohanRestored.repaidAmountPaise)
+        assertEquals(187_000L, db.accounts().getById(bankId)!!.balancePaise)
+
+        // Delete unrecognized transaction -> Meera stays completely untouched
+        repo.deleteTransaction(unrecognizedTxId)
+        val meeraUnchanged = db.owed().getById(meeraOwedId)!!
+        assertEquals(0L, meeraUnchanged.amountPaise)
+        assertEquals(3_000L, meeraUnchanged.repaidAmountPaise)
+        assertEquals(184_000L, db.accounts().getById(bankId)!!.balancePaise)
+    }
+
+    // -------------------------------------------------------------------------
     // In-Memory SpendTrackDatabase for Settlement Linking Integration Tests
     // -------------------------------------------------------------------------
     private class SettlementTestDatabase : SpendTrackDatabase() {
@@ -597,6 +828,7 @@ class SettlementLinkingFeatureTest {
         val pendingTransactionsList = mutableListOf<PendingTransactionEntity>()
         val merchantRulesList = mutableListOf<MerchantRuleEntity>()
         val mutedRulesList = mutableListOf<MutedSenderRuleEntity>()
+        var simulateMissingSyncQueryTombstones = false
 
         private val dummyDb = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
@@ -639,14 +871,14 @@ class SettlementLinkingFeatureTest {
         }
 
         private val _accountsDao = object : AccountDao {
-            override fun observeAll(): Flow<List<AccountEntity>> = flowOf(accountsList.toList())
+            override fun observeAll(): Flow<List<AccountEntity>> = flowOf(accountsList.filter { it.deletedAt == null })
             override suspend fun insert(entity: AccountEntity): Long {
                 val id = if (entity.id == 0L) (accountsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 accountsList.add(entity.copy(id = id))
                 return id
             }
             override suspend fun insertAll(entities: List<AccountEntity>) { accountsList.addAll(entities) }
-            override suspend fun getById(id: Long): AccountEntity? = accountsList.firstOrNull { it.id == id }
+            override suspend fun getById(id: Long): AccountEntity? = accountsList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun update(entity: AccountEntity) {
                 val idx = accountsList.indexOfFirst { it.id == entity.id }
                 if (idx >= 0) accountsList[idx] = entity
@@ -658,8 +890,8 @@ class SettlementLinkingFeatureTest {
         }
 
         private val _categoriesDao = object : CategoryDao {
-            override fun observeAll(): Flow<List<CategoryEntity>> = flowOf(categoriesList.toList())
-            override suspend fun count(): Int = categoriesList.size
+            override fun observeAll(): Flow<List<CategoryEntity>> = flowOf(categoriesList.filter { it.deletedAt == null })
+            override suspend fun count(): Int = categoriesList.count { it.deletedAt == null }
             override suspend fun insert(entity: CategoryEntity): Long {
                 val id = if (entity.id == 0L) (categoriesList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 categoriesList.add(entity.copy(id = id))
@@ -675,8 +907,8 @@ class SettlementLinkingFeatureTest {
             override suspend fun transactionCount(categoryId: Long): Int = 0
             override suspend fun budgetCount(categoryId: Long): Int = 0
             override suspend fun recurringCount(categoryId: Long): Int = 0
-            override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id }
-            override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            override suspend fun getById(id: Long): CategoryEntity? = categoriesList.firstOrNull { it.id == id && it.deletedAt == null }
+            override suspend fun getByName(name: String): CategoryEntity? = categoriesList.firstOrNull { it.deletedAt == null && it.name.equals(name, ignoreCase = true) }
             override suspend fun findByNameAndType(name: String, isIncomeCategory: Boolean): CategoryEntity? =
                 categoriesList.firstOrNull {
                     it.deletedAt == null && it.name.trim().equals(name.trim(), ignoreCase = true) && it.isIncomeCategory == isIncomeCategory
@@ -684,7 +916,7 @@ class SettlementLinkingFeatureTest {
         }
 
         private val _transactionsDao = object : TransactionDao {
-            override fun observeAll(): Flow<List<TransactionEntity>> = flowOf(transactionsList.toList())
+            override fun observeAll(): Flow<List<TransactionEntity>> = flowOf(transactionsList.filter { it.deletedAt == null })
             override suspend fun insert(entity: TransactionEntity): Long {
                 val id = if (entity.id == 0L) (transactionsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 transactionsList.add(entity.copy(id = id))
@@ -697,14 +929,14 @@ class SettlementLinkingFeatureTest {
             }
             override suspend fun delete(entity: TransactionEntity) { transactionsList.removeAll { it.id == entity.id } }
             override suspend fun clear() { transactionsList.clear() }
-            override suspend fun getById(id: Long): TransactionEntity? = transactionsList.firstOrNull { it.id == id }
+            override suspend fun getById(id: Long): TransactionEntity? = transactionsList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun getByOriginalExpenseId(originalExpenseId: Long): List<TransactionEntity> =
-                transactionsList.filter { it.originalExpenseId == originalExpenseId }
+                transactionsList.filter { it.deletedAt == null && it.originalExpenseId == originalExpenseId }
             override fun observeDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<TransactionEntity>> =
-                flowOf(transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay })
+                flowOf(transactionsList.filter { it.deletedAt == null && it.dateEpochDay in startEpochDay..endEpochDay })
             override suspend fun getDateRange(startEpochDay: Long, endEpochDay: Long): List<TransactionEntity> =
-                transactionsList.filter { it.dateEpochDay in startEpochDay..endEpochDay }
-            override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.take(limit))
+                transactionsList.filter { it.deletedAt == null && it.dateEpochDay in startEpochDay..endEpochDay }
+            override fun observeRecent(limit: Int): Flow<List<TransactionEntity>> = flowOf(transactionsList.filter { it.deletedAt == null }.take(limit))
             override suspend fun getBySettlementGroupId(groupId: String): List<TransactionEntity> =
                 transactionsList.filter { it.deletedAt == null && it.settlementGroupId == groupId }
             override suspend fun getSharedTransactions(): List<TransactionEntity> =
@@ -715,12 +947,8 @@ class SettlementLinkingFeatureTest {
         }
 
         private val _owedDao = object : OwedDao {
-            override fun observeAll(): Flow<List<OwedEntity>> = flowOf(owedList.toList())
+            override fun observeAll(): Flow<List<OwedEntity>> = flowOf(owedList.filter { it.deletedAt == null })
             override suspend fun insert(entity: OwedEntity): Long {
-                // Enforce unique non-null linkedTransactionId just like SQLite unique index
-                if (entity.linkedTransactionId != null && owedList.any { it.linkedTransactionId == entity.linkedTransactionId }) {
-                    throw IllegalStateException("UNIQUE constraint failed: owed.linkedTransactionId")
-                }
                 val id = if (entity.id == 0L) (owedList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 owedList.add(entity.copy(id = id))
                 return id
@@ -735,21 +963,21 @@ class SettlementLinkingFeatureTest {
             override suspend fun deleteForTransaction(transactionId: Long) {
                 owedList.removeAll { it.sourceTransactionId == transactionId }
             }
-            override suspend fun getById(id: Long): OwedEntity? = owedList.firstOrNull { it.id == id }
+            override suspend fun getById(id: Long): OwedEntity? = owedList.firstOrNull { it.id == id && it.deletedAt == null }
             override suspend fun getBySourceTransactionId(transactionId: Long): List<OwedEntity> =
-                owedList.filter { it.sourceTransactionId == transactionId }
+                owedList.filter { it.deletedAt == null && it.sourceTransactionId == transactionId }
             override suspend fun getByPerson(personName: String): List<OwedEntity> =
-                owedList.filter { it.personName.equals(personName, ignoreCase = true) }
+                owedList.filter { it.deletedAt == null && it.personName.equals(personName, ignoreCase = true) }
             override suspend fun getAll(): List<OwedEntity> = owedList.filter { it.deletedAt == null }
             override suspend fun getByCompactPersonName(compactName: String): List<OwedEntity> =
                 owedList.filter { it.deletedAt == null && it.personName.replace(" ", "").lowercase() == compactName }
             override suspend fun getByLinkedTransactionId(transactionId: Long): OwedEntity? =
-                owedList.firstOrNull { it.linkedTransactionId == transactionId }
+                owedList.firstOrNull { it.deletedAt == null && it.linkedTransactionId == transactionId }
             override suspend fun deleteByLinkedTransactionId(transactionId: Long) {
                 owedList.removeAll { it.linkedTransactionId == transactionId }
             }
             override suspend fun getAllLinkedTransactionIds(): List<Long> =
-                owedList.mapNotNull { it.linkedTransactionId }
+                owedList.filter { it.deletedAt == null }.mapNotNull { it.linkedTransactionId }
         }
 
         private val _pendingDao = object : PendingTransactionDao {
@@ -813,14 +1041,14 @@ class SettlementLinkingFeatureTest {
         }
 
         private val _settlementAllocationsDao = object : SettlementAllocationDao {
-            override fun observeAll(): Flow<List<SettlementAllocationEntity>> = flowOf(settlementAllocationsList.toList())
-            override suspend fun getAll(): List<SettlementAllocationEntity> = settlementAllocationsList.toList()
+            override fun observeAll(): Flow<List<SettlementAllocationEntity>> = flowOf(settlementAllocationsList.filter { it.deletedAt == null })
+            override suspend fun getAll(): List<SettlementAllocationEntity> = settlementAllocationsList.filter { it.deletedAt == null }
             override suspend fun getByTransactionId(transactionId: Long): List<SettlementAllocationEntity> =
-                settlementAllocationsList.filter { it.settlementTransactionId == transactionId }
+                settlementAllocationsList.filter { it.deletedAt == null && it.settlementTransactionId == transactionId }
             override suspend fun getByOwedId(owedId: Long): List<SettlementAllocationEntity> =
-                settlementAllocationsList.filter { it.owedId == owedId }
+                settlementAllocationsList.filter { it.deletedAt == null && it.owedId == owedId }
             override suspend fun getAllLinkedTransactionIds(): List<Long> =
-                settlementAllocationsList.map { it.settlementTransactionId }.distinct()
+                settlementAllocationsList.filter { it.deletedAt == null }.map { it.settlementTransactionId }.distinct()
             override suspend fun insert(entity: SettlementAllocationEntity): Long {
                 val id = if (entity.id == 0L) (settlementAllocationsList.maxOfOrNull { it.id } ?: 0L) + 1L else entity.id
                 settlementAllocationsList.add(entity.copy(id = id))
@@ -842,6 +1070,29 @@ class SettlementLinkingFeatureTest {
             }
             override suspend fun clear() { settlementAllocationsList.clear() }
         }
+
+        private val _syncQueriesDao = Proxy.newProxyInstance(
+            SyncQueryDao::class.java.classLoader,
+            arrayOf(SyncQueryDao::class.java),
+        ) { _, method, args ->
+            if (simulateMissingSyncQueryTombstones) return@newProxyInstance null
+            when (method.name) {
+                "getOwedByLinkedTransactionIncludingDeleted" -> {
+                    val txId = args?.get(0) as Long
+                    owedList.filter { it.linkedTransactionId == txId }
+                        .sortedWith(compareByDescending<OwedEntity> { it.deletedAt == null }.thenByDescending { it.updatedAt })
+                        .firstOrNull()
+                }
+                "getSettlementAllocationByTxAndOwed" -> {
+                    val txId = args?.get(0) as Long
+                    val owedId = args[1] as Long
+                    settlementAllocationsList.filter { it.settlementTransactionId == txId && it.owedId == owedId }
+                        .sortedWith(compareByDescending<SettlementAllocationEntity> { it.deletedAt == null }.thenByDescending { it.updatedAt })
+                        .firstOrNull()
+                }
+                else -> null
+            }
+        } as SyncQueryDao
 
         @Suppress("UNCHECKED_CAST")
         private inline fun <reified DAO : Any> emptyDao(): DAO =
@@ -874,7 +1125,7 @@ class SettlementLinkingFeatureTest {
         override fun mutedSenderRules(): MutedSenderRuleDao = _mutedDao
         override fun listenerEventLogs(): ListenerEventLogDao = emptyDao()
         override fun syncMetadata(): com.spendtrack.app.sync.SyncMetadataDao = emptyDao()
-        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = emptyDao()
+        override fun syncQueries(): com.spendtrack.app.sync.SyncQueryDao = _syncQueriesDao
 
         override fun inTransaction(): Boolean = true
         override val isOpen: Boolean = true

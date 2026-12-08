@@ -179,26 +179,29 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
     suspend fun ensureStarterData() = database.withTransaction {
         if (database.categories().count() == 0) {
-            listOf("Food", "Transport", "Shopping", "Bills", "Other").forEach {
+            com.spendtrack.app.data.local.StandardCategories.NON_SYSTEM_STARTER.forEach { spec ->
                 database.categories().insert(
                     CategoryEntity(
-                        name = it,
-                        isSystemFallback = it == "Other",
-                        externalKey = DefaultCategoryKeys.externalKeyFor(it, isIncomeCategory = false),
+                        name = spec.name,
+                        isIncomeCategory = spec.isIncomeCategory,
+                        isSystemFallback = spec.isSystemFallback,
+                        isSystemCategory = spec.isSystemCategory,
+                        recordAsIncome = spec.recordAsIncome,
+                        externalKey = spec.externalKey,
+                        updatedAt = 0L,
                     )
                 )
             }
-            listOf("Salary", "Freelance Income", "Interest", "Refunds", "Other income").forEach {
-                database.categories().insert(
-                    CategoryEntity(
-                        name = it,
-                        isIncomeCategory = true,
-                        externalKey = DefaultCategoryKeys.externalKeyFor(it, isIncomeCategory = true),
-                    )
-                )
-            }
-            database.accounts().insert(AccountEntity(name = "Cash", bank = "Wallet"))
             notifySyncMutation(SyncTables.CATEGORIES)
+        }
+        if (database.accounts().observeAll().first().isEmpty()) {
+            database.accounts().insert(
+                AccountEntity(
+                    name = "Cash",
+                    bank = "Wallet",
+                    updatedAt = 0L,
+                )
+            )
             notifySyncMutation(SyncTables.ACCOUNTS)
         }
         settlementManager.ensureSystemRoundOffCategories()
@@ -252,6 +255,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 keepInAccountBalance = false,
             )
             val id = database.transactions().insert(normalizedTx)
+            notifySyncMutation(SyncTables.TRANSACTIONS)
             recordSharedRecovery(normalizedTx.copy(id = id))
             return@withTransaction id
         }
@@ -450,6 +454,15 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val legacyLinkedOwed = database.owed().getByLinkedTransactionId(previous.id)
         val linkedPersonName = existingAllocations.firstOrNull()?.personName ?: legacyLinkedOwed?.personName
         val isLinkedSettlement = existingAllocations.isNotEmpty() || legacyLinkedOwed != null
+        if (!previous.isSettlementRoundoff && !previous.settlementGroupId.isNullOrBlank()) {
+            val amountOrAccountChanged = transaction.amountPaise != previous.amountPaise ||
+                transaction.type != previous.type ||
+                transaction.accountId != previous.accountId ||
+                transaction.destinationAccountId != previous.destinationAccountId
+            if (amountOrAccountChanged) {
+                throw IllegalStateException("Delete and re-create grouped settlement entries to change the amount or account")
+            }
+        }
         if (!previous.isSettlementRoundoff && linkedPersonName != null) {
             require(transaction.type == previous.type) {
                 "Unlink this transaction from $linkedPersonName's settlement before changing its type"
@@ -467,8 +480,20 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         } else {
             transaction
         }
-        val validatedTx = validateAndPrepareCategoryForWrite(candidateTx, previous)
-        val affectedSettlementTxIds = if (existingAllocations.any { it.affectedAccountBalance }) setOf(previous.id) else emptySet()
+        val validatedTx = validateAndPrepareCategoryForWrite(candidateTx, previous).copy(
+            externalHash = candidateTx.externalHash.nullIfBlank() ?: previous.externalHash,
+            isStatementVerified = candidateTx.isStatementVerified || previous.isStatementVerified,
+            syncId = previous.syncId,
+            syncStatus = previous.syncStatus,
+            updatedAt = previous.updatedAt,
+            serverUpdatedAt = previous.serverUpdatedAt,
+            deletedAt = previous.deletedAt,
+        )
+        val affectedSettlementTxIds = if (existingAllocations.any { it.affectedAccountBalance } || legacyLinkedOwed != null) {
+            setOf(previous.id)
+        } else {
+            emptySet()
+        }
         val wasInBalanceBefore = affectsAccountBalance(previous, affectedSettlementTxIds)
         val updated = when {
             previous.isSettlementRoundoff -> validatedTx
@@ -656,7 +681,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             }
         }
 
-        database.updateSyncedTransaction(updated)
+        val persistedUpdated = database.updateSyncedTransaction(updated)
         val existingCardPayment = if (previous.type == TransactionType.TRANSFER) {
             database.cardPayments().getByTransactionId(previous.id)
         } else null
@@ -683,19 +708,31 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         reconcileSharedRecovery(previous.id, updated)
         if (!previous.isSettlementRoundoff &&
             isLinkedSettlement &&
-            linkedPersonName != null &&
-            (previous.amountPaise != updated.amountPaise || previous.dateEpochDay != updated.dateEpochDay)
+            linkedPersonName != null
         ) {
-            settlementManager.reverseSettlementAllocationsForTransaction(previous.id)
-            val direction = if (updated.type == TransactionType.INCOME) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
-            val resolvedSourceId = settlementManager.allocateSettlementFifo(
-                tx = updated,
-                personName = linkedPersonName,
-                targetDirection = direction,
-                affectedAccountBalance = wasInBalanceBefore,
-            )
-            if (resolvedSourceId != null && updated.originalExpenseId == null) {
-                database.updateSyncedTransaction(updated.copy(originalExpenseId = resolvedSourceId))
+            if (previous.amountPaise != updated.amountPaise) {
+                settlementManager.reverseSettlementAllocationsForTransaction(previous.id)
+                val direction = if (updated.type == TransactionType.INCOME) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
+                val resolvedSourceId = settlementManager.allocateSettlementFifo(
+                    tx = updated,
+                    personName = linkedPersonName,
+                    targetDirection = direction,
+                    affectedAccountBalance = wasInBalanceBefore,
+                )
+                if (resolvedSourceId != null && persistedUpdated.originalExpenseId == null) {
+                    database.updateSyncedTransaction(persistedUpdated.copy(originalExpenseId = resolvedSourceId))
+                }
+            } else if (previous.dateEpochDay != updated.dateEpochDay) {
+                for (alloc in existingAllocations) {
+                    database.updateSyncedSettlementAllocation(
+                        alloc.copy(dateEpochDay = updated.dateEpochDay)
+                    )
+                }
+                if (legacyLinkedOwed != null) {
+                    database.updateSyncedOwed(
+                        legacyLinkedOwed.copy(dateEpochDay = updated.dateEpochDay)
+                    )
+                }
             }
         }
 
@@ -900,6 +937,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun updateAccount(account: AccountEntity) = database.withTransaction {
+        val previous = database.accounts().getById(account.id)
         val sanitizedMinBalance = if (account.isCreditCard) 0L else account.minimumBalancePaise.coerceAtLeast(0L)
         val baselineInterestDay = if (!account.isCreditCard && account.interestRateBps > 0 && account.lastInterestPostingEpochDay == null) {
             LocalDate.now().minusDays(1).toEpochDay()
@@ -922,7 +960,6 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     annualRateBps = account.interestRateBps
                 )
             else -> {
-                val previous = database.accounts().getById(account.id)
                 if (previous != null && previous.interestRateBps != account.interestRateBps) {
                     SavingsInterestCalculator.upsertRateScheduleEntry(
                         existingSerialized = account.interestRateSchedule,
@@ -952,6 +989,11 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 interestRateSchedule = effectiveSchedule,
                 isSliceAtom = sanitizedIsSliceAtom,
                 parentAccountId = resolvedParentAccountId,
+                syncId = previous?.syncId ?: account.syncId,
+                syncStatus = previous?.syncStatus ?: account.syncStatus,
+                updatedAt = previous?.updatedAt ?: account.updatedAt,
+                serverUpdatedAt = previous?.serverUpdatedAt ?: account.serverUpdatedAt,
+                deletedAt = previous?.deletedAt ?: account.deletedAt,
             )
         )
     }
@@ -968,9 +1010,18 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun updateCategory(category: CategoryEntity) = database.withTransaction {
-        database.updateSyncedCategory(category.copy(externalKey = category.externalKey.nullIfBlank()))
-        if (category.isIncomeCategory) {
-            database.transactions().updateRecordAsIncomeForCategory(category.id, category.recordAsIncome)
+        val previous = database.categories().getById(category.id)
+        val toSave = category.copy(
+            externalKey = (category.externalKey.nullIfBlank() ?: previous?.externalKey).nullIfBlank(),
+            syncId = previous?.syncId ?: category.syncId,
+            syncStatus = previous?.syncStatus ?: category.syncStatus,
+            updatedAt = previous?.updatedAt ?: category.updatedAt,
+            serverUpdatedAt = previous?.serverUpdatedAt ?: category.serverUpdatedAt,
+            deletedAt = previous?.deletedAt ?: category.deletedAt,
+        )
+        database.updateSyncedCategory(toSave)
+        if (toSave.isIncomeCategory) {
+            database.transactions().updateRecordAsIncomeForCategory(toSave.id, toSave.recordAsIncome)
             notifySyncMutation(SyncTables.TRANSACTIONS)
         }
     }
@@ -980,10 +1031,44 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val hasTransactions = database.categories().transactionCount(category.id) > 0
         val hasBudgets = database.categories().budgetCount(category.id) > 0
         val hasRecurring = database.categories().recurringCount(category.id) > 0
+        val hasDirtyTombstoneRefs = runCatching {
+            val syncQueries = database.syncQueries()
+            syncQueries.getDirtyTransactions().any { it.categoryId == category.id } ||
+                syncQueries.getDirtyBudgets().any { it.categoryId == category.id } ||
+                syncQueries.getDirtyRecurringTransactions().any { it.categoryId == category.id }
+        }.getOrDefault(false)
 
-        if (hasTransactions || hasBudgets || hasRecurring) {
+        if (hasTransactions || hasBudgets || hasRecurring || hasDirtyTombstoneRefs) {
             database.updateSyncedCategory(category.copy(isDisabled = true))
             return@withTransaction true
+        }
+        val activeRulesReferencing = runCatching { database.merchantRules().observeAll().first() }
+            .getOrDefault(emptyList())
+            .filter { it.categoryId == category.id }
+        if (activeRulesReferencing.isNotEmpty()) {
+            val allCategories = database.categories().observeAll().first()
+                .filter { it.id != category.id }
+            val fallbackId = DataHealthAuditor.resolveFallbackCategory(
+                isIncome = category.isIncomeCategory,
+                allCategories = allCategories,
+            )?.id ?: 0L
+            val now = System.currentTimeMillis()
+            var updatedAnyRule = false
+            for (rule in activeRulesReferencing) {
+                val targetCatId = if (rule.defaultType == TransactionType.TRANSFER) 0L else fallbackId
+                database.merchantRules().upsert(
+                    rule.copy(
+                        categoryId = targetCatId,
+                        lastUpdatedAt = now,
+                        updatedAt = now,
+                        syncStatus = rule.syncStatus.nextOnLocalUpdate(),
+                    )
+                )
+                updatedAnyRule = true
+            }
+            if (updatedAnyRule) {
+                notifySyncMutation(SyncTables.MERCHANT_RULES)
+            }
         }
         database.smartDeleteCategory(category)
         true
@@ -1091,7 +1176,18 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
 
     suspend fun deleteLoan(loan: LoanEntity) = database.smartDeleteLoan(loan)
-    suspend fun updateOwed(owed: OwedEntity) = database.updateSyncedOwed(owed)
+    suspend fun updateOwed(owed: OwedEntity) = database.withTransaction {
+        val previous = database.owed().getById(owed.id)
+        database.updateSyncedOwed(
+            owed.copy(
+                syncId = previous?.syncId ?: owed.syncId,
+                syncStatus = previous?.syncStatus ?: owed.syncStatus,
+                updatedAt = previous?.updatedAt ?: owed.updatedAt,
+                serverUpdatedAt = previous?.serverUpdatedAt ?: owed.serverUpdatedAt,
+                deletedAt = previous?.deletedAt ?: owed.deletedAt,
+            )
+        )
+    }
     suspend fun deleteOwed(owed: OwedEntity) = database.withTransaction {
         database.smartDeleteSettlementAllocationsByOwed(owed.id)
         database.smartDeleteOwed(owed)

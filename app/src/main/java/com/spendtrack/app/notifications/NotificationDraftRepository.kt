@@ -15,6 +15,7 @@ import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.sync.nullIfBlank
 import com.spendtrack.app.sync.smartDeleteMerchantRule
 import com.spendtrack.app.sync.upsertSyncedMerchantRule
 import kotlinx.coroutines.flow.Flow
@@ -640,6 +641,13 @@ class NotificationDraftRepository(
             }
             resolvedAccount = fromAccount
             resolvedDestId = destAccount.id
+            val transferHash = buildNotificationExternalHash(
+                accountSyncId = fromAccount.syncId,
+                epochDay = dateEpochDay,
+                amountPaise = draft.amountPaise,
+                type = TransactionType.TRANSFER,
+                candidateRefOrDesc = SignalNormalization.normalizeUpiReference(draft.upiReference ?: draft.utrOrRef) ?: description,
+            )
             TransactionEntity(
                 dateEpochDay = dateEpochDay,
                 description = description,
@@ -648,7 +656,8 @@ class NotificationDraftRepository(
                 accountId = fromAccount.id,
                 destinationAccountId = destAccount.id,
                 type = TransactionType.TRANSFER,
-                recordAsIncome = true
+                recordAsIncome = true,
+                externalHash = transferHash,
             )
         } else {
             resolvedAccount = draft.matchedAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
@@ -672,6 +681,13 @@ class NotificationDraftRepository(
                 categories.firstOrNull { it.id == catId && it.isIncomeCategory == isIncome && !it.isDisabled }
             }
             val resolvedCategory = suggestedCategory ?: resolveFallbackCategory(categories, isIncome)
+            val txHash = buildNotificationExternalHash(
+                accountSyncId = resolvedAccount.syncId,
+                epochDay = dateEpochDay,
+                amountPaise = draft.amountPaise,
+                type = draft.type,
+                candidateRefOrDesc = SignalNormalization.normalizeUpiReference(draft.upiReference ?: draft.utrOrRef) ?: description,
+            )
             TransactionEntity(
                 dateEpochDay = dateEpochDay,
                 description = description,
@@ -679,7 +695,8 @@ class NotificationDraftRepository(
                 categoryId = resolvedCategory?.id ?: 0L,
                 accountId = resolvedAccount.id,
                 type = draft.type,
-                recordAsIncome = if (isIncome) (resolvedCategory?.recordAsIncome ?: true) else true
+                recordAsIncome = if (isIncome) (resolvedCategory?.recordAsIncome ?: true) else true,
+                externalHash = txHash,
             )
         }
 
@@ -748,10 +765,23 @@ class NotificationDraftRepository(
             )
         }
 
+        val editedHash = editedTransaction.externalHash.nullIfBlank() ?: buildNotificationExternalHash(
+            accountSyncId = srcAccount?.syncId ?: editedTransaction.accountId.toString(),
+            epochDay = editedTransaction.dateEpochDay,
+            amountPaise = editedTransaction.amountPaise,
+            type = editedTransaction.type,
+            candidateRefOrDesc = SignalNormalization.normalizeUpiReference(draft.upiReference ?: draft.utrOrRef)
+                ?: editedTransaction.description.ifBlank { draft.merchantName },
+        )
         val txForInsert = if (linkSettlementPersonId != null) {
-            editedTransaction.copy(id = 0L, isExcludedFromCalculations = false, keepInAccountBalance = false)
+            editedTransaction.copy(
+                id = 0L,
+                isExcludedFromCalculations = false,
+                keepInAccountBalance = false,
+                externalHash = editedHash,
+            )
         } else {
-            editedTransaction.copy(id = 0L)
+            editedTransaction.copy(id = 0L, externalHash = editedHash)
         }
         val txId = financeRepository.addTransaction(txForInsert)
         if (linkSettlementPersonId != null) {
@@ -913,7 +943,7 @@ class NotificationDraftRepository(
     private fun resolveFallbackCategory(categories: List<CategoryEntity>, isIncome: Boolean): CategoryEntity? {
         val matching = categories.filter { it.isIncomeCategory == isIncome && !it.isDisabled }
         return matching.firstOrNull { it.isSystemFallback }
-            ?: matching.firstOrNull { it.name.equals(if (isIncome) "Other income" else "Other", ignoreCase = true) }
+            ?: matching.firstOrNull { it.name.equals(if (isIncome) "Transfer" else "Other", ignoreCase = true) }
             ?: matching.firstOrNull()
     }
 
@@ -932,6 +962,20 @@ class NotificationDraftRepository(
         const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = DraftFusionEngine.SAME_PACKAGE_DEBOUNCE_WINDOW_MS
         const val UTR_APPROVED_WINDOW_MS: Long = DraftFusionEngine.TIER1_REFERENCE_WINDOW_MS
         const val MAX_LISTENER_EVENTS: Int = 20
+
+        internal fun buildNotificationExternalHash(
+            accountSyncId: String,
+            epochDay: Long,
+            amountPaise: Long,
+            type: TransactionType,
+            candidateRefOrDesc: String,
+        ): String {
+            val normalizedRefOrHash = candidateRefOrDesc
+                .trim()
+                .replace(Regex("""\s+"""), " ")
+                .lowercase(java.util.Locale.ROOT)
+            return "notif:$accountSyncId:$epochDay:$amountPaise:${type.name}:$normalizedRefOrHash"
+        }
 
         private val FINALIZED_MATCH_STOPWORDS = setOf(
             "upi", "paid", "sent", "received", "payment", "transfer", "debited", "credited",

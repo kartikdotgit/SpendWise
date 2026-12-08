@@ -444,6 +444,9 @@ class CloudAuthManager internal constructor(
         onSeedLocalDisplayName(user.displayName)
         SyncPreferences.setLastSyncedUserId(prefs, user.userId)
         SyncPreferences.setCloudSyncEnabled(prefs, true)
+        if (database.syncMetadata().getAll().isEmpty()) {
+            SyncPreferences.setInitialPullCompleted(prefs, false)
+        }
         _authState.value = CloudAuthState.SignedIn(user.userId, user.email)
         SyncCoordinatorProvider.get().ensurePeriodicScheduled()
         SyncCoordinatorProvider.get().requestImmediateSync()
@@ -457,6 +460,7 @@ class CloudAuthManager internal constructor(
     suspend fun signOut() = stateMutex.withLock {
         safeCall { gateway.signOut() }
         database.syncMetadata().clear()
+        SyncPreferences.setInitialPullCompleted(prefs, false)
         SyncPreferences.setCloudSyncEnabled(prefs, false)
         SyncCoordinatorProvider.get().cancelAll()
         SyncRuntimeStatus.reset()

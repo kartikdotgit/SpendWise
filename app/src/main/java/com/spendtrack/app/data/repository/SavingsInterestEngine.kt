@@ -88,17 +88,22 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             SavingsInterestPeriods.description(frequency, period)
         }
 
-        // Prevent duplicate interest posting on retry (matches internal and statement formats)
+        // Prevent duplicate interest posting on retry (matches internal, statement, and externalHash formats)
         val endEpoch = period.end.toEpochDay()
-        val existing = database.transactions().getDateRange(endEpoch - 1L, endEpoch + 2L)
+        val expectedHash = interestExternalHash(account.syncId, endEpoch)
+        val existingByHash = runCatching { database.syncQueries().getTransactionByExternalHash(expectedHash) }
+            .getOrNull()
+            ?.takeIf { it.deletedAt == null }
+        val existing = existingByHash ?: database.transactions().getDateRange(endEpoch - 1L, endEpoch + 2L)
             .firstOrNull { tx ->
-                SavingsInterestCalculator.isDuplicateInterest(
-                    tx = tx,
-                    accountId = accountId,
-                    date = period.end,
-                    frequency = frequency,
-                    periodDescription = desc
-                )
+                tx.externalHash == expectedHash ||
+                    SavingsInterestCalculator.isDuplicateInterest(
+                        tx = tx,
+                        accountId = accountId,
+                        date = period.end,
+                        frequency = frequency,
+                        periodDescription = desc
+                    )
             }
         if (existing != null) {
             return@withTransaction existing.id
@@ -124,7 +129,8 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             accountId = accountId,
             type = TransactionType.INCOME,
             isExcludedFromCalculations = false,
-            recordAsIncome = recordAsIncome
+            recordAsIncome = recordAsIncome,
+            externalHash = expectedHash,
         )
         database.transactions().insert(tx).also { notifySyncMutation(SyncTables.TRANSACTIONS) }
     }
@@ -267,6 +273,9 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
     ): Int = recalculateSliceAccountInterest(database, accountId, fromEpochDay, today)
 
     companion object {
+        internal fun interestExternalHash(accountSyncId: String, accrualEpochDay: Long): String =
+            "interest:$accountSyncId:$accrualEpochDay"
+
         private fun buildDailyInterestAccountTransactions(
             account: AccountEntity,
             allTransactions: List<TransactionEntity>,
@@ -617,18 +626,26 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 } else {
                     SavingsInterestPeriods.description(frequency, period)
                 }
+                val accrualEpochDay = period.end.toEpochDay()
+                val expectedHash = interestExternalHash(account.syncId, accrualEpochDay)
                 val existingForDay = if (frequency == InterestCreditFrequency.DAILY) {
-                    existingInterestByAccrualEpochDay[period.end.toEpochDay()]
+                    existingInterestByAccrualEpochDay[accrualEpochDay]
                 } else null
-                val duplicate = existingForDay != null || allTransactions.any { tx ->
-                    SavingsInterestCalculator.isDuplicateInterest(
-                        tx = tx,
-                        accountId = account.id,
-                        date = period.end,
-                        frequency = frequency,
-                        periodDescription = description
-                    )
-                }
+                val existingRemoteHash = runCatching { database.syncQueries().getTransactionByExternalHash(expectedHash) }
+                    .getOrNull()
+                    ?.takeIf { it.deletedAt == null }
+                val duplicate = existingForDay != null ||
+                    existingRemoteHash != null ||
+                    allTransactions.any { tx ->
+                        tx.externalHash == expectedHash ||
+                            SavingsInterestCalculator.isDuplicateInterest(
+                                tx = tx,
+                                accountId = account.id,
+                                date = period.end,
+                                frequency = frequency,
+                                periodDescription = description
+                            )
+                    }
                 if (!duplicate) {
                     val interest = if (isSliceAccount || frequency == InterestCreditFrequency.DAILY) {
                         val dayBalance = dailyBalances[period.end.toEpochDay()] ?: currentBalance
@@ -674,7 +691,8 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                             categoryId = requireNotNull(categoryId),
                             accountId = account.id,
                             type = TransactionType.INCOME,
-                            recordAsIncome = interestRecordAsIncome
+                            recordAsIncome = interestRecordAsIncome,
+                            externalHash = expectedHash,
                         )
                         val txId = database.transactions().insert(transaction)
                         notifySyncMutation(SyncTables.TRANSACTIONS)

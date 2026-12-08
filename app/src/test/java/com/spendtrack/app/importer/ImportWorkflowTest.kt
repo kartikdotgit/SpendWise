@@ -695,18 +695,26 @@ class ImportWorkflowTest {
         assertEquals(2, successState.importedCount)
 
         // VERIFICATION:
-        // 1. Repayment ₹210.00 is stored as a CardPaymentEntity, NOT in transactionsList!
+        // 1. Repayment ₹210.00 is stored as CardPaymentEntity AND paired with a standalone TRANSFER tx (accountId = 0L)
         assertEquals("CardPaymentEntity must be created for card repayment", 1, fakeDb.cardPaymentsList.size)
         val cardPayment = fakeDb.cardPaymentsList[0]
         assertEquals(5L, cardPayment.cardAccountId)
+        assertEquals(0L, cardPayment.sourceAccountId)
         assertEquals(21000L, cardPayment.amountPaise)
+        assertNotNull("CardPaymentEntity must link to a paired TRANSFER transaction", cardPayment.transactionId)
 
-        // 2. Transactions table contains ONLY the spend transaction as EXPENSE
-        assertEquals("Transactions table must only contain the spend", 1, fakeDb.transactionsList.size)
-        val txEntity = fakeDb.transactionsList[0]
-        assertEquals(TransactionType.EXPENSE, txEntity.type)
+        // 2. Transactions table contains the paired TRANSFER and the EXPENSE
+        assertEquals("Transactions table must contain paired TRANSFER and EXPENSE", 2, fakeDb.transactionsList.size)
+        val txEntity = fakeDb.transactionsList.first { it.type == TransactionType.EXPENSE }
         assertEquals(5000L, txEntity.amountPaise)
         assertEquals(5L, txEntity.accountId)
+
+        val pairedTransfer = fakeDb.transactionsList.first { it.type == TransactionType.TRANSFER }
+        assertEquals(cardPayment.transactionId, pairedTransfer.id)
+        assertEquals(0L, pairedTransfer.accountId)
+        assertEquals(5L, pairedTransfer.destinationAccountId)
+        assertEquals(21000L, pairedTransfer.amountPaise)
+        assertEquals(0L, pairedTransfer.categoryId)
 
         // 3. Repayment ₹210.00 did NOT become ordinary income or inflate income
         assertTrue("No income transaction should be created for credit card repayment",
@@ -714,7 +722,7 @@ class ImportWorkflowTest {
 
         // 4. Repayment ₹210.00 did NOT become an expense
         assertTrue("No expense transaction should represent the repayment",
-            fakeDb.transactionsList.none { it.amountPaise == 21000L })
+            fakeDb.transactionsList.none { it.type == TransactionType.EXPENSE && it.amountPaise == 21000L })
 
         // 5. Credit card outstanding dues correctly adjusted:
         // Initial = 500000L, + 5000L (spend) - 21000L (repayment) = 484000L
