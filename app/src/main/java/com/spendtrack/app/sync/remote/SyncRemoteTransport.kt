@@ -25,6 +25,15 @@ object SyncErrorSanitizer {
     )
     private val restTableRegex = Regex("""/rest/v\d+/([a-z0-9_]+)""", RegexOption.IGNORE_CASE)
     private val urlRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+    private val authorizationRegex = Regex(
+        """Authorization\s*[:=]\s*(?:\[[^\]\r\n]*\]|(?:(?:Bearer|Basic)\s+)?\S+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val apikeyRegex = Regex(
+        """apikey\s*[:=]\s*(?:\[[^\]\r\n]*\]|\S+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val bearerRegex = Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE)
 
     /**
      * Strips HTTP request URLs, query parameters, and headers (which may carry JWTs/apikeys)
@@ -71,9 +80,9 @@ object SyncErrorSanitizer {
             .map { line ->
                 line
                     .replace(urlRegex, "")
-                    .replace(Regex("""Authorization\s*[:=]\s*\S+""", RegexOption.IGNORE_CASE), "")
-                    .replace(Regex("""apikey\s*[:=]\s*\S+""", RegexOption.IGNORE_CASE), "")
-                    .replace(Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE), "")
+                    .replace(authorizationRegex, "")
+                    .replace(apikeyRegex, "")
+                    .replace(bearerRegex, "")
                     .replace(Regex("""\s+"""), " ")
                     .trim()
             }

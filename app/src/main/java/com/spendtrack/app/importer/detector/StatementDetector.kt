@@ -13,6 +13,8 @@ enum class StatementFormat {
 }
 
 object StatementDetector {
+    private val moniesWordRegex = Regex("""\bMONIES\b""")
+
     fun detectFormat(extractedText: String): StatementFormat {
         val upperText = extractedText.uppercase()
 
@@ -31,6 +33,18 @@ object StatementDetector {
             if (upperText.contains("ACCOUNT SAVINGS") && upperText.contains("INTEREST EARNED") && upperText.contains("TOTAL DEBITS")) {
                 return StatementFormat.SLICE_SAVINGS
             }
+        }
+
+        // Page-1 Slice Credit Card fallback when graphical Slice header logo has no literal "SLICE" text
+        // and the glossary page ("SLICE SMALL FINANCE BANK") wasn't included in the extract.
+        if (upperText.contains("CREDIT CARD STATEMENT") &&
+            upperText.contains("REFUNDS & REPAYMENTS") &&
+            moniesWordRegex.containsMatchIn(upperText) &&
+            !upperText.contains("ICICI BANK") &&
+            !upperText.contains("ICICIBANK") &&
+            !(upperText.contains("ICICI") && upperText.contains("REWARD POINTS"))
+        ) {
+            return StatementFormat.SLICE_CREDIT_CARD
         }
 
         // HDFC Savings: "HDFC BANK" + column headers unique to HDFC statements
