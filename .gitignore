@@ -35,4 +35,5 @@ Thumbs.db
 *.pdf
 spendtrack-backup.json
 /screenshots/
+.archify/
 
