@@ -5,6 +5,17 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-09
+
+### Fixed
+- Added a page-1 Slice Credit Card fallback detection branch in `StatementDetector` when literal `"SLICE"` text is absent due to graphical logos (matching `"CREDIT CARD STATEMENT"`, `"REFUNDS & REPAYMENTS"`, and `"MONIES"`) while continuing to route ICICI Bank and Amazon Pay Credit Card statements to `ICICI_CREDIT_CARD`.
+
+### Security
+- Fixed an inline `Authorization: Bearer <token>` redaction leak in `SyncErrorSanitizer` (`SyncRemoteTransport`) by redacting optional `Bearer`/`Basic` credentials and bracketed header values inside `Authorization` and `apikey` patterns before standalone `Bearer` token cleanup without swallowing surrounding error context.
+
+### Changed
+- Replaced the legacy unit test suite and raw statement fixtures with 29 pure-JVM unit test suites (`121` tests) backed by an in-memory Room/SQLite contract harness, 11 zero-PII synthetic statement fixtures, and expanded v2.6.0 sync-reversion and category-tombstone coverage.
+
 ## [2.6.0] - 2026-12-08
 
 ### Added
