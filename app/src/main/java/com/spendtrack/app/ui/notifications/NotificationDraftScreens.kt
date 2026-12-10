@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -839,7 +840,9 @@ fun NotificationAutoDraftSettingsScreen(
     var urgentReminderDays by remember { mutableIntStateOf(IslandNotificationPreferences.getUrgentReminderDays(context)) }
     var importProgressEnabled by remember { mutableStateOf(IslandNotificationPreferences.isImportProgressEnabled(context)) }
     var islandStatus by remember { mutableStateOf<IslandCapabilityStatus?>(null) }
-    var lastPromotedDiagnostic by remember { mutableStateOf(IslandNotificationPreferences.getLastDiagnostic(context)) }
+    val diagnosticFlow = remember(context) { IslandNotificationPreferences.observeLastDiagnostic(context) }
+    val lastDiagnostic by diagnosticFlow.collectAsStateWithLifecycle(initialValue = null)
+    var showIslandDiagnosticDetails by remember(islandEnabled, islandEngineMode) { mutableStateOf(false) }
     val testRunnerState by LiveUpdateNotificationHelper.testRunnerState.collectAsStateWithLifecycle()
     var delayTestLaunch by remember { mutableStateOf(true) }
     var showAllSupportedApps by remember { mutableStateOf(false) }
@@ -856,12 +859,6 @@ fun NotificationAutoDraftSettingsScreen(
     LaunchedEffect(context) {
         appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
         islandStatus = withContext(Dispatchers.IO) { IslandCapabilities.detect(context) }
-    }
-
-    LaunchedEffect(testRunnerState.lastDiagnostics) {
-        if (testRunnerState.lastDiagnostics != null) {
-            lastPromotedDiagnostic = IslandNotificationPreferences.getLastDiagnostic(context)
-        }
     }
 
     LaunchedEffect(rebindRequested, isListenerBound, hasNotificationAccess) {
@@ -886,7 +883,6 @@ fun NotificationAutoDraftSettingsScreen(
                 emailNotificationsEnabled = NotificationAutoDraftPreferences.isEmailNotificationsEnabled(context)
                 emailPreviewMissingDetected = NotificationAutoDraftPreferences.isEmailPreviewMissingDetected(context)
                 SpendWiseNotificationListenerService.requestRebindIfGranted(context)
-                lastPromotedDiagnostic = IslandNotificationPreferences.getLastDiagnostic(context)
                 coroutineScope.launch {
                     appList = withContext(Dispatchers.IO) { AllowlistedApps.queryAppsWithInstallStatus(context) }
                     islandStatus = withContext(Dispatchers.IO) { IslandCapabilities.detect(context) }
@@ -1330,6 +1326,7 @@ fun NotificationAutoDraftSettingsScreen(
         }
         item {
             val status = islandStatus
+            val diagnostic = lastDiagnostic?.takeIf { islandEnabled && it.engineMode == islandEngineMode }
             val resolvedPath = remember(islandEnabled, islandEngineMode, status) {
                 status?.let {
                     IslandRoutingPolicy.resolvePath(
@@ -1382,7 +1379,7 @@ fun NotificationAutoDraftSettingsScreen(
                                 )
                                 Text(
                                     text = if (islandEnabled) {
-                                        "Active path: ${resolvedPath.label}"
+                                        "Preferred engine: ${resolvedPath.label}"
                                     } else {
                                         "Disabled — using standard per-draft notifications"
                                     },
@@ -1397,6 +1394,7 @@ fun NotificationAutoDraftSettingsScreen(
                                 haptics.selection()
                                 islandEnabled = enabled
                                 IslandNotificationPreferences.setEnabled(context, enabled)
+                                LiveUpdateNotificationHelper.cancelActiveTest(context)
                                 coroutineScope.launch(Dispatchers.IO) {
                                     DraftNotificationHelper.syncUnifiedDraftQueue(context, allowReFloat = false)
                                 }
@@ -1459,7 +1457,7 @@ fun NotificationAutoDraftSettingsScreen(
                                     status.isHyperOs -> {
                                         val osLabel = status.hyperOsIncremental ?: status.hyperOsVersionName ?: "HyperOS"
                                         val focusState = if (status.hyperIslandKitSupported || status.hasHyperOsFocusPermission) {
-                                            "Focus Ready"
+                                            "Focus permitted"
                                         } else {
                                             "Bridge/Fallback"
                                         }
@@ -1473,44 +1471,35 @@ fun NotificationAutoDraftSettingsScreen(
                                     contentColor = if (status?.isHyperOs == true) colors.onSecondaryContainer else colors.onSurfaceVariant
                                 )
 
-                                val lastPromotable = testRunnerState.lastDiagnostics?.hasPromotableCharacteristics
-                                    ?: lastPromotedDiagnostic?.hasPromotableCharacteristics
-                                val charText = when (lastPromotable) {
-                                    true -> "hasPromotableCharacteristics: true"
-                                    false -> "hasPromotableCharacteristics: false"
-                                    null -> "hasPromotableCharacteristics: untested"
-                                }
-                                DraftPill(
-                                    text = charText,
-                                    containerColor = when (lastPromotable) {
-                                        true -> colors.primaryContainer
-                                        false -> colors.errorContainer
-                                        null -> colors.surfaceContainerHigh
-                                    },
-                                    contentColor = when (lastPromotable) {
-                                        true -> colors.onPrimaryContainer
-                                        false -> colors.onErrorContainer
-                                        null -> colors.onSurfaceVariant
-                                    }
-                                )
                             }
 
-                            val lastDiagDetail = testRunnerState.lastDiagnostics?.let { diag ->
-                                buildString {
-                                    append("Last test #${diag.notificationId} via ${diag.resolvedPath.label}")
-                                    if (diag.hyperOsParamAttached) {
-                                        append(" · miui.focus.param (${diag.hyperOsParamBytes} B)")
-                                    }
+                            if (diagnostic != null) {
+                                val engine = if (diagnostic.postedPath != null && diagnostic.postedPath != diagnostic.attemptedPath) {
+                                    "${diagnostic.attemptedPath.label} → ${diagnostic.postedPath.label}"
+                                } else {
+                                    diagnostic.attemptedPath.label
                                 }
-                            } ?: lastPromotedDiagnostic?.let { saved ->
-                                "Last posted: ${saved.label} (${saved.pathLabel})"
-                            }
-                            if (!lastDiagDetail.isNullOrBlank()) {
                                 Text(
-                                    text = lastDiagDetail,
+                                    text = "${diagnostic.label} #${diagnostic.notificationId} · $engine",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
                                 )
+                                Text(
+                                    text = listOfNotNull(diagnostic.statusLabel, diagnostic.reason).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                                TextButton(onClick = { showIslandDiagnosticDetails = !showIslandDiagnosticDetails }) {
+                                    Text(if (showIslandDiagnosticDetails) "Hide details" else "Diagnostic details")
+                                }
+                                AnimatedVisibility(visible = showIslandDiagnosticDetails) {
+                                    SelectionContainer {
+                                        val summary = remember(diagnostic) { diagnostic.debugSummary() }
+                                        Text(summary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            } else {
+                                Text("No attempts in this mode yet", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -1533,7 +1522,10 @@ fun NotificationAutoDraftSettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 haptics.click()
-                                IslandCapabilities.openAppNotificationSettings(context)
+                                IslandCapabilities.openChannelSettings(
+                                    context,
+                                    diagnostic?.channel?.id ?: IslandNotificationChannels.CHANNEL_DRAFT_PILLS,
+                                )
                             },
                             shapes = ButtonDefaults.shapes()
                         ) {
@@ -1576,9 +1568,12 @@ fun NotificationAutoDraftSettingsScreen(
                                         FilterChip(
                                             selected = islandEngineMode == mode,
                                             onClick = {
-                                                haptics.selection()
-                                                islandEngineMode = mode
-                                                IslandNotificationPreferences.setEngineMode(context, mode)
+                                                if (islandEngineMode != mode) {
+                                                    haptics.selection()
+                                                    IslandNotificationPreferences.setEngineMode(context, mode)
+                                                    LiveUpdateNotificationHelper.cancelActiveTest(context)
+                                                    islandEngineMode = mode
+                                                }
                                             },
                                             label = { Text(mode.label) }
                                         )

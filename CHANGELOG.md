@@ -5,6 +5,13 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.3] - 2026-12-10
+
+### Fixed
+- Restored Android 16 Live Updates promotion requests and made Auto fall back to HyperOS Focus when the Android notification or channel is ineligible.
+- Corrected HyperOS Focus timeout units and reopen values, validated payload resources before attaching them, and used foreground broadcasts for Focus actions.
+- Made Live Updates diagnostics show the attempted engine, fallback reason, and observed Android promotion state. Notification settings now open the relevant channel directly when supported.
+
 ## [2.6.2] - 2026-12-10
 
 ### Changed

@@ -26,8 +26,9 @@ import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
 import com.spendtrack.app.domain.formatIndianTrimmedMoney
 import com.spendtrack.app.ui.security.BiometricPreferences
-import kotlinx.coroutines.CancellationException
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
@@ -300,15 +302,6 @@ object DraftQueuePresentationBuilder {
     }
 }
 
-data class IslandPostDiagnostics(
-    val notificationId: Int,
-    val resolvedPath: ResolvedIslandPath,
-    val hasPromotableCharacteristics: Boolean?,
-    val canPostPromotedNotifications: Boolean,
-    val hyperOsParamAttached: Boolean,
-    val hyperOsParamBytes: Int,
-)
-
 data class IslandActionItem(
     val key: String,
     val title: String,
@@ -328,7 +321,6 @@ data class IslandTestRunnerState(
     val countdownSeconds: Int = 0,
     val progressStep: Int = 0,
     val progressTotal: Int = 3,
-    val lastDiagnostics: IslandPostDiagnostics? = null,
 )
 
 /**
@@ -337,94 +329,66 @@ data class IslandTestRunnerState(
  */
 object LiveUpdateNotificationHelper {
 
+    private const val ATTEMPT_ID_EXTRA = "com.spendtrack.app.extra.ISLAND_ATTEMPT_ID"
     private val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val diagnosticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeTestJob: Job? = null
     private val _testRunnerState = MutableStateFlow(IslandTestRunnerState())
     val testRunnerState: StateFlow<IslandTestRunnerState> = _testRunnerState.asStateFlow()
 
+    @Synchronized
     fun cancelActiveTest(context: Context) {
         activeTestJob?.cancel()
         activeTestJob = null
+        cancel(context, IslandNotificationIds.ID_TEST_INSTANT_PILL)
         cancel(context, IslandNotificationIds.ID_TEST_ONGOING_PROGRESS)
-        _testRunnerState.value = _testRunnerState.value.copy(
-            activeKind = null,
-            countdownSeconds = 0,
-            progressStep = 0,
-        )
+        _testRunnerState.value = IslandTestRunnerState()
     }
 
-    fun startTestInstantDraftPill(context: Context, delaySeconds: Int = 3) {
+    fun startTestInstantDraftPill(context: Context, delaySeconds: Int = 3) =
+        startTest(context, IslandTestKind.INSTANT_PILL, delaySeconds)
+
+    fun startTestOngoingProgress(context: Context, delaySeconds: Int = 3) =
+        startTest(context, IslandTestKind.ONGOING_PROGRESS, delaySeconds)
+
+    @Synchronized
+    private fun startTest(context: Context, kind: IslandTestKind, delaySeconds: Int) {
         val appContext = context.applicationContext
-        activeTestJob?.cancel()
+        cancelActiveTest(appContext)
         val safeDelay = delaySeconds.coerceIn(0, 10)
-        val launched = testScope.launch {
+        val launched = testScope.launch(start = CoroutineStart.LAZY) {
+            val testJob = coroutineContext.job
             try {
                 for (sec in safeDelay downTo 1) {
-                    _testRunnerState.value = _testRunnerState.value.copy(
-                        activeKind = IslandTestKind.INSTANT_PILL,
-                        countdownSeconds = sec,
-                        progressStep = 0,
-                    )
+                    updateTestRunner(testJob, IslandTestRunnerState(activeKind = kind, countdownSeconds = sec))
                     delay(1_000L)
                 }
-                _testRunnerState.value = _testRunnerState.value.copy(countdownSeconds = 0)
-                val diag = postTestInstantDraftPill(appContext)
-                _testRunnerState.value = _testRunnerState.value.copy(
-                    activeKind = null,
-                    countdownSeconds = 0,
-                    lastDiagnostics = diag ?: _testRunnerState.value.lastDiagnostics,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
+                updateTestRunner(testJob, IslandTestRunnerState(activeKind = kind))
+                when (kind) {
+                    IslandTestKind.INSTANT_PILL -> postTestInstantDraftPill(appContext, testJob)
+                    IslandTestKind.ONGOING_PROGRESS -> runTestOngoingProgress(appContext, testJob) { step, total ->
+                        updateTestRunner(testJob, IslandTestRunnerState(activeKind = kind, progressStep = step, progressTotal = total))
+                    }
+                }
             } finally {
-                if (_testRunnerState.value.activeKind == IslandTestKind.INSTANT_PILL) {
-                    _testRunnerState.value = _testRunnerState.value.copy(
-                        activeKind = null,
-                        countdownSeconds = 0,
-                    )
+                synchronized(this@LiveUpdateNotificationHelper) {
+                    if (activeTestJob === testJob) {
+                        if (kind == IslandTestKind.ONGOING_PROGRESS) {
+                            cancel(appContext, IslandNotificationIds.ID_TEST_ONGOING_PROGRESS)
+                        }
+                        activeTestJob = null
+                        _testRunnerState.value = IslandTestRunnerState()
+                    }
                 }
             }
         }
         activeTestJob = launched
+        launched.start()
     }
 
-    fun startTestOngoingProgress(context: Context, delaySeconds: Int = 3) {
-        val appContext = context.applicationContext
-        activeTestJob?.cancel()
-        cancel(appContext, IslandNotificationIds.ID_TEST_ONGOING_PROGRESS)
-        val safeDelay = delaySeconds.coerceIn(0, 10)
-        val launched = testScope.launch {
-            try {
-                for (sec in safeDelay downTo 1) {
-                    _testRunnerState.value = _testRunnerState.value.copy(
-                        activeKind = IslandTestKind.ONGOING_PROGRESS,
-                        countdownSeconds = sec,
-                        progressStep = 0,
-                    )
-                    delay(1_000L)
-                }
-                runTestOngoingProgress(appContext) { step, total, diag ->
-                    _testRunnerState.value = _testRunnerState.value.copy(
-                        activeKind = IslandTestKind.ONGOING_PROGRESS,
-                        countdownSeconds = 0,
-                        progressStep = step,
-                        progressTotal = total,
-                        lastDiagnostics = diag ?: _testRunnerState.value.lastDiagnostics,
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } finally {
-                if (_testRunnerState.value.activeKind == IslandTestKind.ONGOING_PROGRESS) {
-                    _testRunnerState.value = _testRunnerState.value.copy(
-                        activeKind = null,
-                        countdownSeconds = 0,
-                        progressStep = 0,
-                    )
-                }
-            }
-        }
-        activeTestJob = launched
+    @Synchronized
+    private fun updateTestRunner(testJob: Job, state: IslandTestRunnerState) {
+        if (activeTestJob === testJob) _testRunnerState.value = state
     }
 
     fun hasPostNotificationPermission(context: Context): Boolean =
@@ -451,12 +415,6 @@ object LiveUpdateNotificationHelper {
         IslandNotificationChannels.ensureChannels(context)
 
         val status = IslandCapabilities.detect(context)
-        val engineMode = IslandNotificationPreferences.getEngineMode(context)
-        val resolvedPath = IslandRoutingPolicy.resolvePath(
-            isEnabled = IslandNotificationPreferences.isEnabled(context),
-            mode = engineMode,
-            status = status,
-        )
 
         val openInboxIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -533,13 +491,11 @@ object LiveUpdateNotificationHelper {
             onlyAlertOnce = !allowReFloat,
             silent = true,
             category = null,
-            requestPromotedOngoing = resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
             progressCurrent = null,
             progressMax = null,
             actions = actions,
             hyperSpec = hyperSpec,
             status = status,
-            resolvedPath = resolvedPath,
             diagnosticLabel = if (presentation.isMultiDraftQueue) "Draft Queue (${presentation.draftCount})" else "Draft Pill",
         )
     }
@@ -561,11 +517,6 @@ object LiveUpdateNotificationHelper {
         IslandNotificationChannels.ensureChannels(context)
 
         val status = IslandCapabilities.detect(context)
-        val resolvedPath = IslandRoutingPolicy.resolvePath(
-            isEnabled = true,
-            mode = IslandNotificationPreferences.getEngineMode(context),
-            status = status,
-        )
 
         val safeTotal = totalSteps.coerceAtLeast(1)
         val safeCurrent = currentStep.coerceIn(0, safeTotal)
@@ -616,13 +567,11 @@ object LiveUpdateNotificationHelper {
             onlyAlertOnce = true,
             silent = true,
             category = Notification.CATEGORY_PROGRESS,
-            requestPromotedOngoing = resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
             progressCurrent = safeCurrent,
             progressMax = safeTotal,
             actions = emptyList(),
             hyperSpec = hyperSpec,
             status = status,
-            resolvedPath = resolvedPath,
             diagnosticLabel = "PDF Import ($shortText)",
         )
     }
@@ -642,11 +591,6 @@ object LiveUpdateNotificationHelper {
         IslandNotificationChannels.ensureChannels(context)
 
         val status = IslandCapabilities.detect(context)
-        val resolvedPath = IslandRoutingPolicy.resolvePath(
-            isEnabled = true,
-            mode = IslandNotificationPreferences.getEngineMode(context),
-            status = status,
-        )
         val isLocked = BiometricPreferences.isEnabled(context)
         val presentation = ReminderPresentationBuilder.buildBackfillBurst(
             currentStep = currentStep,
@@ -699,13 +643,11 @@ object LiveUpdateNotificationHelper {
             onlyAlertOnce = true,
             silent = true,
             category = Notification.CATEGORY_PROGRESS,
-            requestPromotedOngoing = resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
             progressCurrent = presentation.currentStep,
             progressMax = presentation.totalSteps,
             actions = emptyList(),
             hyperSpec = hyperSpec,
             status = status,
-            resolvedPath = resolvedPath,
             diagnosticLabel = "Backfill Sync (${presentation.shortCriticalText})",
         )
     }
@@ -739,12 +681,8 @@ object LiveUpdateNotificationHelper {
         IslandNotificationChannels.ensureChannels(context)
 
         val status = IslandCapabilities.detect(context)
-        val islandEnabled = IslandNotificationPreferences.isEnabled(context) && isUrgentPromoted
-        val resolvedPath = IslandRoutingPolicy.resolvePath(
-            isEnabled = islandEnabled,
-            mode = IslandNotificationPreferences.getEngineMode(context),
-            status = status,
-        )
+        val selection = IslandNotificationPreferences.getEngineSelection(context)
+        val islandEnabled = selection.enabled && isUrgentPromoted
 
         val actions = buildList {
             if (payNowAction != null) {
@@ -824,13 +762,13 @@ object LiveUpdateNotificationHelper {
             onlyAlertOnce = true,
             silent = !allowReFloat,
             category = Notification.CATEGORY_REMINDER,
-            requestPromotedOngoing = islandEnabled && resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
             progressCurrent = null,
             progressMax = null,
             actions = actions,
             hyperSpec = hyperSpec,
             status = status,
-            resolvedPath = resolvedPath,
+            selection = selection,
+            isIslandEligible = isUrgentPromoted,
             diagnosticLabel = diagnosticLabel,
             timeoutAfterMs = timeoutAfterMs,
         )
@@ -839,17 +777,12 @@ object LiveUpdateNotificationHelper {
     /**
      * Fires a synthetic instant draft pill on dedicated test ID `700_901` (zero DB writes).
      */
-    fun postTestInstantDraftPill(context: Context): IslandPostDiagnostics? {
-        if (!hasPostNotificationPermission(context)) return null
-        val manager = context.getSystemService<NotificationManager>() ?: return null
-        IslandNotificationChannels.ensureChannels(context)
-
+    private fun postTestInstantDraftPill(context: Context, testJob: Job): IslandPostDiagnostics? {
+        val selection = IslandNotificationPreferences.getEngineSelection(context)
         val status = IslandCapabilities.detect(context)
-        val resolvedPath = IslandRoutingPolicy.resolvePath(
-            isEnabled = IslandNotificationPreferences.isEnabled(context),
-            mode = IslandNotificationPreferences.getEngineMode(context),
-            status = status,
-        )
+        val notificationId = IslandNotificationIds.ID_TEST_INSTANT_PILL
+        val label = "Test Instant Pill"
+        val manager = getTestManager(context, status, selection, notificationId, label) ?: return null
 
         val openSettingsIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -862,6 +795,7 @@ object LiveUpdateNotificationHelper {
         )
         val dismissIntent = Intent(context, ReminderActionReceiver::class.java).apply {
             action = ReminderActionReceiver.ACTION_DISMISS_REMINDER
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             data = Uri.parse("spendtrack://test/dismiss/${IslandNotificationIds.ID_TEST_INSTANT_PILL}")
             putExtra(ReminderActionReceiver.EXTRA_NOTIFICATION_ID, IslandNotificationIds.ID_TEST_INSTANT_PILL)
         }
@@ -933,40 +867,29 @@ object LiveUpdateNotificationHelper {
             onlyAlertOnce = false,
             silent = true,
             category = null,
-            requestPromotedOngoing = resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
             progressCurrent = null,
             progressMax = null,
             actions = actions,
             hyperSpec = hyperSpec,
             status = status,
-            resolvedPath = resolvedPath,
-            diagnosticLabel = "Test Instant Pill",
+            selection = selection,
+            diagnosticLabel = label,
+            testJob = testJob,
         )
     }
 
     /**
      * Fires a 3-step simulated progress Live Update on dedicated test ID `700_902` and cancels on completion.
      */
-    suspend fun runTestOngoingProgress(
+    private suspend fun runTestOngoingProgress(
         context: Context,
-        onStepDiagnostics: (step: Int, total: Int, diagnostics: IslandPostDiagnostics?) -> Unit,
+        testJob: Job,
+        onStep: (step: Int, total: Int) -> Unit,
     ) {
-        if (!hasPostNotificationPermission(context)) {
-            onStepDiagnostics(0, 3, null)
-            return
-        }
-        val manager = context.getSystemService<NotificationManager>() ?: run {
-            onStepDiagnostics(0, 3, null)
-            return
-        }
-        IslandNotificationChannels.ensureChannels(context)
-
+        val selection = IslandNotificationPreferences.getEngineSelection(context)
         val status = IslandCapabilities.detect(context)
-        val resolvedPath = IslandRoutingPolicy.resolvePath(
-            isEnabled = IslandNotificationPreferences.isEnabled(context),
-            mode = IslandNotificationPreferences.getEngineMode(context),
-            status = status,
-        )
+        val notificationId = IslandNotificationIds.ID_TEST_ONGOING_PROGRESS
+        val manager = getTestManager(context, status, selection, notificationId, "Test Progress") ?: return
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -979,6 +902,7 @@ object LiveUpdateNotificationHelper {
         )
         val dismissIntent = Intent(context, ReminderActionReceiver::class.java).apply {
             action = ReminderActionReceiver.ACTION_DISMISS_REMINDER
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             data = Uri.parse("spendtrack://test/dismiss/${IslandNotificationIds.ID_TEST_ONGOING_PROGRESS}")
             putExtra(ReminderActionReceiver.EXTRA_NOTIFICATION_ID, IslandNotificationIds.ID_TEST_ONGOING_PROGRESS)
         }
@@ -1003,64 +927,60 @@ object LiveUpdateNotificationHelper {
             2 to "Matching Transfers (2/3)",
             3 to "Completed Test Import (3/3)",
         )
-        try {
-            for ((step, label) in stepLabels) {
-                val percent = ((step * 100f) / 3f).toInt()
-                val hyperSpec = HyperOsIslandSpec(
-                    businessKey = "spendwise_test_progress",
-                    ticker = label,
-                    baseTitle = "Batch Statement Test",
-                    baseContent = label,
-                    baseSubTitle = "$percent%",
-                    pillTitle = "$step/3 PDFs",
-                    pillSubtitle = "$percent%",
-                    smallIconRes = R.drawable.ic_notif_import,
-                    highlightColorHex = "#1E6F50",
-                    enableFloat = step == 1,
-                    reopen = false,
-                    isOngoing = true,
-                    progressPercent = percent,
-                    buttons = dismissActions.map {
-                        IslandButtonSpec(
-                            key = it.key,
-                            label = it.title,
-                            pendingIntent = it.pendingIntent,
-                            isBroadcastAction = it.isBroadcastAction,
-                            isPrimary = it.isPrimary,
-                        )
-                    },
-                )
-                val diag = dispatchSingleNotification(
-                    context = context,
-                    manager = manager,
-                    notificationId = IslandNotificationIds.ID_TEST_ONGOING_PROGRESS,
-                    channelId = IslandNotificationChannels.CHANNEL_LIVE_UPDATES,
-                    smallIconRes = R.drawable.ic_notif_import,
-                    title = "Batch Statement Test",
-                    contentText = label,
-                    bigText = "$label\nSynthetic 3-step Live Update test — zero DB changes.",
-                    subText = "Test Progress",
-                    shortCriticalText = IslandCompactFormatter.formatImportChip(step, 3),
-                    contentIntent = contentIntent,
-                    isOngoing = true,
-                    autoCancel = false,
-                    onlyAlertOnce = step > 1,
-                    silent = true,
-                    category = Notification.CATEGORY_PROGRESS,
-                    requestPromotedOngoing = resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
-                    progressCurrent = step,
-                    progressMax = 3,
-                    actions = dismissActions,
-                    hyperSpec = hyperSpec,
-                    status = status,
-                    resolvedPath = resolvedPath,
-                    diagnosticLabel = "Test Progress ($step/3)",
-                )
-                onStepDiagnostics(step, 3, diag)
-                delay(1_300L)
-            }
-        } finally {
-            cancel(context, IslandNotificationIds.ID_TEST_ONGOING_PROGRESS)
+        for ((step, label) in stepLabels) {
+            val percent = ((step * 100f) / 3f).toInt()
+            val hyperSpec = HyperOsIslandSpec(
+                businessKey = "spendwise_test_progress",
+                ticker = label,
+                baseTitle = "Batch Statement Test",
+                baseContent = label,
+                baseSubTitle = "$percent%",
+                pillTitle = "$step/3 PDFs",
+                pillSubtitle = "$percent%",
+                smallIconRes = R.drawable.ic_notif_import,
+                highlightColorHex = "#1E6F50",
+                enableFloat = step == 1,
+                reopen = false,
+                isOngoing = true,
+                progressPercent = percent,
+                buttons = dismissActions.map {
+                    IslandButtonSpec(
+                        key = it.key,
+                        label = it.title,
+                        pendingIntent = it.pendingIntent,
+                        isBroadcastAction = it.isBroadcastAction,
+                        isPrimary = it.isPrimary,
+                    )
+                },
+            )
+            dispatchSingleNotification(
+                context = context,
+                manager = manager,
+                notificationId = IslandNotificationIds.ID_TEST_ONGOING_PROGRESS,
+                channelId = IslandNotificationChannels.CHANNEL_LIVE_UPDATES,
+                smallIconRes = R.drawable.ic_notif_import,
+                title = "Batch Statement Test",
+                contentText = label,
+                bigText = "$label\nSynthetic 3-step Live Update test — zero DB changes.",
+                subText = "Test Progress",
+                shortCriticalText = IslandCompactFormatter.formatImportChip(step, 3),
+                contentIntent = contentIntent,
+                isOngoing = true,
+                autoCancel = false,
+                onlyAlertOnce = step > 1,
+                silent = true,
+                category = Notification.CATEGORY_PROGRESS,
+                progressCurrent = step,
+                progressMax = 3,
+                actions = dismissActions,
+                hyperSpec = hyperSpec,
+                status = status,
+                selection = selection,
+                diagnosticLabel = "Test Progress ($step/3)",
+                testJob = testJob,
+            ) ?: return
+            onStep(step, 3)
+            delay(1_300L)
         }
     }
 
@@ -1072,6 +992,7 @@ object LiveUpdateNotificationHelper {
     ): List<IslandActionItem> {
         val saveIntent = Intent(context, DraftActionReceiver::class.java).apply {
             action = DraftActionReceiver.ACTION_SAVE_DRAFT
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             data = Uri.parse("spendtrack://draft/$draftId/save")
             putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draftId)
             putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
@@ -1098,6 +1019,7 @@ object LiveUpdateNotificationHelper {
 
         val dismissIntent = Intent(context, DraftActionReceiver::class.java).apply {
             action = DraftActionReceiver.ACTION_DISMISS_DRAFT
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             data = Uri.parse("spendtrack://draft/$draftId/dismiss")
             putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draftId)
             putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
@@ -1124,6 +1046,7 @@ object LiveUpdateNotificationHelper {
     ): List<IslandActionItem> {
         val saveLatestIntent = Intent(context, DraftActionReceiver::class.java).apply {
             action = DraftActionReceiver.ACTION_SAVE_DRAFT
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             data = Uri.parse("spendtrack://draft/$latestDraftId/save_latest")
             putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, latestDraftId)
             putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
@@ -1137,6 +1060,7 @@ object LiveUpdateNotificationHelper {
 
         val dismissLatestIntent = Intent(context, DraftActionReceiver::class.java).apply {
             action = DraftActionReceiver.ACTION_DISMISS_DRAFT
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             data = Uri.parse("spendtrack://draft/$latestDraftId/dismiss_latest")
             putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, latestDraftId)
             putExtra(DraftActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
@@ -1172,32 +1096,24 @@ object LiveUpdateNotificationHelper {
         onlyAlertOnce: Boolean,
         silent: Boolean,
         category: String?,
-        requestPromotedOngoing: Boolean,
         progressCurrent: Int?,
         progressMax: Int?,
         actions: List<IslandActionItem>,
         hyperSpec: HyperOsIslandSpec,
         status: IslandCapabilityStatus,
-        resolvedPath: ResolvedIslandPath,
         diagnosticLabel: String,
         timeoutAfterMs: Long? = null,
-    ): IslandPostDiagnostics {
-        val extras = Bundle()
-        val hyperAttach = HyperOsIslandAdapter.attachIfEligible(
-            context = context,
-            extrasTarget = extras,
-            spec = hyperSpec,
-            status = status,
-            resolvedPath = resolvedPath,
-        )
-
+        selection: IslandEngineSelection = IslandNotificationPreferences.getEngineSelection(context),
+        isIslandEligible: Boolean = true,
+        testJob: Job? = null,
+    ): IslandPostDiagnostics? {
+        val initialPath = IslandRoutingPolicy.resolvePath(selection.enabled && isIslandEligible, selection.mode, status)
+        val diagnostic = newDiagnostic(notificationId, diagnosticLabel, selection, status, initialPath)
         val nativeActions = actions.filterNot { it.isRedundantWithBodyTap }
+        val appContext = context.applicationContext
 
-        val notification: Notification
-        val hasPromotable: Boolean?
-
-        if (Build.VERSION.SDK_INT >= 36) {
-            notification = buildApi36Notification(
+        fun buildNotification(path: ResolvedIslandPath, extras: Bundle): Notification = if (Build.VERSION.SDK_INT >= 36) {
+            buildApi36Notification(
                 context = context,
                 channelId = channelId,
                 smallIconRes = smallIconRes,
@@ -1212,16 +1128,15 @@ object LiveUpdateNotificationHelper {
                 onlyAlertOnce = onlyAlertOnce,
                 silent = silent,
                 category = category,
-                requestPromotedOngoing = requestPromotedOngoing,
+                path = path,
                 progressCurrent = progressCurrent,
                 progressMax = progressMax,
                 actions = nativeActions,
                 extraBundle = extras,
                 timeoutAfterMs = timeoutAfterMs,
             )
-            hasPromotable = checkPromotableCharacteristicsSafe(notification)
         } else {
-            notification = buildLegacyNotification(
+            buildLegacyNotification(
                 context = context,
                 channelId = channelId,
                 smallIconRes = smallIconRes,
@@ -1241,25 +1156,185 @@ object LiveUpdateNotificationHelper {
                 extraBundle = extras,
                 timeoutAfterMs = timeoutAfterMs,
             )
-            hasPromotable = null
         }
 
-        manager.notify(notificationId, notification)
-        IslandNotificationPreferences.recordLastDiagnostic(
-            context = context,
-            hasPromotableCharacteristics = hasPromotable,
-            label = diagnosticLabel,
-            path = resolvedPath,
-        )
+        var focusPayload: HyperOsAttachmentResult? = null
+        fun buildCandidate(path: ResolvedIslandPath): Notification {
+            val extras = Bundle()
+            if (path == ResolvedIslandPath.HYPEROS_FOCUS) {
+                focusPayload = HyperOsIslandAdapter.attach(context, extras, hyperSpec, status)
+            }
+            return buildNotification(path, extras)
+        }
 
-        return IslandPostDiagnostics(
-            notificationId = notificationId,
-            resolvedPath = resolvedPath,
-            hasPromotableCharacteristics = hasPromotable,
-            canPostPromotedNotifications = status.canPostPromotedNotifications,
-            hyperOsParamAttached = hyperAttach.attached,
-            hyperOsParamBytes = hyperAttach.paramJsonBytes,
+        val candidate = buildCandidate(initialPath)
+        val candidateInspection = inspectNotification(candidate)
+        val channel = inspectChannel(manager, candidate.channelId)
+        val androidFailure = if (initialPath == ResolvedIslandPath.ANDROID_LIVE_UPDATES) {
+            channel.promotionFailure() ?: candidateInspection.promotionFailure()
+        } else {
+            null
+        }
+        val finalPath = IslandRoutingPolicy.resolveAfterAndroidCheck(selection.mode, initialPath, status.isHyperOs, androidFailure)
+        val notification = if (finalPath == initialPath) candidate else buildCandidate(finalPath)
+        val postedPath = if (finalPath == ResolvedIslandPath.HYPEROS_FOCUS && focusPayload?.attached != true) {
+            ResolvedIslandPath.STANDARD_FALLBACK
+        } else {
+            finalPath
+        }
+        val prepared = diagnostic.copy(
+            channel = channel,
+            attemptedNotification = candidateInspection,
+            fallbackNotification = notification.takeIf { it !== candidate }?.let(::inspectNotification),
+            androidFailure = androidFailure,
+            focusPayload = focusPayload,
+            routingReason = if (initialPath == ResolvedIslandPath.STANDARD_FALLBACK && selection.enabled && isIslandEligible) {
+                when (selection.mode) {
+                    IslandEngineMode.FORCE_HYPEROS_FOCUS -> "HyperOS Focus is unavailable on this device"
+                    else -> if (status.supportsAndroidLiveUpdates) "Android promotion permission is off"
+                    else "Android Live Updates are unavailable on this device"
+                }
+            } else {
+                null
+            },
         )
+        val attempted = if (Build.VERSION.SDK_INT >= 36) {
+            notification.extras.putString(ATTEMPT_ID_EXTRA, diagnostic.attemptId)
+            prepared.copy(postCheckComplete = false)
+        } else {
+            prepared
+        }
+        fun submit(): IslandPostDiagnostics? {
+            try {
+                manager.notify(notificationId, notification)
+            } catch (failure: RuntimeException) {
+                IslandNotificationPreferences.recordDiagnostic(
+                    appContext, selection,
+                    attempted.copy(postFailure = "Posting failed (${failure.javaClass.simpleName})", postCheckComplete = true),
+                )
+                return null
+            }
+            val posted = attempted.copy(postedPath = postedPath)
+            IslandNotificationPreferences.recordDiagnostic(appContext, selection, posted)
+            if (Build.VERSION.SDK_INT >= 36) checkPostedPromotion(appContext, manager, posted)
+            return posted
+        }
+
+        if (testJob == null) return submit()
+        return synchronized(this) {
+            if (activeTestJob !== testJob || IslandNotificationPreferences.getEngineSelection(context) != selection) {
+                return null
+            }
+            submit()
+        }
+    }
+
+    private fun newDiagnostic(
+        notificationId: Int,
+        label: String,
+        selection: IslandEngineSelection,
+        status: IslandCapabilityStatus,
+        initialPath: ResolvedIslandPath,
+    ) = IslandPostDiagnostics(
+        attemptId = UUID.randomUUID().toString(),
+        notificationId = notificationId,
+        label = label,
+        timestampMs = System.currentTimeMillis(),
+        engineMode = selection.mode,
+        attemptedPath = initialPath,
+        sdkInt = status.sdkInt,
+        sdkIntFull = status.sdkIntFull,
+        canPostPromotedNotifications = status.canPostPromotedNotifications,
+        hyperOsVersion = status.hyperOsIncremental ?: status.hyperOsVersionName,
+        hyperOsFocusProtocol = status.hyperOsFocusProtocol,
+        hasHyperOsFocusPermission = status.hasHyperOsFocusPermission,
+    )
+
+    private fun getTestManager(
+        context: Context,
+        status: IslandCapabilityStatus,
+        selection: IslandEngineSelection,
+        notificationId: Int,
+        label: String,
+    ): NotificationManager? {
+        val manager = context.getSystemService<NotificationManager>()
+        val failure = when {
+            !hasPostNotificationPermission(context) -> "Notification permission is off"
+            manager == null -> "Notification service unavailable"
+            else -> null
+        }
+        if (failure != null) {
+            val path = IslandRoutingPolicy.resolvePath(selection.enabled, selection.mode, status)
+            val diagnostic = newDiagnostic(notificationId, label, selection, status, path)
+            IslandNotificationPreferences.recordDiagnostic(context, selection, diagnostic.copy(postFailure = failure))
+            return null
+        }
+        IslandNotificationChannels.ensureChannels(context)
+        return manager
+    }
+
+    @Suppress("DEPRECATION")
+    private fun inspectNotification(notification: Notification): IslandNotificationInspection {
+        val extras = notification.extras
+        val template = extras.getString(Notification.EXTRA_TEMPLATE)
+        val hasCustomViews = notification.contentView != null || notification.bigContentView != null ||
+            notification.headsUpContentView != null || extras.getBoolean("android.contains.customView")
+        return IslandNotificationInspection(
+            hasPromotableCharacteristics = if (Build.VERSION.SDK_INT >= 36) {
+                runCatching { notification.hasPromotableCharacteristics() }.getOrNull()
+            } else {
+                null
+            },
+            ongoing = notification.flags and Notification.FLAG_ONGOING_EVENT != 0,
+            promotionRequested = extras.getBoolean(REQUEST_PROMOTED_ONGOING_EXTRA),
+            autoCancel = notification.flags and Notification.FLAG_AUTO_CANCEL != 0,
+            hasTitle = !extras.getCharSequence(Notification.EXTRA_TITLE).isNullOrEmpty(),
+            style = template?.substringAfterLast('$') ?: "Standard",
+            hasSupportedStyle = template.isNullOrEmpty() || template in setOf(
+                "android.app.Notification\$BigTextStyle", "android.app.Notification\$CallStyle",
+                "android.app.Notification\$ProgressStyle", "android.app.Notification\$MetricStyle",
+            ),
+            colorized = extras.getBoolean(Notification.EXTRA_COLORIZED),
+            groupSummary = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0,
+            customViews = hasCustomViews,
+            shortCriticalTextLength = if (Build.VERSION.SDK_INT >= 36) {
+                runCatching { notification.shortCriticalText?.length }.getOrNull()
+            } else {
+                null
+            },
+            actionCount = notification.actions?.size ?: 0,
+        )
+    }
+
+    private fun inspectChannel(manager: NotificationManager, channelId: String): IslandChannelInspection {
+        val channel = manager.getNotificationChannel(channelId)
+        val groupBlocked = if (Build.VERSION.SDK_INT >= 28) {
+            channel?.group?.let { manager.getNotificationChannelGroup(it)?.isBlocked } == true
+        } else {
+            false
+        }
+        return IslandChannelInspection(channelId, channel?.importance, groupBlocked, manager.areNotificationsEnabled())
+    }
+
+    @RequiresApi(36)
+    private fun checkPostedPromotion(context: Context, manager: NotificationManager, diagnostic: IslandPostDiagnostics) {
+        diagnosticsScope.launch {
+            repeat(5) {
+                val active = runCatching {
+                    manager.activeNotifications.firstOrNull {
+                        it.id == diagnostic.notificationId && it.tag == null &&
+                            it.notification.extras.getString(ATTEMPT_ID_EXTRA) == diagnostic.attemptId
+                    }
+                }.getOrNull()
+                if (active != null) {
+                    val promoted = active.notification.flags and Notification.FLAG_PROMOTED_ONGOING != 0
+                    IslandNotificationPreferences.completePostCheck(context, diagnostic.attemptId, promoted)
+                    return@launch
+                }
+                delay(100)
+            }
+            IslandNotificationPreferences.completePostCheck(context, diagnostic.attemptId, promotedOngoing = null)
+        }
     }
 
     @RequiresApi(36)
@@ -1278,7 +1353,7 @@ object LiveUpdateNotificationHelper {
         onlyAlertOnce: Boolean,
         silent: Boolean,
         category: String?,
-        requestPromotedOngoing: Boolean,
+        path: ResolvedIslandPath,
         progressCurrent: Int?,
         progressMax: Int?,
         actions: List<IslandActionItem>,
@@ -1334,13 +1409,11 @@ object LiveUpdateNotificationHelper {
             builder.setStyle(Notification.BigTextStyle().bigText(bigText))
         }
 
-        if (isOngoing && requestPromotedOngoing) {
-            if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
-                requestPromotedOngoingApi36_1(builder, extraBundle)
-            }
-            if (!shortCriticalText.isNullOrBlank()) {
-                runCatching { builder.setShortCriticalText(shortCriticalText) }
-            }
+        val requested = writePromotionRequest(
+            Build.VERSION.SDK_INT, Build.VERSION.SDK_INT_FULL, path, isOngoing, extraBundle::putBoolean,
+        ) { requestPromotedOngoingApi36_1(builder) }
+        if (requested && !shortCriticalText.isNullOrBlank()) {
+            runCatching { builder.setShortCriticalText(shortCriticalText) }
         }
 
         if (!extraBundle.isEmpty) {
@@ -1416,15 +1489,7 @@ object LiveUpdateNotificationHelper {
     }
 
     @RequiresApi(Build.VERSION_CODES_FULL.BAKLAVA_1)
-    private fun requestPromotedOngoingApi36_1(
-        builder: Notification.Builder,
-        extraBundle: Bundle,
-    ) {
-        extraBundle.putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+    private fun requestPromotedOngoingApi36_1(builder: Notification.Builder) {
         runCatching { builder.setRequestPromotedOngoing(true) }
     }
-
-    @RequiresApi(36)
-    private fun checkPromotableCharacteristicsSafe(notification: Notification): Boolean? =
-        runCatching { notification.hasPromotableCharacteristics() }.getOrNull()
 }

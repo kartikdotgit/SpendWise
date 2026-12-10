@@ -174,6 +174,17 @@ class IslandAndReminderPresentationsTest {
                 capabilityStatus(isXiaomiBrand = true, isHyperOs = true, isBridgeLikely = true, hyperIslandKitSupported = true),
             ),
         )
+        val hyperOsBridge = capabilityStatus(
+            isXiaomiBrand = true, isHyperOs = true, isBridgeLikely = true, hyperIslandKitSupported = true,
+        )
+        assertEquals(
+            ResolvedIslandPath.HYPEROS_FOCUS,
+            IslandRoutingPolicy.resolvePath(true, IslandEngineMode.FORCE_HYPEROS_FOCUS, hyperOsBridge),
+        )
+        assertEquals(
+            ResolvedIslandPath.ANDROID_LIVE_UPDATES,
+            IslandRoutingPolicy.resolvePath(true, IslandEngineMode.LIVE_UPDATES_ONLY, hyperOsBridge),
+        )
         // FORCE_HYPEROS_FOCUS on non-Xiaomi -> fallback
         assertEquals(
             ResolvedIslandPath.STANDARD_FALLBACK,

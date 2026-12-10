@@ -392,6 +392,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     val pauseAction = if (presentation.showPauseAction) {
                         val pauseIntent = Intent(context, ReminderActionReceiver::class.java).apply {
                             action = ReminderActionReceiver.ACTION_PAUSE_RECURRING
+                            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                             data = Uri.parse("spendtrack://recurring/${schedule.id}/pause")
                             putExtra(ReminderActionReceiver.EXTRA_RECURRING_ID, schedule.id)
                             putExtra(ReminderActionReceiver.EXTRA_NOTIFICATION_ID, presentation.notificationId)
@@ -610,6 +611,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
             val dismissIntent = Intent(context, ReminderActionReceiver::class.java).apply {
                 action = ReminderActionReceiver.ACTION_DISMISS_REMINDER
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 data = Uri.parse("spendtrack://reminder/$notifId/dismiss")
                 putExtra(ReminderActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
                 putExtra(ReminderActionReceiver.EXTRA_REMINDER_DISMISS_KEY, notifKey)

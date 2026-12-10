@@ -11,7 +11,9 @@ import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.content.getSystemService
 import io.github.d4viddf.hyperisland_kit.HyperIslandNotification
+import kotlinx.serialization.Serializable
 
+@Serializable
 enum class IslandEngineMode(val label: String, val description: String) {
     AUTO(
         label = "Auto (Recommended)",
@@ -27,6 +29,7 @@ enum class IslandEngineMode(val label: String, val description: String) {
     ),
 }
 
+@Serializable
 enum class ResolvedIslandPath(val label: String) {
     ANDROID_LIVE_UPDATES("Android 16+ Live Updates"),
     HYPEROS_FOCUS("HyperOS Hyper Island (Focus)"),
@@ -46,6 +49,8 @@ data class IslandCapabilityStatus(
     val hasHyperOsFocusPermission: Boolean,
     val isHyperOsIslandFeatureEnabled: Boolean,
     val hyperIslandKitSupported: Boolean,
+    val sdkIntFull: Int? = null,
+    val hyperOsFocusProtocol: Int? = null,
 )
 
 /**
@@ -116,6 +121,17 @@ object IslandRoutingPolicy {
             }
         }
     }
+
+    internal fun resolveAfterAndroidCheck(
+        mode: IslandEngineMode,
+        initialPath: ResolvedIslandPath,
+        isHyperOs: Boolean,
+        androidFailure: String?,
+    ): ResolvedIslandPath = when {
+        initialPath != ResolvedIslandPath.ANDROID_LIVE_UPDATES || androidFailure == null -> initialPath
+        mode == IslandEngineMode.AUTO && isHyperOs -> ResolvedIslandPath.HYPEROS_FOCUS
+        else -> ResolvedIslandPath.STANDARD_FALLBACK
+    }
 }
 
 object IslandCapabilities {
@@ -145,6 +161,13 @@ object IslandCapabilities {
         } else {
             false
         }
+        val focusProtocol = if (isXiaomiBrand) {
+            runCatching {
+                Settings.System.getInt(context.contentResolver, "notification_focus_protocol", 0)
+            }.getOrNull()
+        } else {
+            null
+        }
 
         return IslandCapabilityStatus(
             sdkInt = sdkInt,
@@ -163,6 +186,8 @@ object IslandCapabilities {
             hasHyperOsFocusPermission = hasFocusPerm,
             isHyperOsIslandFeatureEnabled = featureIsland,
             hyperIslandKitSupported = kitSupported,
+            sdkIntFull = if (Build.VERSION.SDK_INT >= 36) Build.VERSION.SDK_INT_FULL else null,
+            hyperOsFocusProtocol = focusProtocol,
         )
     }
 
@@ -228,7 +253,23 @@ object IslandCapabilities {
         }
     }
 
-    fun openAppNotificationSettings(context: Context) {
+    fun openChannelSettings(context: Context, channelId: String) {
+        IslandNotificationChannels.ensureChannels(context)
+        val manager = context.getSystemService<NotificationManager>()
+        if (manager?.getNotificationChannel(channelId) == null) {
+            openAppNotificationSettings(context)
+            return
+        }
+        val channelSettings = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(channelSettings) }.isSuccess) return
+        openAppNotificationSettings(context)
+    }
+
+    private fun openAppNotificationSettings(context: Context) {
         val pm = context.packageManager
         val primary = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

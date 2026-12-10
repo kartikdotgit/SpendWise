@@ -1,12 +1,17 @@
 package com.spendtrack.app.notifications.island
 
 import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.serialization.json.Json
 
-data class LastPromotedDiagnostic(
-    val hasPromotableCharacteristics: Boolean?,
-    val label: String,
-    val timestampMs: Long,
-    val pathLabel: String,
+internal data class IslandEngineSelection(
+    val enabled: Boolean,
+    val mode: IslandEngineMode,
+    val revision: Long,
 )
 
 /**
@@ -20,11 +25,10 @@ object IslandNotificationPreferences {
     private const val KEY_URGENT_REMINDER_DAYS = "island_urgent_reminder_days"
     private const val KEY_IMPORT_PROGRESS_ENABLED = "island_import_progress_enabled"
 
-    private const val KEY_DIAG_HAS_VALUE = "diag_has_promotable_set"
-    private const val KEY_DIAG_PROMOTABLE = "diag_has_promotable_value"
-    private const val KEY_DIAG_LABEL = "diag_last_label"
-    private const val KEY_DIAG_TIMESTAMP = "diag_last_timestamp"
-    private const val KEY_DIAG_PATH = "diag_last_path"
+    private const val KEY_ENGINE_REVISION = "engine_revision"
+    private const val KEY_DIAGNOSTICS = "post_diagnostics"
+    private const val MAX_DIAGNOSTICS = 12
+    private val diagnosticJson = Json { ignoreUnknownKeys = true }
 
     const val DEFAULT_INSTANT_TIMEOUT_MS = 15_000L
     const val DEFAULT_URGENT_REMINDER_DAYS = 1
@@ -33,25 +37,39 @@ object IslandNotificationPreferences {
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_ENABLED, true)
 
+    @Synchronized
     fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-            .edit()
+        val prefs = preferences(context)
+        if (prefs.getBoolean(KEY_ENABLED, true) == enabled) return
+        prefs.edit()
             .putBoolean(KEY_ENABLED, enabled)
+            .putLong(KEY_ENGINE_REVISION, prefs.getLong(KEY_ENGINE_REVISION, 0) + 1)
+            .remove(KEY_DIAGNOSTICS)
             .apply()
     }
 
-    fun getEngineMode(context: Context): IslandEngineMode {
-        val raw = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_ENGINE_MODE, IslandEngineMode.AUTO.name)
-        return runCatching { IslandEngineMode.valueOf(raw.orEmpty()) }
-            .getOrDefault(IslandEngineMode.AUTO)
-    }
+    fun getEngineMode(context: Context): IslandEngineMode = getEngineSelection(context).mode
 
+    @Synchronized
     fun setEngineMode(context: Context, mode: IslandEngineMode) {
-        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-            .edit()
+        val prefs = preferences(context)
+        if (getEngineMode(context) == mode) return
+        prefs.edit()
             .putString(KEY_ENGINE_MODE, mode.name)
+            .putLong(KEY_ENGINE_REVISION, prefs.getLong(KEY_ENGINE_REVISION, 0) + 1)
+            .remove(KEY_DIAGNOSTICS)
             .apply()
+    }
+
+    @Synchronized
+    internal fun getEngineSelection(context: Context): IslandEngineSelection {
+        val prefs = preferences(context)
+        val raw = prefs.getString(KEY_ENGINE_MODE, IslandEngineMode.AUTO.name)
+        return IslandEngineSelection(
+            enabled = prefs.getBoolean(KEY_ENABLED, true),
+            mode = runCatching { IslandEngineMode.valueOf(raw.orEmpty()) }.getOrDefault(IslandEngineMode.AUTO),
+            revision = prefs.getLong(KEY_ENGINE_REVISION, 0),
+        )
     }
 
     fun getInstantPillTimeoutMs(context: Context): Long =
@@ -93,34 +111,49 @@ object IslandNotificationPreferences {
             .apply()
     }
 
-    fun recordLastDiagnostic(
+    @Synchronized
+    internal fun recordDiagnostic(
         context: Context,
-        hasPromotableCharacteristics: Boolean?,
-        label: String,
-        path: ResolvedIslandPath,
-        timestampMs: Long = System.currentTimeMillis(),
+        selection: IslandEngineSelection,
+        diagnostic: IslandPostDiagnostics,
     ) {
-        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_DIAG_HAS_VALUE, hasPromotableCharacteristics != null)
-            .putBoolean(KEY_DIAG_PROMOTABLE, hasPromotableCharacteristics == true)
-            .putString(KEY_DIAG_LABEL, label)
-            .putLong(KEY_DIAG_TIMESTAMP, timestampMs)
-            .putString(KEY_DIAG_PATH, path.label)
-            .apply()
+        val prefs = preferences(context)
+        if (prefs.getLong(KEY_ENGINE_REVISION, 0) != selection.revision) return
+        val recent = (listOf(diagnostic) + readDiagnostics(prefs)).take(MAX_DIAGNOSTICS)
+        prefs.edit().putString(KEY_DIAGNOSTICS, diagnosticJson.encodeToString(recent)).apply()
     }
 
-    fun getLastDiagnostic(context: Context): LastPromotedDiagnostic? {
-        val prefs = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-        val ts = prefs.getLong(KEY_DIAG_TIMESTAMP, 0L)
-        if (ts <= 0L) return null
-        val hasValue = prefs.getBoolean(KEY_DIAG_HAS_VALUE, false)
-        val promotable = if (hasValue) prefs.getBoolean(KEY_DIAG_PROMOTABLE, false) else null
-        return LastPromotedDiagnostic(
-            hasPromotableCharacteristics = promotable,
-            label = prefs.getString(KEY_DIAG_LABEL, "").orEmpty(),
-            timestampMs = ts,
-            pathLabel = prefs.getString(KEY_DIAG_PATH, "").orEmpty(),
-        )
+    @Synchronized
+    internal fun completePostCheck(context: Context, attemptId: String, promotedOngoing: Boolean?) {
+        val prefs = preferences(context)
+        val recent = readDiagnostics(prefs)
+        if (recent.none { it.attemptId == attemptId }) return
+        val updated = recent.map { diagnostic ->
+            if (diagnostic.attemptId == attemptId) {
+                diagnostic.copy(promotedOngoing = promotedOngoing, postCheckComplete = true)
+            } else {
+                diagnostic
+            }
+        }
+        prefs.edit().putString(KEY_DIAGNOSTICS, diagnosticJson.encodeToString(updated)).apply()
     }
+
+    fun observeLastDiagnostic(context: Context): Flow<IslandPostDiagnostics?> = callbackFlow {
+        val prefs = preferences(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_DIAGNOSTICS) trySend(readDiagnostics(prefs).firstOrNull())
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(readDiagnostics(prefs).firstOrNull())
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
+    private fun readDiagnostics(prefs: SharedPreferences): List<IslandPostDiagnostics> {
+        val saved = prefs.getString(KEY_DIAGNOSTICS, null) ?: return emptyList()
+        return runCatching { diagnosticJson.decodeFromString<List<IslandPostDiagnostics>>(saved) }
+            .getOrDefault(emptyList())
+    }
+
+    private fun preferences(context: Context): SharedPreferences =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 }

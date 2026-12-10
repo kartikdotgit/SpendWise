@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.util.Log
 import androidx.annotation.DrawableRes
+import androidx.core.os.BundleCompat
 import com.spendtrack.app.R
 import io.github.d4viddf.hyperisland_kit.HyperAction
 import io.github.d4viddf.hyperisland_kit.HyperIslandNotification
@@ -14,6 +16,11 @@ import io.github.d4viddf.hyperisland_kit.models.ImageTextInfoLeft
 import io.github.d4viddf.hyperisland_kit.models.ImageTextInfoRight
 import io.github.d4viddf.hyperisland_kit.models.PicInfo
 import io.github.d4viddf.hyperisland_kit.models.TextInfo
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal data class IslandButtonSpec(
     val key: String,
@@ -41,10 +48,42 @@ internal data class HyperOsIslandSpec(
     val buttons: List<IslandButtonSpec> = emptyList(),
 )
 
-internal data class HyperOsAttachmentResult(
-    val attached: Boolean,
-    val paramJsonBytes: Int = 0,
-)
+internal object HyperOsFocusPayload {
+    const val PICTURE_PREFIX = "miui.focus.pic_"
+    const val ACTION_PREFIX = "miui.focus.action_"
+    private val resourceFields = setOf(
+        "pic", "picDark", "picFunction", "aodPic", "tickerPic", "tickerPicDark",
+        "action", "actions", "actionIcon", "actionIconDark",
+    )
+
+    fun timeoutMinutes(timeoutMs: Long?): Long? = timeoutMs?.takeIf { it > 0 }?.let {
+        (it - 1) / 60_000 + 1
+    }
+
+    fun withReopenValue(toolkitJson: String, reopen: Boolean): JsonObject {
+        val payload = Json.parseToJsonElement(toolkitJson) as? JsonObject
+            ?: error("Expected a Focus JSON object")
+        val param = payload["param_v2"] as? JsonObject ?: error("Missing param_v2")
+        val correctedParam = JsonObject(param + ("reopen" to JsonPrimitive(if (reopen) "reopen" else "close")))
+        return JsonObject(payload + ("param_v2" to correctedParam))
+    }
+
+    fun missingResources(payload: JsonObject, pictures: Set<String>, actions: Set<String>): Set<String> = buildSet {
+        fun visit(element: JsonElement, field: String? = null) {
+            when (element) {
+                is JsonObject -> element.forEach { (key, value) -> visit(value, key) }
+                is JsonArray -> element.forEach { visit(it, field) }
+                is JsonPrimitive -> if (element.isString && field in resourceFields) {
+                    val key = element.content
+                    if (key.startsWith(PICTURE_PREFIX) && key !in pictures ||
+                        key.startsWith(ACTION_PREFIX) && key !in actions
+                    ) add(key)
+                }
+            }
+        }
+        visit(payload)
+    }
+}
 
 /**
  * Thin internal adapter isolating `io.github.d4viddf:hyperisland_kit` behind structured templates only.
@@ -54,48 +93,68 @@ internal object HyperOsIslandAdapter {
 
     private const val PIC_KEY_MAIN = "spendwise_main"
     private const val MAX_FOCUS_PARAM_BYTES = 3072
+    private const val PICTURES_EXTRA = "miui.focus.pics"
+    private const val ACTIONS_EXTRA = "miui.focus.actions"
+    private const val PARAM_EXTRA = "miui.focus.param"
+    private const val TAG = "SpendWiseFocus"
 
-    fun attachIfEligible(
+    fun attach(
         context: Context,
         extrasTarget: Bundle,
         spec: HyperOsIslandSpec,
         status: IslandCapabilityStatus,
-        resolvedPath: ResolvedIslandPath,
     ): HyperOsAttachmentResult {
-        if (resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS) {
-            return HyperOsAttachmentResult(attached = false)
-        }
         if (!status.isHyperOs && !status.isXiaomiBrand) {
-            return HyperOsAttachmentResult(attached = false)
+            return HyperOsAttachmentResult(failure = "HyperOS Focus is unavailable on this device")
         }
-        return runCatching {
-            var compact = false
-            var builder = buildStructuredNotification(context, spec, compactForByteLimit = compact)
-            var jsonParam = builder.buildJsonParam()
-            if (jsonParam.toByteArray(Charsets.UTF_8).size > MAX_FOCUS_PARAM_BYTES) {
-                compact = true
-                builder = buildStructuredNotification(context, spec, compactForByteLimit = compact)
-                jsonParam = builder.buildJsonParam()
-            }
-            if (jsonParam.isBlank() || jsonParam.toByteArray(Charsets.UTF_8).size > MAX_FOCUS_PARAM_BYTES) {
-                return@runCatching HyperOsAttachmentResult(attached = false)
-            }
+        val result = runCatching { buildAttachment(context, spec, extrasTarget, compact = false) }
+            .getOrElse { HyperOsAttachmentResult(failure = "Focus payload build failed (${it.javaClass.simpleName})") }
+        val details = "notification_focus_protocol=${status.hyperOsFocusProtocol} " +
+            "canShowFocus=${status.hasHyperOsFocusPermission} attached=${result.attached} " +
+            "bytes=${result.paramJsonBytes} pictures=${result.pictureCount} actions=${result.actionCount}"
+        if (result.failure == null) Log.d(TAG, details) else Log.w(TAG, "$details ${result.failure}")
+        return result
+    }
 
-            extrasTarget.putString("miui.focus.param", jsonParam)
-
-            val kitBundle = builder.buildResourceBundle()
-            if (!kitBundle.isEmpty) {
-                extrasTarget.putAll(kitBundle)
+    private fun buildAttachment(
+        context: Context,
+        spec: HyperOsIslandSpec,
+        extrasTarget: Bundle,
+        compact: Boolean,
+    ): HyperOsAttachmentResult {
+        val builder = buildStructuredNotification(context, spec, compactForByteLimit = compact)
+        val rawJson = builder.buildJsonParam()
+        if (rawJson.isBlank()) return HyperOsAttachmentResult(failure = "Focus payload is empty")
+        val payload = runCatching { HyperOsFocusPayload.withReopenValue(rawJson, spec.reopen) }
+            .getOrElse { return HyperOsAttachmentResult(failure = "Focus payload is missing valid param_v2 JSON") }
+        val jsonParam = payload.toString()
+        val size = jsonParam.toByteArray(Charsets.UTF_8).size
+        if (size > MAX_FOCUS_PARAM_BYTES) {
+            return if (compact) {
+                HyperOsAttachmentResult(paramJsonBytes = size, failure = "Focus payload exceeds the app size limit")
             } else {
-                // Fallback resource bundle if user explicitly forced HyperOS Focus when HyperIslandNotification.isSupported returned false
-                extrasTarget.putAll(buildFallbackResourceBundle(context, spec, compact))
+                buildAttachment(context, spec, extrasTarget, compact = true)
             }
+        }
 
-            HyperOsAttachmentResult(
-                attached = true,
-                paramJsonBytes = jsonParam.toByteArray(Charsets.UTF_8).size,
-            )
-        }.getOrDefault(HyperOsAttachmentResult(attached = false))
+        val resources = builder.buildResourceBundle().takeUnless { it.isEmpty }
+            ?: buildFallbackResourceBundle(context, spec, compact)
+        val pictureBundle = resources.getBundle(PICTURES_EXTRA)
+        val actionBundle = resources.getBundle(ACTIONS_EXTRA)
+        val pictures = pictureBundle?.keySet()?.filterTo(mutableSetOf()) {
+            BundleCompat.getParcelable(pictureBundle, it, Icon::class.java) != null
+        }.orEmpty()
+        val actions = actionBundle?.keySet()?.filterTo(mutableSetOf()) {
+            BundleCompat.getParcelable(actionBundle, it, Notification.Action::class.java) != null
+        }.orEmpty()
+        val missing = HyperOsFocusPayload.missingResources(payload, pictures, actions) +
+            (setOf("${HyperOsFocusPayload.PICTURE_PREFIX}$PIC_KEY_MAIN") - pictures)
+        val result = HyperOsAttachmentResult(paramJsonBytes = size, pictureCount = pictures.size, actionCount = actions.size)
+        if (missing.isNotEmpty()) return result.copy(failure = "Focus payload has ${missing.size} unresolved resource reference(s)")
+
+        val attachment = Bundle(resources).apply { putString(PARAM_EXTRA, jsonParam) }
+        extrasTarget.putAll(attachment)
+        return result.copy(attached = true)
     }
 
     private fun buildStructuredNotification(
@@ -126,9 +185,7 @@ internal object HyperOsIslandAdapter {
             )
             .addPicture(HyperPicture(PIC_KEY_MAIN, context, spec.smallIconRes))
 
-        if (spec.timeoutMs != null && spec.timeoutMs > 0L) {
-            builder.setTimeout(spec.timeoutMs)
-        }
+        HyperOsFocusPayload.timeoutMinutes(spec.timeoutMs)?.let(builder::setTimeout)
 
         val orderedButtons = if (compactForByteLimit) {
             spec.buttons.take(2)
@@ -219,7 +276,7 @@ internal object HyperOsIslandAdapter {
     ): Bundle {
         val picsBundle = Bundle().apply {
             putParcelable(
-                "miui.focus.pic_$PIC_KEY_MAIN",
+                "${HyperOsFocusPayload.PICTURE_PREFIX}$PIC_KEY_MAIN",
                 Icon.createWithResource(context, spec.smallIconRes),
             )
         }
@@ -231,12 +288,12 @@ internal object HyperOsIslandAdapter {
                     button.label,
                     button.pendingIntent,
                 ).build()
-                putParcelable("miui.focus.action_${button.key}", action)
+                putParcelable("${HyperOsFocusPayload.ACTION_PREFIX}${button.key}", action)
             }
         }
         return Bundle().apply {
-            putBundle("miui.focus.pics", picsBundle)
-            putBundle("miui.focus.actions", actionsBundle)
+            putBundle(PICTURES_EXTRA, picsBundle)
+            putBundle(ACTIONS_EXTRA, actionsBundle)
         }
     }
 }
