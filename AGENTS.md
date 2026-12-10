@@ -1,5 +1,9 @@
 # SpendWise Agent Instructions
 
+## Git & Contributor Identity
+
+- **Only `kartikdotgit` (`Kartik Deshpande <kartikdeshpande15@gmail.com>`)** may be used to author, commit, or push changes to SpendWise.
+
 ## Semantic Versioning (`MAJOR.MINOR.PATCH`)
 
 This repository uses Semantic Versioning (`MAJOR.MINOR.PATCH`) for all releases and completed code changes. Also follow the global `semantic-versioning` skill.
