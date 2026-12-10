@@ -28,7 +28,7 @@ import com.spendtrack.app.sync.SyncQueryDao
         SettlementAllocationEntity::class,
         SyncMetadataEntity::class
     ],
-    version = 27,
+    version = 29,
     exportSchema = true,
 )
 @TypeConverters(SpendTrackConverters::class)

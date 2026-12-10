@@ -7,9 +7,10 @@ import java.util.Locale
 
 object MerchantNormalizer {
     private val sliceInterestRegex = Regex(
-        """^(?:Daily\s+interest\s+cr\.|Interest\s+Cr\.|Interest)\s+for\s+(\d{2}-[A-Za-z]{3}-\d{4})$""",
+        """^(?:Daily\s+interest\s+cr\.|Interest\s+Cr\.|Interest)\s+for\s+(\d{2}-[A-Za-z]{3}-\d{4})\b""",
         RegexOption.IGNORE_CASE
     )
+    private val credRegex = Regex("""\bCRED\b""")
     private val interestInputFormatter = DateTimeFormatterBuilder()
         .parseCaseInsensitive()
         .appendPattern("dd-MMM-yyyy")
@@ -34,7 +35,7 @@ object MerchantNormalizer {
         if (upper.contains("AMAZONGROCERY")) return "Amazon Grocery"
         if (upper.contains("D MART") || upper.contains("DMART")) return "D-Mart"
         if (upper.contains("PMPML")) return "PMPML"
-        if (upper.contains("CRED")) return "CRED"
+        if (credRegex.containsMatchIn(upper)) return "CRED"
         if (upper.contains("AMAZON PAY")) return "Amazon Pay"
         
         // Remove UPI prefixes/suffixes roughly

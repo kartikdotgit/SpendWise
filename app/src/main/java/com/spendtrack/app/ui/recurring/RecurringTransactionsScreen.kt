@@ -37,9 +37,9 @@ import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
-import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.formatEpochDate
-import com.spendtrack.app.ui.parsePaise
+import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.Instant
 import java.time.LocalDate
@@ -397,7 +397,7 @@ private fun EditRecurringScheduleDialog(
     }
     var showEndDatePicker by remember { mutableStateOf(false) }
 
-    val amountPaise = parsePaise(amountText)
+    val amountPaise = parsePaise(amountText) ?: 0L
     val canSave = description.isNotBlank() && amountPaise > 0 && (!hasEndDate || endDateEpochDay >= schedule.startDateEpochDay)
 
     Dialog(

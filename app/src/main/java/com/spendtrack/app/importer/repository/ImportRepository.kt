@@ -17,6 +17,7 @@ import com.spendtrack.app.importer.model.ImportBatch
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.sync.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -72,9 +73,9 @@ class ImportRepository(private val db: SpendTrackDatabase) {
 
                 var insertedTotal = 0
                 val insertedByFile = mutableMapOf<String, Int>()
-                fun recordInserted(filename: String) {
+                fun recordInserted(fileKey: String) {
                     insertedTotal++
-                    insertedByFile[filename] = (insertedByFile[filename] ?: 0) + 1
+                    insertedByFile[fileKey] = (insertedByFile[fileKey] ?: 0) + 1
                 }
 
                 for (tx in acceptedTransactions) {
@@ -86,12 +87,19 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                               tx.rawNarration.contains("payment", ignoreCase = true) ||
                               tx.rawNarration.contains("repayment", ignoreCase = true) ||
                               tx.rawNarration.contains("auto debit", ignoreCase = true)))
+                    val resolvedDestAccountId = tx.destinationAccountId?.takeIf { it > 0L }
+                    val isTwoLegTransfer = !isCardPayment &&
+                        tx.transactionType == ImporterTransactionType.TRANSFER &&
+                        resolvedDestAccountId != null
 
                     when {
                         isCardPayment -> {
-                            val cardAccountId = tx.destinationAccountId ?: if (account?.isCreditCard == true) tx.sourceAccountId else 0L
+                            require(resolvedDestAccountId == null || resolvedDestAccountId != tx.sourceAccountId) {
+                                "Source and card accounts must be different"
+                            }
+                            val cardAccountId = resolvedDestAccountId ?: if (account?.isCreditCard == true) tx.sourceAccountId else 0L
                             val sourceAccountId = when {
-                                tx.destinationAccountId != null && tx.destinationAccountId != tx.sourceAccountId -> tx.sourceAccountId
+                                resolvedDestAccountId != null && resolvedDestAccountId != tx.sourceAccountId -> tx.sourceAccountId
                                 account?.isCreditCard == true -> 0L
                                 else -> tx.sourceAccountId
                             }
@@ -114,20 +122,43 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             val source = if (sourceAccountId > 0L && sourceAccountId != cardAccountId) {
                                 db.accounts().getById(sourceAccountId)
                             } else null
-                            val desc = if (tx.normalizedMerchant.isNotBlank()) tx.normalizedMerchant else "Bill Payment: ${card?.name ?: "Credit Card"}"
+                            require(card?.isCreditCard == true) { "Select a valid credit card account" }
+                            require(sourceAccountId == 0L || source != null) { "Card payment source account must exist" }
+                            if (source != null) {
+                                require(SliceAccountPolicy.canReceiveTransaction(card, TransactionType.TRANSFER, source)) {
+                                    "Slice Atom pocket cannot receive card payments"
+                                }
+                                require(!source.isSliceAtom) {
+                                    "Slice Atom pocket cannot fund credit card payments directly"
+                                }
+                            }
+                            val desc = if (tx.normalizedMerchant.isNotBlank()) tx.normalizedMerchant else "Bill Payment: ${card.name}"
+                            // A card-only statement has no known funding account. Keep its payment
+                            // link while representing the balance credit as INCOME, never a half-transfer.
+                            val cardTxType = if (source != null) TransactionType.TRANSFER else TransactionType.INCOME
+                            val cardTxAccountId = source?.id ?: cardAccountId
+                            val cardTxDestinationId = if (source != null) cardAccountId else null
+                            val cardTxCategoryId = if (source == null) {
+                                db.ensureIncomeCategory(name = "Transfer", existingCategories = allCategories).also { cat ->
+                                    if (cat.id !in categoriesById) {
+                                        allCategories += cat
+                                        categoriesById[cat.id] = cat
+                                    }
+                                }.id
+                            } else 0L
                             val cardTxHash = buildImportExternalHash(
-                                accountSyncId = source?.syncId ?: card?.syncId ?: cardAccountId.toString(),
+                                accountSyncId = source?.syncId ?: card.syncId,
                                 epochDay = tx.dateEpochDay,
                                 amountPaise = tx.amountPaise,
-                                type = TransactionType.TRANSFER,
+                                type = cardTxType,
                                 refOrDesc = tx.referenceNumber ?: desc,
                             )
                             val existingCardTransfer = preExistingTxns.indexOfFirst {
                                 (it.externalHash != null && it.externalHash == cardTxHash) ||
-                                    (it.type == TransactionType.TRANSFER &&
+                                    (it.type == cardTxType &&
                                         it.dateEpochDay == tx.dateEpochDay &&
-                                        it.accountId == sourceAccountId &&
-                                        it.destinationAccountId == cardAccountId &&
+                                        it.accountId == cardTxAccountId &&
+                                        it.destinationAccountId == cardTxDestinationId &&
                                         it.amountPaise == tx.amountPaise)
                             }.let { idx -> if (idx >= 0) preExistingTxns.removeAt(idx) else null }
 
@@ -136,10 +167,11 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                     dateEpochDay = tx.dateEpochDay,
                                     description = desc,
                                     amountPaise = tx.amountPaise,
-                                    categoryId = 0L,
-                                    accountId = sourceAccountId,
-                                    destinationAccountId = cardAccountId,
-                                    type = TransactionType.TRANSFER,
+                                    categoryId = cardTxCategoryId,
+                                    accountId = cardTxAccountId,
+                                    destinationAccountId = cardTxDestinationId,
+                                    type = cardTxType,
+                                    recordAsIncome = false,
                                     isExcludedFromCalculations = tx.isExcludedFromCalculations,
                                     externalHash = cardTxHash,
                                 )
@@ -159,26 +191,31 @@ class ImportRepository(private val db: SpendTrackDatabase) {
 
                             // Update balances only when included in calculations and a new transfer was created
                             if (!tx.isExcludedFromCalculations && existingCardTransfer == null) {
-                                if (card != null) {
-                                    applyAccountBalanceDelta(db, card, -tx.amountPaise)
-                                }
+                                applyAccountBalanceDelta(db, card, -tx.amountPaise)
                                 if (source != null && !source.isCreditCard) {
                                     applyAccountBalanceDelta(db, source, -tx.amountPaise)
                                 }
                             }
                             trackAffected(cardAccountId.takeIf { it > 0L }, tx.dateEpochDay)
                             trackAffected(sourceAccountId.takeIf { it > 0L }, tx.dateEpochDay)
-                            recordInserted(tx.sourceFilename)
+                            recordInserted(tx.sourceFileKey)
                         }
-                        tx.transactionType == ImporterTransactionType.TRANSFER -> {
-                            val destAccountId = tx.destinationAccountId
+                        isTwoLegTransfer -> {
+                            val destAccountId = requireNotNull(resolvedDestAccountId)
                             require(destAccountId != tx.sourceAccountId) {
                                 "Source and destination accounts must be different for a transfer"
                             }
 
                             val sourceAccount = db.accounts().getById(tx.sourceAccountId)
+                            val destAccount = db.accounts().getById(destAccountId)
+                            require(sourceAccount != null && destAccount != null) {
+                                "Transfer source and destination accounts must exist"
+                            }
+                            require(SliceAccountPolicy.canReceiveTransaction(destAccount, TransactionType.TRANSFER, sourceAccount)) {
+                                "Slice Atom pocket cannot receive transfers from ${sourceAccount.name}"
+                            }
                             val transferHash = buildImportExternalHash(
-                                accountSyncId = sourceAccount?.syncId ?: tx.sourceAccountId.toString(),
+                                accountSyncId = sourceAccount.syncId,
                                 epochDay = tx.dateEpochDay,
                                 amountPaise = tx.amountPaise,
                                 type = TransactionType.TRANSFER,
@@ -188,6 +225,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 (it.externalHash != null && it.externalHash == transferHash) ||
                                     (it.dateEpochDay == tx.dateEpochDay &&
                                         it.accountId == tx.sourceAccountId &&
+                                        it.destinationAccountId == destAccountId &&
                                         it.amountPaise == tx.amountPaise &&
                                         it.description == tx.normalizedMerchant &&
                                         it.type == TransactionType.TRANSFER)
@@ -212,44 +250,30 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                             notifySyncMutation(SyncTables.TRANSACTIONS)
 
                             if (!tx.isExcludedFromCalculations) {
-                                val source = db.accounts().getById(tx.sourceAccountId)
-                                val dest = if (destAccountId != null) db.accounts().getById(destAccountId) else null
-                                val isSingleStatementCredit = destAccountId == null && tx.direction == Direction.CREDIT
-                                if (source != null) {
-                                    if (isSingleStatementCredit) {
-                                        require(SliceAccountPolicy.canReceiveTransaction(source, TransactionType.TRANSFER)) {
-                                            "Slice Atom pocket cannot receive direct transfers"
-                                        }
-                                    }
-                                    val srcDelta = if (isSingleStatementCredit) {
-                                        if (source.isCreditCard) -tx.amountPaise else tx.amountPaise
-                                    } else {
-                                        if (source.isCreditCard) tx.amountPaise else -tx.amountPaise
-                                    }
-                                    applyAccountBalanceDelta(db, source, srcDelta)
-                                }
-                                if (dest != null) {
-                                    require(SliceAccountPolicy.canReceiveTransaction(dest, TransactionType.TRANSFER, source)) {
-                                        "Slice Atom pocket cannot receive transfers from ${source?.name ?: "this account"}"
-                                    }
-                                    val dstDelta = if (dest.isCreditCard) -tx.amountPaise else tx.amountPaise
-                                    applyAccountBalanceDelta(db, dest, dstDelta)
-                                }
+                                val srcDelta = if (sourceAccount.isCreditCard) tx.amountPaise else -tx.amountPaise
+                                applyAccountBalanceDelta(db, sourceAccount, srcDelta)
+                                val dstDelta = if (destAccount.isCreditCard) -tx.amountPaise else tx.amountPaise
+                                applyAccountBalanceDelta(db, destAccount, dstDelta)
                             }
                             trackAffected(tx.sourceAccountId, tx.dateEpochDay)
-                            trackAffected(tx.destinationAccountId, tx.dateEpochDay)
-                            recordInserted(tx.sourceFilename)
+                            trackAffected(destAccountId, tx.dateEpochDay)
+                            recordInserted(tx.sourceFileKey)
                         }
                         else -> {
                             val isInterestRow = tx.transactionType == ImporterTransactionType.INTEREST ||
                                 SavingsInterestCalculator.isAutomatedInterestDescription(tx.rawNarration) ||
                                 SavingsInterestCalculator.isAutomatedInterestDescription(tx.normalizedMerchant)
+                            val isUnresolvedIncomingTransfer =
+                                tx.transactionType == ImporterTransactionType.TRANSFER && tx.direction == Direction.CREDIT
 
+                            // Enforce two-legged transfer invariant: any unresolved single-leg transfer
+                            // persists as INCOME (credit) or EXPENSE (debit) with destinationAccountId = null.
                             val type = when {
                                 isInterestRow -> TransactionType.INCOME
+                                isUnresolvedIncomingTransfer -> TransactionType.INCOME
+                                tx.transactionType == ImporterTransactionType.TRANSFER -> TransactionType.EXPENSE
                                 tx.isEdited -> when (tx.transactionType) {
                                     ImporterTransactionType.INCOME, ImporterTransactionType.REFUND, ImporterTransactionType.INTEREST -> TransactionType.INCOME
-                                    ImporterTransactionType.TRANSFER -> TransactionType.TRANSFER
                                     else -> TransactionType.EXPENSE
                                 }
                                 account?.isCreditCard != true && tx.direction == Direction.CREDIT -> TransactionType.INCOME
@@ -257,6 +281,22 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 tx.transactionType == ImporterTransactionType.REFUND ||
                                 tx.transactionType == ImporterTransactionType.INTEREST -> TransactionType.INCOME
                                 else -> TransactionType.EXPENSE
+                            }
+
+                            if (account != null) {
+                                require(
+                                    SliceAccountPolicy.canReceiveTransaction(
+                                        target = account,
+                                        type = type,
+                                        isSystemInterest = isInterestRow,
+                                    )
+                                ) {
+                                    if (type == TransactionType.INCOME) {
+                                        "Slice Atom pockets cannot receive external income"
+                                    } else {
+                                        "Slice Atom pockets cannot have direct external expenses"
+                                    }
+                                }
                             }
 
                             val interestAccrualDate = if (isInterestRow) {
@@ -291,13 +331,24 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 continue
                             }
 
-                            // Enforce strict category direction & resolve Interest category on statement interest credits
+                            // Enforce strict category direction & resolve Interest / Transfer category
                             val isIncomeTx = type == TransactionType.INCOME
                             val rawSelectedCat = tx.categoryId?.let { categoriesById[it] }
                             val resolvedCat = when {
                                 isInterestRow -> {
                                     db.ensureIncomeCategory(
                                         name = "Interest",
+                                        existingCategories = allCategories,
+                                    ).also { cat ->
+                                        if (cat.id !in categoriesById) {
+                                            allCategories += cat
+                                            categoriesById[cat.id] = cat
+                                        }
+                                    }
+                                }
+                                isUnresolvedIncomingTransfer && (rawSelectedCat == null || !rawSelectedCat.isIncomeCategory) -> {
+                                    db.ensureIncomeCategory(
+                                        name = "Transfer",
                                         existingCategories = allCategories,
                                     ).also { cat ->
                                         if (cat.id !in categoriesById) {
@@ -339,7 +390,7 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 categoryId = resolvedCat?.id ?: 0L,
                                 accountId = tx.sourceAccountId,
                                 type = type,
-                                destinationAccountId = tx.destinationAccountId,
+                                destinationAccountId = null,
                                 isExcludedFromCalculations = tx.isExcludedFromCalculations,
                                 recordAsIncome = recordAsIncome,
                                 isStatementVerified = isInterestRow,
@@ -366,18 +417,17 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                                 applyAccountBalanceDelta(db, account, delta, lastInterestPostingEpochDay = nextLastInterestDay)
                             }
                             trackAffected(tx.sourceAccountId, postingEpochDay)
-                            trackAffected(tx.destinationAccountId, postingEpochDay)
-                            recordInserted(tx.sourceFilename)
+                            recordInserted(tx.sourceFileKey)
                         }
                     }
                 }
 
                 // Insert import history for each statement file in the batch
                 for (file in batch.files) {
-                    val fileInsertedCount = insertedByFile[file.filename] ?: 0
-                    val fileTotalCount = batch.transactions.count { it.sourceFilename == file.filename }
+                    val fileInsertedCount = insertedByFile[file.fileKey] ?: 0
+                    val fileTotalCount = batch.transactions.count { it.sourceFileKey == file.fileKey }
                     val duplicatesSkipped = (fileTotalCount - fileInsertedCount).coerceAtLeast(0)
-                    val accountId = batch.accountMappings[file.filename] ?: 0L
+                    val accountId = batch.accountMappings[file.fileKey] ?: batch.accountMappings[file.filename] ?: 0L
 
                     val history = ImportHistoryEntity(
                         filename = file.filename,
@@ -398,6 +448,8 @@ class ImportRepository(private val db: SpendTrackDatabase) {
                 }
                 insertedTotal
             }.let { Result.success(it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
         }

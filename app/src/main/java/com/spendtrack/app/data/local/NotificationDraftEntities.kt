@@ -50,6 +50,7 @@ data class PendingTransactionEntity(
     val lastMergedAtEpochMs: Long? = null,
     val isUserEdited: Boolean = false,
     val notificationKey: String? = null,
+    val snapshotDigests: String? = null,
 ) {
     fun amountBigDecimal(): BigDecimal = BigDecimal.valueOf(amountPaise, 2)
 }

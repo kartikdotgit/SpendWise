@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.File
+import java.io.OutputStream
 import java.io.InputStream
 
 /**
@@ -22,8 +25,13 @@ object BoundedFileReader {
 
     fun readBytes(inputStream: InputStream, maxBytes: Long): ByteArray {
         val out = ByteArrayOutputStream()
+        copyBounded(inputStream, out, maxBytes)
+        return out.toByteArray()
+    }
+
+    private fun copyBounded(inputStream: InputStream, out: OutputStream, maxBytes: Long, bytesCopied: Int = 0) {
         val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-        var total = 0L
+        var total = bytesCopied.toLong()
         while (true) {
             val read = inputStream.read(buf)
             if (read == -1) break
@@ -33,7 +41,6 @@ object BoundedFileReader {
             }
             out.write(buf, 0, read)
         }
-        return out.toByteArray()
     }
 
     fun readUtf8Text(context: Context, uri: Uri, maxBytes: Long): String {
@@ -46,16 +53,22 @@ object BoundedFileReader {
         } ?: error("Unable to read file")
     }
 
-    fun readValidatedPdfBytes(context: Context, uri: Uri, maxBytes: Long): ByteArray {
+    fun copyValidatedPdf(context: Context, uri: Uri, maxBytes: Long, file: File) {
         val reportedSize = querySizeBytes(context, uri)
         if (reportedSize != null && reportedSize > maxBytes) {
             throw IllegalArgumentException("PDF exceeds maximum allowed size of ${maxBytes / (1024 * 1024)} MB")
         }
-        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-            readBytes(stream, maxBytes)
-        } ?: error("Unable to open PDF file")
-        require(hasPdfHeader(bytes)) { "Selected file is not a valid PDF document" }
-        return bytes
+        val input = context.contentResolver.openInputStream(uri) ?: error("Unable to open PDF file")
+        DataInputStream(input).use { stream ->
+            val header = ByteArray(5)
+            stream.readFully(header)
+            require(hasPdfHeader(header)) { "Selected file is not a valid PDF document" }
+            require(maxBytes >= header.size) { "PDF exceeds maximum allowed size of ${maxBytes / (1024 * 1024)} MB" }
+            file.outputStream().buffered().use { out ->
+                out.write(header)
+                copyBounded(stream, out, maxBytes, bytesCopied = header.size)
+            }
+        }
     }
 
     internal fun hasPdfHeader(bytes: ByteArray): Boolean {

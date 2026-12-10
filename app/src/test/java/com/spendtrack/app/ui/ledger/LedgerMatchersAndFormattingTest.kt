@@ -4,18 +4,25 @@ import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
+import com.spendtrack.app.data.local.RecurringTransactionEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
+import com.spendtrack.app.data.local.SplitDetails
+import com.spendtrack.app.data.local.SplitMethod
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.screens.computeSharedExpensesPeopleStats
 import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.ui.formatDdMmmYyyy
 import com.spendtrack.app.ui.formatEpochDate
 import com.spendtrack.app.ui.formatFullEpochDate
-import com.spendtrack.app.ui.formatIndianMoney
-import com.spendtrack.app.ui.formatIndianTrimmedMoney
-import com.spendtrack.app.ui.formatIndianWholeRupees
-import com.spendtrack.app.ui.formatPaiseInput
-import com.spendtrack.app.ui.money
-import com.spendtrack.app.ui.parsePaise
-import com.spendtrack.app.ui.parsePercentBps
+import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatIndianWholeRupees
+import com.spendtrack.app.domain.formatPaiseInput
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
+import com.spendtrack.app.domain.parsePercentBps
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,6 +33,16 @@ import java.time.LocalDate
 import java.util.Locale
 
 class LedgerMatchersAndFormattingTest {
+
+    @Test
+    fun currencyFormatter_returnsFailureWhenRoundedPaiseOverflowsLong() {
+        assertEquals(Long.MAX_VALUE, parsePaise("92,233,720,368,547,758.07"))
+        assertEquals(Long.MIN_VALUE, parsePaise("-92233720368547758.08"))
+        assertNull(parsePaise("92233720368547758.075"))
+        assertNull(parsePaise("-92233720368547758.085"))
+        assertNull(parsePaise("1e1000000000"))
+        assertEquals(0L, parsePaise("0"))
+    }
 
     @Test
     fun personalLedgerCalculator_consolidatesLinkedSettlementsDirectionsSquareOffAndTotals() {
@@ -222,5 +239,67 @@ class LedgerMatchersAndFormattingTest {
         } finally {
             Locale.setDefault(originalLocale)
         }
+    }
+
+    @Test
+    fun peopleScreenStats_matchesPersonalLedgerConsolidationAndNormalizesDoubleSpaces() {
+        val split = SplitDetails(
+            payer = "You",
+            splitMethod = SplitMethod.EQUAL,
+            participants = listOf("You", "Rohan  Sharma"),
+            shares = mapOf("You" to 1_500_00L, "Rohan  Sharma" to 1_500_00L),
+        )
+        val txns = listOf(
+            TestFixtures.tx(
+                id = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 3_000_00L,
+                isShared = true,
+                mySharePaise = 1_500_00L,
+                sharedWith = "Rohan  Sharma",
+                splitDetails = SharedExpenseHelper.serialize(split),
+            ),
+            TestFixtures.tx(
+                id = 2L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 1_000_00L,
+                isShared = true,
+                mySharePaise = 500_00L,
+                sharedWith = "  rohan   SHARMA ",
+            ),
+        )
+        val recurring = listOf(
+            RecurringTransactionEntity(
+                id = 10L,
+                description = "Shared Flat",
+                amountPaise = 2_000_00L,
+                categoryId = 1L,
+                accountId = 1L,
+                startDateEpochDay = 100L,
+                nextOccurrenceEpochDay = 130L,
+                isShared = true,
+                sharedWith = "Ananya  Verma",
+            ),
+        )
+        // Legacy linked settlement row + overpayment carry-over + double-spaced person variants
+        val owed = listOf(
+            OwedEntity(id = 1L, personName = "Rohan  Sharma", amountPaise = 3_000_00L, direction = OwedDirection.OWED_TO_ME),
+            OwedEntity(id = 2L, personName = "rohan   sharma", amountPaise = 1_200_00L, direction = OwedDirection.OWED_TO_ME, isSettlement = true, linkedTransactionId = 99L),
+            OwedEntity(id = 3L, personName = "Meera  Nair", amountPaise = 0L, direction = OwedDirection.OWED_TO_ME),
+            OwedEntity(id = 4L, personName = "meera nair", amountPaise = 2_000_00L, direction = OwedDirection.I_OWE, sourceTransactionId = 100L),
+        )
+
+        val stats = computeSharedExpensesPeopleStats(txns, owed, recurring)
+        val summaries = PersonalLedgerCalculator.consolidateByPerson(owed).associateBy { it.normalizedName }
+
+        // Double-spaced person key resolves identically across transactions, owed, and recurring
+        assertEquals(2, stats.txCountByPerson["rohan sharma"])
+        assertEquals(summaries.getValue("rohan sharma").netSignedPaise, stats.balanceByPerson["rohan sharma"])
+        assertEquals(1_800_00L, stats.balanceByPerson["rohan sharma"]) // 3000 - 1200 (never 3000 + 1200!)
+        assertEquals(summaries.getValue("meera nair").netSignedPaise, stats.balanceByPerson["meera nair"])
+        assertEquals(-2_000_00L, stats.balanceByPerson["meera nair"])
+        assertTrue("rohan sharma" in stats.historyPeopleKeys)
+        assertTrue("ananya verma" in stats.historyPeopleKeys)
+        assertTrue("meera nair" in stats.historyPeopleKeys)
     }
 }

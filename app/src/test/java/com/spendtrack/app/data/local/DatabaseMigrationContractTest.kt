@@ -193,4 +193,53 @@ class DatabaseMigrationContractTest {
         assertEquals("PENDING_DELETE", b201["syncStatus"])
         assertNull(fakeDb.rows["budgets"]!!.firstOrNull { it["id"] == 202L })
     }
+
+    @Test
+    fun migration_27_to_28_dropsStrictUniqueNaturalKeyIndexesAndRecreatesNonUniqueIndexes() {
+        val fakeDb = FakeSupportSqliteDb()
+        fakeDb.seedTable(
+            table = "people",
+            cols = setOf("id", "name", "normalizedName", "isActive", "syncId", "syncStatus", "updatedAt", "serverUpdatedAt", "deletedAt"),
+            initialRows = listOf(
+                mutableMapOf("id" to 1L, "name" to "Alice", "normalizedName" to "alice", "isActive" to 1, "syncId" to "p-1", "syncStatus" to "SYNCED", "updatedAt" to 10L, "serverUpdatedAt" to 10L, "deletedAt" to null),
+            ),
+        )
+        fakeDb.seedTable(
+            table = "recurring_occurrences",
+            cols = setOf("id", "scheduleId", "occurrenceEpochDay", "transactionId", "syncId", "syncStatus", "updatedAt", "serverUpdatedAt", "deletedAt"),
+            initialRows = listOf(
+                mutableMapOf("id" to 2L, "scheduleId" to 10L, "occurrenceEpochDay" to 20_800L, "transactionId" to 100L, "syncId" to "occ-1", "syncStatus" to "SYNCED", "updatedAt" to 10L, "serverUpdatedAt" to 10L, "deletedAt" to null),
+            ),
+        )
+        fakeDb.uniqueIndices += listOf(
+            "index_people_normalizedName",
+            "index_recurring_occurrences_scheduleId_occurrenceEpochDay",
+        )
+
+        DatabaseProvider.MIGRATION_27_28.migrate(fakeDb.asSupportSQLiteDatabase())
+
+        assertTrue("index_people_normalizedName" in fakeDb.indices)
+        assertFalse("index_people_normalizedName" in fakeDb.uniqueIndices)
+        assertTrue("index_recurring_occurrences_scheduleId_occurrenceEpochDay" in fakeDb.indices)
+        assertFalse("index_recurring_occurrences_scheduleId_occurrenceEpochDay" in fakeDb.uniqueIndices)
+        assertEquals(1, fakeDb.rows["people"]!!.size)
+        assertEquals(1, fakeDb.rows["recurring_occurrences"]!!.size)
+    }
+
+    @Test
+    fun migration_28_to_29_preservesDraftBodyAndAddsNullableSnapshotDigests() {
+        val fakeDb = FakeSupportSqliteDb()
+        fakeDb.seedTable(
+            table = "pending_transactions",
+            cols = setOf("id", "rawText"),
+            initialRows = listOf(mutableMapOf("id" to 1L, "rawText" to "A bank alert")),
+        )
+
+        DatabaseProvider.MIGRATION_28_29.migrate(fakeDb.asSupportSQLiteDatabase())
+
+        val draft = fakeDb.rows.getValue("pending_transactions").single()
+        assertTrue("snapshotDigests" in draft)
+        assertNull(draft["snapshotDigests"])
+        assertEquals("A bank alert", draft["rawText"])
+    }
 }

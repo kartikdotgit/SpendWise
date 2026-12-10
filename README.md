@@ -3,8 +3,8 @@
 **SpendWise** is a native, offline-first personal finance app for Android built with Kotlin, Jetpack Compose, and Material 3 Expressive. It brings together your everyday spending, bank balances, credit card bills, fixed deposits, budgets, loans, and shared expenses in one private place on your phone — offline-first by default with zero tracking and zero ads, plus optional opt-in cloud sync via your own Supabase backend.
 
 <p align="center">
-  <a href="https://github.com/kartikdeshpande18/SpendWise/releases/latest">
-    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.6.1)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+  <a href="https://github.com/kartikdotgit/SpendWise/releases/latest">
+    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.6.2)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Offline--First-Local%20Room%20DB-black?style=for-the-badge" alt="Offline-First Local Room DB" />
@@ -184,9 +184,9 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 ## Download & Install
 
-Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdeshpande18/SpendWise/releases/latest) page:
+Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdotgit/SpendWise/releases/latest) page:
 
-1. Download **`SpendWise.v2.6.1.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v2.6.2.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
 3. Launch **SpendWise** — works completely offline out of the box, with optional Cloud Sync in Settings.
 
@@ -200,7 +200,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 |---|---|
 | **Language & UI** | Kotlin `2.4.10`, Jetpack Compose (`BOM 2026.08.00`), Material 3 Expressive (`1.5.0-alpha27`) |
 | **Widgets** | Jetpack Glance (`glance-appwidget` & `glance-material3` `1.1.1`) |
-| **Persistence** | Room `2.8.4` (SQLite, schema v27) with transactional accounting updates |
+| **Persistence** | Room `2.8.4` (SQLite, schema v29) with transactional accounting updates |
 | **Background Work** | WorkManager `2.11.0` for reminders, recurring schedules, interest posting & daily backups |
 | **Live Notifications** | Android 16+ Live Updates (`ProgressStyle` / Promoted Ongoing) & `hyperisland_kit:0.4.5` |
 | **PDF Parsing** | `pdfbox-android` `2.0.27.0` (100% local extraction) |
@@ -215,8 +215,9 @@ app/src/main/java/com/spendtrack/app/
 ├── MainActivity.kt                  # Edge-to-edge host, biometric gate, SAF file pickers
 ├── data/
 │   ├── backup/                      # DailyBackupManager (private filesDir/SpendWise Backups, 30-day retention)
-│   ├── local/                       # Room database (v27), DAOs, entities, interest calculators, splits
+│   ├── local/                       # Room database (v29), DAOs, entities, interest calculators, splits
 │   └── repository/                  # FinanceRepository, BackupRepository, FD/interest/settlement/audit managers
+├── domain/                          # Shared currency formatting, ledger calculations & settlement matching
 ├── importer/                        # PDF statement detection, bank/CC parsers, normalizer, reconciler & UI
 ├── notifications/                   # Offline NotificationListenerService, parser, matcher, auto-draft & island/Live Updates
 ├── reminders/                       # Local WorkManager reminder scheduling, urgent due pills & preferences

@@ -257,7 +257,7 @@ fun Modifier.pressScale(
     interactionSource: MutableInteractionSource,
     targetScale: Float = SpendTrackMotion.ScaleButton
 ): Modifier {
-    val reducedMotion = rememberReducedMotionEnabled()
+    val reducedMotion = LocalReducedMotion.current
     if (reducedMotion) return this
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(

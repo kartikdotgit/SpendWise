@@ -5,7 +5,7 @@ import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.RecurrenceFrequency
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.ui.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatIndianTrimmedMoney
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 

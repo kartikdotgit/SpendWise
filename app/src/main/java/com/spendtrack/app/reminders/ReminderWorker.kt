@@ -1,6 +1,7 @@
 package com.spendtrack.app.reminders
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,6 +19,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.spendtrack.app.MainActivity
+import com.spendtrack.app.R
 import com.spendtrack.app.data.backup.DailyBackupManager
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.FixedDepositEntity
@@ -27,6 +29,7 @@ import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.island.IslandActionItem
 import com.spendtrack.app.notifications.island.IslandCompactFormatter
+import com.spendtrack.app.notifications.island.IslandNotificationChannels
 import com.spendtrack.app.notifications.island.IslandNotificationIds
 import com.spendtrack.app.notifications.island.IslandNotificationPreferences
 import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
@@ -38,14 +41,16 @@ import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.remote.SupabaseClientProvider
 import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
-import com.spendtrack.app.ui.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatIndianTrimmedMoney
 import com.spendtrack.app.ui.security.BiometricPreferences
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.time.LocalDate
-import java.time.LocalDateTime
+import java.time.ZonedDateTime
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
@@ -56,7 +61,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             !SyncPreferences.isInitialPullCompleted(applicationContext)
         ) {
             val authManager = CloudAuthManagerProvider.get(applicationContext)
-            runCatching { authManager.refreshState() }
+            runWorkerCatching { authManager.refreshState() }
             if (authManager.authState.value is CloudAuthState.SignedIn &&
                 !SyncPreferences.isInitialPullCompleted(applicationContext)
             ) {
@@ -81,319 +86,423 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 onSavingsInterest = { repository.processDueSavingsInterest(today) },
                 onDailyBackup = { DailyBackupManager.performDailyBackup(applicationContext, database, today).getOrThrow() },
                 onUpdateWidgets = { SpendTrackWidgetUpdater.updateAll(applicationContext) },
-                onSendReminders = { sendDueReminders(database, today, newlyMaturedFds) },
+                onSendReminders = { sendDueReminders(applicationContext, database, today, newlyMaturedFds) },
             )
         }
     }
 
-    private suspend fun sendDueReminders(
-        database: SpendTrackDatabase,
-        today: LocalDate,
-        newlyMaturedFds: List<FixedDepositEntity> = emptyList(),
-    ) {
-        if (!ReminderPreferences.isNotificationsEnabled(applicationContext)) {
-            runCatching {
-                database.accounts().observeAll().first()
-                    .filter { it.isCreditCard }
-                    .forEach { cancelCardReminder(applicationContext, it.id) }
-            }
-            runCatching {
-                database.loans().observeAll().first()
-                    .forEach { cancelLoanReminder(applicationContext, it.id) }
-            }
-            return
-        }
-        runCatching { ReminderPreferences.pruneOldNotifications(applicationContext) }
-            .onFailure { logError("Failed to prune reminder preferences", it) }
-
-        val cardLeadTimes = ReminderPreferences.cardLeadTimes(applicationContext)
-        val loanLeadTimes = ReminderPreferences.loanLeadTimes(applicationContext)
-        val urgentDays = IslandNotificationPreferences.getUrgentReminderDays(applicationContext)
-        val isLocked = BiometricPreferences.isEnabled(applicationContext)
-        val allAccounts = runCatching { database.accounts().observeAll().first() }.getOrDefault(emptyList())
-        val allCategories = runCatching { database.categories().observeAll().first() }.getOrDefault(emptyList())
-        val hasCycleCard = allAccounts.any { it.isCreditCard && it.statementCycleDay != null }
-        val recentTxns = if (hasCycleCard) {
-            val startEpoch = today.minusDays(35).toEpochDay()
-            val endEpoch = today.toEpochDay()
-            runCatching { database.transactions().getDateRange(startEpoch, endEpoch) }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-
-        runCatching {
-            allAccounts.filter { it.isCreditCard }.forEach { card ->
-                if (card.dueDay == null || card.balancePaise <= 0L) {
-                    cancelCardReminder(applicationContext, card.id)
-                    return@forEach
-                }
-                val rawDueDay = card.dueDay
-                val due = computeNextDueDate(rawDueDay, today)
-                val daysUntil = ChronoUnit.DAYS.between(today, due)
-                val isUrgent = urgentDays >= 0 && daysUntil in 0L..urgentDays.toLong()
-                val shouldNotifyByLeadTime = daysUntil in setOf(leadTimesFirst(cardLeadTimes), leadTimesSecond(cardLeadTimes))
-                if (!shouldNotifyByLeadTime && !isUrgent) {
-                    cancelCardReminder(applicationContext, card.id)
-                    return@forEach
-                }
-
-                val pendingBill = if (card.statementCycleDay != null) {
-                    CreditCardBillCalculator.calculatePendingBill(card, recentTxns, today)
-                } else {
-                    null
-                }
-                if (card.statementCycleDay != null && pendingBill == null) {
-                    cancelCardReminder(applicationContext, card.id)
-                    return@forEach
-                }
-                val payableAmountPaise = pendingBill?.statementAmountPaise ?: card.balancePaise
-                val notifKey = "card_${card.id}_${due}_${daysUntil}"
-                if (ReminderPreferences.hasBeenNotified(applicationContext, notifKey)) return@forEach
-
-                val notifId = IslandNotificationIds.cardReminderId(card.id)
-                val dueLabel = when (daysUntil) {
-                    0L -> "today"
-                    1L -> "tomorrow"
-                    else -> "in ${daysUntil}d"
-                }
-                val shortBadge = IslandCompactFormatter.formatCardDueChip(
-                    cardName = card.name,
-                    daysUntil = daysUntil,
-                    isLocked = isLocked,
-                )
-
-                val title = if (isLocked) "Card payment due" else "${card.name} bill due $dueLabel"
-                val text = if (isLocked) {
-                    "Unlock SpendWise to view card balance and pay"
-                } else {
-                    "${formatIndianTrimmedMoney(payableAmountPaise)} due on $due"
-                }
-                val pillTitle = if (isLocked) shortBadge else formatIndianTrimmedMoney(payableAmountPaise)
-                val pillSubtitle = if (isLocked) "Card due" else "${card.name} · $shortBadge"
-
-                val payIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    data = Uri.parse("spendtrack://card/${card.id}/pay")
-                    putExtra(DraftNotificationHelper.EXTRA_ACTION, DraftNotificationHelper.ACTION_PAY_CARD)
-                    putExtra(DraftNotificationHelper.EXTRA_CARD_ID, card.id)
-                    putExtra(DraftNotificationHelper.EXTRA_CARD_AMOUNT_PAISE, payableAmountPaise)
-                }
-                val payPending = PendingIntent.getActivity(
-                    applicationContext,
-                    notifId * 10 + 1,
-                    payIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-
-                dispatchReminderNotification(
-                    context = applicationContext,
-                    notifId = notifId,
-                    notifKey = notifKey,
-                    title = title,
-                    text = text,
-                    shortCriticalText = shortBadge,
-                    pillTitle = pillTitle,
-                    pillSubtitle = pillSubtitle,
-                    isUrgentPromoted = isUrgent,
-                    contentIntent = payPending,
-                    primaryAction = if (isLocked) null else payPending,
-                    businessKey = "spendwise_card_due",
-                )
-            }
-        }.onFailure { logError("Failed while sending card due reminders", it) }
-
-        runCatching {
-            database.loans().observeAll().first().forEach { loan ->
-                if (loan.currentOutstandingPaise <= 0L) {
-                    cancelLoanReminder(applicationContext, loan.id)
-                    return@forEach
-                }
-                val due = LocalDate.ofEpochDay(loan.nextDueEpochDay)
-                val daysUntil = ChronoUnit.DAYS.between(today, due)
-                val isUrgent = urgentDays >= 0 && daysUntil in 0L..urgentDays.toLong()
-                val shouldNotifyByLeadTime = daysUntil in setOf(leadTimesFirst(loanLeadTimes), leadTimesSecond(loanLeadTimes))
-                if (!shouldNotifyByLeadTime && !isUrgent) {
-                    cancelLoanReminder(applicationContext, loan.id)
-                    return@forEach
-                }
-
-                val notifKey = "loan_${loan.id}_${due}_${daysUntil}"
-                if (ReminderPreferences.hasBeenNotified(applicationContext, notifKey)) return@forEach
-
-                val notifId = IslandNotificationIds.loanReminderId(loan.id)
-                val dueLabel = when (daysUntil) {
-                    0L -> "today"
-                    1L -> "tomorrow"
-                    else -> "in ${daysUntil}d"
-                }
-                val shortBadge = IslandCompactFormatter.formatLoanDueChip(
-                    daysUntil = daysUntil,
-                    isLocked = isLocked,
-                )
-                val title = if (isLocked) "Loan EMI due" else "${loan.name} EMI due $dueLabel"
-                val text = if (isLocked) {
-                    "Unlock SpendWise to inspect loan EMI details"
-                } else {
-                    "${formatIndianTrimmedMoney(loan.emiPaise)} due on $due"
-                }
-                val pillTitle = if (isLocked) shortBadge else formatIndianTrimmedMoney(loan.emiPaise)
-                val pillSubtitle = if (isLocked) "Loan due" else "${loan.name} · $shortBadge"
-
-                val openAppIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
-                val openPending = PendingIntent.getActivity(
-                    applicationContext,
-                    notifId * 10,
-                    openAppIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-
-                dispatchReminderNotification(
-                    context = applicationContext,
-                    notifId = notifId,
-                    notifKey = notifKey,
-                    title = title,
-                    text = text,
-                    shortCriticalText = shortBadge,
-                    pillTitle = pillTitle,
-                    pillSubtitle = pillSubtitle,
-                    isUrgentPromoted = isUrgent,
-                    contentIntent = openPending,
-                    primaryAction = null,
-                    businessKey = "spendwise_loan_due",
-                )
-            }
-        }.onFailure { logError("Failed while sending loan due reminders", it) }
-
-        runCatching {
-            val maturedIds = newlyMaturedFds.map { it.id }.toSet()
-            database.fixedDeposits().observeAll().first().forEach { fd ->
-                if (fd.id in maturedIds || fd.status != FixedDepositStatus.ACTIVE) return@forEach
-                val presentation = ReminderPresentationBuilder.buildFdPreMaturity(
-                    fd = fd,
-                    today = today,
-                    urgentReminderDays = urgentDays,
-                    isLocked = isLocked,
-                ) ?: return@forEach
-                if (ReminderPreferences.hasBeenNotified(applicationContext, presentation.notifKey)) {
-                    return@forEach
-                }
-                val viewFdPending = buildViewFdPendingIntent(
-                    context = applicationContext,
-                    fdId = fd.id,
-                    notifId = presentation.notificationId,
-                    clearOnTap = false,
-                )
-                dispatchReminderNotification(
-                    context = applicationContext,
-                    notifId = presentation.notificationId,
-                    notifKey = presentation.notifKey,
-                    title = presentation.title,
-                    text = presentation.text,
-                    shortCriticalText = presentation.shortCriticalText,
-                    pillTitle = presentation.pillTitle,
-                    pillSubtitle = presentation.pillSubtitle,
-                    isUrgentPromoted = true,
-                    contentIntent = viewFdPending,
-                    primaryActionLabel = "View FD",
-                    primaryAction = viewFdPending,
-                    subText = "Fixed Deposits",
-                    autoCancelOverride = presentation.autoCancel,
-                    timeoutAfterMs = presentation.autoTimeoutMs,
-                    hyperOsOngoingOverride = presentation.hyperOsOngoing,
-                    highlightColorHex = "#1E6F50",
-                    businessKey = "spendwise_fd_due",
-                    diagnosticLabel = "FD Maturity Countdown",
-                )
-            }
-            notifyMaturedDeposits(applicationContext, newlyMaturedFds, isLocked = isLocked)
-        }.onFailure { logError("Failed while sending fixed deposit reminders", it) }
-
-        runCatching {
-            val accountNamesById = if (isLocked) emptyMap() else allAccounts.associate { it.id to it.name }
-            val categoryNamesById = if (isLocked) emptyMap() else allCategories.associate { it.id to it.name }
-            database.recurringTransactions().observeAll().first().forEach { schedule ->
-                if (!schedule.isEnabled ||
-                    (schedule.endDateEpochDay != null && schedule.nextOccurrenceEpochDay > schedule.endDateEpochDay)
-                ) {
-                    cancelRecurringReminder(applicationContext, schedule.id)
-                    return@forEach
-                }
-                val presentation = ReminderPresentationBuilder.buildRecurringReminder(
-                    schedule = schedule,
-                    accountName = accountNamesById[schedule.accountId],
-                    categoryName = categoryNamesById[schedule.categoryId],
-                    today = today,
-                    urgentReminderDays = urgentDays,
-                    isLocked = isLocked,
-                ) ?: return@forEach
-                if (ReminderPreferences.hasBeenNotified(applicationContext, presentation.notifKey)) {
-                    return@forEach
-                }
-                val viewScheduleIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    data = Uri.parse("spendtrack://recurring/${schedule.id}/view")
-                    putExtra(DraftNotificationHelper.EXTRA_ACTION, DraftNotificationHelper.ACTION_OPEN_RECURRING)
-                }
-                val viewSchedulePending = PendingIntent.getActivity(
-                    applicationContext,
-                    presentation.notificationId * 10 + 1,
-                    viewScheduleIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                val pauseAction = if (presentation.showPauseAction) {
-                    val pauseIntent = Intent(applicationContext, ReminderActionReceiver::class.java).apply {
-                        action = ReminderActionReceiver.ACTION_PAUSE_RECURRING
-                        data = Uri.parse("spendtrack://recurring/${schedule.id}/pause")
-                        putExtra(ReminderActionReceiver.EXTRA_RECURRING_ID, schedule.id)
-                        putExtra(ReminderActionReceiver.EXTRA_NOTIFICATION_ID, presentation.notificationId)
-                        putExtra(ReminderActionReceiver.EXTRA_REMINDER_DISMISS_KEY, presentation.notifKey)
-                    }
-                    val pausePending = PendingIntent.getBroadcast(
-                        applicationContext,
-                        presentation.notificationId * 10 + 3,
-                        pauseIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                    )
-                    IslandActionItem(
-                        key = "pause_recurring_${schedule.id}",
-                        title = "Pause",
-                        pendingIntent = pausePending,
-                        isBroadcastAction = true,
-                        isPrimary = false,
-                    )
-                } else {
-                    null
-                }
-                dispatchReminderNotification(
-                    context = applicationContext,
-                    notifId = presentation.notificationId,
-                    notifKey = presentation.notifKey,
-                    title = presentation.title,
-                    text = presentation.text,
-                    shortCriticalText = presentation.shortCriticalText,
-                    pillTitle = presentation.pillTitle,
-                    pillSubtitle = presentation.pillSubtitle,
-                    isUrgentPromoted = true,
-                    contentIntent = viewSchedulePending,
-                    primaryActionLabel = "View Schedule",
-                    primaryAction = viewSchedulePending,
-                    secondaryAction = pauseAction,
-                    subText = "Recurring",
-                    businessKey = "spendwise_recurring_due",
-                    diagnosticLabel = "Recurring Reminder",
-                )
-            }
-        }.onFailure { logError("Failed while sending recurring reminders", it) }
-    }
-
-    private fun leadTimesFirst(leadTimes: ReminderLeadTimes): Long = leadTimes.firstDays.toLong()
-    private fun leadTimesSecond(leadTimes: ReminderLeadTimes): Long = leadTimes.secondDays.toLong()
-
     companion object {
         private const val TAG = "ReminderWorker"
         private const val CHANNEL_ID = "spendtrack_reminders"
+
+        private suspend fun sendDueReminders(
+            context: Context,
+            database: SpendTrackDatabase,
+            today: LocalDate,
+            newlyMaturedFds: List<FixedDepositEntity> = emptyList(),
+            activeIds: Set<Int>? = null,
+        ) {
+            if (!ReminderPreferences.isNotificationsEnabled(context)) {
+                cancelAllReminders(context)
+                return
+            }
+            val todayEpochDay = today.toEpochDay()
+            val lastEvaluatedDay = ReminderPreferences.lastEvaluatedEpochDay(context, todayEpochDay)
+            val todayStartMs = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val postedTodayIds = if (activeIds == null) {
+                activeReminders(context).filter { it.postTime >= todayStartMs }.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+            val refreshing = activeIds != null
+            var evaluationSucceeded = true
+            runWorkerCatching { ReminderPreferences.pruneOldNotifications(context) }
+                .onFailure { logError("Failed to prune reminder preferences", it) }
+
+            val cardLeadTimes = ReminderPreferences.cardLeadTimes(context)
+            val loanLeadTimes = ReminderPreferences.loanLeadTimes(context)
+            val urgentDays = IslandNotificationPreferences.getUrgentReminderDays(context)
+            val isLocked = BiometricPreferences.isEnabled(context)
+            val allAccounts = database.accounts().observeAll().first()
+            val allCategories = database.categories().observeAll().first()
+            val hasCycleCard = allAccounts.any { it.isCreditCard && it.statementCycleDay != null }
+            val recentTxns = if (hasCycleCard) {
+                val startEpoch = today.minusDays(35).toEpochDay()
+                val endEpoch = today.toEpochDay()
+                database.transactions().getDateRange(startEpoch, endEpoch)
+            } else {
+                emptyList()
+            }
+
+            runWorkerCatching {
+                allAccounts.filter { it.isCreditCard }.forEach { card ->
+                    val notifId = IslandNotificationIds.cardReminderId(card.id)
+                    if (activeIds != null && notifId !in activeIds) return@forEach
+                    if (card.dueDay == null || card.balancePaise <= 0L) {
+                        cancelCardReminder(context, card.id)
+                        return@forEach
+                    }
+                    val rawDueDay = card.dueDay
+                    val due = computeNextDueDate(rawDueDay, today)
+                    val daysUntil = ChronoUnit.DAYS.between(today, due)
+                    val isUrgent = urgentDays >= 0 && daysUntil in 0L..urgentDays.toLong()
+                    val leadDay = latestReminderLeadDay(cardLeadTimes, due.toEpochDay(), todayEpochDay, lastEvaluatedDay)
+                    if (!refreshing && leadDay == null && !isUrgent) {
+                        if (notifId !in postedTodayIds) {
+                            cancelCardReminder(context, card.id)
+                        }
+                        return@forEach
+                    }
+
+                    val pendingBill = if (card.statementCycleDay != null) {
+                        CreditCardBillCalculator.calculatePendingBill(card, recentTxns, today)
+                    } else {
+                        null
+                    }
+                    if (card.statementCycleDay != null && pendingBill == null) {
+                        cancelCardReminder(context, card.id)
+                        return@forEach
+                    }
+                    val payableAmountPaise = pendingBill?.statementAmountPaise ?: card.balancePaise
+                    val notifKey = "card_${card.id}_${due}_${leadDay ?: daysUntil}"
+                    if (!refreshing && ReminderPreferences.hasBeenNotified(context, notifKey)) return@forEach
+
+                    val dueLabel = when (daysUntil) {
+                        0L -> "today"
+                        1L -> "tomorrow"
+                        else -> "in ${daysUntil}d"
+                    }
+                    val shortBadge = IslandCompactFormatter.formatCardDueChip(
+                        cardName = card.name,
+                        daysUntil = daysUntil,
+                        isLocked = isLocked,
+                    )
+
+                    val title = if (isLocked) "Card payment due" else "${card.name} bill due $dueLabel"
+                    val text = if (isLocked) {
+                        "Unlock SpendWise to view card balance and pay"
+                    } else {
+                        "${formatIndianTrimmedMoney(payableAmountPaise)} due on $due"
+                    }
+                    val pillTitle = if (isLocked) shortBadge else formatIndianTrimmedMoney(payableAmountPaise)
+                    val pillSubtitle = if (isLocked) "Card due" else "${card.name} · $shortBadge"
+
+                    val payIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        data = Uri.parse("spendtrack://card/${card.id}/pay")
+                        putExtra(DraftNotificationHelper.EXTRA_ACTION, DraftNotificationHelper.ACTION_PAY_CARD)
+                        putExtra(DraftNotificationHelper.EXTRA_CARD_ID, card.id)
+                        putExtra(DraftNotificationHelper.EXTRA_CARD_AMOUNT_PAISE, payableAmountPaise)
+                    }
+                    val payPending = PendingIntent.getActivity(
+                        context,
+                        notifId * 10 + 1,
+                        payIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+
+                    dispatchReminderNotification(
+                        context = context,
+                        notifId = notifId,
+                        notifKey = notifKey,
+                        title = title,
+                        text = text,
+                        shortCriticalText = shortBadge,
+                        pillTitle = pillTitle,
+                        pillSubtitle = pillSubtitle,
+                        isUrgentPromoted = isUrgent,
+                        refreshing = refreshing,
+                        renderedLocked = isLocked,
+                        contentIntent = payPending,
+                        primaryAction = if (isLocked) null else payPending,
+                        businessKey = "spendwise_card_due",
+                    )
+                }
+            }.onFailure {
+                evaluationSucceeded = false
+                logError("Failed while sending card due reminders", it)
+            }
+
+            runWorkerCatching {
+                database.loans().observeAll().first().forEach { loan ->
+                    val notifId = IslandNotificationIds.loanReminderId(loan.id)
+                    if (activeIds != null && notifId !in activeIds) return@forEach
+                    if (loan.currentOutstandingPaise <= 0L) {
+                        cancelLoanReminder(context, loan.id)
+                        return@forEach
+                    }
+                    val due = LocalDate.ofEpochDay(loan.nextDueEpochDay)
+                    val daysUntil = ChronoUnit.DAYS.between(today, due)
+                    val isUrgent = urgentDays >= 0 && daysUntil in 0L..urgentDays.toLong()
+                    val leadDay = latestReminderLeadDay(loanLeadTimes, due.toEpochDay(), todayEpochDay, lastEvaluatedDay)
+                    if (!refreshing && leadDay == null && !isUrgent) {
+                        if (notifId !in postedTodayIds) {
+                            cancelLoanReminder(context, loan.id)
+                        }
+                        return@forEach
+                    }
+
+                    val notifKey = "loan_${loan.id}_${due}_${leadDay ?: daysUntil}"
+                    if (!refreshing && ReminderPreferences.hasBeenNotified(context, notifKey)) return@forEach
+
+                    val dueLabel = when (daysUntil) {
+                        0L -> "today"
+                        1L -> "tomorrow"
+                        else -> "in ${daysUntil}d"
+                    }
+                    val shortBadge = IslandCompactFormatter.formatLoanDueChip(
+                        daysUntil = daysUntil,
+                        isLocked = isLocked,
+                    )
+                    val title = if (isLocked) "Loan EMI due" else "${loan.name} EMI due $dueLabel"
+                    val text = if (isLocked) {
+                        "Unlock SpendWise to inspect loan EMI details"
+                    } else {
+                        "${formatIndianTrimmedMoney(loan.emiPaise)} due on $due"
+                    }
+                    val pillTitle = if (isLocked) shortBadge else formatIndianTrimmedMoney(loan.emiPaise)
+                    val pillSubtitle = if (isLocked) "Loan due" else "${loan.name} · $shortBadge"
+
+                    val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                    val openPending = PendingIntent.getActivity(
+                        context,
+                        notifId * 10,
+                        openAppIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+
+                    dispatchReminderNotification(
+                        context = context,
+                        notifId = notifId,
+                        notifKey = notifKey,
+                        title = title,
+                        text = text,
+                        shortCriticalText = shortBadge,
+                        pillTitle = pillTitle,
+                        pillSubtitle = pillSubtitle,
+                        isUrgentPromoted = isUrgent,
+                        refreshing = refreshing,
+                        renderedLocked = isLocked,
+                        contentIntent = openPending,
+                        primaryAction = null,
+                        businessKey = "spendwise_loan_due",
+                    )
+                }
+            }.onFailure {
+                evaluationSucceeded = false
+                logError("Failed while sending loan due reminders", it)
+            }
+
+            runWorkerCatching {
+                val allDeposits = database.fixedDeposits().observeAll().first()
+                val matured = if (activeIds == null) newlyMaturedFds else allDeposits.filter {
+                    it.status == FixedDepositStatus.MATURED &&
+                        IslandNotificationIds.fdReminderId(it.id) in activeIds
+                }
+                val maturedIds = matured.map { it.id }.toSet()
+                allDeposits.forEach { fd ->
+                    if (activeIds != null && IslandNotificationIds.fdReminderId(fd.id) !in activeIds) return@forEach
+                    if (fd.id in maturedIds || fd.status != FixedDepositStatus.ACTIVE) return@forEach
+                    val presentation = ReminderPresentationBuilder.buildFdPreMaturity(
+                        fd = fd,
+                        today = today,
+                        urgentReminderDays = if (refreshing) Int.MAX_VALUE else urgentDays,
+                        isLocked = isLocked,
+                    ) ?: run {
+                        if (refreshing) LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.fdReminderId(fd.id))
+                        return@forEach
+                    }
+                    if (!refreshing && ReminderPreferences.hasBeenNotified(context, presentation.notifKey)) {
+                        return@forEach
+                    }
+                    val viewFdPending = buildViewFdPendingIntent(
+                        context = context,
+                        fdId = fd.id,
+                        notifId = presentation.notificationId,
+                        clearOnTap = false,
+                    )
+                    dispatchReminderNotification(
+                        context = context,
+                        notifId = presentation.notificationId,
+                        notifKey = presentation.notifKey,
+                        title = presentation.title,
+                        text = presentation.text,
+                        shortCriticalText = presentation.shortCriticalText,
+                        pillTitle = presentation.pillTitle,
+                        pillSubtitle = presentation.pillSubtitle,
+                        isUrgentPromoted = true,
+                        refreshing = refreshing,
+                        renderedLocked = isLocked,
+                        contentIntent = viewFdPending,
+                        primaryActionLabel = "View FD",
+                        primaryAction = viewFdPending,
+                        subText = "Fixed Deposits",
+                        autoCancelOverride = presentation.autoCancel,
+                        timeoutAfterMs = presentation.autoTimeoutMs,
+                        hyperOsOngoingOverride = presentation.hyperOsOngoing,
+                        highlightColorHex = "#1E6F50",
+                        businessKey = "spendwise_fd_due",
+                        diagnosticLabel = "FD Maturity Countdown",
+                    )
+                }
+                notifyMaturedDeposits(context, matured, isLocked = isLocked, refreshing = refreshing)
+            }.onFailure {
+                evaluationSucceeded = false
+                logError("Failed while sending fixed deposit reminders", it)
+            }
+
+            runWorkerCatching {
+                val accountNamesById = if (isLocked) emptyMap() else allAccounts.associate { it.id to it.name }
+                val categoryNamesById = if (isLocked) emptyMap() else allCategories.associate { it.id to it.name }
+                database.recurringTransactions().observeAll().first().forEach { schedule ->
+                    if (activeIds != null && IslandNotificationIds.recurringReminderId(schedule.id) !in activeIds) return@forEach
+                    if (!schedule.isEnabled ||
+                        (schedule.endDateEpochDay != null && schedule.nextOccurrenceEpochDay > schedule.endDateEpochDay)
+                    ) {
+                        cancelRecurringReminder(context, schedule.id)
+                        return@forEach
+                    }
+                    val presentation = ReminderPresentationBuilder.buildRecurringReminder(
+                        schedule = schedule,
+                        accountName = accountNamesById[schedule.accountId],
+                        categoryName = categoryNamesById[schedule.categoryId],
+                        today = today,
+                        urgentReminderDays = if (refreshing) Int.MAX_VALUE else urgentDays,
+                        isLocked = isLocked,
+                    ) ?: run {
+                        if (refreshing) cancelRecurringReminder(context, schedule.id)
+                        return@forEach
+                    }
+                    if (!refreshing && ReminderPreferences.hasBeenNotified(context, presentation.notifKey)) {
+                        return@forEach
+                    }
+                    val viewScheduleIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        data = Uri.parse("spendtrack://recurring/${schedule.id}/view")
+                        putExtra(DraftNotificationHelper.EXTRA_ACTION, DraftNotificationHelper.ACTION_OPEN_RECURRING)
+                    }
+                    val viewSchedulePending = PendingIntent.getActivity(
+                        context,
+                        presentation.notificationId * 10 + 1,
+                        viewScheduleIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    val pauseAction = if (presentation.showPauseAction) {
+                        val pauseIntent = Intent(context, ReminderActionReceiver::class.java).apply {
+                            action = ReminderActionReceiver.ACTION_PAUSE_RECURRING
+                            data = Uri.parse("spendtrack://recurring/${schedule.id}/pause")
+                            putExtra(ReminderActionReceiver.EXTRA_RECURRING_ID, schedule.id)
+                            putExtra(ReminderActionReceiver.EXTRA_NOTIFICATION_ID, presentation.notificationId)
+                            putExtra(ReminderActionReceiver.EXTRA_REMINDER_DISMISS_KEY, presentation.notifKey)
+                        }
+                        val pausePending = PendingIntent.getBroadcast(
+                            context,
+                            presentation.notificationId * 10 + 3,
+                            pauseIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                        IslandActionItem(
+                            key = "pause_recurring_${schedule.id}",
+                            title = "Pause",
+                            pendingIntent = pausePending,
+                            isBroadcastAction = true,
+                            isPrimary = false,
+                        )
+                    } else {
+                        null
+                    }
+                    dispatchReminderNotification(
+                        context = context,
+                        notifId = presentation.notificationId,
+                        notifKey = presentation.notifKey,
+                        title = presentation.title,
+                        text = presentation.text,
+                        shortCriticalText = presentation.shortCriticalText,
+                        pillTitle = presentation.pillTitle,
+                        pillSubtitle = presentation.pillSubtitle,
+                        isUrgentPromoted = true,
+                        refreshing = refreshing,
+                        renderedLocked = isLocked,
+                        contentIntent = viewSchedulePending,
+                        primaryActionLabel = "View Schedule",
+                        primaryAction = viewSchedulePending,
+                        secondaryAction = pauseAction,
+                        subText = "Recurring",
+                        businessKey = "spendwise_recurring_due",
+                        diagnosticLabel = "Recurring Reminder",
+                    )
+                }
+            }.onFailure {
+                evaluationSucceeded = false
+                logError("Failed while sending recurring reminders", it)
+            }
+            if (!refreshing && evaluationSucceeded &&
+                ReminderPreferences.isNotificationsEnabled(context) &&
+                LiveUpdateNotificationHelper.hasPostNotificationPermission(context)
+            ) {
+                ReminderPreferences.markEvaluated(context, todayEpochDay)
+            }
+        }
+
+        private val notificationLock = Any()
+
+        private fun activeReminders(context: Context) =
+            context.getSystemService<NotificationManager>()?.activeNotifications.orEmpty().filter {
+                it.tag == null && it.id in 800_001..999_999 &&
+                    it.notification.channelId in setOf(CHANNEL_ID, IslandNotificationChannels.CHANNEL_LIVE_UPDATES)
+            }
+
+        private fun isActiveReminder(context: Context, id: Int): Boolean =
+            activeReminders(context).any { it.id == id }
+
+        fun cancelAllReminders(context: Context) = synchronized(notificationLock) {
+            val manager = context.getSystemService<NotificationManager>() ?: return@synchronized
+            activeReminders(context).forEach { manager.cancel(it.id) }
+        }
+
+        suspend fun syncActivePrivacy(context: Context) {
+            val activeIds = synchronized(notificationLock) {
+                val manager = context.getSystemService<NotificationManager>() ?: return
+                val active = activeReminders(context)
+                if (!ReminderPreferences.isNotificationsEnabled(context)) {
+                    active.forEach { manager.cancel(it.id) }
+                    return
+                }
+                if (BiometricPreferences.isEnabled(context)) {
+                    active.forEach { item ->
+                        val notification = Notification.Builder(context, item.notification.channelId)
+                            .setSmallIcon(R.drawable.ic_notif_card)
+                            .setContentTitle("SpendWise reminder")
+                            .setContentText("Unlock SpendWise to view details")
+                            .setContentIntent(item.notification.contentIntent)
+                            .setOnlyAlertOnce(true)
+                            .setOngoing(item.isOngoing)
+                            .setVisibility(Notification.VISIBILITY_PRIVATE)
+                            .build()
+                        manager.notify(item.id, notification)
+                    }
+                }
+                active.map { it.id }.toSet()
+            }
+            if (activeIds.isNotEmpty()) {
+                sendDueReminders(context, DatabaseProvider.get(context), LocalDate.now(), activeIds = activeIds)
+            }
+        }
+
+        internal fun latestReminderLeadDay(
+            leadTimes: ReminderLeadTimes,
+            dueEpochDay: Long,
+            todayEpochDay: Long,
+            lastEvaluatedEpochDay: Long,
+        ): Long? {
+            if (dueEpochDay < todayEpochDay) return null
+            val previousDay = minOf(lastEvaluatedEpochDay, todayEpochDay - 1L)
+            return listOf(leadTimes.firstDays.toLong(), leadTimes.secondDays.toLong())
+                .filter { dueEpochDay - it in (previousDay + 1L)..todayEpochDay }
+                .minOrNull()
+        }
 
         private fun logError(message: String, error: Throwable) {
             runCatching { Log.e(TAG, "$message (${error::class.java.simpleName})") }
@@ -425,12 +534,13 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             context: Context,
             maturedDeposits: List<FixedDepositEntity>,
             isLocked: Boolean = BiometricPreferences.isEnabled(context),
+            refreshing: Boolean = false,
         ) {
             if (maturedDeposits.isEmpty()) return
             if (!ReminderPreferences.isNotificationsEnabled(context)) return
             maturedDeposits.forEach { fd ->
                 val presentation = ReminderPresentationBuilder.buildFdMaturedCredit(fd = fd, isLocked = isLocked)
-                if (ReminderPreferences.hasBeenNotified(context, presentation.notifKey)) return@forEach
+                if (!refreshing && ReminderPreferences.hasBeenNotified(context, presentation.notifKey)) return@forEach
                 val viewFdPending = buildViewFdPendingIntent(
                     context = context,
                     fdId = fd.id,
@@ -447,6 +557,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     pillTitle = presentation.pillTitle,
                     pillSubtitle = presentation.pillSubtitle,
                     isUrgentPromoted = true,
+                    refreshing = refreshing,
+                    renderedLocked = isLocked,
                     contentIntent = viewFdPending,
                     primaryActionLabel = "View FD",
                     primaryAction = viewFdPending,
@@ -474,6 +586,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             contentIntent: PendingIntent,
             primaryAction: PendingIntent?,
             businessKey: String,
+            refreshing: Boolean,
+            renderedLocked: Boolean,
             primaryActionLabel: String = "Pay Now",
             secondaryAction: IslandActionItem? = null,
             subText: String = "Reminders",
@@ -507,7 +621,11 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            runCatching {
+            synchronized(notificationLock) {
+                if (!ReminderPreferences.isNotificationsEnabled(context) ||
+                    renderedLocked != BiometricPreferences.isEnabled(context) ||
+                    (refreshing && !isActiveReminder(context, notifId))
+                ) return
                 val diag = LiveUpdateNotificationHelper.postDueReminder(
                     context = context,
                     notificationId = notifId,
@@ -519,19 +637,20 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     pillSubtitle = pillSubtitle,
                     isUrgentPromoted = isUrgentPromoted,
                     contentIntent = contentIntent,
-                    payNowAction = primaryAction,
-                    dismissAction = dismissPending,
+                    payNowAction = primaryAction.takeUnless { renderedLocked },
+                    dismissAction = dismissPending.takeUnless { renderedLocked },
                     businessKey = businessKey,
                     primaryActionLabel = primaryActionLabel,
-                    secondaryAction = secondaryAction,
+                    secondaryAction = secondaryAction.takeUnless { renderedLocked },
                     subText = subText,
                     autoCancelOverride = autoCancelOverride,
                     timeoutAfterMs = timeoutAfterMs,
                     hyperOsOngoingOverride = hyperOsOngoingOverride,
                     highlightColorHex = highlightColorHex,
                     diagnosticLabel = diagnosticLabel,
+                    allowReFloat = !refreshing,
                 )
-                if (diag != null) {
+                if (diag != null && !refreshing) {
                     ReminderPreferences.markNotified(context, notifKey)
                 }
             }
@@ -558,14 +677,14 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             database: SpendTrackDatabase,
             cardId: Long,
         ) {
-            val card = runCatching { database.accounts().getById(cardId) }.getOrNull() ?: return
+            val card = database.accounts().getById(cardId) ?: return
             if (!card.isCreditCard) return
             if (card.balancePaise <= 0L) {
                 cancelCardReminder(context, cardId)
                 return
             }
             if (card.statementCycleDay != null) {
-                val txns = runCatching { database.transactions().observeAll().first() }.getOrDefault(emptyList())
+                val txns = database.transactions().observeAll().first()
                 val pending = CreditCardBillCalculator.calculatePendingBill(card, txns)
                 if (pending == null) {
                     cancelCardReminder(context, cardId)
@@ -578,7 +697,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             database: SpendTrackDatabase,
             loanId: Long,
         ) {
-            val loan = runCatching { database.loans().getById(loanId) }.getOrNull() ?: return
+            val loan = database.loans().getById(loanId) ?: return
             if (loan.currentOutstandingPaise <= 0L) {
                 cancelLoanReminder(context, loanId)
             }
@@ -593,21 +712,30 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             onSendReminders: suspend () -> Unit,
         ): Result {
             val criticalResults = listOf(
-                "matureDueDeposits" to runCatching { onMatureDeposits() },
-                "processDueRecurringTransactions" to runCatching { onRecurringTransactions() },
-                "processDueSavingsInterest" to runCatching { onSavingsInterest() },
-                "performDailyBackup" to runCatching { onDailyBackup() },
+                "matureDueDeposits" to runWorkerCatching { onMatureDeposits() },
+                "processDueRecurringTransactions" to runWorkerCatching { onRecurringTransactions() },
+                "processDueSavingsInterest" to runWorkerCatching { onSavingsInterest() },
+                "performDailyBackup" to runWorkerCatching { onDailyBackup() },
             )
             criticalResults.forEach { (stepName, outcome) ->
                 outcome.onFailure { logError("Daily step $stepName failed", it) }
             }
-            runCatching { onUpdateWidgets() }
+            runWorkerCatching { onUpdateWidgets() }
                 .onFailure { logError("Daily widget refresh failed", it) }
-            runCatching { onSendReminders() }
+            runWorkerCatching { onSendReminders() }
                 .onFailure { logError("Daily reminders dispatch failed", it) }
 
             return if (criticalResults.any { it.second.isFailure }) Result.retry() else Result.success()
         }
+
+        private inline fun <T> runWorkerCatching(block: () -> T): kotlin.Result<T> =
+            try {
+                kotlin.Result.success(block())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                kotlin.Result.failure(t)
+            }
 
         internal fun computeNextDueDate(rawDueDay: Int, today: LocalDate): LocalDate {
             val dueDay = rawDueDay.coerceAtLeast(1)
@@ -621,9 +749,9 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
 
         fun schedule(context: Context) {
-            val now = LocalDateTime.now()
+            val now = ZonedDateTime.now()
             // Schedule for 00:05 (5 minutes after midnight) to ensure date has rolled over
-            val nextMidnight = now.toLocalDate().plusDays(1).atTime(0, 5)
+            val nextMidnight = now.toLocalDate().plusDays(1).atTime(0, 5).atZone(now.zone)
             val initialDelayMillis = Duration.between(now, nextMidnight).toMillis().coerceAtLeast(0L)
 
             val workRequest = PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.DAYS)

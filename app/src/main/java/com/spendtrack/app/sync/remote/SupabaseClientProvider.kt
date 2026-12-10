@@ -8,9 +8,9 @@ import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.ktor.client.engine.okhttp.OkHttp
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
@@ -47,13 +47,18 @@ object SupabaseClientProvider {
 
     internal fun isInitializedForTest(): Boolean = cachedClient != null
 
-    fun clear() {
+    suspend fun clear() {
         val toClose = synchronized(lock) {
             cachedClient.also { cachedClient = null }
         }
         if (toClose != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching { toClose.close() }
+            withContext(Dispatchers.IO) {
+                try {
+                    toClose.close()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                }
             }
         }
     }

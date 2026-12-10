@@ -8,6 +8,7 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.reminders.ReminderPreferences
+import com.spendtrack.app.ui.security.BiometricPreferences
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
         val reminderKey = intent.getStringExtra(EXTRA_REMINDER_DISMISS_KEY)
+        if (notificationId >= IslandNotificationIds.CARD_REMINDER_OFFSET && BiometricPreferences.isEnabled(appContext)) return
 
         when (intent.action) {
             ACTION_DISMISS_REMINDER -> {
@@ -64,6 +66,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
                             runCatching {
+                                if (BiometricPreferences.isEnabled(appContext)) return@runCatching
                                 val db = DatabaseProvider.get(appContext)
                                 ReminderActionExecutor.pauseRecurring(db, recurringId)
                                 SpendTrackWidgetUpdater.updateAll(appContext)

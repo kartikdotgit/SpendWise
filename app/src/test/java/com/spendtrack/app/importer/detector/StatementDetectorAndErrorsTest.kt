@@ -177,4 +177,26 @@ class StatementDetectorAndErrorsTest {
         assertTrue(msg.contains("1 file(s) already imported"))
         assertTrue(msg.contains("1 file(s) unsupported format"))
     }
+
+    @Test
+    fun detectFormat_usesWordBoundariesAndAvoidsCounterpartyFalsePositives() {
+        // "INB" inside "RAINBOW" / "COINBASE" must not match SBI_SAVINGS
+        assertEquals(
+            StatementFormat.UNSUPPORTED,
+            StatementDetector.detectFormat("STATEMENT OF ACCOUNT\nRainbow Enterprises Deposit\nCoinbase Receipt"),
+        )
+        // "SLICE" inside "SLICER" must not match SLICE_CREDIT_CARD
+        assertEquals(
+            StatementFormat.UNSUPPORTED,
+            StatementDetector.detectFormat("CREDIT CARD STATEMENT\nKitchen Slicer Shop Rs 500"),
+        )
+        // Kotak statement mentioning SBI UPI counterparty/IFSC must stay KOTAK_SAVINGS
+        val kotakWithSbiUpi = """
+            Account Statement
+            Kotak Mahindra Bank
+            Savings Account Transactions
+            1 01/09/2026 UPI/SBIN0001234/SBI Transfer 500.00 - 1,500.00
+        """.trimIndent()
+        assertEquals(StatementFormat.KOTAK_SAVINGS, StatementDetector.detectFormat(kotakWithSbiUpi))
+    }
 }

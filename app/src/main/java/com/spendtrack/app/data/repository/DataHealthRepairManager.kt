@@ -1,11 +1,10 @@
 package com.spendtrack.app.data.repository
 
 import androidx.room.withTransaction
-import com.spendtrack.app.data.local.SpendTrackDatabase
-import com.spendtrack.app.data.local.TransactionEntity
-import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.*
+import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.sync.*
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
 
 /**
@@ -19,18 +18,19 @@ internal class DataHealthRepairManager(
     private val normalizePersonName: (String) -> String,
 ) {
 
-    suspend fun auditDataHealth(today: LocalDate = LocalDate.now()): DataHealthReport {
-        val accounts = database.accounts().observeAll().first()
-        val categories = database.categories().observeAll().first()
-        val transactions = database.transactions().observeAll().first()
-        val owed = database.owed().observeAll().first()
-        val allocations = database.settlementAllocations().getAll()
-        val cardPayments = database.cardPayments().observeAll().first()
-        val fixedDeposits = database.fixedDeposits().observeAll().first()
-        val recurringSchedules = database.recurringTransactions().observeAll().first()
-        val recurringOccurrences = database.recurringOccurrences().getAll()
-        val merchantRules = runCatching { database.merchantRules().observeAll().first() }.getOrDefault(emptyList())
-        return DataHealthAuditor.analyze(
+    private data class Snapshot(
+        val accounts: List<AccountEntity>,
+        val categories: List<CategoryEntity>,
+        val transactions: List<TransactionEntity>,
+        val owed: List<OwedEntity>,
+        val allocations: List<SettlementAllocationEntity>,
+        val cardPayments: List<CardPaymentEntity>,
+        val fixedDeposits: List<FixedDepositEntity>,
+        val recurringSchedules: List<RecurringTransactionEntity>,
+        val recurringOccurrences: List<RecurringOccurrenceEntity>,
+        val merchantRules: List<MerchantRuleEntity>,
+    ) {
+        fun analyze(today: LocalDate): DataHealthReport = DataHealthAuditor.analyze(
             accounts = accounts,
             categories = categories,
             transactions = transactions,
@@ -45,6 +45,22 @@ internal class DataHealthRepairManager(
         )
     }
 
+    private suspend fun snapshot() = Snapshot(
+        accounts = database.accounts().getAll(),
+        categories = database.categories().getAll(),
+        transactions = database.transactions().getAll(),
+        owed = database.owed().getAll(),
+        allocations = database.settlementAllocations().getAll(),
+        cardPayments = database.cardPayments().getAll(),
+        fixedDeposits = database.fixedDeposits().getAll(),
+        recurringSchedules = database.recurringTransactions().getAll(),
+        recurringOccurrences = database.recurringOccurrences().getAll(),
+        merchantRules = database.merchantRules().getAll(),
+    )
+
+    suspend fun auditDataHealth(today: LocalDate = LocalDate.now()): DataHealthReport =
+        database.withTransaction { snapshot() }.analyze(today)
+
     suspend fun repairDataHealth(today: LocalDate = LocalDate.now()): DataHealthRepairSummary = database.withTransaction {
         var categoryFixed = 0
         var orphanedCategoriesFixed = 0
@@ -55,15 +71,17 @@ internal class DataHealthRepairManager(
         var interestDatesAligned = 0
         var interestAddedPaise = 0L
 
-        val initialReport = auditDataHealth(today)
+        val snapshot = snapshot()
+        val initialReport = snapshot.analyze(today)
+        val linkedOwedTxIds = snapshot.owed.mapNotNullTo(HashSet()) { it.linkedTransactionId }
 
         // 1. Repair category direction mismatches (e.g. 'Return' EXPENSE -> INCOME for INCOME rows)
-        val settlementTxIds = database.settlementAllocations().getAllLinkedTransactionIds().toHashSet()
+        val settlementTxIds = snapshot.allocations.mapTo(HashSet()) { it.settlementTransactionId }
         for (mismatch in initialReport.categoryMismatches) {
             val targetCat = mismatch.suggestedCategory ?: continue
             val tx = mismatch.transaction
             val isLinkedPeerSettlement = tx.id in settlementTxIds ||
-                database.owed().getByLinkedTransactionId(tx.id) != null ||
+                tx.id in linkedOwedTxIds ||
                 (tx.originalExpenseId != null && !tx.isLoanRepayment && tx.isExcludedFromCalculations)
             val nextRecordAsIncome = when {
                 tx.type != TransactionType.INCOME -> tx.recordAsIncome
@@ -88,7 +106,7 @@ internal class DataHealthRepairManager(
             val rule = orphan.merchantRule
             if (tx != null) {
                 val isLinkedPeerSettlement = tx.id in settlementTxIds ||
-                    database.owed().getByLinkedTransactionId(tx.id) != null ||
+                    tx.id in linkedOwedTxIds ||
                     (tx.originalExpenseId != null && !tx.isLoanRepayment && tx.isExcludedFromCalculations)
                 val nextRecordAsIncome = when {
                     tx.type != TransactionType.INCOME -> tx.recordAsIncome
@@ -120,9 +138,8 @@ internal class DataHealthRepairManager(
         }
 
         // 2. Repair malformed owed & legacy duplicate isSettlement rows -> FIFO allocations
-        val currentOwed = database.owed().observeAll().first()
-        val currentTxMap = database.transactions().observeAll().first().associateBy { it.id }
-        val currentAllocTxIds = database.settlementAllocations().getAllLinkedTransactionIds().toHashSet()
+        val currentOwed = snapshot.owed
+        val currentTxMap = snapshot.transactions.associateBy { it.id }
         val openKeysAndDirections = currentOwed
             .filter { !it.isSettlement && it.linkedTransactionId == null && it.amountPaise > 0L }
             .map { normalizePersonName(it.personName) to it.direction }
@@ -131,20 +148,52 @@ internal class DataHealthRepairManager(
         for (entry in currentOwed) {
             val linkedTxId = entry.linkedTransactionId
             val key = normalizePersonName(entry.personName)
-            val isSameDirDuplicate = entry.isSettlement && entry.amountPaise > 0L && (key to entry.direction) in openKeysAndDirections
-            val isUnallocatedLinked = linkedTxId != null &&
+            val linkedTx = linkedTxId?.let { currentTxMap[it] }
+            val expectedTxDirection = linkedTx?.let {
+                SettlementTransactionMatcher.requiredDirectionForTransactionType(it.type)
+            }
+            val isLegacyInvertedCarryOver = entry.isSettlement &&
+                linkedTxId != null &&
                 entry.amountPaise > 0L &&
-                linkedTxId !in currentAllocTxIds &&
+                expectedTxDirection != null &&
+                entry.direction != expectedTxDirection
+            val isSameDirDuplicate = !isLegacyInvertedCarryOver &&
+                entry.isSettlement &&
+                entry.amountPaise > 0L &&
                 (key to entry.direction) in openKeysAndDirections
-            if (isSameDirDuplicate || isUnallocatedLinked) {
+            val isUnallocatedLinked = !isLegacyInvertedCarryOver &&
+                linkedTxId != null &&
+                entry.amountPaise > 0L &&
+                linkedTxId !in settlementTxIds &&
+                (key to entry.direction) in openKeysAndDirections
+            if (isLegacyInvertedCarryOver) {
+                val origAmt = if (entry.originalAmountPaise > 0L) {
+                    entry.originalAmountPaise
+                } else {
+                    entry.amountPaise + entry.repaidAmountPaise
+                }
+                database.updateSyncedOwed(
+                    entry.copy(
+                        isSettlement = false,
+                        linkedTransactionId = null,
+                        sourceTransactionId = linkedTx.id,
+                        dateEpochDay = linkedTx.dateEpochDay,
+                        originalAmountPaise = origAmt,
+                        amountPaise = (origAmt - entry.repaidAmountPaise).coerceAtLeast(0L),
+                    )
+                )
+                malformedOwedFixed++
+            } else if (isSameDirDuplicate || isUnallocatedLinked) {
                 database.smartDeleteOwed(entry)
-                val tx = linkedTxId?.let { currentTxMap[it] }
-                if (tx != null) {
+                if (linkedTx != null) {
                     ensurePerson(entry.personName)
                     val person = database.people().getByNormalizedName(key)
                     if (person != null) {
-                        runCatching {
-                            settlementManager.linkTransactionToSettlementInternal(tx.id, person.id, excludeFromCalculations = true)
+                        try {
+                            settlementManager.linkTransactionToSettlementInternal(linkedTx.id, person.id, excludeFromCalculations = true)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
                         }
                     }
                 }
@@ -180,25 +229,23 @@ internal class DataHealthRepairManager(
         }
 
         // 3. Remove orphaned recurringOccurrences pointing to deleted transactions or schedules
-        val txIdsAfter = database.transactions().observeAll().first().mapTo(HashSet()) { it.id }
-        val scheduleIds = database.recurringTransactions().observeAll().first().mapTo(HashSet()) { it.id }
-        for (occ in database.recurringOccurrences().getAll()) {
-            if (occ.transactionId !in txIdsAfter) {
-                database.smartDeleteRecurringOccurrencesByTransaction(occ.transactionId)
-                orphanedOccurrencesRemoved++
-            } else if (occ.scheduleId !in scheduleIds) {
-                database.smartDeleteRecurringOccurrencesForSchedule(occ.scheduleId)
+        val scheduleIds = snapshot.recurringSchedules.mapTo(HashSet()) { it.id }
+        for (occ in snapshot.recurringOccurrences) {
+            if (occ.transactionId !in currentTxMap || occ.scheduleId !in scheduleIds) {
+                database.smartDeleteRecurringOccurrence(occ)
                 orphanedOccurrencesRemoved++
             }
         }
 
-        // 4. Pair cardPayments cleanly: silently heal FKs for existing matching transfers; never auto-backfill truly unmatched rows
-        val transferTxs = database.transactions().observeAll().first().filter { it.type == TransactionType.TRANSFER }
+        // 4. Pair existing matching transfers without creating transactions.
+        val transferTxs = snapshot.transactions.filter { it.type == TransactionType.TRANSFER }
+        val transfersByPayment = transferTxs.groupBy { Triple(it.accountId, it.destinationAccountId, it.amountPaise) }
         val transferIdSet = transferTxs.mapTo(HashSet()) { it.id }
-        for (cp in database.cardPayments().observeAll().first()) {
+        for (cp in snapshot.cardPayments) {
             if (cp.transactionId != null && cp.transactionId in transferIdSet) continue
             if (cp.sourceAccountId <= 0L || cp.sourceAccountId == cp.cardAccountId) continue
-            val existingTransfer = DataHealthAuditor.findMatchingTransferForCardPayment(cp, transferTxs)
+            val candidates = transfersByPayment[Triple(cp.sourceAccountId, cp.cardAccountId, cp.amountPaise)].orEmpty()
+            val existingTransfer = DataHealthAuditor.findMatchingTransferForCardPayment(cp, candidates)
             if (existingTransfer != null) {
                 database.updateSyncedCardPayment(cp.copy(transactionId = existingTransfer.id))
                 cardPaymentsPaired++
@@ -245,11 +292,15 @@ internal class DataHealthRepairManager(
         require(cp.sourceAccountId > 0L && cp.sourceAccountId != cp.cardAccountId) {
             "Cannot backfill transfer when source and card accounts are missing or identical"
         }
-        val transferTxs = database.transactions().observeAll().first().filter { it.type == TransactionType.TRANSFER }
-        val existingLinked = cp.transactionId?.let { id -> transferTxs.firstOrNull { it.id == id } }
+        val existingLinked = cp.transactionId?.let { database.transactions().getById(it) }
+            ?.takeIf { it.type == TransactionType.TRANSFER }
         if (existingLinked != null) return@withTransaction existingLinked.id
 
-        val matching = DataHealthAuditor.findMatchingTransferForCardPayment(cp, transferTxs)
+        val matching = database.transactions().findCardPaymentTransfers(
+            cp.sourceAccountId, cp.cardAccountId, cp.amountPaise,
+            startDay = cp.dateEpochDay.coerceAtLeast(Long.MIN_VALUE + 1) - 1,
+            endDay = cp.dateEpochDay.coerceAtMost(Long.MAX_VALUE - 1) + 1,
+        ).firstOrNull()
         if (matching != null) {
             database.updateSyncedCardPayment(cp.copy(transactionId = matching.id))
             return@withTransaction matching.id

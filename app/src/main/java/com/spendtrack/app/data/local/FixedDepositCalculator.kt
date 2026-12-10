@@ -1,6 +1,6 @@
 package com.spendtrack.app.data.local
 
-import com.spendtrack.app.ui.formatIndianWholeRupees
+import com.spendtrack.app.domain.formatIndianWholeRupees
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlin.math.pow

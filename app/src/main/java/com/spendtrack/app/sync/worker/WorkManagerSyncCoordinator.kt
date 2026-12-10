@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.await
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.sync.SyncCoordinator
 import com.spendtrack.app.sync.SyncPreferences
@@ -138,6 +139,18 @@ class WorkManagerSyncCoordinator internal constructor(
         const val UNIQUE_WORK_DEBOUNCED = "spendtrack_cloud_sync_debounced"
         const val UNIQUE_WORK_IMMEDIATE = "spendtrack_cloud_sync_immediate"
         const val UNIQUE_WORK_PERIODIC = "spendtrack_cloud_sync_periodic"
+
+        suspend fun cancelAndAwaitSync(context: Context) {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            val cancellations = listOf(
+                wm.cancelUniqueWork(UNIQUE_WORK_DEBOUNCED),
+                wm.cancelUniqueWork(UNIQUE_WORK_IMMEDIATE),
+                wm.cancelUniqueWork(UNIQUE_WORK_PERIODIC),
+            )
+            for (cancellation in cancellations) {
+                cancellation.await()
+            }
+        }
 
         fun observeUiState(
             context: Context,

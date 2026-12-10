@@ -229,6 +229,7 @@ class FakeSyncRemoteTransport(
 ) : SyncRemoteTransport {
     val remoteTables = linkedMapOf<String, LinkedHashMap<String, SyncRemoteDto>>()
     val upsertCalls = mutableListOf<Pair<String, List<SyncRemoteDto>>>()
+    val pullCalls = mutableListOf<Triple<String, Long, String?>>()
     private var serverClock = 10_000L
     private var conflict23505Triggered = false
     private var delayed23505Row: Pair<String, SyncRemoteDto>? = null
@@ -257,6 +258,7 @@ class FakeSyncRemoteTransport(
         limit: Int,
     ): List<SyncRemoteDto> {
         onPullPageHook?.invoke(table)
+        pullCalls += Triple(table, afterServerUpdatedAt, afterSyncId)
         if (forceAuthFailure) throw SyncAuthException("HTTP 401 Unauthorized")
         val all = remoteTables[table]?.values.orEmpty()
             .filter { row ->
@@ -315,6 +317,56 @@ class FakeSyncRemoteTransport(
                 if (activeCategoryMonths.any { it.value.size > 1 }) {
                     throw SyncUniqueConflictException(
                         "duplicate key value violates unique constraint \"uidx_budgets_user_category_month\" (Code: 23505)"
+                    )
+                }
+            } else if (table == SyncTables.OWED) {
+                val activeLinkedTxs = simulated.values
+                    .map { it as OwedRemoteDto }
+                    .filter { it.deletedAt == null && it.linkedTransactionSyncId != null }
+                    .groupBy { it.linkedTransactionSyncId!! }
+                if (activeLinkedTxs.any { it.value.size > 1 }) {
+                    throw SyncUniqueConflictException(
+                        "duplicate key value violates unique constraint \"uidx_owed_user_linked_tx\" (Code: 23505)"
+                    )
+                }
+            } else if (table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                val activeAllocPairs = simulated.values
+                    .map { it as SettlementAllocationRemoteDto }
+                    .filter { it.deletedAt == null }
+                    .groupBy { it.settlementTransactionSyncId to it.owedSyncId }
+                if (activeAllocPairs.any { it.value.size > 1 }) {
+                    throw SyncUniqueConflictException(
+                        "duplicate key value violates unique constraint \"uidx_settlement_allocations_user_tx_owed\" (Code: 23505)"
+                    )
+                }
+            } else if (table == SyncTables.PEOPLE) {
+                val activeNormalizedNames = simulated.values
+                    .map { it as PersonRemoteDto }
+                    .filter { it.deletedAt == null }
+                    .groupBy { it.normalizedName }
+                if (activeNormalizedNames.any { it.value.size > 1 }) {
+                    throw SyncUniqueConflictException(
+                        "duplicate key value violates unique constraint \"uidx_people_user_normalized_name\" (Code: 23505)"
+                    )
+                }
+            } else if (table == SyncTables.RECURRING_OCCURRENCES) {
+                val activeScheduleDays = simulated.values
+                    .map { it as RecurringOccurrenceRemoteDto }
+                    .filter { it.deletedAt == null }
+                    .groupBy { it.scheduleSyncId to it.occurrenceEpochDay }
+                if (activeScheduleDays.any { it.value.size > 1 }) {
+                    throw SyncUniqueConflictException(
+                        "duplicate key value violates unique constraint \"uidx_recurring_occurrences_user_schedule_day\" (Code: 23505)"
+                    )
+                }
+            } else if (table == SyncTables.MERCHANT_RULES) {
+                val activeMerchants = simulated.values
+                    .map { it as MerchantRuleRemoteDto }
+                    .filter { it.deletedAt == null }
+                    .groupBy { it.normalizedMerchant }
+                if (activeMerchants.any { it.value.size > 1 }) {
+                    throw SyncUniqueConflictException(
+                        "duplicate key value violates unique constraint \"uidx_merchant_rules_user_normalized\" (Code: 23505)"
                     )
                 }
             }

@@ -8,6 +8,7 @@ import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.RecurringOccurrenceEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.RecurringTransactionScheduler
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -150,8 +151,7 @@ internal class FixedDepositAndRecurringManager(
         val interestPaise = (fd.maturityAmountPaise - fd.principalPaise).coerceAtLeast(0L)
         if (interestPaise > 0L) {
             val expectedHash = "fd_maturity:${fd.syncId}"
-            val alreadyPosted = runCatching { database.syncQueries().getTransactionByExternalHash(expectedHash) }
-                .getOrNull()
+            val alreadyPosted = database.syncQueries().getTransactionByExternalHash(expectedHash)
                 ?.takeIf { it.deletedAt == null } != null
             if (!alreadyPosted) {
                 val category = database.ensureIncomeCategory(name = "Interest")
@@ -193,25 +193,117 @@ internal class FixedDepositAndRecurringManager(
         matured
     }
 
+    private suspend fun validateRecurringSchedule(schedule: RecurringTransactionEntity) {
+        require(schedule.description.isNotBlank()) { "Description cannot be blank" }
+        require(schedule.amountPaise > 0L) { "Amount must be positive" }
+        if (schedule.endDateEpochDay != null) {
+            require(schedule.endDateEpochDay >= schedule.startDateEpochDay) {
+                "End date cannot be before start date"
+            }
+        }
+        require(schedule.nextOccurrenceEpochDay >= schedule.startDateEpochDay) {
+            "Next occurrence cannot be before start date"
+        }
+        val account = database.accounts().getById(schedule.accountId) ?: error("Choose a valid account")
+        if (schedule.type == TransactionType.TRANSFER) {
+            val destinationId = schedule.destinationAccountId
+            require(destinationId != null && destinationId > 0L && destinationId != schedule.accountId) {
+                "Source and destination accounts must be valid and different for a transfer"
+            }
+            val destAccount = database.accounts().getById(destinationId) ?: error("Choose a valid destination account")
+            require(
+                SliceAccountPolicy.canReceiveTransaction(
+                    target = destAccount,
+                    type = TransactionType.TRANSFER,
+                    sourceAccount = account,
+                )
+            ) {
+                "Slice Atom pockets can only receive transfers from a non-Atom Slice savings account"
+            }
+        } else {
+            require(
+                SliceAccountPolicy.canReceiveTransaction(
+                    target = account,
+                    type = schedule.type,
+                    isSystemInterest = false,
+                )
+            ) {
+                if (schedule.type == TransactionType.INCOME) {
+                    "Slice Atom pockets cannot receive external income"
+                } else {
+                    "Slice Atom pockets cannot have direct external expenses"
+                }
+            }
+            if (schedule.categoryId > 0L) {
+                val category = database.categories().getById(schedule.categoryId) ?: error("Choose a valid category")
+                val expectedIncome = schedule.type == TransactionType.INCOME
+                require(category.isIncomeCategory == expectedIncome) {
+                    "Category '${category.name}' is an ${if (category.isIncomeCategory) "Income" else "Expense"} category and cannot be used for ${schedule.type}"
+                }
+            }
+        }
+    }
+
     suspend fun addRecurringTransaction(schedule: RecurringTransactionEntity, todayEpochDay: Long = LocalDate.now().toEpochDay()): Long = database.withTransaction {
-        val id = database.recurringTransactions().insert(schedule)
+        validateRecurringSchedule(schedule)
+        val normalized = schedule.copy(description = schedule.description.trim())
+        val id = database.recurringTransactions().insert(normalized)
         notifySyncMutation(SyncTables.RECURRING_TRANSACTIONS)
-        val saved = schedule.copy(id = id)
+        val saved = normalized.copy(id = id)
         if (saved.isEnabled && saved.nextOccurrenceEpochDay <= todayEpochDay) {
             processDueRecurringSchedule(saved, todayEpochDay)
         }
         id
     }
 
+    internal suspend fun addRecurringScheduleForExistingTransactionInternal(
+        existingTransaction: TransactionEntity,
+        schedule: RecurringTransactionEntity,
+        todayEpochDay: Long = LocalDate.now().toEpochDay(),
+    ): Long {
+        validateRecurringSchedule(schedule)
+        val normalized = schedule.copy(description = schedule.description.trim())
+        val id = database.recurringTransactions().insert(normalized)
+        notifySyncMutation(SyncTables.RECURRING_TRANSACTIONS)
+        var saved = normalized.copy(id = id)
+        if (saved.startDateEpochDay == existingTransaction.dateEpochDay && existingTransaction.id > 0L) {
+            database.recurringOccurrences().insert(
+                RecurringOccurrenceEntity(
+                    scheduleId = id,
+                    occurrenceEpochDay = existingTransaction.dateEpochDay,
+                    transactionId = existingTransaction.id,
+                )
+            )
+            notifySyncMutation(SyncTables.RECURRING_OCCURRENCES)
+            val nextDate = RecurringTransactionScheduler.calculateNextOccurrence(
+                startDate = LocalDate.ofEpochDay(saved.startDateEpochDay),
+                currentOccurrence = LocalDate.ofEpochDay(existingTransaction.dateEpochDay),
+                frequency = saved.frequency,
+            ).toEpochDay()
+            saved = if (saved.endDateEpochDay != null && nextDate > saved.endDateEpochDay) {
+                saved.copy(isEnabled = false, nextOccurrenceEpochDay = nextDate)
+            } else {
+                saved.copy(nextOccurrenceEpochDay = nextDate)
+            }
+            database.updateSyncedRecurringTransaction(saved)
+        }
+        if (saved.isEnabled && saved.nextOccurrenceEpochDay <= todayEpochDay) {
+            processDueRecurringSchedule(saved, todayEpochDay)
+        }
+        return id
+    }
+
     suspend fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = database.withTransaction {
-        val previous = database.recurringTransactions().getById(schedule.id)
+        val previous = database.recurringTransactions().getById(schedule.id) ?: error("Recurring schedule not found")
+        validateRecurringSchedule(schedule)
         database.updateSyncedRecurringTransaction(
             schedule.copy(
-                syncId = previous?.syncId ?: schedule.syncId,
-                syncStatus = previous?.syncStatus ?: schedule.syncStatus,
-                updatedAt = previous?.updatedAt ?: schedule.updatedAt,
-                serverUpdatedAt = previous?.serverUpdatedAt ?: schedule.serverUpdatedAt,
-                deletedAt = previous?.deletedAt ?: schedule.deletedAt,
+                description = schedule.description.trim(),
+                syncId = previous.syncId,
+                syncStatus = previous.syncStatus,
+                updatedAt = previous.updatedAt,
+                serverUpdatedAt = previous.serverUpdatedAt,
+                deletedAt = previous.deletedAt,
             )
         )
     }
@@ -236,18 +328,36 @@ internal class FixedDepositAndRecurringManager(
         val dueSchedules = database.recurringTransactions().getDueSchedules(todayEpochDay)
         var count = 0
         val processedIds = mutableListOf<Long>()
+        val earliestChangeByAccount = mutableMapOf<Long, Long>()
         for (schedule in dueSchedules) {
-            val generated = processDueRecurringSchedule(schedule, todayEpochDay)
+            val generated = processDueRecurringSchedule(schedule, todayEpochDay, earliestChangeByAccount)
             count += generated
             processedIds.add(schedule.id)
         }
+        refreshRecurringBalanceHistory(earliestChangeByAccount)
         RecurringProcessingResult(
             generatedCount = count,
             processedScheduleIds = processedIds,
         )
     }
 
-    private suspend fun processDueRecurringSchedule(schedule: RecurringTransactionEntity, todayEpochDay: Long): Int {
+    private suspend fun processDueRecurringSchedule(schedule: RecurringTransactionEntity, todayEpochDay: Long) {
+        val earliestChangeByAccount = mutableMapOf<Long, Long>()
+        processDueRecurringSchedule(schedule, todayEpochDay, earliestChangeByAccount)
+        refreshRecurringBalanceHistory(earliestChangeByAccount)
+    }
+
+    private suspend fun refreshRecurringBalanceHistory(earliestChangeByAccount: Map<Long, Long>) {
+        for ((accountId, earliestDay) in earliestChangeByAccount) {
+            onBalanceHistoryChanged(accountId, earliestDay)
+        }
+    }
+
+    private suspend fun processDueRecurringSchedule(
+        schedule: RecurringTransactionEntity,
+        todayEpochDay: Long,
+        earliestChangeByAccount: MutableMap<Long, Long>,
+    ): Int {
         var generatedCount = 0
         var currentNext = schedule.nextOccurrenceEpochDay
         val startDate = LocalDate.ofEpochDay(schedule.startDateEpochDay)
@@ -255,36 +365,59 @@ internal class FixedDepositAndRecurringManager(
 
         while (currentNext <= todayEpochDay && (schedule.endDateEpochDay == null || currentNext <= schedule.endDateEpochDay)) {
             val expectedHash = "recurring:${schedule.syncId}:$currentNext"
-            val alreadyByHash = runCatching { database.syncQueries().getTransactionByExternalHash(expectedHash) }
-                .getOrNull()
+            val alreadyByHash = database.syncQueries().getTransactionByExternalHash(expectedHash)
                 ?.takeIf { it.deletedAt == null }
-            val alreadyGenerated = database.recurringOccurrences().hasOccurrence(schedule.id, currentNext)
-            if (!alreadyGenerated && alreadyByHash == null) {
-                val category = database.categories().getById(schedule.categoryId)
-                val transaction = TransactionEntity(
-                    dateEpochDay = currentNext,
-                    description = schedule.description,
-                    amountPaise = schedule.amountPaise,
-                    categoryId = schedule.categoryId,
-                    accountId = schedule.accountId,
-                    type = schedule.type,
-                    isShared = schedule.isShared,
-                    mySharePaise = schedule.mySharePaise,
-                    sharedWith = schedule.sharedWith,
-                    destinationAccountId = schedule.destinationAccountId,
-                    recordAsIncome = category?.recordAsIncome ?: true,
-                    externalHash = expectedHash,
-                )
-                val txId = addTransactionFn(transaction)
-                database.recurringOccurrences().insert(
-                    RecurringOccurrenceEntity(
-                        scheduleId = schedule.id,
-                        occurrenceEpochDay = currentNext,
-                        transactionId = txId
+            val existingOccurrence = database.syncQueries().getRecurringOccurrenceByScheduleAndDay(schedule.id, currentNext)
+            val alreadyGenerated = existingOccurrence != null && existingOccurrence.deletedAt == null
+            if (!alreadyGenerated && (existingOccurrence != null || alreadyByHash == null)) {
+                val txId = alreadyByHash?.id ?: run {
+                    val category = database.categories().getById(schedule.categoryId)
+                    val transaction = TransactionEntity(
+                        dateEpochDay = currentNext,
+                        description = schedule.description,
+                        amountPaise = schedule.amountPaise,
+                        categoryId = schedule.categoryId,
+                        accountId = schedule.accountId,
+                        type = schedule.type,
+                        isShared = schedule.isShared,
+                        mySharePaise = schedule.mySharePaise,
+                        sharedWith = schedule.sharedWith,
+                        destinationAccountId = schedule.destinationAccountId,
+                        recordAsIncome = category?.recordAsIncome ?: true,
+                        externalHash = expectedHash,
                     )
-                )
+                    val insertedId = addTransactionFn(transaction)
+                    generatedCount++
+                    if (!transaction.isAutomatedInterestCredit()) {
+                        earliestChangeByAccount.merge(transaction.accountId, currentNext, ::minOf)
+                    }
+                    if (transaction.type == TransactionType.TRANSFER) {
+                        transaction.destinationAccountId?.let { id ->
+                            earliestChangeByAccount.merge(id, currentNext, ::minOf)
+                        }
+                    }
+                    insertedId
+                }
+                if (existingOccurrence != null) {
+                    val now = System.currentTimeMillis()
+                    database.recurringOccurrences().update(
+                        existingOccurrence.copy(
+                            transactionId = txId,
+                            deletedAt = null,
+                            updatedAt = now,
+                            syncStatus = existingOccurrence.syncStatus.nextOnRevive(existingOccurrence.serverUpdatedAt),
+                        )
+                    )
+                } else {
+                    database.recurringOccurrences().insert(
+                        RecurringOccurrenceEntity(
+                            scheduleId = schedule.id,
+                            occurrenceEpochDay = currentNext,
+                            transactionId = txId
+                        )
+                    )
+                }
                 notifySyncMutation(SyncTables.RECURRING_OCCURRENCES)
-                generatedCount++
             }
 
             val nextDate = RecurringTransactionScheduler.calculateNextOccurrence(

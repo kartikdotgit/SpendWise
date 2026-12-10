@@ -9,6 +9,18 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AccountDao {
+    @Query("SELECT * FROM accounts WHERE deletedAt IS NULL AND isCreditCard = 0 AND isSliceAtom = 0 AND (name LIKE '%slice%' OR bank LIKE '%slice%')")
+    suspend fun getMainSliceAccounts(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE parentAccountId = :parentId AND deletedAt IS NULL")
+    suspend fun getChildren(parentId: Long): List<AccountEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM accounts WHERE deletedAt IS NULL)")
+    suspend fun hasAccounts(): Boolean
+
+    @Query("SELECT * FROM accounts WHERE deletedAt IS NULL ORDER BY isCreditCard ASC, name ASC")
+    suspend fun getAll(): List<AccountEntity>
+
     @Query("SELECT * FROM accounts WHERE deletedAt IS NULL ORDER BY isCreditCard ASC, name ASC")
     fun observeAll(): Flow<List<AccountEntity>>
     @Insert suspend fun insert(entity: AccountEntity): Long
@@ -23,6 +35,15 @@ interface AccountDao {
 
 @Dao
 interface CategoryDao {
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND isIncomeCategory = 1 AND (name COLLATE NOCASE IN (:names) OR TRIM(externalKey) IN (:externalKeys)) ORDER BY isSystemFallback DESC, name ASC")
+    suspend fun findIncomeCategories(names: List<String>, externalKeys: List<String>): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND isIncomeCategory = :isIncome AND id != :excludedId ORDER BY isSystemFallback DESC, name ASC")
+    suspend fun getByDirectionExcluding(isIncome: Boolean, excludedId: Long): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY isSystemFallback DESC, name ASC")
+    suspend fun getAll(): List<CategoryEntity>
+
     @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY isSystemFallback DESC, name ASC")
     fun observeAll(): Flow<List<CategoryEntity>>
     @Query("SELECT COUNT(*) FROM categories WHERE deletedAt IS NULL") suspend fun count(): Int
@@ -47,6 +68,12 @@ data class TransactionEpochDay(
 
 @Dao
 interface TransactionDao {
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND type = 'TRANSFER' AND accountId = :sourceId AND destinationAccountId = :cardId AND amountPaise = :amountPaise AND dateEpochDay BETWEEN :startDay AND :endDay ORDER BY dateEpochDay DESC, id DESC")
+    suspend fun findCardPaymentTransfers(sourceId: Long, cardId: Long, amountPaise: Long, startDay: Long, endDay: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL ORDER BY dateEpochDay DESC, id DESC")
+    suspend fun getAll(): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL ORDER BY dateEpochDay DESC, id DESC")
     fun observeAll(): Flow<List<TransactionEntity>>
     @Insert suspend fun insert(entity: TransactionEntity): Long
@@ -73,7 +100,7 @@ interface TransactionDao {
         """
         UPDATE transactions
         SET recordAsIncome = :recordAsIncome,
-            updatedAt = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+            updatedAt = :nowMs,
             syncStatus = CASE WHEN syncStatus = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END
         WHERE categoryId = :categoryId
           AND deletedAt IS NULL
@@ -82,7 +109,7 @@ interface TransactionDao {
           AND (originalExpenseId IS NULL OR isLoanRepayment = 1)
         """
     )
-    suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean)
+    suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean, nowMs: Long)
 }
 
 @Dao
@@ -116,6 +143,9 @@ interface LoanDao {
 
 @Dao
 interface OwedDao {
+    @Query("SELECT * FROM owed WHERE linkedTransactionId = :transactionId AND deletedAt IS NULL")
+    suspend fun getAllByLinkedTransactionId(transactionId: Long): List<OwedEntity>
+
     @Query("SELECT * FROM owed WHERE deletedAt IS NULL ORDER BY personName ASC")
     fun observeAll(): Flow<List<OwedEntity>>
     @Insert suspend fun insert(entity: OwedEntity): Long
@@ -178,6 +208,12 @@ interface PersonDao {
 
 @Dao
 interface CardPaymentDao {
+    @Query("SELECT * FROM card_payments WHERE deletedAt IS NULL AND cardAccountId = :cardId AND sourceAccountId = :sourceId AND amountPaise = :amountPaise AND dateEpochDay = :dateEpochDay")
+    suspend fun findMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long): List<CardPaymentEntity>
+
+    @Query("SELECT * FROM card_payments WHERE deletedAt IS NULL ORDER BY dateEpochDay DESC, id DESC")
+    suspend fun getAll(): List<CardPaymentEntity>
+
     @Query("SELECT * FROM card_payments WHERE deletedAt IS NULL ORDER BY dateEpochDay DESC, id DESC")
     fun observeAll(): Flow<List<CardPaymentEntity>>
     @Insert suspend fun insert(entity: CardPaymentEntity): Long
@@ -200,6 +236,9 @@ interface CardPaymentDao {
 @Dao
 interface FixedDepositDao {
     @Query("SELECT * FROM fixed_deposits WHERE deletedAt IS NULL ORDER BY status ASC, maturityDateEpochDay ASC")
+    suspend fun getAll(): List<FixedDepositEntity>
+
+    @Query("SELECT * FROM fixed_deposits WHERE deletedAt IS NULL ORDER BY status ASC, maturityDateEpochDay ASC")
     fun observeAll(): Flow<List<FixedDepositEntity>>
     @Query("SELECT * FROM fixed_deposits WHERE id = :id AND deletedAt IS NULL") suspend fun getById(id: Long): FixedDepositEntity?
     @Query("SELECT * FROM fixed_deposits WHERE status = 'ACTIVE' AND maturityDateEpochDay <= :todayEpochDay AND deletedAt IS NULL")
@@ -215,6 +254,9 @@ interface FixedDepositDao {
 
 @Dao
 interface RecurringTransactionDao {
+    @Query("SELECT * FROM recurring_transactions WHERE deletedAt IS NULL ORDER BY isEnabled DESC, nextOccurrenceEpochDay ASC, id DESC")
+    suspend fun getAll(): List<RecurringTransactionEntity>
+
     @Query("SELECT * FROM recurring_transactions WHERE deletedAt IS NULL ORDER BY isEnabled DESC, nextOccurrenceEpochDay ASC, id DESC")
     fun observeAll(): Flow<List<RecurringTransactionEntity>>
 

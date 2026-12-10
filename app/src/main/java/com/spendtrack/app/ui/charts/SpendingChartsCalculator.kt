@@ -236,9 +236,10 @@ object SpendingChartsCalculator {
         }
 
         val totalExpense = buckets.sumOf { it.expensePaise }
+        val activeBucketCount = buckets.count { it.startEpochDay <= it.endEpochDay }.coerceAtLeast(1)
         val avgExpense = if (buckets.isNotEmpty() && totalExpense > 0L) {
             BigDecimal.valueOf(totalExpense)
-                .divide(BigDecimal.valueOf(buckets.size.toLong()), 0, RoundingMode.HALF_UP)
+                .divide(BigDecimal.valueOf(activeBucketCount.toLong()), 0, RoundingMode.HALF_UP)
                 .longValueExact()
         } else {
             0L

@@ -70,9 +70,11 @@ object EmailNotificationParser {
         RegexOption.IGNORE_CASE
     )
     private val expenseCueRegex = Regex(
-        """\b(?:debited|debit\s+alert|spent|paid\s+to|paid|sent\s+to|sent|amt\s+sent|withdrawn|charged|purchase|auto[\s-]?debited|autopay\s+debited|trf\s+to|used\s+for(?:\s+a\s+transaction)?|was\s+used\s+for|thank\s+you\s+for\s+using)\b""",
+        """\b(?:debited|debit\s+alert|spent|sent\s+to|sent|amt\s+sent|withdrawn|charged|auto[\s-]?debited|autopay\s+debited|trf\s+to|used\s+for(?:\s+a\s+transaction)?|was\s+used\s+for|thank\s+you\s+for\s+using)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val genericExpenseCueRegex = Regex("""\b(?:paid|purchase)\b""", RegexOption.IGNORE_CASE)
+
     private val incomeCueRegex = Regex(
         """\b(?:credited|credit\s+alert|received\s+from|received|refund(?:ed)?|cashback|deposited|interest\s+cr\.?|interest\s+credited|money\s+received|you've\s+got|you\s+have\s+received|payment\s+received)\b""",
         RegexOption.IGNORE_CASE
@@ -193,7 +195,7 @@ object EmailNotificationParser {
         if (promoRegex.containsMatchIn(combinedNoSub)) {
             return EmailParseOutcome.Ignored(RejectionReason.PROMOTIONAL_OFFER, "Email matched promotional offer")
         }
-        if (requestMandateRegex.containsMatchIn(combinedNoSub)) {
+        if (requestMandateRegex.containsMatchIn(combinedNoSub) || OfflineTransactionParser.isScheduledMandate(combinedNoSub)) {
             return EmailParseOutcome.Ignored(RejectionReason.PAYMENT_REQUEST_OR_MANDATE, "Email matched payment request or mandate")
         }
         if (failedRegex.containsMatchIn(combinedNoSub) ||
@@ -240,7 +242,8 @@ object EmailNotificationParser {
         // Unambiguous direction check
         val hasExplicitTransfer = explicitTransferRegex.containsMatchIn(textWithoutEmails)
         val isRefundCredit = refundCreditCueRegex.containsMatchIn(textWithoutEmails)
-        val hasExpenseCue = expenseCueRegex.containsMatchIn(textWithoutEmails)
+        val hasExplicitExpenseCue = expenseCueRegex.containsMatchIn(textWithoutEmails)
+        val hasExpenseCue = hasExplicitExpenseCue || genericExpenseCueRegex.containsMatchIn(textWithoutEmails)
         val hasIncomeCue = incomeCueRegex.containsMatchIn(textWithoutEmails)
         val hasPotentialInternalSliceTransferCue = accounts.any { it.isSliceAtom && !it.isCreditCard } &&
             Regex("""\bslice\b""", RegexOption.IGNORE_CASE).containsMatchIn(textWithoutEmails) &&
@@ -250,7 +253,7 @@ object EmailNotificationParser {
             return EmailParseOutcome.Ignored(RejectionReason.NOT_A_TRANSACTION, "Email direction is ambiguous")
         }
 
-        val isCreditLeg = isRefundCredit || (!hasExpenseCue && hasIncomeCue)
+        val isCreditLeg = isRefundCredit || (!hasExplicitExpenseCue && hasIncomeCue)
         val isDebitLeg = !isCreditLeg && hasExpenseCue
 
         // Extract reference, VPA, and merchant
@@ -308,9 +311,8 @@ object EmailNotificationParser {
             hasSelfTransferCue -> TransactionType.TRANSFER
             accountMatchResult.destinationAccountId != null &&
                 accountMatchResult.destinationAccountId != accountMatchResult.sourceAccountId -> TransactionType.TRANSFER
-            isRefundCredit -> TransactionType.INCOME
-            hasExpenseCue -> TransactionType.EXPENSE
-            hasIncomeCue -> TransactionType.INCOME
+            isCreditLeg -> TransactionType.INCOME
+            isDebitLeg -> TransactionType.EXPENSE
             else -> return EmailParseOutcome.Ignored(RejectionReason.NOT_A_TRANSACTION, "Ambiguous email transaction type")
         }
 

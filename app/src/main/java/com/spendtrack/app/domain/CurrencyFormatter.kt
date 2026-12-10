@@ -1,11 +1,7 @@
-package com.spendtrack.app.ui
+package com.spendtrack.app.domain
 
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
-import java.util.Locale
 
 private fun formatIndianIntegerPart(absRupees: Long): String {
     val rupeeStr = absRupees.toString()
@@ -54,8 +50,9 @@ fun money(paise: Long): String = formatIndianMoney(paise)
 /**
  * Parses a percentage string (e.g. "1.15" or "7.75%") into exact integer basis points via BigDecimal.
  */
-fun parsePercentBps(text: String): Int =
-    parsePaise(text.trim().removeSuffix("%")).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+fun parsePercentBps(text: String): Int? =
+    parsePaise(text.trim().removeSuffix("%"))?.coerceAtLeast(0L)
+        ?.takeIf { it <= Int.MAX_VALUE.toLong() }?.toInt()
 
 /**
  * Formats paise as a plain signed decimal rupee string for form field prefill (e.g. -105L -> "-1.05").
@@ -74,50 +71,16 @@ fun formatPaiseInput(paise: Long): String = BigDecimal.valueOf(paise, 2).toPlain
  *   "1500.50" -> 150050L
  *   "-50.25" -> -5025L
  *
- * Malformed or blank text safely returns 0L.
+ * Malformed or blank text returns 0L. Amounts outside the Long paise range return null.
  */
-fun parsePaise(text: String): Long {
+fun parsePaise(text: String): Long? {
     val trimmed = text.trim().removePrefix("₹").trim().replace(",", "")
-    if (trimmed.isEmpty()) return 0L
-    return try {
-        val bd = BigDecimal(trimmed)
-        bd.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact()
-    } catch (_: Exception) {
-        0L
-    }
+    val amount = trimmed.toBigDecimalOrNull() ?: return 0L
+    if (amount <= MIN_ROUNDABLE_RUPEES || amount >= MAX_ROUNDABLE_RUPEES) return null
+    if (amount.abs() < HALF_PAISE_IN_RUPEES) return 0L
+    return amount.setScale(2, RoundingMode.HALF_UP).unscaledValue().longValueExact()
 }
 
-/**
- * Formats an epoch-day integer into a localized "d MMM yyyy" string.
- *
- * If the input epochDay is invalid or out of range, safely returns "—"
- * without throwing an exception or re-running the failing date operation.
- */
-fun formatEpochDate(epochDay: Long): String = try {
-    val d = LocalDate.ofEpochDay(epochDay)
-    "${d.dayOfMonth} ${d.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())} ${d.year}"
-} catch (_: Exception) {
-    "—"
-}
-
-/**
- * Formats an epoch-day integer with the full month name (e.g. "26 November 2026").
- */
-fun formatFullEpochDate(epochDay: Long): String = try {
-    val d = LocalDate.ofEpochDay(epochDay)
-    "${d.dayOfMonth} ${d.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${d.year}"
-} catch (_: Exception) {
-    "—"
-}
-
-private val ddMmmYyyyFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
-
-/**
- * Formats an epoch-day integer into "dd-MMM-yyyy" (e.g. "26-Nov-2026").
- */
-fun formatDdMmmYyyy(epochDay: Long): String = try {
-    LocalDate.ofEpochDay(epochDay).format(ddMmmYyyyFormatter)
-} catch (_: Exception) {
-    "—"
-}
-
+private val HALF_PAISE_IN_RUPEES = BigDecimal("0.005")
+private val MIN_ROUNDABLE_RUPEES = BigDecimal.valueOf(Long.MIN_VALUE, 2) - HALF_PAISE_IN_RUPEES
+private val MAX_ROUNDABLE_RUPEES = BigDecimal.valueOf(Long.MAX_VALUE, 2) + HALF_PAISE_IN_RUPEES

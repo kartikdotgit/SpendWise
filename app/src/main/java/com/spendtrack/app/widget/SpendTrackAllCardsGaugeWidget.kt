@@ -2,9 +2,12 @@ package com.spendtrack.app.widget
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -17,6 +20,8 @@ import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
+import androidx.glance.currentState
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
@@ -38,11 +43,12 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
-import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.dashboard.CreditCardUsageSummary
 import com.spendtrack.app.ui.security.BiometricPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 class SpendTrackAllCardsGaugeWidget : GlanceAppWidget() {
 
@@ -56,24 +62,40 @@ class SpendTrackAllCardsGaugeWidget : GlanceAppWidget() {
         setOf(COMPACT, STANDARD, EXPANDED)
     )
 
+    override val stateDefinition = PreferencesGlanceStateDefinition
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val db = DatabaseProvider.get(context)
-        val initialAccounts = runCatching { db.accounts().observeAll().first() }.getOrDefault(emptyList())
-        val isLocked = BiometricPreferences.isEnabled(context)
+        val initiallyLocked = BiometricPreferences.isEnabled(context)
+        val initialAccounts = WidgetDataProvider.observeGaugeAccounts(context, initiallyLocked).first()
 
         provideContent {
-            val accounts by remember { db.accounts().observeAll() }.collectAsState(initial = initialAccounts)
+            val refresh = currentState(WIDGET_REFRESH_KEY)
+            val isLocked = BiometricPreferences.isEnabled(context)
+            val loadedAccounts by remember(refresh, isLocked) {
+                WidgetDataProvider.observeGaugeAccounts(context, isLocked)
+            }.collectAsState(initial = initialAccounts)
+            val accounts = if (isLocked) emptyList() else loadedAccounts.orEmpty()
             val creditCards = accounts.filter { it.isCreditCard }
             val summary = CreditCardUsageCalculator.calculateCombined(accounts)
 
             GlanceTheme {
                 CreditCardMeterGaugeWidgetContent(
                     title = "All Credit Cards",
-                    badgeText = if (creditCards.size == 1) "1 card" else "${creditCards.size} cards",
+                    badgeText = when {
+                        isLocked -> "Locked"
+                        loadedAccounts == null -> "Unavailable"
+                        creditCards.size == 1 -> "1 card"
+                        else -> "${creditCards.size} cards"
+                    },
                     summary = summary,
                     cardSelected = creditCards.isNotEmpty(),
                     isLocked = isLocked,
-                    emptyMessage = if (creditCards.isEmpty()) "Add a credit card in SpendWise" else "Set credit limits in Accounts",
+                    isUnavailable = loadedAccounts == null,
+                    emptyMessage = when {
+                        loadedAccounts == null -> "SpendWise data unavailable"
+                        creditCards.isEmpty() -> "Add a credit card in SpendWise"
+                        else -> "Set credit limits in Accounts"
+                    },
                     clickIntent = buildWidgetLaunchIntent(context, action = "accounts"),
                 )
             }
@@ -88,18 +110,24 @@ internal fun CreditCardMeterGaugeWidgetContent(
     summary: CreditCardUsageSummary,
     cardSelected: Boolean = true,
     isLocked: Boolean,
+    isUnavailable: Boolean = false,
     emptyMessage: String,
     clickIntent: Intent,
 ) {
     val context = LocalContext.current
     val size = LocalSize.current
     val isCompact = size.height < 130.dp || size.width < 200.dp
-    val gaugeBitmap = CardGaugeBitmapRenderer.render(
-        context = context,
-        summary = summary,
-        cardSelected = cardSelected,
-        isLocked = isLocked,
-    )
+    val gaugeBitmap = if (!isLocked && isUnavailable) null else {
+        // Reset the old image immediately when the input or lock state changes.
+        key(summary, cardSelected, isLocked) {
+            val bitmap by produceState<Bitmap?>(null, context) {
+                value = withContext(Dispatchers.Default) {
+                    CardGaugeBitmapRenderer.render(context, summary, cardSelected, isLocked)
+                }
+            }
+            bitmap
+        }
+    }
 
     Column(
         modifier = GlanceModifier
@@ -155,17 +183,19 @@ internal fun CreditCardMeterGaugeWidgetContent(
                 .defaultWeight(),
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                provider = ImageProvider(gaugeBitmap),
-                contentDescription = "$title usage meter gauge",
-                contentScale = ContentScale.Fit,
-                modifier = GlanceModifier.fillMaxSize(),
-            )
+            if (gaugeBitmap != null) {
+                Image(
+                    provider = ImageProvider(gaugeBitmap),
+                    contentDescription = "$title usage meter gauge",
+                    contentScale = ContentScale.Fit,
+                    modifier = GlanceModifier.fillMaxSize(),
+                )
+            }
         }
 
         Spacer(GlanceModifier.height(if (isCompact) 4.dp else 6.dp))
 
-        if (summary.hasConfiguredLimit) {
+        if (isLocked || summary.hasConfiguredLimit) {
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Vertical.CenterVertically,

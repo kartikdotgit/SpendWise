@@ -12,14 +12,15 @@ import java.util.Locale
 import java.util.concurrent.Executor
 
 /**
- * Single pure-JVM Room v27 contract fake for all SpendWise unit tests.
+ * Single pure-JVM Room v28 contract fake for all SpendWise unit tests.
  *
  * Enforces:
  * - Active `deletedAt IS NULL` filtering and exact SQL ordering across all 19 DAOs.
  * - Unfiltered tombstone visibility in [SyncQueryDao] for sync revival/dirty tracking.
- * - Room v27 uniqueness (`syncId`, `people.normalizedName`, `recurring_occurrences.(scheduleId, occurrenceEpochDay)`)
- *   while allowing non-unique tombstones on `owed.linkedTransactionId` and
- *   `settlement_allocations.(settlementTransactionId, owedId)`.
+ * - Room v28 uniqueness (`syncId`, `categories.externalKey`, `transactions.externalHash`,
+ *   `budgets.(categoryId, monthKey)`, `merchant_rules.normalizedMerchant`) while allowing non-unique
+ *   tombstones on `people.normalizedName`, `recurring_occurrences.(scheduleId, occurrenceEpochDay)`,
+ *   `owed.linkedTransactionId`, and `settlement_allocations.(settlementTransactionId, owedId)`.
  * - Transactional rollback across nested or top-level `withTransaction` failures.
  * - Reactive [MutableStateFlow] emissions on every mutation and rollback.
  */
@@ -279,6 +280,17 @@ class FakeSpendTrackDatabase(
 
     // ---------- 1. AccountDao ----------
     private val _accounts = object : AccountDao {
+        override suspend fun getMainSliceAccounts(): List<AccountEntity> =
+            accountsFlow.value.filter(SliceAccountPolicy::isMainSliceSavingsAccount)
+
+        override suspend fun getChildren(parentId: Long): List<AccountEntity> =
+            accountsFlow.value.filter { it.parentAccountId == parentId }
+
+        override suspend fun hasAccounts(): Boolean =
+            accountsFlow.value.isNotEmpty()
+
+        override suspend fun getAll(): List<AccountEntity> = accountsFlow.value
+
         override fun observeAll(): Flow<List<AccountEntity>> = accountsFlow
         override suspend fun insert(entity: AccountEntity): Long {
             val id = nextId(accountsList, accountsList.map { it.id }, entity.id)
@@ -315,6 +327,14 @@ class FakeSpendTrackDatabase(
 
     // ---------- 2. CategoryDao ----------
     private val _categories = object : CategoryDao {
+        override suspend fun findIncomeCategories(names: List<String>, externalKeys: List<String>): List<CategoryEntity> =
+            categoriesFlow.value.filter { c -> c.isIncomeCategory && (names.any { it.equals(c.name, ignoreCase = true) } || c.externalKey?.trim() in externalKeys) }
+
+        override suspend fun getByDirectionExcluding(isIncome: Boolean, excludedId: Long): List<CategoryEntity> =
+            categoriesFlow.value.filter { it.isIncomeCategory == isIncome && it.id != excludedId }
+
+        override suspend fun getAll(): List<CategoryEntity> = categoriesFlow.value
+
         override fun observeAll(): Flow<List<CategoryEntity>> = categoriesFlow
         override suspend fun count(): Int = categoriesList.count { it.deletedAt == null }
         override suspend fun insert(entity: CategoryEntity): Long {
@@ -362,6 +382,11 @@ class FakeSpendTrackDatabase(
 
     // ---------- 3. TransactionDao ----------
     private val _transactions = object : TransactionDao {
+        override suspend fun findCardPaymentTransfers(sourceId: Long, cardId: Long, amountPaise: Long, startDay: Long, endDay: Long): List<TransactionEntity> =
+            transactionsFlow.value.filter { it.type == TransactionType.TRANSFER && it.accountId == sourceId && it.destinationAccountId == cardId && it.amountPaise == amountPaise && it.dateEpochDay in startDay..endDay }
+
+        override suspend fun getAll(): List<TransactionEntity> = transactionsFlow.value
+
         override fun observeAll(): Flow<List<TransactionEntity>> = transactionsFlow
         override suspend fun insert(entity: TransactionEntity): Long {
             val id = nextId(transactionsList, transactionsList.map { it.id }, entity.id)
@@ -414,10 +439,9 @@ class FakeSpendTrackDatabase(
                 .filter { it.deletedAt == null && it.id in idSet }
                 .map { TransactionEpochDay(it.id, it.dateEpochDay) }
         }
-        override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean) {
+        override suspend fun updateRecordAsIncomeForCategory(categoryId: Long, recordAsIncome: Boolean, nowMs: Long) {
             val allocatedTxIds = allocationsList.filter { it.deletedAt == null }.mapTo(HashSet()) { it.settlementTransactionId }
             val linkedOwedTxIds = owedList.filter { it.deletedAt == null }.mapNotNullTo(HashSet()) { it.linkedTransactionId }
-            val now = clock()
             var changed = false
             for (i in transactionsList.indices) {
                 val tx = transactionsList[i]
@@ -429,7 +453,7 @@ class FakeSpendTrackDatabase(
                 ) {
                     transactionsList[i] = tx.copy(
                         recordAsIncome = recordAsIncome,
-                        updatedAt = now,
+                        updatedAt = nowMs,
                         syncStatus = tx.syncStatus.nextOnLocalUpdate(),
                     )
                     changed = true
@@ -512,6 +536,9 @@ class FakeSpendTrackDatabase(
 
     // ---------- 6. OwedDao ----------
     private val _owed = object : OwedDao {
+        override suspend fun getAllByLinkedTransactionId(transactionId: Long): List<OwedEntity> =
+            owedFlow.value.filter { it.linkedTransactionId == transactionId }
+
         override fun observeAll(): Flow<List<OwedEntity>> = owedFlow
         override suspend fun insert(entity: OwedEntity): Long {
             val id = nextId(owedList, owedList.map { it.id }, entity.id)
@@ -631,9 +658,6 @@ class FakeSpendTrackDatabase(
             val id = nextId(peopleList, peopleList.map { it.id }, person.id)
             check(peopleList.none { it.id == id }) { "PRIMARY KEY constraint failed: people.id ($id)" }
             checkUniqueSyncIdOnInsert(peopleList, person.syncId, "people")
-            check(peopleList.none { it.normalizedName == person.normalizedName }) {
-                "UNIQUE constraint failed: people.normalizedName (${person.normalizedName})"
-            }
             peopleList += person.copy(id = id)
             notifyAllFlows()
             return id
@@ -642,9 +666,6 @@ class FakeSpendTrackDatabase(
             val idx = peopleList.indexOfFirst { it.id == person.id }
             if (idx >= 0) {
                 checkUniqueSyncIdOnUpdate(peopleList, person.syncId, person.id, { it.id }, "people")
-                check(peopleList.none { it.id != person.id && it.normalizedName == person.normalizedName }) {
-                    "UNIQUE constraint failed: people.normalizedName (${person.normalizedName})"
-                }
                 peopleList[idx] = person
                 notifyAllFlows()
             }
@@ -661,6 +682,11 @@ class FakeSpendTrackDatabase(
 
     // ---------- 9. CardPaymentDao ----------
     private val _cardPayments = object : CardPaymentDao {
+        override suspend fun findMatching(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long): List<CardPaymentEntity> =
+            cardPaymentsFlow.value.filter { it.cardAccountId == cardId && it.sourceAccountId == sourceId && it.amountPaise == amountPaise && it.dateEpochDay == dateEpochDay }
+
+        override suspend fun getAll(): List<CardPaymentEntity> = cardPaymentsFlow.value
+
         override fun observeAll(): Flow<List<CardPaymentEntity>> = cardPaymentsFlow
         override suspend fun insert(entity: CardPaymentEntity): Long {
             val id = nextId(cardPaymentsList, cardPaymentsList.map { it.id }, entity.id)
@@ -719,6 +745,8 @@ class FakeSpendTrackDatabase(
 
     // ---------- 10. FixedDepositDao ----------
     private val _fixedDeposits = object : FixedDepositDao {
+        override suspend fun getAll(): List<FixedDepositEntity> = fixedDepositsFlow.value
+
         override fun observeAll(): Flow<List<FixedDepositEntity>> = fixedDepositsFlow
         override suspend fun getById(id: Long): FixedDepositEntity? =
             fixedDepositsList.firstOrNull { it.id == id && it.deletedAt == null }
@@ -763,6 +791,8 @@ class FakeSpendTrackDatabase(
 
     // ---------- 11. RecurringTransactionDao ----------
     private val _recurringTransactions = object : RecurringTransactionDao {
+        override suspend fun getAll(): List<RecurringTransactionEntity> = recurringTransactionsFlow.value
+
         override fun observeAll(): Flow<List<RecurringTransactionEntity>> = recurringTransactionsFlow
         override suspend fun getById(id: Long): RecurringTransactionEntity? =
             recurringTransactionsList.firstOrNull { it.id == id && it.deletedAt == null }
@@ -811,9 +841,6 @@ class FakeSpendTrackDatabase(
             val id = nextId(recurringOccurrencesList, recurringOccurrencesList.map { it.id }, entity.id)
             check(recurringOccurrencesList.none { it.id == id }) { "PRIMARY KEY constraint failed: recurring_occurrences.id ($id)" }
             checkUniqueSyncIdOnInsert(recurringOccurrencesList, entity.syncId, "recurring_occurrences")
-            check(recurringOccurrencesList.none { it.scheduleId == entity.scheduleId && it.occurrenceEpochDay == entity.occurrenceEpochDay }) {
-                "UNIQUE constraint failed: recurring_occurrences.(scheduleId, occurrenceEpochDay) (${entity.scheduleId}, ${entity.occurrenceEpochDay})"
-            }
             recurringOccurrencesList += entity.copy(id = id)
             notifyAllFlows()
             return id
@@ -823,11 +850,6 @@ class FakeSpendTrackDatabase(
             val idx = recurringOccurrencesList.indexOfFirst { it.id == entity.id }
             if (idx >= 0) {
                 checkUniqueSyncIdOnUpdate(recurringOccurrencesList, entity.syncId, entity.id, { it.id }, "recurring_occurrences")
-                check(recurringOccurrencesList.none {
-                    it.id != entity.id && it.scheduleId == entity.scheduleId && it.occurrenceEpochDay == entity.occurrenceEpochDay
-                }) {
-                    "UNIQUE constraint failed: recurring_occurrences.(scheduleId, occurrenceEpochDay) (${entity.scheduleId}, ${entity.occurrenceEpochDay})"
-                }
                 recurringOccurrencesList[idx] = entity
                 notifyAllFlows()
             }
@@ -960,6 +982,9 @@ class FakeSpendTrackDatabase(
             postedAt: Long,
         ): List<PendingTransactionEntity> =
             pendingTransactionsList.filter { it.sourcePackage == sourcePackage && it.postedAt == postedAt }
+        override suspend fun hasSnapshotDigest(digest: String): Boolean =
+            pendingTransactionsList.any { it.snapshotDigests?.contains(digest) == true }
+
         override suspend fun insert(entity: PendingTransactionEntity): Long {
             val id = nextId(pendingTransactionsList, pendingTransactionsList.map { it.id }, entity.id)
             pendingTransactionsList += entity.copy(id = id)
@@ -982,6 +1007,11 @@ class FakeSpendTrackDatabase(
 
     // ---------- 15. MerchantRuleDao ----------
     private val _merchantRules = object : MerchantRuleDao {
+        override suspend fun getByCategoryId(categoryId: Long): List<MerchantRuleEntity> =
+            merchantRulesFlow.value.filter { it.categoryId == categoryId }
+
+        override suspend fun getAll(): List<MerchantRuleEntity> = merchantRulesFlow.value
+
         override fun observeAll(): Flow<List<MerchantRuleEntity>> = merchantRulesFlow
         override suspend fun getByMerchant(normalizedMerchant: String): MerchantRuleEntity? =
             merchantRulesList.firstOrNull { it.normalizedMerchant == normalizedMerchant && it.deletedAt == null }
@@ -1076,6 +1106,11 @@ class FakeSpendTrackDatabase(
 
     // ---------- 19. SyncQueryDao ----------
     private val _syncQueries = object : SyncQueryDao {
+        override suspend fun hasDirtyCategoryReferences(categoryId: Long): Boolean =
+            getDirtyTransactions().any { it.categoryId == categoryId } ||
+                getDirtyBudgets().any { it.categoryId == categoryId } ||
+                getDirtyRecurringTransactions().any { it.categoryId == categoryId }
+
         override fun observePendingCount(): Flow<Int> = pendingSyncCountFlow
 
         override suspend fun getAccountMappings(): List<IdSyncMapping> =
@@ -1092,16 +1127,26 @@ class FakeSpendTrackDatabase(
             recurringTransactionsList.map { IdSyncMapping(it.id, it.syncId) }
 
         override suspend fun getDirtyAccounts(): List<AccountEntity> =
-            accountsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            accountsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<AccountEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getAccountBySyncId(syncId: String): AccountEntity? =
             accountsList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getAccountBySyncIds(syncIds: List<String>): List<AccountEntity> =
+            accountsList.filter { it.syncId in syncIds }
         override suspend fun getActiveAccounts(): List<AccountEntity> =
             accountsList.filter { it.deletedAt == null }.sortedBy { it.id }
 
         override suspend fun getDirtyCategories(): List<CategoryEntity> =
-            categoriesList.filter { it.syncStatus != SyncStatus.SYNCED }
+            categoriesList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<CategoryEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getCategoryBySyncId(syncId: String): CategoryEntity? =
             categoriesList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getCategoryBySyncIds(syncIds: List<String>): List<CategoryEntity> =
+            categoriesList.filter { it.syncId in syncIds }
         override suspend fun getCategoryByExternalKey(externalKey: String): CategoryEntity? =
             categoriesList
                 .filter { it.externalKey == externalKey }
@@ -1111,9 +1156,14 @@ class FakeSpendTrackDatabase(
             categoriesList.filter { it.deletedAt == null }.sortedBy { it.id }
 
         override suspend fun getDirtyTransactions(): List<TransactionEntity> =
-            transactionsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            transactionsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<TransactionEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getTransactionBySyncId(syncId: String): TransactionEntity? =
             transactionsList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getTransactionBySyncIds(syncIds: List<String>): List<TransactionEntity> =
+            transactionsList.filter { it.syncId in syncIds }
         override suspend fun getTransactionByExternalHash(externalHash: String): TransactionEntity? =
             transactionsList
                 .filter { it.externalHash == externalHash }
@@ -1125,9 +1175,14 @@ class FakeSpendTrackDatabase(
             transactionsList.filter { it.deletedAt == null && it.type != TransactionType.TRANSFER && it.categoryId > 0L }.sortedBy { it.id }
 
         override suspend fun getDirtyBudgets(): List<BudgetEntity> =
-            budgetsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            budgetsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<BudgetEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getBudgetBySyncId(syncId: String): BudgetEntity? =
             budgetsList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getBudgetBySyncIds(syncIds: List<String>): List<BudgetEntity> =
+            budgetsList.filter { it.syncId in syncIds }
         override suspend fun getBudgetByCategoryAndMonth(categoryId: Long, monthKey: String): BudgetEntity? =
             budgetsList
                 .filter { it.categoryId == categoryId && it.monthKey == monthKey }
@@ -1137,14 +1192,24 @@ class FakeSpendTrackDatabase(
             budgetsList.filter { it.deletedAt == null }.sortedBy { it.id }
 
         override suspend fun getDirtyLoans(): List<LoanEntity> =
-            loansList.filter { it.syncStatus != SyncStatus.SYNCED }
+            loansList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<LoanEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getLoanBySyncId(syncId: String): LoanEntity? =
             loansList.firstOrNull { it.syncId == syncId }
 
+        override suspend fun getLoanBySyncIds(syncIds: List<String>): List<LoanEntity> =
+            loansList.filter { it.syncId in syncIds }
+
         override suspend fun getDirtyOwed(): List<OwedEntity> =
-            owedList.filter { it.syncStatus != SyncStatus.SYNCED }
+            owedList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<OwedEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getOwedBySyncId(syncId: String): OwedEntity? =
             owedList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getOwedBySyncIds(syncIds: List<String>): List<OwedEntity> =
+            owedList.filter { it.syncId in syncIds }
         override suspend fun getOwedByLinkedTransactionIncludingDeleted(linkedTransactionId: Long): OwedEntity? =
             owedList
                 .filter { it.linkedTransactionId == linkedTransactionId }
@@ -1159,9 +1224,14 @@ class FakeSpendTrackDatabase(
             owedList.filter { it.sourceTransactionId == sourceTransactionId && it.deletedAt == null }
 
         override suspend fun getDirtySettlementAllocations(): List<SettlementAllocationEntity> =
-            allocationsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            allocationsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<SettlementAllocationEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getSettlementAllocationBySyncId(syncId: String): SettlementAllocationEntity? =
             allocationsList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getSettlementAllocationBySyncIds(syncIds: List<String>): List<SettlementAllocationEntity> =
+            allocationsList.filter { it.syncId in syncIds }
         override suspend fun getSettlementAllocationByTxAndOwed(txId: Long, owedId: Long): SettlementAllocationEntity? =
             allocationsList
                 .filter { it.settlementTransactionId == txId && it.owedId == owedId }
@@ -1169,40 +1239,84 @@ class FakeSpendTrackDatabase(
                 .firstOrNull()
 
         override suspend fun getDirtyPeople(): List<PersonEntity> =
-            peopleList.filter { it.syncStatus != SyncStatus.SYNCED }
+            peopleList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<PersonEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getPersonBySyncId(syncId: String): PersonEntity? =
             peopleList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getPersonBySyncIds(syncIds: List<String>): List<PersonEntity> =
+            peopleList.filter { it.syncId in syncIds }
         override suspend fun getPersonByNormalizedNameIncludingDeleted(normalizedName: String): PersonEntity? =
-            peopleList.firstOrNull { it.normalizedName == normalizedName }
+            peopleList
+                .filter { it.normalizedName == normalizedName }
+                .sortedWith(
+                    compareByDescending<PersonEntity> { it.deletedAt == null }
+                        .thenByDescending { it.updatedAt }
+                        .thenBy { it.id }
+                )
+                .firstOrNull()
 
         override suspend fun getDirtyCardPayments(): List<CardPaymentEntity> =
-            cardPaymentsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            cardPaymentsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<CardPaymentEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getCardPaymentBySyncId(syncId: String): CardPaymentEntity? =
             cardPaymentsList.firstOrNull { it.syncId == syncId }
 
+        override suspend fun getCardPaymentBySyncIds(syncIds: List<String>): List<CardPaymentEntity> =
+            cardPaymentsList.filter { it.syncId in syncIds }
+
         override suspend fun getDirtyFixedDeposits(): List<FixedDepositEntity> =
-            fixedDepositsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            fixedDepositsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<FixedDepositEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getFixedDepositBySyncId(syncId: String): FixedDepositEntity? =
             fixedDepositsList.firstOrNull { it.syncId == syncId }
 
+        override suspend fun getFixedDepositBySyncIds(syncIds: List<String>): List<FixedDepositEntity> =
+            fixedDepositsList.filter { it.syncId in syncIds }
+
         override suspend fun getDirtyRecurringTransactions(): List<RecurringTransactionEntity> =
-            recurringTransactionsList.filter { it.syncStatus != SyncStatus.SYNCED }
+            recurringTransactionsList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<RecurringTransactionEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getRecurringTransactionBySyncId(syncId: String): RecurringTransactionEntity? =
             recurringTransactionsList.firstOrNull { it.syncId == syncId }
 
+        override suspend fun getRecurringTransactionBySyncIds(syncIds: List<String>): List<RecurringTransactionEntity> =
+            recurringTransactionsList.filter { it.syncId in syncIds }
+
         override suspend fun getDirtyRecurringOccurrences(): List<RecurringOccurrenceEntity> =
-            recurringOccurrencesList.filter { it.syncStatus != SyncStatus.SYNCED }
+            recurringOccurrencesList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<RecurringOccurrenceEntity> { it.deletedAt != null }.thenBy { it.id })
         override suspend fun getRecurringOccurrenceBySyncId(syncId: String): RecurringOccurrenceEntity? =
             recurringOccurrencesList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getRecurringOccurrenceBySyncIds(syncIds: List<String>): List<RecurringOccurrenceEntity> =
+            recurringOccurrencesList.filter { it.syncId in syncIds }
         override suspend fun getRecurringOccurrenceByScheduleAndDay(scheduleId: Long, occurrenceEpochDay: Long): RecurringOccurrenceEntity? =
-            recurringOccurrencesList.firstOrNull { it.scheduleId == scheduleId && it.occurrenceEpochDay == occurrenceEpochDay }
+            recurringOccurrencesList
+                .filter { it.scheduleId == scheduleId && it.occurrenceEpochDay == occurrenceEpochDay }
+                .sortedWith(
+                    compareByDescending<RecurringOccurrenceEntity> { it.deletedAt == null }
+                        .thenByDescending { it.updatedAt }
+                        .thenBy { it.id }
+                )
+                .firstOrNull()
         override suspend fun getActiveRecurringOccurrences(): List<RecurringOccurrenceEntity> =
             recurringOccurrencesList.filter { it.deletedAt == null }.sortedBy { it.id }
 
         override suspend fun getDirtyMerchantRules(): List<MerchantRuleEntity> =
-            merchantRulesList.filter { it.syncStatus != SyncStatus.SYNCED }
+            merchantRulesList
+                .filter { it.syncStatus != SyncStatus.SYNCED }
+                .sortedWith(compareByDescending<MerchantRuleEntity> { it.deletedAt != null }.thenBy { it.normalizedMerchant })
         override suspend fun getMerchantRuleBySyncId(syncId: String): MerchantRuleEntity? =
             merchantRulesList.firstOrNull { it.syncId == syncId }
+
+        override suspend fun getMerchantRuleBySyncIds(syncIds: List<String>): List<MerchantRuleEntity> =
+            merchantRulesList.filter { it.syncId in syncIds }
         override suspend fun getMerchantRuleIncludingDeleted(normalizedMerchant: String): MerchantRuleEntity? =
             merchantRulesList.firstOrNull { it.normalizedMerchant == normalizedMerchant }
         override suspend fun getActiveMerchantRules(): List<MerchantRuleEntity> =

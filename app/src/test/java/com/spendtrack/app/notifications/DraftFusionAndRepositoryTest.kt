@@ -15,6 +15,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
 
 class DraftFusionAndRepositoryTest {
 
@@ -234,6 +236,57 @@ class DraftFusionAndRepositoryTest {
         assertEquals(TransactionType.TRANSFER, pairedTransfer.type)
         assertEquals(1L, pairedTransfer.matchedAccountId)
         assertEquals(2L, pairedTransfer.destinationAccountId)
+    }
+
+    @Test
+    fun editedDraftUsesLedgerDateAndRetainsOriginalSnapshot() = runTest {
+        val accountId = db.accounts().insert(TestFixtures.account(name = "HDFC", bank = "HDFC", maskedNumber = "9001"))
+        val alert = TestFixtures.capturedNotification("HDFC Bank", "Rs 150 spent at North Cafe from A/c XX9001")
+        val draft = (draftRepo.ingestNotification(alert) as CaptureResult.Created).draft
+        val zone = ZoneId.systemDefault()
+        val originalDate = Instant.ofEpochMilli(alert.postedAt).atZone(zone).toLocalDate()
+        val editedDay = originalDate.minusDays(3).toEpochDay()
+        val approved = draftRepo.approveDraftWithEditedTransaction(
+            draftId = draft.id,
+            editedTransaction = TransactionEntity(
+                dateEpochDay = editedDay,
+                amountPaise = draft.amountPaise,
+                description = draft.merchantName,
+                accountId = accountId,
+                categoryId = categoriesByKey.getValue("default_expense_food_dining").id,
+            ),
+        ) as ApproveResult.Approved
+
+        assertEquals(editedDay, Instant.ofEpochMilli(approved.draft.postedAt).atZone(zone).toLocalDate().toEpochDay())
+        assertTrue(draftRepo.hasCapturedNotificationSnapshot(alert.sourcePackage, alert.postedAt, alert.preferredBody))
+    }
+
+    @Test
+    fun finalizedMerchantMatchRequiresMoreThanGenericCafeOrHotelToken() = runTest {
+        val accountId = db.accounts().insert(
+            TestFixtures.account(name = "HDFC Savings", bank = "HDFC", maskedNumber = "9001", balancePaise = 100_000L)
+        )
+        val postedAt = TestFixtures.FIXED_NOW_MS
+        val day = Instant.ofEpochMilli(postedAt).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+        val foodCategoryId = categoriesByKey.getValue("default_expense_food_dining").id
+        for ((generic, amount) in listOf("Cafe" to 12_500L, "Hotel" to 25_000L)) {
+            financeRepo.addTransaction(
+                TransactionEntity(
+                    dateEpochDay = day,
+                    description = "North $generic",
+                    amountPaise = amount,
+                    categoryId = foodCategoryId,
+                    accountId = accountId,
+                )
+            )
+            val result = draftRepo.ingestNotification(
+                TestFixtures.capturedNotification(
+                    "HDFC Bank",
+                    "Rs ${amount / 100} spent at $generic from A/c XX9001",
+                ),
+            )
+            assertTrue("Capture lost for $generic: $result", result is CaptureResult.Created)
+        }
     }
 
     @Test

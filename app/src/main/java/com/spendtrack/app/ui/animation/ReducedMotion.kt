@@ -4,15 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.compositionLocalOf
 
 /**
  * Checks whether system animations or reduced-motion accessibility preferences are active.
@@ -46,21 +38,7 @@ fun isReducedMotionEnabled(context: Context): Boolean {
     return !animatorsEnabled
 }
 
+val LocalReducedMotion = compositionLocalOf { false }
+
 @Composable
-fun rememberReducedMotionEnabled(): Boolean {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var reduced by remember(context) { mutableStateOf(isReducedMotionEnabled(context)) }
-
-    DisposableEffect(context, lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                reduced = isReducedMotionEnabled(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    return reduced
-}
+fun rememberReducedMotionEnabled(): Boolean = LocalReducedMotion.current

@@ -76,7 +76,7 @@ class FakeSpendTrackDatabaseContractTest {
     }
 
     @Test
-    fun v27Constraints_enforceUniqueSyncIdPeopleAndOccurrences_whileAllowingNonUniqueTombstones() = runBlocking {
+    fun v28Constraints_enforceUniqueSyncId_whileAllowingNonUniqueTombstonesAcrossAllNaturalKeys() = runBlocking {
         val db = FakeSpendTrackDatabase()
         val accId = db.accounts().insert(TestFixtures.account(name = "Bank", syncId = "acc-1"))
         val txId = db.transactions().insert(TestFixtures.tx(accountId = accId))
@@ -88,27 +88,23 @@ class FakeSpendTrackDatabaseContractTest {
             }
         }
 
-        // People normalizedName unique even across soft-deleted tombstones
-        db.people().insert(PersonEntity(name = "Rohan", normalizedName = "rohan", deletedAt = 1_000L))
-        assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                db.people().insert(PersonEntity(name = "ROHAN", normalizedName = "rohan", deletedAt = null))
-            }
-        }
+        // Room v28: people.normalizedName allows tombstones alongside an active row
+        val deletedPersonId = db.people().insert(PersonEntity(name = "Rohan", normalizedName = "rohan", deletedAt = 1_000L, updatedAt = 1_000L))
+        val activePersonId = db.people().insert(PersonEntity(name = "ROHAN", normalizedName = "rohan", deletedAt = null, updatedAt = 2_000L))
+        assertNotEquals(deletedPersonId, activePersonId)
+        assertEquals(activePersonId, db.syncQueries().getPersonByNormalizedNameIncludingDeleted("rohan")?.id)
 
-        // RecurringOccurrence (scheduleId, occurrenceEpochDay) unique even with tombstone
-        db.recurringOccurrences().insert(
-            RecurringOccurrenceEntity(scheduleId = 10L, occurrenceEpochDay = 20_000L, transactionId = txId, deletedAt = 500L)
+        // Room v28: recurring_occurrences.(scheduleId, occurrenceEpochDay) allows tombstones alongside an active row
+        val deletedOccId = db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(scheduleId = 10L, occurrenceEpochDay = 20_000L, transactionId = txId, deletedAt = 500L, updatedAt = 500L)
         )
-        assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                db.recurringOccurrences().insert(
-                    RecurringOccurrenceEntity(scheduleId = 10L, occurrenceEpochDay = 20_000L, transactionId = txId, deletedAt = null)
-                )
-            }
-        }
+        val activeOccId = db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(scheduleId = 10L, occurrenceEpochDay = 20_000L, transactionId = txId, deletedAt = null, updatedAt = 1_500L)
+        )
+        assertNotEquals(deletedOccId, activeOccId)
+        assertEquals(activeOccId, db.syncQueries().getRecurringOccurrenceByScheduleAndDay(10L, 20_000L)?.id)
 
-        // Owed.linkedTransactionId and SettlementAllocation.(settlementTransactionId, owedId) allow tombstones + active in v27
+        // Owed.linkedTransactionId and SettlementAllocation.(settlementTransactionId, owedId) allow tombstones + active
         val owed1 = db.owed().insert(
             OwedEntity(personName = "Rohan", amountPaise = 500L, direction = OwedDirection.OWED_TO_ME, linkedTransactionId = txId, isSettlement = true, deletedAt = 100L)
         )
@@ -157,9 +153,10 @@ class FakeSpendTrackDatabaseContractTest {
             OwedEntity(personName = "B", amountPaise = 100L, direction = OwedDirection.OWED_TO_ME, linkedTransactionId = owedLinkedId, isSettlement = true)
         )
 
-        db.transactions().updateRecordAsIncomeForCategory(catId, recordAsIncome = false)
+        db.transactions().updateRecordAsIncomeForCategory(catId, recordAsIncome = false, nowMs = 9_999L)
 
         assertFalse(db.transactions().getById(directIncomeId)!!.recordAsIncome)
+        assertEquals(9_999L, db.transactions().getById(directIncomeId)!!.updatedAt)
         assertEquals(SyncStatus.PENDING_UPDATE, db.transactions().getById(directIncomeId)!!.syncStatus)
         assertFalse(db.transactions().getById(loanRepayId)!!.recordAsIncome)
         // Excluded from cascade:

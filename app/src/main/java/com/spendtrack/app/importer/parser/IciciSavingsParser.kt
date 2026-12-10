@@ -4,7 +4,6 @@ import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.importer.normalization.MerchantNormalizer
-import com.spendtrack.app.ui.parsePaise
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -15,6 +14,14 @@ class IciciSavingsParser : StatementParser {
     private val dateFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.US)
     private val dateRegex = Regex("""^\s*\d+\s+(\d{2}\.\d{2}\.\d{4})\s+""")
     private val amountRegex = Regex("""([\d,]+\.\d{2})\s+([\d,]+\.\d{2})""")
+    private val creditCueRegex = Regex(
+        """\b(?:CR|CREDIT|CREDITED|DEPOSIT|SALARY|REFUND|CASHBACK|INTEREST|REVERSAL|DIVIDEND)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val creditCardCueRegex = Regex("""\bCREDIT\s*CARD\b""", RegexOption.IGNORE_CASE)
+
+    private fun hasCreditCue(narration: String): Boolean =
+        !creditCardCueRegex.containsMatchIn(narration) && creditCueRegex.containsMatchIn(narration)
 
     override fun parse(rawText: String, sourceFilename: String): List<NormalizedTransaction> {
         return parseText(rawText, sourceFilename)
@@ -42,8 +49,8 @@ class IciciSavingsParser : StatementParser {
                         val amountStr = match.groupValues[1]
                         val balanceStr = match.groupValues[2]
 
-                        val parsedAmt = parsePaise(amountStr)
-                        val parsedBal = parsePaise(balanceStr)
+                        val parsedAmt = parseStatementPaise(amountStr)
+                        val parsedBal = parseStatementPaise(balanceStr)
 
                         balanceAfterPaise = parsedBal
                         amountPaise = parsedAmt
@@ -61,13 +68,12 @@ class IciciSavingsParser : StatementParser {
                                 parsedBal == prevBalance - parsedAmt -> Direction.DEBIT
                                 parsedBal > prevBalance -> Direction.CREDIT
                                 parsedBal < prevBalance -> Direction.DEBIT
-                                isSalary || fullNarration.contains("Deposit", ignoreCase = true) ||
-                                    fullNarration.contains("CR", ignoreCase = true) -> Direction.CREDIT
+                                isSalary || hasCreditCue(fullNarration) -> Direction.CREDIT
                                 else -> Direction.DEBIT
                             }
                         } else {
                             // First transaction
-                            if (parsedBal == parsedAmt || isSalary || fullNarration.contains("Deposit", ignoreCase = true) || fullNarration.contains("CR", ignoreCase = true)) {
+                            if (parsedBal == parsedAmt || isSalary || hasCreditCue(fullNarration)) {
                                 direction = Direction.CREDIT
                             } else {
                                 direction = Direction.DEBIT

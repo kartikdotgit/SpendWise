@@ -9,6 +9,7 @@ import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.testutil.TestFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -124,5 +125,89 @@ class SyncEntityAdapterTest {
             syncId = "b-1", userId = userId, categorySyncId = "missing-cat-sync", monthKey = "2026-12", limitPaise = 100L, updatedAt = 10L,
         )
         assertNull(SyncEntityMapper.budgetFromRemote(remoteBudget, emptyMapper))
+    }
+
+    @Test
+    fun syncEntityMapper_rejectsUnknownEnumValuesWithExplicitException() {
+        val db = FakeSpendTrackDatabase()
+        val mapper = SyncIdMapper(db.syncQueries()).apply {
+            register(SyncTables.CATEGORIES, 10L, "cat-sync-10")
+            register(SyncTables.ACCOUNTS, 1L, "acc-sync-1")
+            register(SyncTables.TRANSACTIONS, 20L, "tx-sync-20")
+            register(SyncTables.OWED, 30L, "owed-sync-30")
+        }
+
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.transactionFromRemote(
+                TransactionRemoteDto(
+                    syncId = "tx-bad", userId = userId, dateEpochDay = 20_800L,
+                    description = "Bad", amountPaise = 100L, categorySyncId = "cat-sync-10",
+                    accountSyncId = "acc-sync-1", type = "CRYPTO_SWAP", updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.owedFromRemote(
+                OwedRemoteDto(
+                    syncId = "owed-bad", userId = userId, personName = "Alex",
+                    amountPaise = 500L, direction = "NEITHER", updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.settlementAllocationFromRemote(
+                SettlementAllocationRemoteDto(
+                    syncId = "alloc-bad", userId = userId, settlementTransactionSyncId = "tx-sync-20",
+                    owedSyncId = "owed-sync-30", appliedPaise = 100L, personName = "Alex",
+                    direction = "SIDEWAYS", dateEpochDay = 20_800L, updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.fixedDepositFromRemote(
+                FixedDepositRemoteDto(
+                    syncId = "fd-bad", userId = userId, name = "FD",
+                    linkedAccountSyncId = "acc-sync-1", principalPaise = 10_000L, interestRateBps = 700,
+                    startDateEpochDay = 20_000L, maturityDateEpochDay = 20_365L, maturityAmountPaise = 10_700L,
+                    status = "FROZEN", updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.fixedDepositFromRemote(
+                FixedDepositRemoteDto(
+                    syncId = "fd-bad-freq", userId = userId, name = "FD",
+                    linkedAccountSyncId = "acc-sync-1", principalPaise = 10_000L, interestRateBps = 700,
+                    startDateEpochDay = 20_000L, maturityDateEpochDay = 20_365L, maturityAmountPaise = 10_700L,
+                    compoundingFrequency = "HOURLY", updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.recurringTransactionFromRemote(
+                RecurringTransactionRemoteDto(
+                    syncId = "rec-bad", userId = userId, description = "Rent",
+                    amountPaise = 1_000L, categorySyncId = "cat-sync-10", accountSyncId = "acc-sync-1",
+                    type = "EXPENSE", frequency = "BIWEEKLY", startDateEpochDay = 20_800L,
+                    nextOccurrenceEpochDay = 20_800L, updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
+        assertThrows(SyncInvalidEnumException::class.java) {
+            SyncEntityMapper.merchantRuleFromRemote(
+                MerchantRuleRemoteDto(
+                    syncId = "mr-bad", userId = userId, normalizedMerchant = "shop",
+                    categorySyncId = "cat-sync-10", defaultType = "REFUND_UNKNOWN",
+                    lastUpdatedAt = 10L, updatedAt = 10L,
+                ),
+                mapper,
+            )
+        }
     }
 }

@@ -41,14 +41,13 @@ import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.tabular
-import com.spendtrack.app.ui.formatDdMmmYyyy
-import com.spendtrack.app.ui.formatEpochDate
+import com.spendtrack.app.domain.EligibleSettlementPerson
+import com.spendtrack.app.domain.PersonLedgerSummary
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.ui.formatFullEpochDate
-import com.spendtrack.app.ui.ledger.EligibleSettlementPerson
-import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
-import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
-import com.spendtrack.app.ui.parsePaise
-import com.spendtrack.app.ui.money
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.recurring.RecurrenceFrequencySelector
 import java.time.LocalDate
@@ -82,6 +81,7 @@ fun AddTransactionScreen(
     hasExplicitInitialLinkChoice: Boolean = false,
     onUnlinkSettlement: ((Long) -> Unit)? = null,
     onSavedWithSettlementLink: ((TransactionEntity, Long?) -> Unit)? = null,
+    onSaveEditWithRecurring: ((TransactionEntity, RecurringTransactionEntity) -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
@@ -184,6 +184,7 @@ fun AddTransactionScreen(
     val isRoundOffTx = initial?.isSettlementRoundoff == true
     val isGroupedSettlementCashTx = isEditExisting && !isRoundOffTx && !initial.settlementGroupId.isNullOrBlank()
     val isAmountOrTypeOrAccountLocked = isRoundOffTx || isGroupedSettlementCashTx
+    val canMakeRecurring = if (isEditExisting) onSaveEditWithRecurring != null else onSaveRecurring != null
 
     // Account selection for Income/Expense (excludes Slice Atom pockets; pre-selects default non-Atom account)
     val selectableSingleAccounts = remember(accounts, isIncome, isEditExisting, initial?.id, initial?.accountId, initial?.description) {
@@ -204,7 +205,7 @@ fun AddTransactionScreen(
         mutableStateOf(resolved?.id)
     }
     // Category selection (only for Income/Expense)
-    var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType) { mutableIntStateOf(
+    var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType, categories) { mutableIntStateOf(
         if (transactionType == TransactionType.TRANSFER) 0
         else resolveCategoryIndex(
             categories = categories,
@@ -261,6 +262,7 @@ fun AddTransactionScreen(
         mutableStateOf(initialLinkPersonId)
     }
     var unlinkedInSession by rememberSaveable(initial?.id, draftId) { mutableStateOf(false) }
+    var priorExcludedFromCalculations by rememberSaveable(initial?.id, draftId) { mutableStateOf<Boolean?>(null) }
     var showLinkPersonSheet by rememberSaveable { mutableStateOf(false) }
     var typeBlockedWarning by remember { mutableStateOf(false) }
 
@@ -274,6 +276,27 @@ fun AddTransactionScreen(
     }
     val isSettlementLinked = activeLinkedPerson != null
 
+    fun stageSettlementLink(personId: Long) {
+        if (!isSettlementLinked && priorExcludedFromCalculations == null) {
+            priorExcludedFromCalculations = isExcludedFromCalculations
+        }
+        stagedLinkPersonId = personId
+        unlinkedInSession = false
+        isExcludedFromCalculations = true
+        isRecurring = false
+    }
+
+    fun clearSettlementLink(existingTxId: Long = 0L) {
+        if (hasActiveDbLink && existingTxId > 0L && stagedLinkPersonId == null) {
+            onUnlinkSettlement?.invoke(existingTxId)
+        }
+        stagedLinkPersonId = null
+        unlinkedInSession = true
+        typeBlockedWarning = false
+        priorExcludedFromCalculations?.let { isExcludedFromCalculations = it }
+        priorExcludedFromCalculations = null
+    }
+
     LaunchedEffect(isSettlementLinked) {
         if (isSettlementLinked) {
             if (isRecurring) isRecurring = false
@@ -283,9 +306,12 @@ fun AddTransactionScreen(
         }
     }
     LaunchedEffect(initialLinkPersonId) {
-        if (initialLinkPersonId != null) {
-            stagedLinkPersonId = initialLinkPersonId
-            isExcludedFromCalculations = true
+        if (initialLinkPersonId != null && !unlinkedInSession) {
+            if (priorExcludedFromCalculations == null) {
+                priorExcludedFromCalculations = isExcludedFromCalculations
+                stagedLinkPersonId = initialLinkPersonId
+                isExcludedFromCalculations = true
+            }
         }
     }
 
@@ -304,7 +330,7 @@ fun AddTransactionScreen(
     val toAccount = remember(transferToAccounts, selectedToAccountId) {
         transferToAccounts.firstOrNull { it.id == selectedToAccountId }
     }
-    val paise = parsePaise(amount)
+    val paise = parsePaise(amount) ?: 0L
     val baseOwedEntries = remember(owedEntries, linkedSettlement) {
         if (linkedSettlement != null) owedEntries.filterNot { it.id == linkedSettlement.id }
         else owedEntries
@@ -325,8 +351,7 @@ fun AddTransactionScreen(
         if (isDraftReview && !hasExplicitInitialLinkChoice && !unlinkedInSession &&
             stagedLinkPersonId == null && strongPersonMatch?.isHighConfidence == true
         ) {
-            stagedLinkPersonId = strongPersonMatch.person.id
-            isExcludedFromCalculations = true
+            stageSettlementLink(strongPersonMatch.person.id)
         }
     }
     val activeLinkedSummary = remember(activeLinkedPerson, baseOwedEntries) {
@@ -338,8 +363,15 @@ fun AddTransactionScreen(
     val equalShares = remember(paise, selectedParticipants) {
         SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
     }
-    val customSum = remember(customShares.values.toList(), selectedParticipants) {
-        selectedParticipants.sumOf { parsePaise(customShares[it].orEmpty()) }
+    val parsedCustomShares = selectedParticipants.associateWith { parsePaise(customShares[it].orEmpty()) }
+    var customSum: Long? = 0L
+    for (share in parsedCustomShares.values) {
+        val subtotal = customSum
+        customSum = if (share == null || subtotal == null || share < 0L || share > Long.MAX_VALUE - subtotal) {
+            null
+        } else {
+            subtotal + share
+        }
     }
     val isSplitValid = !shared || (
         selectedParticipants.size >= 2 && (
@@ -680,13 +712,9 @@ fun AddTransactionScreen(
                             onClick = {
                                 haptics.selection()
                                 if (isSettlementLinked) {
-                                    stagedLinkPersonId = null
-                                    unlinkedInSession = true
+                                    clearSettlementLink()
                                 } else {
-                                    stagedLinkPersonId = chipPerson.id
-                                    unlinkedInSession = false
-                                    isExcludedFromCalculations = true
-                                    isRecurring = false
+                                    stageSettlementLink(chipPerson.id)
                                 }
                             },
                             leadingIcon = if (isSettlementLinked) {
@@ -710,10 +738,7 @@ fun AddTransactionScreen(
                     allowMutation = !isGroupedSettlementCashTx,
                     onApplyMatch = { personId ->
                         haptics.confirm()
-                        stagedLinkPersonId = personId
-                        unlinkedInSession = false
-                        isExcludedFromCalculations = true
-                        isRecurring = false
+                        stageSettlementLink(personId)
                     },
                     onOpenPicker = {
                         haptics.click()
@@ -721,13 +746,7 @@ fun AddTransactionScreen(
                     },
                     onUnlink = {
                         haptics.selection()
-                        val existingTxId = initial?.id ?: 0L
-                        if (hasActiveDbLink && existingTxId > 0L && stagedLinkPersonId == null) {
-                            onUnlinkSettlement?.invoke(existingTxId)
-                        }
-                        stagedLinkPersonId = null
-                        unlinkedInSession = true
-                        typeBlockedWarning = false
+                        clearSettlementLink(initial?.id ?: 0L)
                     }
                 )
             }
@@ -836,7 +855,7 @@ fun AddTransactionScreen(
                                     }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("Total allocated:", style = MaterialTheme.typography.bodySmall)
-                                        Text("${money(customSum)} of ${money(paise)}", style = MaterialTheme.typography.bodySmall.tabular(), color = if (customSum == paise) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                                        Text("${customSum?.let(::money) ?: "Invalid amount"} of ${money(paise)}", style = MaterialTheme.typography.bodySmall.tabular(), color = if (customSum == paise) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                                     }
                                     if (customSum != paise) {
                                         Text("Shares must equal the transaction amount.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -858,7 +877,7 @@ fun AddTransactionScreen(
             )
         }
 
-        if (onSaveRecurring != null && !isRoundOffTx) {
+        if (canMakeRecurring && !isRoundOffTx) {
             TransactionToggleCard(
                 title = "Make Recurring",
                 description = if (isSettlementLinked) {
@@ -942,7 +961,7 @@ fun AddTransactionScreen(
                 val sharesPaise = if (splitMethod == SplitMethod.EQUAL) {
                     equalShares
                 } else {
-                    selectedParticipants.associateWith { parsePaise(customShares[it].orEmpty()) }
+                    parsedCustomShares.mapValues { (_, share) -> requireNotNull(share) }
                 }
                 SharedExpenseHelper.serialize(
                     SplitDetails(
@@ -966,7 +985,7 @@ fun AddTransactionScreen(
                     equalShares["You"] ?: equalShares["Me"]
                         ?: if (selectedParticipants.isNotEmpty()) paise / selectedParticipants.size else paise
                 } else {
-                    parsePaise(customShares["You"] ?: customShares["Me"].orEmpty())
+                    (parsedCustomShares["You"] ?: parsedCustomShares["Me"]) ?: 0L
                 }
             } else null
 
@@ -1034,7 +1053,7 @@ fun AddTransactionScreen(
                     actualSettledPaise = initial?.actualSettledPaise,
                 )
 
-            if (isRecurring && onSaveRecurring != null) {
+            if (isRecurring && canMakeRecurring) {
                 val recurringAccountId = if (isTransfer) {
                     fromAccount?.id ?: initial?.accountId
                 } else {
@@ -1066,18 +1085,20 @@ fun AddTransactionScreen(
                     sharedWith = finalSharedWith,
                     destinationAccountId = recurringDestinationAccountId,
                 )
-                onSaveRecurring(recurring)
-                if (initial != null) {
-                    if (isTransfer) {
+                if (isEditExisting) {
+                    val editedTx = if (isTransfer) {
                         val fromId = fromAccount?.id ?: initial.accountId
                         val toId = toAccount?.id ?: initial.destinationAccountId
-                        onSaved(buildTransferTx(fromId, toId, keepInBalance = false))
+                        buildTransferTx(fromId, toId, keepInBalance = initial.keepInAccountBalance)
                     } else {
                         val accId = account?.id ?: initial.accountId
                         val catId = category?.id ?: initial.categoryId
                         val savedType = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
-                        onSaved(buildStandardTx(accId, catId, paise, savedType))
+                        buildStandardTx(accId, catId, paise, savedType)
                     }
+                    onSaveEditWithRecurring?.invoke(editedTx, recurring)
+                } else {
+                    onSaveRecurring?.invoke(recurring)
                 }
             } else if (isTransfer) {
                 val fromId = fromAccount?.id ?: initial?.accountId ?: 0L
@@ -1179,10 +1200,7 @@ fun AddTransactionScreen(
             txAmountPaise = paise,
             candidates = matchingPeople,
             onSelect = { personId ->
-                stagedLinkPersonId = personId
-                unlinkedInSession = false
-                isExcludedFromCalculations = true
-                isRecurring = false
+                stageSettlementLink(personId)
                 showLinkPersonSheet = false
             },
             onDismiss = { showLinkPersonSheet = false }
@@ -1236,7 +1254,7 @@ private fun PersonalLedgerSettlementCard(
     isIncome: Boolean,
     paise: Long,
     linkedPerson: PersonEntity?,
-    linkedSummary: com.spendtrack.app.ui.ledger.PersonLedgerSummary?,
+    linkedSummary: PersonLedgerSummary?,
     linkedAllocatedPaise: Long = 0L,
     strongMatch: EligibleSettlementPerson?,
     allowMutation: Boolean = true,

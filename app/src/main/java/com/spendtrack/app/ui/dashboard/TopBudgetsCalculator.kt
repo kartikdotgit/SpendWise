@@ -4,7 +4,7 @@ import com.spendtrack.app.data.local.BudgetEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.ui.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatIndianTrimmedMoney
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale

@@ -5,11 +5,15 @@ import android.util.Log
 import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.repository.BackupRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
@@ -65,21 +69,42 @@ object DailyBackupManager {
         skipIfTodayExists: Boolean = false,
     ): Result<File> = withContext(Dispatchers.IO) {
         backupMutex.withLock {
-            runCatching {
+            try {
                 val fileName = backupFileName(today)
                 val targetDir = customBackupDir ?: (context?.let { getBackupDirectory(it) }
                     ?: File(System.getProperty("java.io.tmpdir"), BACKUP_DIR_NAME))
                 if (!targetDir.exists()) targetDir.mkdirs()
 
                 val backupFile = File(targetDir, fileName)
-                if (skipIfTodayExists && backupFile.exists() && backupFile.length() > 0L) {
-                    return@runCatching backupFile
+                if (skipIfTodayExists && backupFile.isFile && runCatching {
+                        !BackupRepository.inspectBackupText(backupFile.readText()).hadTrailingGarbage
+                    }.getOrDefault(false)
+                ) {
+                    return@withLock Result.success(backupFile)
                 }
 
                 val backupRepo = BackupRepository(database)
                 val jsonContent = backupRepo.export()
+                val validatedBytes = BackupRepository.prepareValidatedUtf8Bytes(jsonContent)
 
-                backupFile.writeText(jsonContent, Charsets.UTF_8)
+                val tempFile = File(targetDir, "$fileName.tmp")
+                try {
+                    FileOutputStream(tempFile).use { out ->
+                        out.write(validatedBytes)
+                        out.flush()
+                        out.fd.sync()
+                    }
+                    val writtenText = tempFile.readText(Charsets.UTF_8)
+                    val inspection = BackupRepository.inspectBackupText(writtenText)
+                    require(!inspection.hadTrailingGarbage) {
+                        "Daily backup temp file contained ${inspection.trailingByteCount} trailing bytes"
+                    }
+                    Files.move(tempFile.toPath(), backupFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                } finally {
+                    if (tempFile.exists()) {
+                        tempFile.delete()
+                    }
+                }
                 logI(TAG, "Daily backup written (${backupFile.length()} bytes)")
 
                 // Prune backups older than 30 days chronologically
@@ -87,7 +112,11 @@ object DailyBackupManager {
                 val prunedCount = pruneOldBackups(targetDir, cutoffDate)
                 logI(TAG, "Pruned $prunedCount backups older than $cutoffDate")
 
-                backupFile
+                Result.success(backupFile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
         }
     }

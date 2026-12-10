@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -338,5 +339,73 @@ class FinanceRepositoryTransactionsTest {
         assertNotNull(syncedTombstone)
         assertNotNull(syncedTombstone!!.deletedAt)
         assertEquals(SyncStatus.PENDING_DELETE, syncedTombstone.syncStatus)
+    }
+
+    @Test
+    fun deleteTransaction_legacySingleLegTransferDoesNotCauseTwoXDrift_andTwoLegInvariantEnforced() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(name = "Slice", bank = "Slice", balancePaise = 15_000L))
+        // Legacy half-legged TRANSFER(destinationAccountId = null) row from pre-2.6.2 import
+        val legacyTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                destinationAccountId = null,
+                type = TransactionType.TRANSFER,
+                amountPaise = 5_000L,
+                description = "Self Transfer",
+            ),
+        )
+        repo.deleteTransaction(legacyTxId)
+        // Must not invert and add +5,000 to reach 20,000 (+2x drift)
+        assertEquals(10_000L, db.accounts().getById(bankId)!!.balancePaise)
+
+        // New TransactionType.TRANSFER writes must reject missing destinationAccountId
+        val missingDstErr = runCatching {
+            repo.addTransaction(
+                TestFixtures.tx(accountId = bankId, destinationAccountId = null, type = TransactionType.TRANSFER, amountPaise = 1_000L),
+            )
+        }.exceptionOrNull()
+        assertTrue(missingDstErr is IllegalArgumentException)
+    }
+
+    @Test
+    fun deleteTransaction_detachesChildOriginalExpenseIdPreservingBalance_andRejectsInvalidAmountsAndCategories() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(name = "HDFC", balancePaise = 50_000L))
+        val expenseCat = categoriesByKey.getValue("default_expense_food_dining").id
+        val incomeCat = categoriesByKey.getValue("default_income_refund").id
+
+        val parentId = repo.addTransaction(
+            TestFixtures.tx(accountId = bankId, categoryId = expenseCat, amountPaise = 2_000L, type = TransactionType.EXPENSE),
+        )
+        val childId = repo.addTransaction(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = incomeCat,
+                description = "Partial Refund",
+                amountPaise = 1_000L,
+                type = TransactionType.INCOME,
+                originalExpenseId = parentId,
+                isLoanRepayment = false,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = false,
+                affectsWalletBalance = true,
+            ),
+        )
+
+        repo.deleteTransaction(parentId)
+        val detachedChild = db.transactions().getById(childId)!!
+        assertNull(detachedChild.originalExpenseId)
+        assertTrue(detachedChild.keepInAccountBalance)
+        assertFalse(detachedChild.isLoanRepayment)
+
+        assertTrue(
+            runCatching {
+                repo.addTransaction(TestFixtures.tx(accountId = bankId, categoryId = expenseCat, amountPaise = 0L))
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching {
+                repo.addTransaction(TestFixtures.tx(accountId = bankId, categoryId = 99_999L, amountPaise = 500L))
+            }.exceptionOrNull() is IllegalStateException,
+        )
     }
 }

@@ -71,10 +71,11 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -128,7 +129,7 @@ fun ProfileScreen(
             ProfileViewModel.provideFactory(context.applicationContext)
         },
     )
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.refresh()
@@ -146,6 +147,13 @@ fun ProfileScreen(
     var showEditSheet by rememberSaveable { mutableStateOf(false) }
     var editNameInput by rememberSaveable { mutableStateOf("") }
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.profileSaveSucceeded) {
+        if (uiState.profileSaveSucceeded) {
+            showEditSheet = false
+            viewModel.consumeProfileSaveSuccess()
+        }
+    }
 
     val authState = uiState.authState
     val syncState = uiState.syncUiState
@@ -661,9 +669,11 @@ fun ProfileScreen(
 
     // Edit Profile ModalBottomSheet
     if (showEditSheet) {
+        val sheetBusy by rememberUpdatedState(uiState.isSavingProfile)
         val sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            confirmValueChange = { target -> target != SheetValue.Hidden || !sheetBusy },
         )
         ModalBottomSheet(
             onDismissRequest = { if (!uiState.isSavingProfile) showEditSheet = false },
@@ -723,7 +733,6 @@ fun ProfileScreen(
                         onDone = {
                             haptics.confirm()
                             viewModel.saveDisplayName(editNameInput)
-                            showEditSheet = false
                         },
                     ),
                 )
@@ -732,7 +741,6 @@ fun ProfileScreen(
                     onClick = {
                         haptics.confirm()
                         viewModel.saveDisplayName(editNameInput)
-                        showEditSheet = false
                     },
                     enabled = !uiState.isSavingProfile,
                     shapes = ButtonDefaults.shapes(),

@@ -35,7 +35,7 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatEpochDate
-import com.spendtrack.app.ui.money
+import com.spendtrack.app.domain.money
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

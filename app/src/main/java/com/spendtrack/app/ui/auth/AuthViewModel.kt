@@ -1,7 +1,10 @@
 package com.spendtrack.app.ui.auth
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.spendtrack.app.sync.remote.CloudActionResult
@@ -10,6 +13,7 @@ import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
 import com.spendtrack.app.sync.remote.CloudAuthResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,10 +27,16 @@ class AuthViewModel internal constructor(
     private val authManager: CloudAuthManager,
     private val cooldownSeconds: Int = DEFAULT_COOLDOWN_SECONDS,
     private val cooldownTickMs: Long = DEFAULT_TICK_MS,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        AuthUiState(isSupabaseConfigured = authManager.isConfigured()),
+        AuthUiState(
+            isSupabaseConfigured = authManager.isConfigured(),
+            otpEmail = savedStateHandle[OTP_EMAIL] ?: "",
+            resendCooldownSeconds = remainingCooldownSeconds(),
+        ),
     )
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
@@ -35,6 +45,11 @@ class AuthViewModel internal constructor(
 
     private var inMemorySignUpPassword: String? = null
     private var cooldownJob: Job? = null
+    private var activeAuthJob: Job? = null
+
+    init {
+        if (_uiState.value.resendCooldownSeconds > 0) resumeResendCooldown()
+    }
 
     fun refreshConfigurationState() {
         _uiState.update { it.copy(isSupabaseConfigured = authManager.isConfigured()) }
@@ -66,7 +81,7 @@ class AuthViewModel internal constructor(
 
     fun submitLogin() {
         val snapshot = _uiState.value
-        if (snapshot.isSubmittingLogin) return
+        if (activeAuthJob?.isActive == true || snapshot.isSubmittingLogin) return
         if (!authManager.isConfigured()) {
             _uiState.update {
                 it.copy(
@@ -98,8 +113,10 @@ class AuthViewModel internal constructor(
                 loginConflict = null,
             )
         }
-        viewModelScope.launch {
-            when (val result = authManager.signIn(cleanEmail, snapshot.loginPassword)) {
+        activeAuthJob = viewModelScope.launch {
+            val result = authManager.signIn(cleanEmail, snapshot.loginPassword)
+            ensureActive()
+            when (result) {
                 is CloudAuthResult.Authenticated -> {
                     clearSensitiveInputs()
                     _uiState.update { it.copy(isSubmittingLogin = false) }
@@ -181,7 +198,7 @@ class AuthViewModel internal constructor(
 
     fun submitPasswordReset() {
         val snapshot = _uiState.value
-        if (snapshot.isSendingReset) return
+        if (activeAuthJob?.isActive == true || snapshot.isSendingReset) return
         if (!authManager.isConfigured()) {
             _uiState.update {
                 it.copy(
@@ -205,8 +222,10 @@ class AuthViewModel internal constructor(
                 resetSucceeded = false,
             )
         }
-        viewModelScope.launch {
-            when (val result = authManager.resetPasswordForEmail(cleanEmail)) {
+        activeAuthJob = viewModelScope.launch {
+            val result = authManager.resetPasswordForEmail(cleanEmail)
+            ensureActive()
+            when (result) {
                 is CloudActionResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -275,7 +294,7 @@ class AuthViewModel internal constructor(
 
     fun submitSignUp() {
         val snapshot = _uiState.value
-        if (snapshot.isSubmittingSignUp) return
+        if (activeAuthJob?.isActive == true || snapshot.isSubmittingSignUp) return
         if (!authManager.isConfigured()) {
             _uiState.update {
                 it.copy(
@@ -310,8 +329,10 @@ class AuthViewModel internal constructor(
                 signUpConflict = null,
             )
         }
-        viewModelScope.launch {
-            when (val result = authManager.signUp(cleanEmail, passwordAttempt, displayNameAttempt)) {
+        activeAuthJob = viewModelScope.launch {
+            val result = authManager.signUp(cleanEmail, passwordAttempt, displayNameAttempt)
+            ensureActive()
+            when (result) {
                 is CloudAuthResult.Authenticated -> {
                     clearSensitiveInputs()
                     _uiState.update { it.copy(isSubmittingSignUp = false) }
@@ -353,6 +374,7 @@ class AuthViewModel internal constructor(
     // --- Email Confirmation OTP ---
 
     fun prepareOtpScreen(email: String, startCooldown: Boolean = true) {
+        savedStateHandle[OTP_EMAIL] = email.trim()
         _uiState.update {
             it.copy(
                 otpEmail = email.trim(),
@@ -373,8 +395,7 @@ class AuthViewModel internal constructor(
         if (startCooldown) {
             startResendCooldown()
         } else {
-            cooldownJob?.cancel()
-            _uiState.update { it.copy(resendCooldownSeconds = 0) }
+            clearResendCooldown()
         }
     }
 
@@ -391,7 +412,7 @@ class AuthViewModel internal constructor(
 
     fun submitOtpVerification() {
         val snapshot = _uiState.value
-        if (snapshot.isVerifyingOtp || snapshot.isOtpVerified) return
+        if (activeAuthJob?.isActive == true || snapshot.isVerifyingOtp || snapshot.isOtpVerified) return
         if (!authManager.isConfigured()) {
             _uiState.update {
                 it.copy(
@@ -413,11 +434,13 @@ class AuthViewModel internal constructor(
                 otpConflict = null,
             )
         }
-        viewModelScope.launch {
-            when (val result = authManager.verifyEmailOtp(snapshot.otpEmail, cleanCode)) {
+        activeAuthJob = viewModelScope.launch {
+            val result = authManager.verifyEmailOtp(snapshot.otpEmail, cleanCode)
+            ensureActive()
+            when (result) {
                 is CloudAuthResult.Authenticated -> {
                     clearSensitiveInputs()
-                    cooldownJob?.cancel()
+                    clearResendCooldown()
                     _uiState.update {
                         it.copy(
                             isVerifyingOtp = false,
@@ -458,7 +481,7 @@ class AuthViewModel internal constructor(
 
     fun resendOtp() {
         val snapshot = _uiState.value
-        if (snapshot.isResendingOtp || snapshot.resendCooldownSeconds > 0) return
+        if (activeAuthJob?.isActive == true || snapshot.isResendingOtp || snapshot.resendCooldownSeconds > 0) return
         if (!authManager.isConfigured()) {
             _uiState.update {
                 it.copy(
@@ -477,8 +500,10 @@ class AuthViewModel internal constructor(
                 otpError = null,
             )
         }
-        viewModelScope.launch {
-            when (val result = authManager.resendSignupOtp(snapshot.otpEmail)) {
+        activeAuthJob = viewModelScope.launch {
+            val result = authManager.resendSignupOtp(snapshot.otpEmail)
+            ensureActive()
+            when (result) {
                 is CloudActionResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -535,7 +560,7 @@ class AuthViewModel internal constructor(
 
     fun submitChangeEmail() {
         val snapshot = _uiState.value
-        if (snapshot.isUpdatingEmail) return
+        if (activeAuthJob?.isActive == true || snapshot.isUpdatingEmail) return
         val newEmail = snapshot.changeEmailInput.trim()
         if (!AuthValidation.isValidEmail(newEmail)) {
             _uiState.update { it.copy(changeEmailError = "Enter a valid email address.") }
@@ -562,8 +587,10 @@ class AuthViewModel internal constructor(
 
         _uiState.update { it.copy(isUpdatingEmail = true, changeEmailError = null) }
         val displayName = snapshot.signUpDisplayName.trim().takeIf { it.isNotEmpty() }
-        viewModelScope.launch {
-            when (val result = authManager.signUp(newEmail, cachedPassword, displayName)) {
+        activeAuthJob = viewModelScope.launch {
+            val result = authManager.signUp(newEmail, cachedPassword, displayName)
+            ensureActive()
+            when (result) {
                 is CloudAuthResult.Authenticated -> {
                     clearSensitiveInputs()
                     _uiState.update {
@@ -575,6 +602,7 @@ class AuthViewModel internal constructor(
                     _events.tryEmit(AuthNavigationEvent.ReturnToProfileAfterAuth)
                 }
                 is CloudAuthResult.EmailConfirmationRequired -> {
+                    savedStateHandle[OTP_EMAIL] = result.email
                     _uiState.update {
                         it.copy(
                             isUpdatingEmail = false,
@@ -612,21 +640,50 @@ class AuthViewModel internal constructor(
     }
 
     private fun startResendCooldown() {
+        savedStateHandle[RESEND_COOLDOWN_END_MS] = nowMs() + cooldownSeconds * cooldownTickMs
+        resumeResendCooldown()
+    }
+
+    private fun remainingCooldownSeconds(): Int {
+        val end = savedStateHandle.get<Long>(RESEND_COOLDOWN_END_MS) ?: return 0
+        val remainingMs = (end - nowMs()).coerceIn(0L, cooldownSeconds * cooldownTickMs)
+        return ((remainingMs + cooldownTickMs - 1) / cooldownTickMs).toInt()
+    }
+
+    private fun resumeResendCooldown() {
         cooldownJob?.cancel()
         cooldownJob = viewModelScope.launch {
-            for (remaining in cooldownSeconds downTo 1) {
+            while (true) {
+                val remaining = remainingCooldownSeconds()
                 _uiState.update { it.copy(resendCooldownSeconds = remaining) }
+                if (remaining == 0) break
                 delay(cooldownTickMs)
             }
-            _uiState.update { it.copy(resendCooldownSeconds = 0) }
+            savedStateHandle.remove<Long>(RESEND_COOLDOWN_END_MS)
         }
     }
 
-    fun exitAuthFlow() {
+    private fun clearResendCooldown() {
         cooldownJob?.cancel()
+        savedStateHandle.remove<Long>(RESEND_COOLDOWN_END_MS)
+        _uiState.update { it.copy(resendCooldownSeconds = 0) }
+    }
+
+    fun exitAuthFlow() {
+        activeAuthJob?.cancel()
+        activeAuthJob = null
+        clearResendCooldown()
+        savedStateHandle.remove<String>(OTP_EMAIL)
         clearSensitiveInputs()
         _uiState.update {
             it.copy(
+                otpEmail = "",
+                isSubmittingLogin = false,
+                isSendingReset = false,
+                isSubmittingSignUp = false,
+                isVerifyingOtp = false,
+                isResendingOtp = false,
+                isUpdatingEmail = false,
                 loginEmailError = null,
                 loginPasswordError = null,
                 loginBannerError = null,
@@ -671,15 +728,19 @@ class AuthViewModel internal constructor(
     }
 
     companion object {
+        private const val OTP_EMAIL = "otpEmail"
+        private const val RESEND_COOLDOWN_END_MS = "resendCooldownEndMs"
+
         const val DEFAULT_COOLDOWN_SECONDS = 45
         const val DEFAULT_TICK_MS = 1_000L
 
         fun provideFactory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                     return AuthViewModel(
                         authManager = CloudAuthManagerProvider.get(context.applicationContext),
+                        savedStateHandle = extras.createSavedStateHandle(),
                     ) as T
                 }
             }

@@ -208,4 +208,113 @@ class SavingsInterestEngineTest {
             db.accounts().getById(sliceId)!!.balancePaise,
         )
     }
+
+    @Test
+    fun processDueSavingsInterest_nonDailyRateScheduleWithZeroBaseRate_postsAccurateInterest() = runTest {
+        val today = LocalDate.of(2026, 10, 5)
+        val schedule = "2026-07-01:400" // 4.00% p.a.
+        val monthlyId = db.accounts().insert(
+            TestFixtures.account(
+                name = "Monthly Schedule Savings",
+                bank = "HDFC",
+                balancePaise = 100_000_00L,
+                interestRateBps = 0,
+                interestCreditFrequency = InterestCreditFrequency.MONTHLY.name,
+                interestRateSchedule = "$schedule;2026-09-16:600",
+                lastInterestPostingEpochDay = LocalDate.of(2026, 8, 31).toEpochDay(),
+                syncId = "monthly-sched",
+            ).copy(interestCalculationMethod = InterestCalculationMethod.MONTHLY_AVERAGE.name),
+        )
+        val quarterlyId = db.accounts().insert(
+            TestFixtures.account(
+                name = "Quarterly Schedule Savings",
+                bank = "ICICI",
+                balancePaise = 100_000_00L,
+                interestRateBps = 0,
+                interestCreditFrequency = InterestCreditFrequency.QUARTERLY.name,
+                interestRateSchedule = schedule,
+                lastInterestPostingEpochDay = LocalDate.of(2026, 6, 30).toEpochDay(),
+                syncId = "quarterly-sched",
+            ).copy(interestCalculationMethod = InterestCalculationMethod.QUARTERLY_AVERAGE.name),
+        )
+
+        val posted = repo.processDueSavingsInterest(today)
+        assertEquals(2, posted)
+
+        val monthlyAcc = db.accounts().getById(monthlyId)!!
+        val quarterlyAcc = db.accounts().getById(quarterlyId)!!
+        // Sep: 15 days at 4% and 15 days at 6% on 10,000,000 paise = 41,096 paise.
+        assertTrue(monthlyAcc.balancePaise > 100_000_00L)
+        assertEquals(10_041_096L, monthlyAcc.balancePaise)
+        assertEquals(LocalDate.of(2026, 9, 30).toEpochDay(), monthlyAcc.lastInterestPostingEpochDay)
+
+        // Q3 2026 (92 days) @ 4.00% on Rs 1,00,000 (10,000,000 paise) = 10000000 * 0.04 * 92 / 365 = 100822 paise
+        assertTrue(quarterlyAcc.balancePaise > 100_000_00L)
+        assertEquals(10_100_822L, quarterlyAcc.balancePaise)
+        assertEquals(LocalDate.of(2026, 9, 30).toEpochDay(), quarterlyAcc.lastInterestPostingEpochDay)
+    }
+
+    @Test
+    fun dailyInterestBackfill_filtersSettlementsByAffectsAccountBalanceNotDescriptionPrefix() = runTest {
+        val d1 = LocalDate.of(2026, 12, 4)
+        val d2 = LocalDate.of(2026, 12, 5)
+        val today = LocalDate.of(2026, 12, 6)
+        val expenseCat = categoriesByKey.getValue("default_expense_other").id
+        val incomeCat = categoriesByKey.getValue("default_income_transfer").id
+
+        val bankId = db.accounts().insert(
+            TestFixtures.account(
+                name = "HDFC Daily",
+                bank = "HDFC",
+                balancePaise = 100_000_00L,
+                interestRateBps = 500,
+                interestCreditFrequency = InterestCreditFrequency.DAILY.name,
+                syncId = "hdfc-daily-settle",
+            ),
+        )
+        // Excluded transaction whose description merely starts with "Settlement" (NOT a wallet-affecting settlement)
+        db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = expenseCat,
+                dateEpochDay = d2.toEpochDay(),
+                description = "Settlement fee ignored",
+                type = TransactionType.EXPENSE,
+                amountPaise = 50_000_00L,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = false,
+            ),
+        )
+        // Excluded transaction linked via settlement_allocations with affectedAccountBalance = true (+20,000 inflow on d2)
+        val linkedSettlementTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = incomeCat,
+                dateEpochDay = d2.toEpochDay(),
+                description = "Peer payment from Alice",
+                type = TransactionType.INCOME,
+                amountPaise = 20_000_00L,
+                isExcludedFromCalculations = true,
+                keepInAccountBalance = false,
+            ),
+        )
+        db.settlementAllocations().insert(
+            SettlementAllocationEntity(
+                settlementTransactionId = linkedSettlementTxId,
+                owedId = 1L,
+                appliedPaise = 20_000_00L,
+                personName = "Alice",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = d2.toEpochDay(),
+                affectedAccountBalance = true,
+            ),
+        )
+
+        val preview = engine.previewMissingDailyInterest(bankId, fromEpochDay = d1.toEpochDay(), today = today)
+        // Current balance = 100,000. On d2, +20,000 affected balance; "Settlement fee ignored" did NOT affect balance.
+        // Therefore d1 EOD = 80,000 (8,000,000 paise) and d2 EOD = 100,000 + d1 interest (compounded forward).
+        assertEquals(2, preview.missingDays.size)
+        assertEquals(80_000_00L, preview.missingDays[0].eodBalancePaise)
+        assertEquals(100_000_00L + preview.missingDays[0].amountPaise, preview.missingDays[1].eodBalancePaise)
+    }
 }

@@ -420,7 +420,7 @@ object SavingsInterestCalculator {
     }
 
     /**
-     * Calculates interest for an account over a specific date range.
+     * Calculates interest for an account over a specific date range using a fixed annual rate in bps.
      */
     fun calculateInterestPaise(
         dailyBalances: Map<Long, Long>,
@@ -431,11 +431,51 @@ object SavingsInterestCalculator {
         endEpochDay: Long
     ): Long {
         if (interestRateBps <= 0 || endEpochDay < startEpochDay) return 0L
+        return calculateInterestPaiseInternal(
+            dailyBalances = dailyBalances,
+            fallbackBalancePaise = fallbackBalancePaise,
+            method = method,
+            startEpochDay = startEpochDay,
+            endEpochDay = endEpochDay,
+            rateBpsForDate = { interestRateBps },
+        )
+    }
 
+    /**
+     * Calculates interest for [account] over a specific date range, evaluating its date-effective
+     * rate schedule (even when base [AccountEntity.interestRateBps] is `0`).
+     */
+    fun calculateInterestPaise(
+        dailyBalances: Map<Long, Long>,
+        fallbackBalancePaise: Long,
+        account: AccountEntity,
+        method: InterestCalculationMethod,
+        startEpochDay: Long,
+        endEpochDay: Long,
+    ): Long {
+        if (account.isCreditCard || endEpochDay < startEpochDay) return 0L
+        return calculateInterestPaiseInternal(
+            dailyBalances = dailyBalances,
+            fallbackBalancePaise = fallbackBalancePaise,
+            method = method,
+            startEpochDay = startEpochDay,
+            endEpochDay = endEpochDay,
+            rateBpsForDate = { date -> effectiveRateBpsForDate(account, date) },
+        )
+    }
+
+    private fun calculateInterestPaiseInternal(
+        dailyBalances: Map<Long, Long>,
+        fallbackBalancePaise: Long,
+        method: InterestCalculationMethod,
+        startEpochDay: Long,
+        endEpochDay: Long,
+        rateBpsForDate: (LocalDate) -> Int,
+    ): Long {
+        if (endEpochDay < startEpochDay) return 0L
         val daysCount = (endEpochDay - startEpochDay + 1).toInt()
         if (daysCount <= 0) return 0L
 
-        val rate = BigDecimal(interestRateBps).divide(BigDecimal(10000), 8, RoundingMode.HALF_UP)
         val daysInYear = BigDecimal(365)
 
         return when (method) {
@@ -443,8 +483,10 @@ object SavingsInterestCalculator {
                 var totalInterestPaise = BigDecimal.ZERO
                 for (epochDay in startEpochDay..endEpochDay) {
                     val balance = dailyBalances[epochDay] ?: fallbackBalancePaise
-                    if (balance > 0L) {
-                        val date = LocalDate.ofEpochDay(epochDay)
+                    val date = LocalDate.ofEpochDay(epochDay)
+                    val dayRateBps = rateBpsForDate(date)
+                    if (balance > 0L && dayRateBps > 0) {
+                        val rate = BigDecimal(dayRateBps).divide(BigDecimal(10000), 8, RoundingMode.HALF_UP)
                         val yearDays = date.lengthOfYear()
                         val dailyInterest = BigDecimal(balance)
                             .multiply(rate)
@@ -457,19 +499,21 @@ object SavingsInterestCalculator {
             }
             InterestCalculationMethod.MONTHLY_AVERAGE,
             InterestCalculationMethod.QUARTERLY_AVERAGE -> {
-                var totalBalance = BigDecimal.ZERO
+                var weightedBalance = BigDecimal.ZERO
                 for (epochDay in startEpochDay..endEpochDay) {
                     val balance = dailyBalances[epochDay] ?: fallbackBalancePaise
                     if (balance > 0L) {
-                        totalBalance = totalBalance.add(BigDecimal(balance))
+                        val dayRateBps = rateBpsForDate(LocalDate.ofEpochDay(epochDay))
+                        if (dayRateBps > 0) {
+                            val rate = BigDecimal(dayRateBps).divide(BigDecimal(10000), 12, RoundingMode.HALF_UP)
+                            weightedBalance = weightedBalance.add(BigDecimal(balance).multiply(rate))
+                        }
                     }
                 }
-                val averageBalance = totalBalance.divide(BigDecimal(daysCount), 8, RoundingMode.HALF_UP)
-                val periodInterest = averageBalance
-                    .multiply(rate)
-                    .multiply(BigDecimal(daysCount))
+                weightedBalance
                     .divide(daysInYear, 8, RoundingMode.HALF_UP)
-                periodInterest.setScale(0, RoundingMode.HALF_UP).toLong()
+                    .setScale(0, RoundingMode.HALF_UP)
+                    .toLong()
             }
         }
     }
@@ -497,8 +541,13 @@ object SavingsInterestCalculator {
                 TransactionType.INCOME -> tx.amountPaise
                 TransactionType.EXPENSE -> -tx.amountPaise
                 TransactionType.TRANSFER -> {
-                    if (tx.destinationAccountId == tx.accountId) 0L
-                    else -tx.amountPaise
+                    val dstId = tx.destinationAccountId
+                    when {
+                        // Old single-account import credits applied an income balance delta.
+                        dstId == null -> tx.amountPaise
+                        dstId <= 0L || dstId == tx.accountId -> 0L
+                        else -> -tx.amountPaise
+                    }
                 }
             }
             netChangeByDay[tx.dateEpochDay] = (netChangeByDay[tx.dateEpochDay] ?: 0L) + delta

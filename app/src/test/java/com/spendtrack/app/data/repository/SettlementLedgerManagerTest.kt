@@ -1,11 +1,13 @@
 package com.spendtrack.app.data.repository
 
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncStatus
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.testutil.RecordingSyncCoordinator
 import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.screens.computeSharedExpensesPeopleStats
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -200,26 +202,109 @@ class SettlementLedgerManagerTest {
             ),
         )
         repo.linkTransactionToSettlement(tx1, kabirId, excludeFromCalculations = true)
-        // 3000 allocated to singleId + 2000 excess paid by Kabir -> reversed-direction linked settlement (isSettlement = true, I_OWE 2000)
+        // 3000 allocated to singleId + 2000 excess paid by Kabir -> plain unlinked IOU (isSettlement = false, I_OWE 2000)
         assertEquals(0L, db.owed().getById(singleId)!!.amountPaise)
-        val linkedCarry = db.owed().getByLinkedTransactionId(tx1)
-        assertNotNull(linkedCarry)
-        assertEquals(OwedDirection.I_OWE, linkedCarry!!.direction)
-        assertEquals(2_000L, linkedCarry.amountPaise)
-        assertEquals(2_000L, linkedCarry.originalAmountPaise)
-        assertEquals(0L, linkedCarry.repaidAmountPaise)
+        val carryOverRows = db.owed().getBySourceTransactionId(tx1)
+        assertEquals(1, carryOverRows.size)
+        val carryOver = carryOverRows.single()
+        assertFalse(carryOver.isSettlement)
+        assertNull(carryOver.linkedTransactionId)
+        assertEquals(tx1, carryOver.sourceTransactionId)
+        assertEquals(OwedDirection.I_OWE, carryOver.direction)
+        assertEquals(2_000L, carryOver.amountPaise)
+        assertEquals(2_000L, carryOver.originalAmountPaise)
+        assertEquals(0L, carryOver.repaidAmountPaise)
+        assertNull(db.owed().getByLinkedTransactionId(tx1))
 
         assertTrue(repo.unlinkTransactionFromSettlement(tx1))
         assertEquals(3_000L, db.owed().getById(singleId)!!.amountPaise)
-        assertNull(db.owed().getByLinkedTransactionId(tx1))
+        assertTrue(db.owed().getBySourceTransactionId(tx1).isEmpty())
 
-        // Re-link same tx1 (must revive tombstoned allocation and linked-owed without throwing uniqueness exception)
+        // Re-link same tx1 (must revive tombstoned allocation and recreate carry-over without throwing uniqueness exception)
         repo.linkTransactionToSettlement(tx1, kabirId, excludeFromCalculations = true)
         assertEquals(0L, db.owed().getById(singleId)!!.amountPaise)
-        assertNotNull(db.owed().getByLinkedTransactionId(tx1))
+        assertEquals(1, db.owed().getBySourceTransactionId(tx1).size)
         val activeAllocs = db.settlementAllocations().getByTransactionId(tx1)
         assertEquals(1, activeAllocs.size)
         assertNull(activeAllocs.single().deletedAt)
+    }
+
+    @Test
+    fun overpaymentRoundTrip_computesExactSignInLedgerAndPeopleAndSettlesToZero() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(balancePaise = 1_000_000L))
+        val personId = repo.createPerson("Aarav")
+        val owedId = db.owed().insert(
+            OwedEntity(
+                personName = "Aarav",
+                amountPaise = 300_000L, // ₹3,000 OWED_TO_ME
+                originalAmountPaise = 300_000L,
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = 100L,
+            ),
+        )
+        val incomeCatId = categoriesByKey.getValue("default_income_transfer").id
+        val linkedTxId = repo.addTransaction(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = incomeCatId,
+                type = TransactionType.INCOME,
+                description = "UPI from Aarav",
+                amountPaise = 500_000L, // ₹5,000 INCOME
+                dateEpochDay = 105L,
+            ),
+        )
+
+        repo.linkTransactionToSettlement(linkedTxId, personId, excludeFromCalculations = true)
+        assertEquals(0L, db.owed().getById(owedId)!!.amountPaise)
+
+        // Carry-over must be a plain unlinked IOU of ₹2,000 I_OWE
+        val carryOver = db.owed().getBySourceTransactionId(linkedTxId).single()
+        assertFalse(carryOver.isSettlement)
+        assertNull(carryOver.linkedTransactionId)
+        assertEquals(OwedDirection.I_OWE, carryOver.direction)
+        assertEquals(200_000L, carryOver.amountPaise)
+
+        // Verify PersonalLedgerCalculator and SharedExpensesPeopleStats both agree on -₹2,000 (I_OWE ₹2,000)
+        val owedAfterLink = db.owed().observeAll().first()
+        val ledgerSummary = PersonalLedgerCalculator.consolidateByPerson(owedAfterLink).single()
+        assertEquals(OwedDirection.I_OWE, ledgerSummary.netDirection)
+        assertEquals(200_000L, ledgerSummary.netAmountPaise)
+        assertEquals(-200_000L, ledgerSummary.netSignedPaise)
+
+        val peopleStatsAfterLink = computeSharedExpensesPeopleStats(
+            transactions = db.transactions().observeAll().first(),
+            owed = owedAfterLink,
+            recurringTransactions = emptyList(),
+        )
+        assertEquals(-200_000L, peopleStatsAfterLink.balanceByPerson["aarav"])
+
+        val savedLinkedTx = db.transactions().getById(linkedTxId)!!
+        repo.updateTransaction(savedLinkedTx.copy(description = "UPI from Aarav (excess)", dateEpochDay = 106L))
+        val updatedCarryOver = db.owed().getBySourceTransactionId(linkedTxId).single()
+        assertEquals(carryOver.id, updatedCarryOver.id)
+        assertEquals(106L, updatedCarryOver.dateEpochDay)
+
+        // Subsequent settlement of the carry-over brings balance back to ₹0
+        val netSettlementId = repo.settlePersonNet("aarav", amountPaise = 200_000L, accountId = bankId, dateEpochDay = 110L)
+        val owedAfterSettle = db.owed().observeAll().first()
+        val settledSummary = PersonalLedgerCalculator.consolidateByPerson(owedAfterSettle).single()
+        assertEquals(0L, settledSummary.netSignedPaise)
+        assertNull(settledSummary.netDirection)
+        assertEquals(0L, db.owed().getById(carryOver.id)!!.amountPaise)
+
+        val peopleStatsAfterSettle = computeSharedExpensesPeopleStats(
+            transactions = db.transactions().observeAll().first(),
+            owed = owedAfterSettle,
+            recurringTransactions = emptyList(),
+        )
+        assertEquals(0L, peopleStatsAfterSettle.balanceByPerson["aarav"])
+        assertEquals(1_300_000L, db.accounts().getById(bankId)!!.balancePaise)
+
+        repo.deleteTransaction(netSettlementId)
+        assertEquals(200_000L, db.owed().getById(carryOver.id)!!.amountPaise)
+        repo.settleOwed(carryOver.id, amountPaise = 200_000L, accountId = bankId, dateEpochDay = 110L)
+        assertEquals(0L, PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single().netSignedPaise)
+        assertEquals(1_300_000L, db.accounts().getById(bankId)!!.balancePaise)
     }
 
     @Test

@@ -11,6 +11,7 @@ data class ProfileUiState(
     val isSyncToggleBusy: Boolean = false,
     val isSigningOut: Boolean = false,
     val isSavingProfile: Boolean = false,
+    val profileSaveSucceeded: Boolean = false,
     val isSendingPasswordReset: Boolean = false,
     val feedbackMessage: String? = null,
 ) {

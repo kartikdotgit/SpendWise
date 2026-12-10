@@ -25,13 +25,16 @@ object MerchantRuleNormalizer {
     private val vpaRegex = Regex("""@[A-Za-z0-9._-]+""")
     private val prefixRegex = Regex("""^(?:upi[-/:]?|mr\.?\s+|mrs\.?\s+|ms\.?\s+)""", RegexOption.IGNORE_CASE)
 
+    private val nonMerchantCharacters = Regex("""[^A-Za-z0-9\s&'\-]""")
+    private val whitespace = Regex("""\s+""")
+
     fun normalizeKey(merchantName: String): String {
         var text = merchantName.trim()
         if (text.isBlank()) return ""
         text = vpaRegex.replace(text, "")
         text = prefixRegex.replace(text, "")
-        text = text.replace(Regex("""[^A-Za-z0-9\s&'\-]"""), " ")
-        text = text.replace(Regex("""\s+"""), " ").trim().lowercase(Locale.ROOT)
+        text = text.replace(nonMerchantCharacters, " ")
+        text = text.replace(whitespace, " ").trim().lowercase(Locale.ROOT)
         return text
     }
 }
@@ -39,7 +42,20 @@ object MerchantRuleNormalizer {
 data class KeywordRule(
     val categoryCandidates: List<String>,
     val keywords: List<String>
-)
+) {
+    private val matchers = keywords.mapNotNull { rawKeyword ->
+        val keyword = rawKeyword.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val wholeWord = keyword.length <= 4 && !keyword.contains(' ') && !keyword.contains('-')
+        val pattern = "\\b${Regex.escape(keyword)}" + if (wholeWord) "\\b" else ""
+        KeywordMatcher(Regex(pattern, RegexOption.IGNORE_CASE), keyword.takeUnless { wholeWord })
+    }
+
+    internal fun matches(text: String): Boolean = matchers.any { matcher ->
+        matcher.pattern.containsMatchIn(text) || matcher.substring?.let { text.contains(it, ignoreCase = true) } == true
+    }
+
+    private data class KeywordMatcher(val pattern: Regex, val substring: String?)
+}
 
 class KeywordDictionary(
     val expenseRules: List<KeywordRule>,
@@ -58,8 +74,7 @@ class KeywordDictionary(
 
         val rules = if (isIncome) incomeRules else expenseRules
         // Strip app attribution tails before fallback scanning rawText
-        val sanitizedRawText = rawText
-            .replace(Regex("""\b(?:on|via|using)\s+(?:google\s+pay|gpay|phonepe|paytm|bhim|cred|supermoney|slice|amazon\s+pay)\b""", RegexOption.IGNORE_CASE), " ")
+        val sanitizedRawText = rawText.replace(appAttribution, " ")
 
         // 1. Prefer cleaned merchantName match first so merchant wins over app/bank tokens
         findMatchingCategory(merchantName, rules, eligibleCategories)?.let { return it }
@@ -74,23 +89,12 @@ class KeywordDictionary(
     ): CategoryEntity? {
         if (text.isBlank()) return null
         for (rule in rules) {
-            if (rule.keywords.any { kw -> matchesKeyword(text, kw) }) {
+            if (rule.matches(text)) {
                 val matchedCat = resolveCandidateCategory(rule.categoryCandidates, eligibleCategories)
                 if (matchedCat != null) return matchedCat
             }
         }
         return null
-    }
-
-    private fun matchesKeyword(text: String, keyword: String): Boolean {
-        val kw = keyword.trim()
-        if (kw.isEmpty()) return false
-        return if (kw.length <= 4 && !kw.contains(' ') && !kw.contains('-')) {
-            Regex("""\b${Regex.escape(kw)}\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        } else {
-            Regex("""\b${Regex.escape(kw)}""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-                text.contains(kw, ignoreCase = true)
-        }
     }
 
     private fun resolveCandidateCategory(
@@ -107,9 +111,14 @@ class KeywordDictionary(
     companion object {
         private const val ASSET_NAME = "merchant_keywords.json"
 
+        private val appAttribution = Regex("""\b(?:on|via|using)\s+(?:google\s+pay|gpay|phonepe|paytm|bhim|cred|supermoney|slice|amazon\s+pay)\b""", RegexOption.IGNORE_CASE)
+        private var bundledDictionary: KeywordDictionary? = null
+
+        @Synchronized
         fun load(context: Context?): KeywordDictionary {
+            bundledDictionary?.let { return it }
             val jsonText = readAssetJson(context) ?: return KeywordDictionary(emptyList(), emptyList())
-            return parseJson(jsonText)
+            return parseJson(jsonText).also { bundledDictionary = it }
         }
 
         internal fun parseJson(jsonText: String): KeywordDictionary {

@@ -85,11 +85,11 @@ import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.filterSpendingCategoryOptions
-import com.spendtrack.app.ui.formatPaiseInput
+import com.spendtrack.app.domain.formatPaiseInput
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.money
 import com.spendtrack.app.ui.notifications.PendingDraftsBanner
-import com.spendtrack.app.ui.parsePaise
 import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
 import com.spendtrack.app.ui.spending.DateFilterType
@@ -252,8 +252,8 @@ internal fun Spending(
         val maximum = maximumAmountText.trim().takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()
         val minPaise = minimum?.let { parsePaise(minimumAmountText) }
         val maxPaise = maximum?.let { parsePaise(maximumAmountText) }
-        val validMinimum = minimumAmountText.isBlank() || (minimum != null && minimum.signum() >= 0)
-        val validMaximum = maximumAmountText.isBlank() || (maximum != null && maximum.signum() >= 0)
+        val validMinimum = minimumAmountText.isBlank() || (minPaise != null && minimum.signum() >= 0)
+        val validMaximum = maximumAmountText.isBlank() || (maxPaise != null && maximum.signum() >= 0)
         val validRange = validMinimum && validMaximum && (minPaise == null || maxPaise == null || minPaise <= maxPaise)
         AlertDialog(
             onDismissRequest = { showAmountRangeDialog = false },

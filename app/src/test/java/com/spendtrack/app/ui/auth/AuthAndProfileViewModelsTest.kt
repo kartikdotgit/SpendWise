@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui.auth
 
+import androidx.lifecycle.SavedStateHandle
 import com.spendtrack.app.data.local.UserProfile
 import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.sync.SyncCoordinatorProvider
@@ -17,12 +18,14 @@ import com.spendtrack.app.ui.profile.ProfileUiState
 import com.spendtrack.app.ui.profile.ProfileViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -79,6 +82,69 @@ class AuthAndProfileViewModelsTest {
     }
 
     @Test
+    fun exitAuthFlow_cancelsInFlightLoginAndAllowsRetry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mainOverridden = true
+        var requestStarted = false
+        var requestCancelled = false
+        val gateway = TestCloudAuthGateway(onSignIn = { _, _ ->
+            requestStarted = true
+            try {
+                awaitCancellation()
+            } finally {
+                requestCancelled = true
+            }
+        })
+        val vm = AuthViewModel(CloudAuthManager(prefs = prefs, database = db, gateway = gateway))
+        val events = mutableListOf<AuthNavigationEvent>()
+        val collector = launch { vm.events.collect { events += it } }
+
+        vm.onLoginEmailChange("user@example.com")
+        vm.onLoginPasswordChange("Password123!")
+        vm.submitLogin()
+        runCurrent()
+        assertTrue(requestStarted)
+        assertTrue(vm.uiState.value.isSubmittingLogin)
+
+        vm.exitAuthFlow()
+        assertFalse(vm.uiState.value.isSubmittingLogin)
+        assertEquals("", vm.uiState.value.loginPassword)
+        runCurrent()
+        assertTrue(requestCancelled)
+        assertTrue(events.isEmpty())
+
+        gateway.onSignIn = { email, _ -> CloudUserIdentity("uid-1", email, "User") }
+        vm.onLoginPasswordChange("Password123!")
+        vm.submitLogin()
+        advanceUntilIdle()
+        assertEquals(listOf(AuthNavigationEvent.ReturnToProfileAfterAuth), events)
+        assertFalse(vm.uiState.value.isSubmittingLogin)
+        collector.cancel()
+    }
+
+    @Test
+    fun restoredOtpStateUsesOriginalCooldownDeadlineAndOmitsCode() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mainOverridden = true
+        val manager = CloudAuthManager(prefs = prefs, database = db, gateway = TestCloudAuthGateway())
+        val handle = SavedStateHandle()
+        val original = AuthViewModel(manager, savedStateHandle = handle, nowMs = { testScheduler.currentTime })
+        original.prepareOtpScreen("user@example.com")
+        original.onOtpCodeChange("123456")
+        advanceTimeBy(12_000L)
+        val restoredHandle = SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) })
+        original.exitAuthFlow()
+
+        val restored = AuthViewModel(manager, savedStateHandle = restoredHandle, nowMs = { testScheduler.currentTime })
+        assertEquals("user@example.com", restored.uiState.value.otpEmail)
+        assertEquals("", restored.uiState.value.otpCode)
+        assertEquals(33, restored.uiState.value.resendCooldownSeconds)
+        advanceTimeBy(33_000L)
+        runCurrent()
+        assertEquals(0, restored.uiState.value.resendCooldownSeconds)
+    }
+
+    @Test
     fun authViewModel_executesSignUpOtpChangeEmailResendCooldownAndSignInFlows() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -94,6 +160,7 @@ class AuthAndProfileViewModelsTest {
             authManager = authManager,
             cooldownSeconds = 2,
             cooldownTickMs = 10L,
+            nowMs = { testScheduler.currentTime },
         )
 
         val events = mutableListOf<AuthNavigationEvent>()

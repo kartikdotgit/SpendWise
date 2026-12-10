@@ -54,7 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -97,7 +97,7 @@ import com.spendtrack.app.ui.dashboard.TopBudgetCategoriesEmptyCard
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoryCard
 import com.spendtrack.app.ui.displayMonth
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.money
+import com.spendtrack.app.domain.money
 import com.spendtrack.app.ui.notifications.PendingDraftsBanner
 import com.spendtrack.app.ui.spending.MonthSelectorDialog
 import kotlinx.coroutines.launch
@@ -314,7 +314,7 @@ internal fun Dashboard(
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     val context = LocalContext.current
-    val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsState()
+    val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
     val isReady = uiState is DashboardUiState.Ready
     Crossfade(
         targetState = isReady,

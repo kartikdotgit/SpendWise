@@ -26,6 +26,20 @@ import java.util.Locale
 class SpendingChartsAndFiltersTest {
 
     @Test
+    fun transactionDateFilter_handlesExtremeEpochDaysWithoutSkippingOtherSearchFields() {
+        for (epochDay in listOf(Long.MIN_VALUE, Long.MAX_VALUE)) {
+            val tx = TestFixtures.tx(id = 1L, dateEpochDay = epochDay, description = "Morning purchase", type = TransactionType.EXPENSE)
+            assertFalse(TransactionDateFilter.matchesTransactionQuery(tx, "December"))
+            assertTrue(TransactionDateFilter.matchesTransactionQuery(tx, "expense"))
+        }
+        val extremeRange = TransactionDateFilter(DateFilterType.CUSTOM_RANGE, Long.MIN_VALUE, Long.MAX_VALUE)
+        assertEquals("Custom Range", extremeRange.label())
+        assertFalse(TransactionDateFilter.isValidCustomRange(Long.MIN_VALUE, Long.MAX_VALUE))
+        val earliest = LocalDate.MIN.toEpochDay()
+        assertEquals(earliest..earliest, TransactionDateFilter(DateFilterType.LAST_30_DAYS).dateRangeEpochDays(LocalDate.MIN))
+    }
+
+    @Test
     fun transactionDateFilter_evaluatesAllPresetsCustomRangesAndQueryMatching() {
         val today = LocalDate.of(2026, 12, 8)
         val dec1 = LocalDate.of(2026, 12, 1).toEpochDay()
@@ -196,9 +210,13 @@ class SpendingChartsAndFiltersTest {
         assertEquals(listOf("Food", "Travel", "Other"), weekAnalytics.expenseCategorySplits.map { it.name })
         assertEquals(0, weekAnalytics.expenseColorAssignment[1L])
 
-        // February non-leap year 2026 -> W5 empty sentinel window (start > end)
+        // February non-leap year 2026 -> W5 empty sentinel window (start > end), weekly average divides by 4 active weeks
+        val febTxns = listOf(
+            TestFixtures.tx(id = 10L, categoryId = 1L, type = TransactionType.EXPENSE, amountPaise = 4_000_00L, dateEpochDay = LocalDate.of(2026, 2, 2).toEpochDay()),
+            TestFixtures.tx(id = 11L, categoryId = 1L, type = TransactionType.EXPENSE, amountPaise = 6_000_00L, dateEpochDay = LocalDate.of(2026, 2, 18).toEpochDay()),
+        )
         val febAnalytics = SpendingChartsCalculator.computeAnalytics(
-            transactions = emptyList(),
+            transactions = febTxns,
             categories = categories,
             period = SpendingChartPeriod.WEEK,
             offset = 0,
@@ -206,6 +224,8 @@ class SpendingChartsAndFiltersTest {
             locale = Locale.US,
         )
         assertTrue(febAnalytics.buckets[4].startEpochDay > febAnalytics.buckets[4].endEpochDay)
+        assertEquals(10_000_00L, febAnalytics.totalExpensePaise)
+        assertEquals(2_500_00L, febAnalytics.averageExpensePaise) // 10,000 / 4 active weeks (NOT / 5 = 2,000)
 
         // MONTH -> 12 buckets (Apr..Mar) for Indian FY
         val monthAnalytics = SpendingChartsCalculator.computeAnalytics(

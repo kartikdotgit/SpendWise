@@ -1,6 +1,7 @@
 package com.spendtrack.app.data.repository
 
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.testutil.TestFixtures
@@ -159,5 +160,92 @@ class DataHealthAuditAndRepairTest {
         assertTrue(repo.deleteUnpairedCardPayment(cpToDelete))
         assertNull(db.cardPayments().getById(cpToDelete))
         assertFalse(repo.deleteUnpairedCardPayment(cpToDelete))
+    }
+
+    @Test
+    fun legacyInvertedCarryOverRow_isDetectedAndRepairedIdempotently() = runTest {
+        val today = LocalDate.of(2026, 12, 8)
+        val bankId = db.accounts().insert(TestFixtures.account(name = "HDFC", balancePaise = 500_000L))
+        repo.createPerson("Rahul")
+
+        val settledOrigId = db.owed().insert(
+            OwedEntity(
+                personName = "Rahul",
+                amountPaise = 0L,
+                originalAmountPaise = 300_000L,
+                repaidAmountPaise = 300_000L,
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = today.minusDays(5).toEpochDay(),
+            ),
+        )
+        val incomeCatId = categoriesByKey.getValue("default_income_transfer").id
+        val settlementTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = incomeCatId,
+                type = TransactionType.INCOME,
+                description = "UPI from Rahul",
+                amountPaise = 500_000L,
+                isExcludedFromCalculations = true,
+                dateEpochDay = today.minusDays(2).toEpochDay(),
+            ),
+        )
+        db.settlementAllocations().insert(
+            SettlementAllocationEntity(
+                settlementTransactionId = settlementTxId,
+                owedId = settledOrigId,
+                appliedPaise = 300_000L,
+                personName = "Rahul",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = today.minusDays(2).toEpochDay(),
+                affectedAccountBalance = true,
+            ),
+        )
+        // Legacy corrupted carry-over row (isSettlement=true, linkedTransactionId=settlementTxId, I_OWE 2000)
+        // plus an additional open I_OWE row (500) to confirm repair preserves both instead of deleting carry-over.
+        val legacyCarryId = db.owed().insert(
+            OwedEntity(
+                personName = "Rahul",
+                amountPaise = 200_000L,
+                originalAmountPaise = 200_000L,
+                repaidAmountPaise = 0L,
+                direction = OwedDirection.I_OWE,
+                isSettlement = true,
+                linkedTransactionId = settlementTxId,
+                sourceTransactionId = null,
+                dateEpochDay = today.minusDays(2).toEpochDay(),
+            ),
+        )
+        db.owed().insert(
+            OwedEntity(
+                personName = "Rahul",
+                amountPaise = 50_000L,
+                originalAmountPaise = 50_000L,
+                direction = OwedDirection.I_OWE,
+                dateEpochDay = today.minusDays(1).toEpochDay(),
+            ),
+        )
+
+        val preReport = repo.auditDataHealth(today)
+        assertTrue(preReport.malformedOwedRows.any { it.owed.id == legacyCarryId })
+
+        val repairSummary = repo.repairDataHealth(today)
+        assertEquals(1, repairSummary.malformedOwedFixed)
+
+        val repaired = db.owed().getById(legacyCarryId)!!
+        assertFalse(repaired.isSettlement)
+        assertNull(repaired.linkedTransactionId)
+        assertEquals(settlementTxId, repaired.sourceTransactionId)
+        assertEquals(OwedDirection.I_OWE, repaired.direction)
+        assertEquals(200_000L, repaired.amountPaise)
+
+        val consolidated = PersonalLedgerCalculator.consolidateByPerson(db.owed().observeAll().first()).single()
+        assertEquals(OwedDirection.I_OWE, consolidated.netDirection)
+        assertEquals(250_000L, consolidated.netAmountPaise)
+
+        val postReport = repo.auditDataHealth(today)
+        assertTrue(postReport.malformedOwedRows.isEmpty())
+        val secondRepair = repo.repairDataHealth(today)
+        assertEquals(0, secondRepair.malformedOwedFixed)
     }
 }

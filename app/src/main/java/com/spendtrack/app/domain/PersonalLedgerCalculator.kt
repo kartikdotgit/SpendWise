@@ -1,4 +1,4 @@
-package com.spendtrack.app.ui.ledger
+package com.spendtrack.app.domain
 
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity

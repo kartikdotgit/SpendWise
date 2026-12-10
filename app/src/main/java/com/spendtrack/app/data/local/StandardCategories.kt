@@ -181,6 +181,9 @@ internal object StandardCategories {
         return legacyExternalKeyAliases[clean] ?: clean
     }
 
+    internal fun equivalentExternalKeys(canonicalKey: String): List<String> =
+        listOf(canonicalKey) + legacyExternalKeyAliases.filterValues { it == canonicalKey }.keys
+
     fun externalKeyFor(name: String, isIncomeCategory: Boolean): String? {
         val key = normalizeName(name) to isIncomeCategory
         return specsByNormalizedNameAndType[key]?.externalKey ?: legacyNameAliases[key]

@@ -23,7 +23,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
+import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Collections
 import java.util.WeakHashMap
@@ -280,12 +282,20 @@ class NotificationDraftRepository(
                 nowMs = System.currentTimeMillis(),
             )
 
+            val digest = snapshotDigest(input.sourcePackage, input.postedAt, input.preferredBody)
             when (decision) {
-                is FusionDecision.NoChange -> CaptureResult.DeduplicatedNoChange(decision.existing)
+                is FusionDecision.NoChange -> {
+                    val previous = decision.existing.withPrimarySnapshotDigest().withSnapshotDigest(digest)
+                    if (previous != decision.existing) pendingDao.update(previous)
+                    CaptureResult.DeduplicatedNoChange(previous)
+                }
                 is FusionDecision.UpdateExisting -> {
-                    pendingDao.update(decision.updated)
+                    val existingDigests = decision.updated.snapshotDigests
+                        ?: pendingDao.getById(decision.updated.id)?.withPrimarySnapshotDigest()?.snapshotDigests
+                    val updated = decision.updated.copy(snapshotDigests = existingDigests).withSnapshotDigest(digest)
+                    pendingDao.update(updated)
                     CaptureResult.Merged(
-                        draft = decision.updated,
+                        draft = updated,
                         shouldUpdateNotification = decision.shouldUpdateNotification &&
                             decision.updated.status == PendingTransactionStatus.PENDING
                     )
@@ -297,8 +307,9 @@ class NotificationDraftRepository(
                             "Matches recently finalized transaction"
                         )
                     } else {
-                        val newId = pendingDao.insert(decision.entity)
-                        CaptureResult.Created(decision.entity.copy(id = newId))
+                        val entity = decision.entity.withSnapshotDigest(digest)
+                        val newId = pendingDao.insert(entity)
+                        CaptureResult.Created(entity.copy(id = newId))
                     }
                 }
             }
@@ -321,8 +332,7 @@ class NotificationDraftRepository(
         val nearMidnightPrev = (candidate.postedAt - startOfDayMs) <= DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
         val nearMidnightNext = (endOfDayMs - candidate.postedAt) <= DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
         val candidateRef = SignalNormalization.normalizeUpiReference(candidate.upiReference ?: candidate.utrOrRef)
-        val candidateMerchant = candidate.merchantName.trim()
-        val candidateTokens = significantMatchTokens(candidateMerchant)
+        val candidateTokens = significantMatchTokens(candidate.merchantName)
 
         val finalizedMatches = database.transactions()
             .getDateRange(eventEpochDay - 1L, eventEpochDay + 1L)
@@ -341,9 +351,8 @@ class NotificationDraftRepository(
                     tx.externalHash?.equals(candidateRef, ignoreCase = true) == true ||
                         tx.description.contains(candidateRef, ignoreCase = true)
                     )
-                val merchantMatches = (candidateMerchant.length >= 3 &&
-                    tx.description.contains(candidateMerchant, ignoreCase = true)) ||
-                    (candidateTokens.isNotEmpty() && significantMatchTokens(tx.description).any { it in candidateTokens })
+                val matchedTokens = significantMatchTokens(tx.description)
+                val merchantMatches = candidateTokens.isNotEmpty() && matchedTokens.containsAll(candidateTokens)
                 refMatches || merchantMatches
             }
         if (finalizedMatches.isEmpty()) return false
@@ -368,7 +377,7 @@ class NotificationDraftRepository(
 
     private fun significantMatchTokens(text: String): Set<String> =
         text.lowercase(java.util.Locale.ROOT)
-            .split(Regex("[^a-z0-9]+"))
+            .split(merchantWordBoundary)
             .filter { it.length >= 3 && it !in FINALIZED_MATCH_STOPWORDS }
             .toSet()
 
@@ -601,7 +610,14 @@ class NotificationDraftRepository(
         fallbackDefaultAccountId: Long? = null,
         linkSettlementPersonId: Long? = null,
     ): ApproveResult = ingestMutex.withLock {
-        database.withTransaction {
+        approveDraftUnlocked(draftId, fallbackDefaultAccountId, linkSettlementPersonId)
+    }
+
+    internal suspend fun approveDraftUnlocked(
+        draftId: Long,
+        fallbackDefaultAccountId: Long?,
+        linkSettlementPersonId: Long? = null,
+    ): ApproveResult = database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction ApproveResult.AlreadyHandled
         if (draft.status != PendingTransactionStatus.PENDING) {
@@ -715,14 +731,13 @@ class NotificationDraftRepository(
             upsertMerchantRule(description, categoryId = txEntity.categoryId, type = draft.type)
         }
 
-        val updatedDraft = draft.copy(
+        val updatedDraft = draft.withPrimarySnapshotDigest().copy(
             status = PendingTransactionStatus.APPROVED,
             matchedAccountId = resolvedAccount.id,
             destinationAccountId = resolvedDestId,
         )
         pendingDao.update(updatedDraft)
         ApproveResult.Approved(txId, updatedDraft)
-        }
     }
 
     suspend fun approveDraftWithEditedTransaction(
@@ -803,8 +818,13 @@ class NotificationDraftRepository(
             upsertMerchantRule(draft.merchantName, chosenCatId, editedTransaction.type)
         }
 
-        val updatedDraft = draft.copy(
+        val zone = ZoneId.systemDefault()
+        val originalTime = Instant.ofEpochMilli(draft.postedAt).atZone(zone).toLocalTime()
+        val editedPostedAt = LocalDate.ofEpochDay(editedTransaction.dateEpochDay)
+            .atTime(originalTime).atZone(zone).toInstant().toEpochMilli()
+        val updatedDraft = draft.withPrimarySnapshotDigest().copy(
             status = PendingTransactionStatus.APPROVED,
+            postedAt = editedPostedAt,
             merchantName = editedMerchant.ifBlank { draft.merchantName },
             type = editedTransaction.type,
             amountPaise = editedTransaction.amountPaise,
@@ -819,19 +839,21 @@ class NotificationDraftRepository(
     }
 
     suspend fun dismissDraft(draftId: Long): Boolean = ingestMutex.withLock {
-        database.withTransaction {
+        dismissDraftUnlocked(draftId)
+    }
+
+    internal suspend fun dismissDraftUnlocked(draftId: Long): Boolean = database.withTransaction {
         val pendingDao = database.pendingTransactions()
         val draft = pendingDao.getById(draftId) ?: return@withTransaction false
         if (draft.status != PendingTransactionStatus.PENDING) return@withTransaction false
         pendingDao.update(
-            draft.copy(
+            draft.withPrimarySnapshotDigest().copy(
                 rawTitle = "",
                 rawText = "",
-            status = PendingTransactionStatus.DISMISSED
+                status = PendingTransactionStatus.DISMISSED
             )
         )
         true
-        }
     }
 
     suspend fun ignoreSimilarAlerts(
@@ -867,7 +889,7 @@ class NotificationDraftRepository(
         val draft = database.pendingTransactions().getById(draftId)
         if (draft != null && draft.status == PendingTransactionStatus.PENDING) {
             database.pendingTransactions().update(
-                draft.copy(
+                draft.withPrimarySnapshotDigest().copy(
                     rawTitle = "",
                     rawText = "",
                     status = PendingTransactionStatus.DISMISSED
@@ -915,13 +937,29 @@ class NotificationDraftRepository(
         postedAt: Long,
         rawText: String
     ): Boolean {
-        val incomingNorm = normalizeBodyForDedup(rawText)
-        if (incomingNorm.isBlank()) return false
-        return database.pendingTransactions()
-            .findExactSnapshots(sourcePackage, postedAt)
-            .any { entity ->
-                normalizeBodyForDedup(primaryBodyBeforeMerge(entity.rawText)) == incomingNorm
+        val digest = snapshotDigest(sourcePackage, postedAt, rawText) ?: return false
+        val pendingDao = database.pendingTransactions()
+        return pendingDao.hasSnapshotDigest(digest) ||
+            pendingDao.findExactSnapshots(sourcePackage, postedAt).any { entity ->
+                snapshotDigest(sourcePackage, postedAt, primaryBodyBeforeMerge(entity.rawText)) == digest
             }
+    }
+
+    private fun PendingTransactionEntity.withPrimarySnapshotDigest(): PendingTransactionEntity =
+        if (snapshotDigests != null) this else withSnapshotDigest(
+            snapshotDigest(sourcePackage, postedAt, primaryBodyBeforeMerge(rawText))
+        )
+
+    private fun PendingTransactionEntity.withSnapshotDigest(digest: String?): PendingTransactionEntity {
+        if (digest == null || snapshotDigests?.contains(digest) == true) return this
+        return copy(snapshotDigests = listOfNotNull(snapshotDigests, digest).joinToString(","))
+    }
+
+    private fun snapshotDigest(sourcePackage: String, postedAt: Long, rawText: String): String? {
+        val body = normalizeBodyForDedup(rawText)
+        if (body.isBlank()) return null
+        val snapshot = "$sourcePackage\u0000$postedAt\u0000$body"
+        return sha256(snapshot)
     }
 
     private fun findMatchingMuteRule(
@@ -953,9 +991,12 @@ class NotificationDraftRepository(
     private fun normalizeBodyForDedup(rawText: String): String =
         OfflineTransactionParser.normalizeText(rawText)
             .trim()
-            .replace(Regex("""\s+"""), " ")
+            .replace(whitespace, " ")
 
     companion object {
+        private val merchantWordBoundary = Regex("[^a-z0-9]+")
+        private val whitespace = Regex("""\s+""")
+
         const val CROSS_APP_DEDUP_WINDOW_MS: Long = DraftFusionEngine.CROSS_APP_DEDUP_WINDOW_MS
         const val DUPLICATE_WINDOW_MS: Long = DraftFusionEngine.TIER2_FUZZY_WINDOW_MS
         const val SELF_TRANSFER_DEDUP_WINDOW_MS: Long = DraftFusionEngine.SELF_TRANSFER_DEDUP_WINDOW_MS
@@ -972,15 +1013,22 @@ class NotificationDraftRepository(
         ): String {
             val normalizedRefOrHash = candidateRefOrDesc
                 .trim()
-                .replace(Regex("""\s+"""), " ")
+                .replace(whitespace, " ")
                 .lowercase(java.util.Locale.ROOT)
             return "notif:$accountSyncId:$epochDay:$amountPaise:${type.name}:$normalizedRefOrHash"
         }
 
+        internal suspend fun <T> withIngestionLock(database: SpendTrackDatabase, block: suspend () -> T): T =
+            mutexForDatabase(database).withLock { block() }
+
+        internal fun sha256(value: String): String =
+            MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
         private val FINALIZED_MATCH_STOPWORDS = setOf(
             "upi", "paid", "sent", "received", "payment", "transfer", "debited", "credited",
             "inr", "bank", "card", "account", "the", "and", "for", "from", "via", "purchase",
-            "spent", "txn", "transaction"
+            "spent", "txn", "transaction", "cafe", "hotel", "store"
         )
 
         private val databaseMutexes = Collections.synchronizedMap(WeakHashMap<SpendTrackDatabase, Mutex>())

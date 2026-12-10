@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.security.InvalidKeyException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
 
@@ -155,9 +156,22 @@ class CloudAuthAndTransportTest {
         assertEquals("jwt-access-secret", loaded.accessToken)
         assertEquals("refresh-secret", loaded.refreshToken)
 
-        // Permanent Keystore corruption clears unreadable session blob
+        // Permanent Keystore corruption (AEADBadTagException or InvalidKeyException / invalidated key) clears session
         prefs.edit().putString(KeystoreSessionManager.KEY_ENCRYPTED_SESSION, "corrupt_bad_tag").commit()
         assertNull(manager.loadSessionOrNull())
+        assertNull(prefs.getString(KeystoreSessionManager.KEY_ENCRYPTED_SESSION, null))
+
+        assertTrue(KeystoreSessionManager.isPermanentSessionCorruption(InvalidKeyException("key invalidated")))
+        val invalidatedManager = KeystoreSessionManager(
+            prefsProvider = { prefs },
+            cipherEncrypt = { plain -> Base64.getEncoder().encodeToString(plain) },
+            cipherDecrypt = { encoded ->
+                if (encoded == "invalidated_key_blob") throw InvalidKeyException("Key permanently invalidated")
+                Base64.getDecoder().decode(encoded)
+            },
+        )
+        prefs.edit().putString(KeystoreSessionManager.KEY_ENCRYPTED_SESSION, "invalidated_key_blob").commit()
+        assertNull(invalidatedManager.loadSessionOrNull())
         assertNull(prefs.getString(KeystoreSessionManager.KEY_ENCRYPTED_SESSION, null))
 
         manager.saveSession(session)

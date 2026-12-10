@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -99,14 +100,19 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.activity.compose.BackHandler
 import android.net.Uri
@@ -151,9 +157,10 @@ import com.spendtrack.app.ui.dashboard.SavingsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoryCard
 import com.spendtrack.app.ui.dashboard.TopBudgetCategoriesEmptyCard
-import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
-import com.spendtrack.app.ui.ledger.PersonLedgerSummary
-import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
+import com.spendtrack.app.domain.PersonLedgerSummary
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementTransactionMatcher
+import com.spendtrack.app.domain.money
 import com.spendtrack.app.notifications.AllowlistedApps
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
@@ -222,7 +229,7 @@ fun SpendTrackApp(
     restoreBackupUri: Uri? = null,
     onRestoreBackupUriConsumed: () -> Unit = {},
     onPickRestoreBackup: () -> Unit = {},
-    onCreateBackup: (String) -> Unit = {},
+    onCreateBackup: () -> Unit = {},
     selectedStatementUris: List<Uri> = emptyList(),
     onStatementUrisConsumed: () -> Unit = {},
     onPickStatementFiles: () -> Unit = {},
@@ -376,8 +383,8 @@ fun SpendTrackApp(
                 overlay = Overlay.BUDGETS
                 onWidgetActionConsumed()
             }
-            "spending" -> {
-                jumpToRoute("spending")
+            TopLevelDestination.Spending.route -> {
+                jumpToRoute(TopLevelDestination.Spending.route)
                 onWidgetActionConsumed()
             }
             "accounts" -> {
@@ -443,7 +450,7 @@ fun SpendTrackApp(
             DashboardViewModel.provideFactory(context.applicationContext, initialDashboardMonth)
         }
     )
-    val dashboardUiState by dashboardViewModel.uiState.collectAsState()
+    val dashboardUiState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
     val currentDashboardMonth = remember(dashboardMonthStr) {
         runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now())
     }
@@ -474,31 +481,36 @@ fun SpendTrackApp(
     val minFloatingControlsHeight = 68.dp + 18.dp + navBarsBottom
     val floatingControlsHeight = maxOf(measuredControlsHeight, minFloatingControlsHeight)
     val floatingBottomContentPadding = floatingControlsHeight + 24.dp
-    val accounts by viewModel.accounts.collectAsState()
-    LaunchedEffect(accounts, defaultAccountId) {
+    val accountsSnapshot by viewModel.accounts.collectAsStateWithLifecycle()
+    val accounts = accountsSnapshot.orEmpty()
+    LaunchedEffect(accountsSnapshot, defaultAccountId) {
         val currentDefaultId = defaultAccountId
-        if (currentDefaultId != null && accounts.isNotEmpty() && accounts.none { it.id == currentDefaultId }) {
+        if (currentDefaultId != null && accountsSnapshot != null && accounts.none { it.id == currentDefaultId }) {
             selectDefaultAccount(null)
         }
     }
-    val categories by viewModel.categories.collectAsState()
-    val transactions by viewModel.transactions.collectAsState()
-    val loans by viewModel.loans.collectAsState()
-    val owed by viewModel.owed.collectAsState()
-    val settlementAllocations by viewModel.settlementAllocations.collectAsState()
-    val budgets by viewModel.budgets.collectAsState()
-    val fixedDeposits by viewModel.fixedDeposits.collectAsState()
-    val recurringTransactions by viewModel.recurringTransactions.collectAsState()
-    val people by viewModel.people.collectAsState()
-    val activePeople by viewModel.activePeople.collectAsState()
-    val pendingDraftsState by viewModel.pendingDraftsState.collectAsState()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val transactionsSnapshot by viewModel.transactions.collectAsStateWithLifecycle()
+    val transactions = transactionsSnapshot.orEmpty()
+    val loansSnapshot by viewModel.loans.collectAsStateWithLifecycle()
+    val loans = loansSnapshot.orEmpty()
+    val owedSnapshot by viewModel.owed.collectAsStateWithLifecycle()
+    val owed = owedSnapshot.orEmpty()
+    val settlementAllocationsSnapshot by viewModel.settlementAllocations.collectAsStateWithLifecycle()
+    val settlementAllocations = settlementAllocationsSnapshot.orEmpty()
+    val budgets by viewModel.budgets.collectAsStateWithLifecycle()
+    val fixedDeposits by viewModel.fixedDeposits.collectAsStateWithLifecycle()
+    val recurringTransactions by viewModel.recurringTransactions.collectAsStateWithLifecycle()
+    val people by viewModel.people.collectAsStateWithLifecycle()
+    val activePeople by viewModel.activePeople.collectAsStateWithLifecycle()
+    val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
     val pendingDraftsLoaded = pendingDraftsState != null
     val pendingDrafts = pendingDraftsState.orEmpty()
-    val pendingDraftCount by viewModel.pendingDraftCount.collectAsState()
-    val mutedSenderRules by viewModel.mutedSenderRules.collectAsState()
-    val merchantRules by viewModel.merchantRules.collectAsState()
-    val recentListenerEvents by viewModel.recentListenerEvents.collectAsState()
-    val errorMessage by viewModel.errorMessage.collectAsState()
+    val pendingDraftCount by viewModel.pendingDraftCount.collectAsStateWithLifecycle()
+    val mutedSenderRules by viewModel.mutedSenderRules.collectAsStateWithLifecycle()
+    val merchantRules by viewModel.merchantRules.collectAsStateWithLifecycle()
+    val recentListenerEvents by viewModel.recentListenerEvents.collectAsStateWithLifecycle()
+    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(errorMessage) {
@@ -509,7 +521,10 @@ fun SpendTrackApp(
     }
     BackHandler(enabled = !isAppLocked && (overlay != Overlay.NONE || route != "home")) {
         when {
-            overlay == Overlay.AUTH_EMAIL_OTP -> overlay = otpReturnOverlay
+            overlay == Overlay.AUTH_EMAIL_OTP -> {
+                authViewModel.exitAuthFlow()
+                overlay = otpReturnOverlay
+            }
             overlay == Overlay.AUTH_SIGN_UP -> {
                 authViewModel.exitAuthFlow()
                 overlay = signUpReturnOverlay
@@ -545,12 +560,25 @@ fun SpendTrackApp(
             }
         }
     }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(isAppLocked) {
+        if (isAppLocked) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
     SpendTrackTheme(darkTheme = darkTheme, trueBlack = trueBlack) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Box(Modifier.fillMaxSize()) {
-                if (isAppLocked) {
-                    BiometricLockScreen(onUnlockRequest)
-                } else {
+            Box(
+                Modifier.fillMaxSize().layout { measurable, constraints ->
+                    val content = measurable.measure(constraints)
+                    layout(content.width, content.height) {
+                        // Keep form state composed while removing the locked content from layout.
+                        if (!isAppLocked) content.placeRelative(0, 0)
+                    }
+                }
+            ) {
             val activeOwedParticipants = remember(activePeople) { activePeople.map { it.name } }
             val effectiveOverlay = if (overlay == Overlay.LOAN_OWED_CHOOSER) Overlay.NONE else overlay
             AnimatedContent(
@@ -583,6 +611,7 @@ fun SpendTrackApp(
                             overlay = loginReturnOverlay
                         },
                         onNavigateToSignUp = {
+                            authViewModel.exitAuthFlow()
                             signUpReturnOverlay = loginReturnOverlay
                             overlay = Overlay.AUTH_SIGN_UP
                         },
@@ -598,6 +627,7 @@ fun SpendTrackApp(
                             overlay = signUpReturnOverlay
                         },
                         onNavigateToLogin = {
+                            authViewModel.exitAuthFlow()
                             loginReturnOverlay = signUpReturnOverlay
                             overlay = Overlay.AUTH_LOGIN
                         },
@@ -605,6 +635,7 @@ fun SpendTrackApp(
                     Overlay.AUTH_EMAIL_OTP -> EmailOtpScreen(
                         viewModel = authViewModel,
                         onBack = {
+                            authViewModel.exitAuthFlow()
                             overlay = otpReturnOverlay
                         },
                     )
@@ -630,38 +661,49 @@ fun SpendTrackApp(
                         owedParticipants = activeOwedParticipants,
                         onCreatePerson = viewModel::createPerson
                     )
-                    Overlay.EDIT_TRANSACTION -> transactions.find { it.id == editingTransactionId }?.let { transaction ->
-                        val linkedSettlement = remember(owed, transaction.id) {
-                            owed.firstOrNull { it.linkedTransactionId == transaction.id }
-                        }
-                        val linkedAllocations = remember(settlementAllocations, transaction.id) {
-                            settlementAllocations.filter { it.settlementTransactionId == transaction.id }
-                        }
-                        val hasExistingLink = linkedSettlement != null || linkedAllocations.isNotEmpty()
-                        AddTransactionScreen(
-                            accounts = accounts,
-                            categories = categories,
-                            defaultAccountId = defaultAccountId,
-                            onSaved = { viewModel.updateTransaction(it); overlay = Overlay.NONE },
-                            onCancel = { overlay = Overlay.NONE },
-                            initial = transaction,
-                            onSaveRecurring = { viewModel.addRecurringTransaction(it); overlay = Overlay.NONE },
-                            owedParticipants = activeOwedParticipants,
-                            onCreatePerson = viewModel::createPerson,
-                            people = people,
-                            owedEntries = owed,
-                            linkedSettlement = linkedSettlement,
-                            linkedSettlementAllocations = linkedAllocations,
-                            onUnlinkSettlement = { txId -> viewModel.unlinkTransactionFromSettlement(txId) },
-                            onSavedWithSettlementLink = { updatedTx, targetPersonId ->
-                                if (targetPersonId != null && !hasExistingLink) {
-                                    viewModel.updateTransactionAndLinkSettlement(updatedTx, targetPersonId)
-                                } else {
-                                    viewModel.updateTransaction(updatedTx)
-                                }
-                                overlay = Overlay.NONE
+                    Overlay.EDIT_TRANSACTION -> {
+                        val transaction = transactions.find { it.id == editingTransactionId }
+                        if (transaction == null && transactionsSnapshot != null) {
+                            LaunchedEffect(editingTransactionId) {
+                                if (overlay == Overlay.EDIT_TRANSACTION) overlay = Overlay.NONE
                             }
-                        )
+                        }
+                        if (transaction != null) {
+                            val linkedSettlement = remember(owed, transaction.id) {
+                                owed.firstOrNull { it.linkedTransactionId == transaction.id }
+                            }
+                            val linkedAllocations = remember(settlementAllocations, transaction.id) {
+                                settlementAllocations.filter { it.settlementTransactionId == transaction.id }
+                            }
+                            val hasExistingLink = linkedSettlement != null || linkedAllocations.isNotEmpty()
+                            AddTransactionScreen(
+                                accounts = accounts,
+                                categories = categories,
+                                defaultAccountId = defaultAccountId,
+                                onSaved = { viewModel.updateTransaction(it); overlay = Overlay.NONE },
+                                onCancel = { overlay = Overlay.NONE },
+                                initial = transaction,
+                                onSaveEditWithRecurring = { editedTx, schedule ->
+                                    viewModel.updateTransactionAndAddRecurring(editedTx, schedule)
+                                    overlay = Overlay.NONE
+                                },
+                                owedParticipants = activeOwedParticipants,
+                                onCreatePerson = viewModel::createPerson,
+                                people = people,
+                                owedEntries = owed,
+                                linkedSettlement = linkedSettlement,
+                                linkedSettlementAllocations = linkedAllocations,
+                                onUnlinkSettlement = { txId -> viewModel.unlinkTransactionFromSettlement(txId) },
+                                onSavedWithSettlementLink = { updatedTx, targetPersonId ->
+                                    if (targetPersonId != null && !hasExistingLink) {
+                                        viewModel.updateTransactionAndLinkSettlement(updatedTx, targetPersonId)
+                                    } else {
+                                        viewModel.updateTransaction(updatedTx)
+                                    }
+                                    overlay = Overlay.NONE
+                                }
+                            )
+                        }
                     }
                     Overlay.ACCOUNTS -> AccountsScreen(
                         accounts = accounts,
@@ -722,8 +764,10 @@ fun SpendTrackApp(
                                 onPreviewBackfillInterest = viewModel::previewMissingDailyInterest,
                                 onApplyBackfillInterest = viewModel::recalculateAndBackfillInterest,
                             )
-                        } else {
-                            LaunchedEffect(editingAccountId) { overlay = accountEditReturnOverlay }
+                        } else if (accountsSnapshot != null) {
+                            LaunchedEffect(editingAccountId) {
+                                if (overlay == Overlay.EDIT_ACCOUNT) overlay = accountEditReturnOverlay
+                            }
                         }
                     }
                     Overlay.CATEGORIES -> CategoriesScreen(categories, onBack = { overlay = Overlay.NONE }, onAdd = { name, inc, rec -> viewModel.addCategory(name, inc, recordAsIncome = rec) }, onUpdate = viewModel::updateCategory, onDelete = viewModel::deleteCategory)
@@ -779,8 +823,10 @@ fun SpendTrackApp(
                                     overlay = Overlay.NONE
                                 }
                             )
-                        } else {
-                            LaunchedEffect(editingLoanId) { overlay = Overlay.NONE }
+                        } else if (loansSnapshot != null) {
+                            LaunchedEffect(editingLoanId) {
+                                if (overlay == Overlay.EDIT_LOAN) overlay = Overlay.NONE
+                            }
                         }
                     }
                     Overlay.ADD_OWED -> AddOwedScreen(people = activePeople, onBack = { overlay = Overlay.NONE }, onSave = { viewModel.addOwed(it); overlay = Overlay.NONE })
@@ -923,8 +969,10 @@ fun SpendTrackApp(
                                     }
                                 }
                             )
-                        } else {
-                            LaunchedEffect(Unit) { overlay = Overlay.NONE }
+                        } else if (owedSnapshot != null && settlementAllocationsSnapshot != null) {
+                            LaunchedEffect(selectedLedgerPersonKey) {
+                                if (overlay == Overlay.PERSON_LEDGER_DETAIL) overlay = Overlay.NONE
+                            }
                         }
                     }
                     Overlay.NET_WORTH_BREAKDOWN -> {
@@ -1058,7 +1106,9 @@ fun SpendTrackApp(
                                 CircularProgressIndicator()
                             }
                         } else {
-                            LaunchedEffect(editingDraftId, pendingDraftsLoaded) { overlay = draftEditReturnOverlay }
+                            LaunchedEffect(editingDraftId, pendingDraftsLoaded) {
+                                if (overlay == Overlay.EDIT_DRAFT) overlay = draftEditReturnOverlay
+                            }
                         }
                     }
                     Overlay.NOTIFICATION_AUTO_DRAFT -> NotificationAutoDraftSettingsScreen(
@@ -1185,6 +1235,64 @@ fun SpendTrackApp(
                             ) {
                                 val transitionRoute = if (isCurrentRoutePinnedTab) TOP_LEVEL_PAGER_ROUTE else route
                                 val orderedRoutes = remember(activeNavDestinations) { activeNavDestinations.map { it.route } }
+                                val spendingContent: @Composable (Dp) -> Unit = { bottomPadding ->
+                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
+                                    val currentDateFilter = TransactionDateFilter(
+                                        type = currentFilterType,
+                                        customStartDateEpochDay = spendingCustomStartDay,
+                                        customEndDateEpochDay = spendingCustomEndDay
+                                    )
+                                    val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
+                                        .getOrDefault(TransactionKindFilter.ALL)
+                                    Spending(
+                                        transactions = transactions,
+                                        categories = categories,
+                                        accounts = accounts,
+                                        owed = owed,
+                                        settlementAllocations = settlementAllocations,
+                                        people = people,
+                                        remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
+                                        bottomContentPadding = bottomPadding,
+                                        listState = spendingListState,
+                                        query = spendingQuery,
+                                        onQueryChange = { spendingQuery = it },
+                                        categoryFilter = spendingCategoryFilter,
+                                        onCategoryFilterChange = { spendingCategoryFilter = it },
+                                        accountFilter = spendingAccountFilter,
+                                        onAccountFilterChange = { spendingAccountFilter = it },
+                                        kindFilter = currentKindFilter,
+                                        onKindFilterChange = { newKind ->
+                                            spendingKindFilter = newKind.name
+                                            val selectedCategory = categories.firstOrNull { it.id == spendingCategoryFilter }
+                                            if (selectedCategory != null &&
+                                                selectedCategory !in filterSpendingCategoryOptions(categories, newKind)
+                                            ) {
+                                                spendingCategoryFilter = null
+                                            }
+                                        },
+                                        amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
+                                        onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
+                                        dateFilter = currentDateFilter,
+                                        onDateFilterChange = { newFilter ->
+                                            spendingDateFilterType = newFilter.type.name
+                                            spendingCustomStartDay = newFilter.customStartDateEpochDay
+                                            spendingCustomEndDay = newFilter.customEndDateEpochDay
+                                        },
+                                        onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
+                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Spending.route) },
+                                        focusedTransactionId = focusedTransactionId,
+                                        onFocusedTransactionConsumed = { focusedTransactionId = null },
+                                        pendingDraftCount = pendingDraftCount,
+                                        onOpenDrafts = {
+                                            if (isTopLevelTabRoute(TopLevelDestination.Drafts.route, activeNavDestinations)) {
+                                                selectTopLevelTab(TopLevelDestination.Drafts.route)
+                                            } else {
+                                                overlay = Overlay.TRANSACTION_DRAFTS
+                                            }
+                                        },
+                                        onModalVisibilityChange = { spendingModalOpen = it }
+                                    )
+                                }
                                 AnimatedContent(
                                     targetState = transitionRoute,
                                     transitionSpec = {
@@ -1235,64 +1343,7 @@ fun SpendTrackApp(
                                                         },
                                                         onModalVisibilityChange = { dashboardModalOpen = it }
                                                     )
-                                                    TopLevelDestination.Spending.route -> {
-                                                        val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
-                                                        val currentDateFilter = TransactionDateFilter(
-                                                            type = currentFilterType,
-                                                            customStartDateEpochDay = spendingCustomStartDay,
-                                                            customEndDateEpochDay = spendingCustomEndDay
-                                                        )
-                                                        val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
-                                                            .getOrDefault(TransactionKindFilter.ALL)
-                                                        Spending(
-                                                            transactions = transactions,
-                                                            categories = categories,
-                                                            accounts = accounts,
-                                                            owed = owed,
-                                                            settlementAllocations = settlementAllocations,
-                                                            people = people,
-                                                            remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
-                                                            bottomContentPadding = activeBottomContentPadding,
-                                                            listState = spendingListState,
-                                                            query = spendingQuery,
-                                                            onQueryChange = { spendingQuery = it },
-                                                            categoryFilter = spendingCategoryFilter,
-                                                            onCategoryFilterChange = { spendingCategoryFilter = it },
-                                                            accountFilter = spendingAccountFilter,
-                                                            onAccountFilterChange = { spendingAccountFilter = it },
-                                                            kindFilter = currentKindFilter,
-                                                            onKindFilterChange = { newKind ->
-                                                                spendingKindFilter = newKind.name
-                                                                val selectedCategory = categories.firstOrNull { it.id == spendingCategoryFilter }
-                                                                if (selectedCategory != null &&
-                                                                    selectedCategory !in filterSpendingCategoryOptions(categories, newKind)
-                                                                ) {
-                                                                    spendingCategoryFilter = null
-                                                                }
-                                                            },
-                                                            amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                                            onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
-                                                            dateFilter = currentDateFilter,
-                                                            onDateFilterChange = { newFilter ->
-                                                                spendingDateFilterType = newFilter.type.name
-                                                                spendingCustomStartDay = newFilter.customStartDateEpochDay
-                                                                spendingCustomEndDay = newFilter.customEndDateEpochDay
-                                                            },
-                                                            onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
-                                                            onSettings = { openSettingsFromRoute(TopLevelDestination.Spending.route) },
-                                                            focusedTransactionId = focusedTransactionId,
-                                                            onFocusedTransactionConsumed = { focusedTransactionId = null },
-                                                            pendingDraftCount = pendingDraftCount,
-                                                            onOpenDrafts = {
-                                                                if (isTopLevelTabRoute(TopLevelDestination.Drafts.route, activeNavDestinations)) {
-                                                                    selectTopLevelTab(TopLevelDestination.Drafts.route)
-                                                                } else {
-                                                                    overlay = Overlay.TRANSACTION_DRAFTS
-                                                                }
-                                                            },
-                                                            onModalVisibilityChange = { spendingModalOpen = it }
-                                                        )
-                                                    }
+                                                    TopLevelDestination.Spending.route -> spendingContent(activeBottomContentPadding)
                                                     TopLevelDestination.LoansOwed.route -> LoansOwed(
                                                         loans = loans,
                                                         owed = owed,
@@ -1517,6 +1568,7 @@ fun SpendTrackApp(
                                                 }
                                             }
                                         }
+                                        TopLevelDestination.Spending.route -> spendingContent(nonTabBottomPadding)
                                         "accounts" -> AccountsScreen(
                                             accounts = accounts,
                                             bottomContentPadding = nonTabBottomPadding,
@@ -1629,6 +1681,7 @@ fun SpendTrackApp(
                         }
                     }
                 }
+            }
                 if (effectiveOverlay != Overlay.NONE || navBarStyle == AppNavBarStyle.FLOATING_PILL) {
                     val snackbarBottomPadding = when {
                         effectiveOverlay == Overlay.NONE && isTopLevelTabRoute(route, activeNavDestinations) ->
@@ -1644,11 +1697,23 @@ fun SpendTrackApp(
                             .padding(bottom = snackbarBottomPadding)
                     )
                 }
+            }
+            if (isAppLocked) {
+                Dialog(
+                    onDismissRequest = {},
+                    properties = DialogProperties(
+                        dismissOnBackPress = false,
+                        dismissOnClickOutside = false,
+                        securePolicy = SecureFlagPolicy.SecureOn,
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false,
+                    ),
+                ) {
+                    BiometricLockScreen(onUnlockRequest)
                 }
             }
         }
     }
-}
 }
 
 internal fun resolveSafeBackTarget(
@@ -1658,7 +1723,8 @@ internal fun resolveSafeBackTarget(
     if (previousRoute.isBlank() || previousRoute == TopLevelDestination.Settings.route) {
         return TopLevelDestination.Home.route
     }
-    return if (previousRoute == TopLevelDestination.Accounts.route || isTopLevelTabRoute(previousRoute, activeDestinations)) {
+    return if (previousRoute == TopLevelDestination.Accounts.route ||
+        previousRoute == TopLevelDestination.Spending.route || isTopLevelTabRoute(previousRoute, activeDestinations)) {
         previousRoute
     } else {
         TopLevelDestination.Home.route

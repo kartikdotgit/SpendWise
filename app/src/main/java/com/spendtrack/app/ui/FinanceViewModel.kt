@@ -37,7 +37,9 @@ import com.spendtrack.app.sync.engine.SyncExecutionLock
 import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.remote.SupabaseClientProvider
+import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -53,7 +55,10 @@ import kotlinx.coroutines.withContext
 class FinanceViewModel(application: Application) : AndroidViewModel(application) {
     private val database = DatabaseProvider.get(application)
     private val repository = FinanceRepository(database)
-    private val backupRepository = BackupRepository(database)
+    private val backupRepository = BackupRepository(
+        database = database,
+        cancelSyncWorkBeforeRestore = { WorkManagerSyncCoordinator.cancelAndAwaitSync(application) },
+    )
     private val draftRepository = NotificationDraftRepository(application, database)
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage = _errorMessage.asStateFlow()
@@ -66,19 +71,28 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         _errorMessage.value = message
     }
 
+    private suspend inline fun <T> runSuspendingCatching(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+
     private fun launchAction(action: suspend () -> Unit) = viewModelScope.launch {
-        runCatching { action() }
+        runSuspendingCatching { action() }
             .onFailure {
                 _errorMessage.value = it.localizedMessage ?: "An unexpected error occurred"
             }
     }
 
-    val accounts = repository.accounts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val accounts = repository.accounts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val categories = repository.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val transactions = repository.transactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val loans = repository.loans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val owed = repository.owed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val settlementAllocations = repository.settlementAllocations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val transactions = repository.transactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val loans = repository.loans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val owed = repository.owed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val settlementAllocations = repository.settlementAllocations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val budgets = repository.budgets.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val fixedDeposits = repository.fixedDeposits.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val recurringTransactions = repository.recurringTransactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -117,7 +131,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             return false
         }
         val authManager = CloudAuthManagerProvider.get(app)
-        runCatching { authManager.refreshState() }
+        runSuspendingCatching { authManager.refreshState() }
         return authManager.authState.value is CloudAuthState.SignedIn &&
             !SyncPreferences.isInitialPullCompleted(app)
     }
@@ -366,26 +380,26 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.postSavingsInterest(accountId, amountPaise, dateEpochDay)
         notifyWidgets()
     }
-    suspend fun previewMissingDailyInterest(accountId: Long): Result<InterestBackfillPreview> = runCatching {
+    suspend fun previewMissingDailyInterest(accountId: Long): Result<InterestBackfillPreview> = runSuspendingCatching {
         withContext(Dispatchers.IO) { repository.previewMissingDailyInterest(accountId) }
     }
     fun recalculateAndBackfillInterest(
         accountId: Long,
         onComplete: (Result<InterestBackfillResult>) -> Unit = {},
     ) = viewModelScope.launch {
-        val result = runCatching {
+        val result = runSuspendingCatching {
             withContext(Dispatchers.IO) { repository.recalculateAndBackfillInterest(accountId) }
         }
         onComplete(result)
         notifyWidgets()
     }
-    suspend fun auditDataHealth(): Result<DataHealthReport> = runCatching {
+    suspend fun auditDataHealth(): Result<DataHealthReport> = runSuspendingCatching {
         withContext(Dispatchers.IO) { repository.auditDataHealth() }
     }
     fun repairDataHealth(
         onComplete: (Result<DataHealthRepairSummary>) -> Unit = {},
     ) = viewModelScope.launch {
-        val result = runCatching {
+        val result = runSuspendingCatching {
             withContext(Dispatchers.IO) { repository.repairDataHealth() }
         }
         onComplete(result)
@@ -395,7 +409,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         cardPaymentId: Long,
         onComplete: (Result<Boolean>) -> Unit = {},
     ) = viewModelScope.launch {
-        val result = runCatching {
+        val result = runSuspendingCatching {
             withContext(Dispatchers.IO) { repository.deleteUnpairedCardPayment(cardPaymentId) }
         }
         onComplete(result)
@@ -405,7 +419,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         cardPaymentId: Long,
         onComplete: (Result<Long?>) -> Unit = {},
     ) = viewModelScope.launch {
-        val result = runCatching {
+        val result = runSuspendingCatching {
             withContext(Dispatchers.IO) { repository.backfillUnpairedCardPayment(cardPaymentId) }
         }
         onComplete(result)
@@ -417,6 +431,13 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         notifyWidgets()
     }
     fun addRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.addRecurringTransaction(schedule); notifyWidgets() }
+    fun updateTransactionAndAddRecurring(value: TransactionEntity, schedule: RecurringTransactionEntity) = launchAction {
+        repository.updateTransactionAndAddRecurring(value, schedule)
+        if (value.type == com.spendtrack.app.data.local.TransactionType.TRANSFER && value.destinationAccountId != null) {
+            ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, value.destinationAccountId)
+        }
+        notifyWidgets()
+    }
     fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction {
         repository.updateRecurringTransaction(schedule)
         if (!schedule.isEnabled) {
@@ -455,14 +476,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         notifyWidgets()
     }
     fun exportBackup(onResult: (Result<String>) -> Unit) = viewModelScope.launch {
-        runCatching { withContext(Dispatchers.IO) { backupRepository.export() } }.also(onResult)
+        runSuspendingCatching { withContext(Dispatchers.IO) { backupRepository.export() } }.also(onResult)
     }
     fun restoreBackup(
         text: String,
         sanitizeTrailingGarbage: Boolean = false,
         onResult: (Result<Unit>) -> Unit,
     ) = viewModelScope.launch {
-        runCatching {
+        runSuspendingCatching {
             withContext(Dispatchers.IO) {
                 backupRepository.restore(text, sanitizeTrailingGarbage = sanitizeTrailingGarbage)
             }

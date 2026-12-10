@@ -15,7 +15,8 @@ import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.local.affectsAccountBalance
-import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementTransactionMatcher
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -237,7 +238,8 @@ object DataHealthAuditor {
         }
 
         // Check 4b: Unpaired cardPayments (missing TRANSFER transaction)
-        val transferTxs = transactions.filter { it.type == TransactionType.TRANSFER }
+        val transfersByPayment = transactions.asSequence().filter { it.type == TransactionType.TRANSFER }
+            .groupBy { Triple(it.accountId, it.destinationAccountId, it.amountPaise) }
         val unpairedCardPaymentDeltaByAccount = mutableMapOf<Long, Long>()
         val unpairedCardPayments = cardPayments.mapNotNull { cp ->
             // Standalone CC statement imports set sourceAccountId = 0L (or legacy == cardAccountId) without a source bank account
@@ -245,7 +247,8 @@ object DataHealthAuditor {
             val linkedByFk = cp.transactionId?.let { txMap[it] }?.takeIf { it.type == TransactionType.TRANSFER }
             if (linkedByFk != null) return@mapNotNull null
 
-            val matchingTransfer = findMatchingTransferForCardPayment(cp, transferTxs)
+            val candidates = transfersByPayment[Triple(cp.sourceAccountId, cp.cardAccountId, cp.amountPaise)].orEmpty()
+            val matchingTransfer = findMatchingTransferForCardPayment(cp, candidates)
             // Flag if card payment has NO matching TRANSFER transaction (or missing FK to an existing one? Flag missing transfer strictly; FKs can silently heal on repair)
             if (matchingTransfer != null) return@mapNotNull null
 
@@ -269,9 +272,16 @@ object DataHealthAuditor {
             .toHashSet()
         val malformedOwedRows = owed.mapNotNull { entry ->
             val key = PersonalLedgerCalculator.normalizePersonKey(entry.personName)
+            val linkedTx = entry.linkedTransactionId?.let { txMap[it] }
+            val expectedTxDirection = linkedTx?.let {
+                SettlementTransactionMatcher.requiredDirectionForTransactionType(it.type)
+            }
             when {
                 entry.amountPaise < 0L || entry.repaidAmountPaise < 0L ->
                     MalformedOwedItem(entry, "Negative balance or repaid amount")
+                entry.isSettlement && entry.linkedTransactionId != null && entry.amountPaise > 0L &&
+                    expectedTxDirection != null && entry.direction != expectedTxDirection ->
+                    MalformedOwedItem(entry, "Legacy inverted carry-over settlement row #${entry.linkedTransactionId}")
                 entry.isSettlement && entry.amountPaise > 0L && (key to entry.direction) in openKeysAndDirections ->
                     MalformedOwedItem(entry, "Duplicate same-direction settlement row leaving open debt unsettled")
                 entry.linkedTransactionId != null && entry.linkedTransactionId !in txMap ->

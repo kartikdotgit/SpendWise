@@ -15,4 +15,7 @@ enum class SyncStatus {
         PENDING_DELETE -> PENDING_DELETE
         SYNCED -> PENDING_UPDATE
     }
+
+    fun nextOnRevive(serverUpdatedAt: Long?): SyncStatus =
+        if (serverUpdatedAt != null) PENDING_UPDATE else PENDING_CREATE
 }

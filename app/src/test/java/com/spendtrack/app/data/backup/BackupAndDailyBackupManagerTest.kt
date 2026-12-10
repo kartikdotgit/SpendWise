@@ -2,11 +2,18 @@ package com.spendtrack.app.data.backup
 
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.BackupRepository
+import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncMetadataEntity
+import com.spendtrack.app.sync.engine.SyncExecutionLock
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
+import com.spendtrack.app.testutil.RecordingSyncCoordinator
 import com.spendtrack.app.testutil.TestFixtures
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -197,8 +204,8 @@ class BackupAndDailyBackupManagerTest {
         assertTrue(retainedOld.exists())
         assertTrue(unrelated.exists())
 
-        // skipIfTodayExists leaves sentinel content untouched
-        created.writeText("{\"sentinel\":true}")
+        val existing = "{\"format\":\"spendtrack-backup\",\"version\":1,\"sentinel\":true}"
+        created.writeText(existing)
         val skipped = DailyBackupManager.performDailyBackup(
             context = null,
             database = db,
@@ -206,7 +213,18 @@ class BackupAndDailyBackupManagerTest {
             customBackupDir = dir,
             skipIfTodayExists = true,
         ).getOrThrow()
-        assertEquals("{\"sentinel\":true}", skipped.readText())
+        assertEquals(existing, skipped.readText())
+
+        created.writeText("{\"format\":\"spendtrack-backup\",\"version\":1,")
+        val repaired = DailyBackupManager.performDailyBackup(
+            context = null,
+            database = db,
+            today = today,
+            customBackupDir = dir,
+            skipIfTodayExists = true,
+        ).getOrThrow()
+        assertFalse(BackupRepository.inspectBackupText(repaired.readText()).hadTrailingGarbage)
+        assertEquals("Wallet", JSONObject(repaired.readText()).getJSONArray("accounts").getJSONObject(0).getString("name"))
 
         // maxBackupsToKeep prunes oldest retained entries
         File(dir, DailyBackupManager.backupFileName(today.minusDays(2))).writeText("{}")
@@ -214,5 +232,205 @@ class BackupAndDailyBackupManagerTest {
         assertEquals(2, deletedByCap)
         assertTrue(created.exists())
         assertFalse(retainedOld.exists())
+        assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+    }
+
+    @Test
+    fun restore_preservesStandaloneCardPayments_validatesOriginalLinksAndDrafts_backfillsRecurringPeople_andSerializesMutex() = runTest {
+        val db1 = FakeSpendTrackDatabase()
+        val cats = TestFixtures.seedStandardCategories(db1)
+        val foodCat = cats.getValue("default_expense_food_dining")
+        val bankId = db1.accounts().insert(TestFixtures.account(name = "HDFC", bank = "HDFC", balancePaise = 40_000L))
+        val cardId = db1.accounts().insert(TestFixtures.account(name = "Coral", bank = "ICICI", balancePaise = 5_000L, isCreditCard = true))
+        val loanId = db1.loans().insert(
+            LoanEntity(
+                name = "Bike Loan",
+                originalPrincipalPaise = 100_000L,
+                currentOutstandingPaise = 80_000L,
+                interestRateBps = 900,
+                emiPaise = 4_000L,
+                nextDueEpochDay = TestFixtures.FIXED_EPOCH_DAY,
+                remainingTenureMonths = 20,
+                principalPaidPaise = 20_000L,
+                interestPaidPaise = 2_000L,
+            ),
+        )
+        val parentTxId = db1.transactions().insert(
+            TestFixtures.tx(accountId = bankId, categoryId = foodCat.id, description = "Dinner", amountPaise = 2_000L),
+        )
+        // Valid child tx link, valid loan repayment link, and standalone CardPayment(sourceAccountId = 0L)
+        val childTxId = db1.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = foodCat.id,
+                description = "Recovery",
+                type = TransactionType.INCOME,
+                amountPaise = 1_000L,
+                originalExpenseId = parentTxId,
+                isLoanRepayment = false,
+            ),
+        )
+        val loanRepayId = db1.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = foodCat.id,
+                description = "Loan Repayment: Bike Loan",
+                amountPaise = 4_000L,
+                originalExpenseId = loanId,
+                isLoanRepayment = true,
+            ),
+        )
+        db1.cardPayments().insert(
+            CardPaymentEntity(
+                cardAccountId = cardId,
+                sourceAccountId = 0L,
+                amountPaise = 2_500L,
+                dateEpochDay = TestFixtures.FIXED_EPOCH_DAY,
+                transactionId = null,
+            ),
+        )
+        db1.recurringTransactions().insert(
+            RecurringTransactionEntity(
+                description = "Shared Flat",
+                amountPaise = 6_000L,
+                categoryId = foodCat.id,
+                accountId = bankId,
+                startDateEpochDay = TestFixtures.FIXED_EPOCH_DAY,
+                nextOccurrenceEpochDay = TestFixtures.FIXED_EPOCH_DAY,
+                isShared = true,
+                sharedWith = "Kavya, Dev",
+            ),
+        )
+
+        val validJson = BackupRepository(db1).export()
+        val jsonObj = JSONObject(validJson).apply {
+            // Inject an invalid non-loan originalExpenseId pointing to loanId -> must be nulled on restore
+            val txs = getJSONArray("transactions")
+            txs.put(
+                JSONObject().apply {
+                    put("id", 9001L)
+                    put("date", TestFixtures.FIXED_EPOCH_DAY)
+                    put("description", "Dangling Orig")
+                    put("amount", 500L)
+                    put("category", foodCat.id)
+                    put("account", bankId)
+                    put("type", "EXPENSE")
+                    put("shared", false)
+                    put("originalExpenseId", 77777L)
+                    put("isLoanRepayment", false)
+                },
+            )
+            // Duplicate normalized people name in backup JSON must not fail v28 restore
+            getJSONArray("people").put(JSONObject().apply { put("id", 801L); put("name", "  Kavya  "); put("active", true) })
+            getJSONArray("people").put(JSONObject().apply { put("id", 802L); put("name", "kavya"); put("active", true) })
+        }
+
+        // Concurrency test: cancelSyncWorkBeforeRestore runs before syncMutex lock, restore waits until lock released
+        val coordinator = RecordingSyncCoordinator(enabled = true)
+        SyncCoordinatorProvider.set(coordinator)
+        try {
+            val db2 = FakeSpendTrackDatabase()
+            db2.accounts().insert(TestFixtures.account(name = "PreExisting", syncId = "pre-exist"))
+            db2.syncMetadata().upsert(SyncMetadataEntity("accounts", 999L, 999L))
+
+            val cancelStarted = CompletableDeferred<Unit>()
+            val repo = BackupRepository(
+                database = db2,
+                cancelSyncWorkBeforeRestore = {
+                    coordinator.cancelAll()
+                    cancelStarted.complete(Unit)
+                },
+            )
+            SyncExecutionLock.mutex.lock()
+            val restoreJob = try {
+                async { repo.restore(jsonObj.toString(2)) }.also {
+                    cancelStarted.await()
+                    assertFalse(it.isCompleted)
+                    assertEquals("PreExisting", db2.accounts().observeAll().first().single().name)
+                    assertEquals(999L, db2.syncMetadata().getByTable("accounts")?.lastServerUpdatedAt)
+                }
+            } finally {
+                SyncExecutionLock.mutex.unlock()
+            }
+            restoreJob.await()
+
+            assertTrue(coordinator.cancelCalls >= 1)
+            assertTrue(coordinator.periodicChecks >= 1)
+            assertTrue(db2.syncMetadata().getAll().isEmpty())
+            assertEquals(2, db2.accounts().observeAll().first().size)
+            assertEquals(1, db2.cardPayments().observeAll().first().size)
+            assertEquals(0L, db2.cardPayments().observeAll().first().single().sourceAccountId)
+
+            val restoredTxs = db2.transactions().observeAll().first().associateBy { it.id }
+            assertEquals(parentTxId, restoredTxs.getValue(childTxId).originalExpenseId)
+            assertEquals(loanId, restoredTxs.getValue(loanRepayId).originalExpenseId)
+            assertNull(restoredTxs.getValue(9001L).originalExpenseId)
+
+            val restoredPeopleNames = db2.people().observeAll().first().map { it.normalizedName }.toSet()
+            assertTrue("kavya" in restoredPeopleNames)
+            assertTrue("dev" in restoredPeopleNames)
+
+            // Reject negative pending transaction amount
+            val negPending = JSONObject(validJson).apply {
+                put(
+                    "pendingTransactions",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("id", 50L)
+                            put("postedAt", 100L)
+                            put("amount", -500L)
+                            put("type", "EXPENSE")
+                            put("status", "PENDING")
+                        },
+                    ),
+                )
+            }.toString()
+            assertTrue(runCatching { repo.restore(negPending) }.exceptionOrNull() is IllegalArgumentException)
+
+            // Reject unknown enum without wiping existing DB state
+            val badEnum = JSONObject(validJson).apply {
+                put(
+                    "owed",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("id", 71L)
+                            put("person", "Alex")
+                            put("amount", 100L)
+                            put("direction", "MYSTERY_DIRECTION")
+                        },
+                    ),
+                )
+            }.toString()
+            assertTrue(runCatching { repo.restore(badEnum) }.exceptionOrNull() is SyncInvalidEnumException)
+            // Previous valid state preserved intact when enum validation rejected restore
+            assertEquals(2, db2.accounts().observeAll().first().size)
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+    }
+
+    @Test
+    fun dailyBackupManager_rethrowsCancellationAndLeavesNoTempArtifacts() = runTest {
+        val dir = tempFolder.newFolder("atomic_backups")
+        val db = FakeSpendTrackDatabase()
+        TestFixtures.seedStandardCategories(db)
+        db.accounts().insert(TestFixtures.account(name = "Wallet"))
+
+        val cancelledJob = kotlinx.coroutines.Job().apply { cancel(CancellationException("test cancel")) }
+        var caughtCancel: Throwable? = null
+        try {
+            kotlinx.coroutines.withContext(cancelledJob) {
+                DailyBackupManager.performDailyBackup(
+                    context = null,
+                    database = db,
+                    today = LocalDate.of(2026, 12, 9),
+                    customBackupDir = dir,
+                )
+            }
+        } catch (c: CancellationException) {
+            caughtCancel = c
+        }
+        assertTrue(caughtCancel is CancellationException)
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
 }

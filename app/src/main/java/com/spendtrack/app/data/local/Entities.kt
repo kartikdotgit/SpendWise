@@ -244,7 +244,7 @@ data class SettlementAllocationEntity(
 @Entity(
     tableName = "people",
     indices = [
-        Index(value = ["normalizedName"], unique = true),
+        Index(value = ["normalizedName"], unique = false),
         Index(value = ["syncId"], unique = true),
         Index(value = ["syncStatus"]),
     ]
@@ -363,7 +363,7 @@ data class RecurringTransactionEntity(
 @Entity(
     tableName = "recurring_occurrences",
     indices = [
-        Index(value = ["scheduleId", "occurrenceEpochDay"], unique = true),
+        Index(value = ["scheduleId", "occurrenceEpochDay"], unique = false),
         Index(value = ["syncId"], unique = true),
         Index(value = ["syncStatus"]),
     ]

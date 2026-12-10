@@ -114,6 +114,18 @@ object OfflineTransactionParser {
         """\b(?:requested\s*(?:₹|rs\.?|inr|\d)|has\s+requested|collect\s+request|payment\s+request|mandate\s+(?:created|registered|approved|modified|paused|revoked|set\s*up)|autopay\s+(?:created|registered|set\s*up|paused)|approve\s+to\s+pay|awaiting\s+(?:your\s+)?approval|request\s+to\s+pay)\b|requested\s*₹""",
         RegexOption.IGNORE_CASE
     )
+    private val scheduledDebitRegex = Regex(
+        """\b(?:pre[\s-]?(?:debit|notification)|advance\s+(?:debit\s+)?(?:notice|notification)|will\s+(?:be\s+)?(?:auto[\s-]?)?debit(?:ed)?|scheduled\s+(?:to\s+(?:be\s+)?debited|for\s+(?:auto[\s-]?)?debit)|upcoming\s+(?:auto[\s-]?)?debit)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val mandateContextRegex = Regex(
+        """\b(?:rbi|mandate|auto[\s-]?pay|auto[\s-]?debit|standing\s+instruction|pre[\s-]?debit)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun isScheduledMandate(text: String): Boolean =
+        mandateContextRegex.containsMatchIn(text) && scheduledDebitRegex.containsMatchIn(text)
+
     private val failedRegex = Regex(
         """\b(?:failed|declined|unsuccessful|insufficient\s+balance|reversed\s+without\s+credit|could\s+not\s+be\s+processed|transaction\s+rejected|payment\s+rejected|timed\s+out)\b""",
         RegexOption.IGNORE_CASE
@@ -163,9 +175,11 @@ object OfflineTransactionParser {
         "services", "agency", "ventures", "foods", "restaurant", "cafe", "hotel"
     )
     private val expenseCueRegex = Regex(
-        """\b(?:debited|spent|paid\s+to|paid|sent\s+to|sent|amt\s+sent|withdrawn|charged|purchase|auto[\s-]?debited|autopay\s+debited|trf\s+to)\b""",
+        """\b(?:debited|spent|sent\s+to|sent|amt\s+sent|withdrawn|charged|auto[\s-]?debited|autopay\s+debited|trf\s+to)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val genericExpenseCueRegex = Regex("""\b(?:paid|purchase)\b""", RegexOption.IGNORE_CASE)
+
     private val incomeCueRegex = Regex(
         """\b(?:credited|received\s+from|received|refund(?:ed)?|cashback|deposited|interest\s+cr\.?|interest\s+credited|money\s+received|you've\s+got|payment\s+received)\b|\bgot\s*(?:₹|(?:rs\.?|inr)(?=\s|\d))""",
         RegexOption.IGNORE_CASE
@@ -315,7 +329,7 @@ object OfflineTransactionParser {
         if (promoRegex.containsMatchIn(combinedText)) {
             return ParseOutcome.Ignored(RejectionReason.PROMOTIONAL_OFFER, "Matched promotional offer pattern")
         }
-        if (requestMandateRegex.containsMatchIn(combinedText)) {
+        if (requestMandateRegex.containsMatchIn(combinedText) || isScheduledMandate(combinedText)) {
             return ParseOutcome.Ignored(
                 RejectionReason.PAYMENT_REQUEST_OR_MANDATE,
                 "Matched payment request or unexecuted mandate"
@@ -370,10 +384,11 @@ object OfflineTransactionParser {
         )
 
         val isRefundCredit = refundCreditCueRegex.containsMatchIn(combinedText)
-        val hasExpenseCue = expenseCueRegex.containsMatchIn(combinedText)
+        val hasExplicitExpenseCue = expenseCueRegex.containsMatchIn(combinedText)
         val hasIncomeCue = incomeCueRegex.containsMatchIn(combinedText)
-        val isCreditLeg = isRefundCredit || (!hasExpenseCue && hasIncomeCue)
-        val isDebitLeg = !isCreditLeg && hasExpenseCue
+        val isCreditLeg = isRefundCredit || (!hasExplicitExpenseCue && hasIncomeCue)
+        val isDebitLeg = !isCreditLeg &&
+            (hasExplicitExpenseCue || genericExpenseCueRegex.containsMatchIn(combinedText))
 
         val isNonTransferIncome = nonTransferIncomeCueRegex.containsMatchIn(combinedText)
         val matchesSelfName = matchesSelfTransferName(cleanedMerchant, selfTransferNames)
@@ -422,6 +437,7 @@ object OfflineTransactionParser {
                 destinationAccountId = accountMatchResult.destinationAccountId,
                 selfTransferNames = selfTransferNames,
                 hasSelfTransferCue = hasSelfTransferCue,
+                isCreditLeg = isCreditLeg,
             )
         }
 
@@ -565,7 +581,7 @@ object OfflineTransactionParser {
     internal fun isGenericMerchantLabel(merchantName: String, sourcePackage: String? = null): Boolean {
         val norm = merchantName.trim().lowercase(Locale.ROOT)
         if (norm.isBlank()) return true
-        if (norm in setOf("transaction", "merchant", "payment", "upi", "upi payment", "transfer", "bank alert")) {
+        if (norm in setOf("transaction", "merchant", "payment", "upi", "upi payment", "transfer", "self transfer", "bank alert")) {
             return true
         }
         if (norm in genericTitles) return true
@@ -1046,7 +1062,8 @@ object OfflineTransactionParser {
         sourceAccountId: Long?,
         destinationAccountId: Long?,
         selfTransferNames: Set<String> = emptySet(),
-        hasSelfTransferCue: Boolean = false,
+        hasSelfTransferCue: Boolean,
+        isCreditLeg: Boolean,
     ): TransactionType {
         if (hasSelfTransferCue || explicitTransferRegex.containsMatchIn(combinedText)) {
             return TransactionType.TRANSFER
@@ -1069,18 +1086,7 @@ object OfflineTransactionParser {
             return TransactionType.TRANSFER
         }
 
-        // Explicit refunds / reversals-with-credit count as income even if original purchase verb ("paid"/"charged") is present
-        if (refundCreditCueRegex.containsMatchIn(combinedText)) {
-            return TransactionType.INCOME
-        }
-        // Check expense first because bank UPI SMS often writes "debited from A/c ... and credited to Merchant"
-        if (expenseCueRegex.containsMatchIn(combinedText)) {
-            return TransactionType.EXPENSE
-        }
-        if (incomeCueRegex.containsMatchIn(combinedText)) {
-            return TransactionType.INCOME
-        }
-        return TransactionType.EXPENSE
+        return if (isCreditLeg) TransactionType.INCOME else TransactionType.EXPENSE
     }
 
     private fun extractRawMerchant(rawBody: String, rawTitle: String): String {

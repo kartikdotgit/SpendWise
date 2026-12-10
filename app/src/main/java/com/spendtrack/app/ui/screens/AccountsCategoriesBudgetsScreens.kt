@@ -112,11 +112,11 @@ import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.displayMonth
-import com.spendtrack.app.ui.formatPaiseInput
+import com.spendtrack.app.domain.formatPaiseInput
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
+import com.spendtrack.app.domain.parsePercentBps
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.money
-import com.spendtrack.app.ui.parsePaise
-import com.spendtrack.app.ui.parsePercentBps
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -241,17 +241,24 @@ internal fun AccountsScreen(
                         }
                     }
                     if (card) {
-                        OutlinedTextField(lastFour, { lastFour = it.take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                        OutlinedTextField(lastFour, { lastFour = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                         OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                             OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                         }
                     }
+                    val openingPaise = parsePaise(opening)
+                    val minimumPaise = if (card) 0L else parsePaise(minBalance)?.coerceAtLeast(0L)
+                    val limitPaise = if (card) parsePaise(limit) else 0L
+                    val amountsValid = openingPaise != null && minimumPaise != null && limitPaise != null
+                    if (!amountsValid) {
+                        Text("Enter amounts within the supported range.", color = MaterialTheme.colorScheme.error)
+                    }
                     Button(
                         onClick = {
+                            if (openingPaise == null || minimumPaise == null || limitPaise == null) return@Button
                             haptics.confirm()
-                            val parsedMin = if (!card) parsePaise(minBalance).coerceAtLeast(0L) else 0L
                             val isSliceAtom = !card && name.contains("slice", ignoreCase = true) && addAsSliceAtom
                             val parentSliceId = if (isSliceAtom) {
                                 SliceAccountPolicy.findPrimaryMainSliceAccount(accounts, defaultAccountId = defaultAccountId)?.id
@@ -259,18 +266,18 @@ internal fun AccountsScreen(
                             onAdd(
                                 name.trim(),
                                 card,
-                                parsePaise(opening),
+                                openingPaise,
                                 lastFour,
-                                parsePaise(limit).takeIf { card && it > 0 },
+                                limitPaise.takeIf { card && it > 0 },
                                 cycle.toIntOrNull()?.takeIf { card && it in 1..31 },
                                 due.toIntOrNull()?.takeIf { card && it in 1..31 },
-                                parsedMin,
+                                minimumPaise,
                                 isSliceAtom,
                                 parentSliceId,
                             )
                             name = ""; opening = ""; minBalance = "0"; card = false; lastFour = ""; limit = ""; cycle = ""; due = ""; addAsSliceAtom = false; adding = false
                         },
-                        enabled = name.isNotBlank(),
+                        enabled = name.isNotBlank() && amountsValid,
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.fillMaxWidth().height(50.dp)
                     ) { Text("Save") }
@@ -328,7 +335,9 @@ internal fun CategoriesScreen(
     var showIncomeTab by remember { mutableStateOf(false) }
     var managing by remember { mutableStateOf<CategoryEntity?>(null) }
     val incomeCategories = categories.filter { it.isIncomeCategory }
-    val expenseCategories = categories.filterNot { it.isIncomeCategory }
+    val expenseCategories = remember(categories) {
+        categories.filter { !it.isIncomeCategory && !it.isDisabled && !it.isSystemCategory }
+    }
     val visibleCategories = if (showIncomeTab) incomeCategories else expenseCategories
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
@@ -814,8 +823,14 @@ internal fun EditAccountScreen(
 
     val parsedCycle = cycle.toIntOrNull()
     val parsedDue = due.toIntOrNull()
+    val parsedBalance = parsePaise(balance)
+    val parsedMin = if (account.isCreditCard) 0L else parsePaise(minBalance)?.coerceAtLeast(0L)
+    val parsedLimit = if (account.isCreditCard) parsePaise(limit) else 0L
+    val parsedRateBps = if (account.isCreditCard) 0 else parsePercentBps(interestRate)
     val editValidationError = when {
         name.trim().isBlank() -> "Enter an account name."
+        parsedBalance == null || parsedMin == null || parsedLimit == null || parsedRateBps == null ->
+            "Enter amounts and interest within the supported range."
         !account.isCreditCard && interestRate.trim().startsWith("-") -> "Interest rate cannot be negative."
         account.isCreditCard && cycle.isNotBlank() && (parsedCycle == null || parsedCycle !in 1..31) ->
             "Statement day must be between 1 and 31."
@@ -905,10 +920,9 @@ internal fun EditAccountScreen(
             Surface(color = MaterialTheme.colorScheme.background) {
                 Button(
                     onClick = {
+                        if (parsedBalance == null || parsedMin == null || parsedLimit == null || parsedRateBps == null) return@Button
                         haptics.confirm()
                         onSetDefaultAccount(makeDefault)
-                        val parsedMin = if (!account.isCreditCard) parsePaise(minBalance).coerceAtLeast(0L) else 0L
-                        val parsedRateBps = if (!account.isCreditCard) parsePercentBps(interestRate) else 0
                         val finalIsSliceAtom = !account.isCreditCard && isSliceAccount && isSliceAtom
                         val finalParentAccountId = if (finalIsSliceAtom) {
                             parentAccountId?.takeIf { pid ->
@@ -922,9 +936,9 @@ internal fun EditAccountScreen(
                         onSave(
                             account.copy(
                                 name = name.trim(),
-                                balancePaise = parsePaise(balance),
+                                balancePaise = parsedBalance,
                                 maskedNumber = lastFour,
-                                creditLimitPaise = parsePaise(limit).takeIf { account.isCreditCard && it > 0 },
+                                creditLimitPaise = parsedLimit.takeIf { account.isCreditCard && it > 0 },
                                 statementCycleDay = parsedCycle?.takeIf { account.isCreditCard && it in 1..31 },
                                 dueDay = parsedDue?.takeIf { account.isCreditCard && it in 1..31 },
                                 minimumBalancePaise = parsedMin,
@@ -1406,9 +1420,13 @@ internal fun BudgetsScreen(
     val haptics = rememberSpendTrackHaptics()
     val month = YearMonth.now().toString()
     LaunchedEffect(month) { ensureMonth(month) }
-    val expenseCategories = categories.filterNot { it.isIncomeCategory }
+    val expenseCategories = remember(categories) {
+        categories.filter { !it.isIncomeCategory && !it.isDisabled && !it.isSystemCategory }
+    }
     var adding by remember { mutableStateOf(false) }
-    var categoryIndex by remember { mutableIntStateOf(0) }
+    var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
+    val budgetCategory = expenseCategories.firstOrNull { it.id == selectedCategoryId }
+        ?: expenseCategories.firstOrNull().takeIf { selectedCategoryId == null }
     var categoryMenu by remember { mutableStateOf(false) }
     var limit by remember { mutableStateOf("") }
     val current = remember(budgets, month) { budgets.filter { it.monthKey == month } }
@@ -1489,16 +1507,24 @@ internal fun BudgetsScreen(
                     Box(Modifier.fillMaxWidth()) {
                         ExpressiveSelectionField(
                             label = "Category",
-                            value = expenseCategories.getOrNull(categoryIndex)?.name ?: "Choose",
+                            value = budgetCategory?.name ?: "Choose",
                             expanded = categoryMenu,
                             onClick = { if (expenseCategories.isNotEmpty()) categoryMenu = true }
                         )
-                        DropdownMenu(categoryMenu, { categoryMenu = false }) { expenseCategories.forEachIndexed { index, category -> DropdownMenuItem({ Text(category.name) }, { haptics.selection(); categoryIndex = index; categoryMenu = false }) } }
+                        DropdownMenu(categoryMenu, { categoryMenu = false }) { expenseCategories.forEach { category -> DropdownMenuItem({ Text(category.name) }, { haptics.selection(); selectedCategoryId = category.id; categoryMenu = false }) } }
                     }
+                    val limitPaise = parsePaise(limit)
                     OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Monthly limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     Button(
-                        onClick = { haptics.confirm(); expenseCategories.getOrNull(categoryIndex)?.let { onSave(it.id, month, parsePaise(limit)); limit = ""; adding = false } },
-                        enabled = parsePaise(limit) > 0 && expenseCategories.isNotEmpty(),
+                        onClick = {
+                            val target = budgetCategory ?: return@Button
+                            val amount = limitPaise ?: return@Button
+                            haptics.confirm()
+                            onSave(target.id, month, amount)
+                            limit = ""
+                            adding = false
+                        },
+                        enabled = limitPaise != null && limitPaise > 0L && budgetCategory != null,
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.fillMaxWidth().height(50.dp)
                     ) { Text("Save budget") }

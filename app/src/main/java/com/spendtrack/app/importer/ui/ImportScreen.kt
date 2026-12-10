@@ -1,5 +1,6 @@
 package com.spendtrack.app.importer.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Context
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
@@ -52,18 +53,21 @@ import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
-import com.spendtrack.app.ui.parsePaise
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.importer.detector.StatementFormat
+import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImportBatch
 import com.spendtrack.app.importer.model.ImportStatus
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.importer.model.ReviewStatus
 import com.spendtrack.app.importer.model.StatementFileEntry
-import com.spendtrack.app.ui.formatIndianMoney
+import com.spendtrack.app.domain.formatIndianMoney
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -88,7 +92,7 @@ fun ImportScreen(
     onSettings: (() -> Unit)? = null,
     onActiveFlowChange: (Boolean) -> Unit = {},
 ) {
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val isActiveFlow = state !is ImportState.Idle
@@ -417,7 +421,7 @@ private fun AccountMappingStage(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(files) { file ->
+                items(files, key = { it.fileKey }) { file ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.extraLarge,
@@ -443,7 +447,7 @@ private fun AccountMappingStage(
                             }
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            val selectedAccountId = mappings[file.filename] ?: 0L
+                            val selectedAccountId = mappings[file.fileKey] ?: 0L
                             var expanded by remember { mutableStateOf(false) }
                             val currentAccount = accounts.firstOrNull { it.id == selectedAccountId }
 
@@ -462,7 +466,7 @@ private fun AccountMappingStage(
                                         DropdownMenuItem(
                                             text = { Text("${acc.name}${if (acc.isCreditCard) " (Credit Card)" else ""}") },
                                             onClick = {
-                                                onUpdateMapping(file.filename, acc.id)
+                                                onUpdateMapping(file.fileKey, acc.id)
                                                 expanded = false
                                             }
                                         )
@@ -800,16 +804,13 @@ private fun TransactionReviewCard(
 
                 // Format paise correctly using formatIndianMoney
                 val formattedAmount = formatIndianMoney(transaction.amountPaise)
-                val isPositive = transaction.direction == com.spendtrack.app.importer.model.Direction.CREDIT ||
-                        transaction.transactionType == ImporterTransactionType.INCOME ||
-                        transaction.transactionType == ImporterTransactionType.REFUND ||
-                        transaction.transactionType == ImporterTransactionType.INTEREST
+                val (signPrefix, isPositiveColor) = resolveReviewDisplaySign(transaction)
 
                 Text(
-                    text = "${if (isPositive) "+" else "-"}$formattedAmount",
+                    text = "$signPrefix$formattedAmount",
                     style = MaterialTheme.typography.titleMedium.tabular(),
                     fontWeight = FontWeight.Bold,
-                    color = if (isPositive) SpendTrackThemeTokens.semanticColors.positive else MaterialTheme.colorScheme.onSurface
+                    color = if (isPositiveColor) SpendTrackThemeTokens.semanticColors.positive else MaterialTheme.colorScheme.onSurface
                 )
             }
 
@@ -884,6 +885,8 @@ private fun TransactionReviewCard(
                     ReviewStatus.PENDING -> when {
                         transaction.status == ImportStatus.DUPLICATE -> "Duplicate"
                         transaction.status == ImportStatus.POSSIBLE_DUPLICATE -> "Possible Dup"
+                        transaction.transactionType == ImporterTransactionType.TRANSFER &&
+                            transaction.destinationAccountId == null -> if (transaction.direction == Direction.CREDIT) "Transfer (Income)" else "Transfer (Review)"
                         transaction.transactionType == ImporterTransactionType.TRANSFER -> "Transfer"
                         transaction.transactionType == ImporterTransactionType.CARD_PAYMENT -> "Card Pay"
                         transaction.status == ImportStatus.NEEDS_REVIEW -> "Review"
@@ -971,7 +974,9 @@ private fun EditTransactionDialog(
         String.format(java.util.Locale.US, "%d.%02d", rupees, paise)
     }
     var amountInput by rememberSaveable(transaction.id) { mutableStateOf(initialRupees) }
-    var selectedType by rememberSaveable(transaction.id) { mutableStateOf(transaction.transactionType) }
+    var selectedType by rememberSaveable(transaction.id) {
+        mutableStateOf(resolveInitialEditTransactionType(transaction))
+    }
     var selectedCategoryId by rememberSaveable(transaction.id) { mutableStateOf(transaction.categoryId) }
     var selectedSourceAccountId by rememberSaveable(transaction.id) { mutableLongStateOf(transaction.sourceAccountId) }
     var selectedDestAccountId by rememberSaveable(transaction.id) { mutableStateOf(transaction.destinationAccountId) }
@@ -1013,13 +1018,25 @@ private fun EditTransactionDialog(
                     ImporterTransactionType.INCOME,
                     ImporterTransactionType.TRANSFER
                 )
-                val normalizedType = if (selectedType in importTypeOptions) selectedType else ImporterTransactionType.EXPENSE
+                val normalizedType = normalizeEditTransactionTypeForToggle(selectedType, transaction.direction)
+                val isIncomeType = normalizedType == ImporterTransactionType.INCOME
                 ExpressiveConnectedButtonGroup(
                     options = importTypeOptions,
                     selected = normalizedType,
                     onSelect = { type ->
                         focusManager.clearFocus()
                         selectedType = type
+                        if (type == ImporterTransactionType.TRANSFER) {
+                            if (selectedDestAccountId == selectedSourceAccountId) {
+                                selectedDestAccountId = null
+                            }
+                        } else {
+                            val nextIsIncome = type == ImporterTransactionType.INCOME
+                            val currentCat = categories.firstOrNull { it.id == selectedCategoryId }
+                            if (currentCat != null && currentCat.isIncomeCategory != nextIsIncome) {
+                                selectedCategoryId = null
+                            }
+                        }
                     },
                     label = { type ->
                         when (type) {
@@ -1031,6 +1048,22 @@ private fun EditTransactionDialog(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (selectedType == ImporterTransactionType.INTEREST ||
+                    selectedType == ImporterTransactionType.CARD_PAYMENT ||
+                    selectedType == ImporterTransactionType.REFUND
+                ) {
+                    val subtypeLabel = when (selectedType) {
+                        ImporterTransactionType.INTEREST -> "Detected subtype: Savings Interest credit"
+                        ImporterTransactionType.CARD_PAYMENT -> "Detected subtype: Credit Card Payment"
+                        ImporterTransactionType.REFUND -> "Detected subtype: Refund credit"
+                        else -> ""
+                    }
+                    Text(
+                        text = subtypeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
 
                 // Date Picker Button
                 val dateFormatted = runCatching {
@@ -1074,10 +1107,11 @@ private fun EditTransactionDialog(
                     singleLine = true
                 )
 
-                // Category selector (hidden for transfers)
-                if (selectedType != ImporterTransactionType.TRANSFER) {
+                // Category selector (hidden for transfers / card payments)
+                if (normalizedType != ImporterTransactionType.TRANSFER) {
                     var catExpanded by remember { mutableStateOf(false) }
-                    val currentCategory = categories.firstOrNull { it.id == selectedCategoryId }
+                    val selectableCategories = filterImportEditableCategories(categories, isIncomeType)
+                    val currentCategory = selectableCategories.firstOrNull { it.id == selectedCategoryId }
                     Box(modifier = Modifier.fillMaxWidth()) {
                         ExpressiveSelectionField(
                             label = "Category",
@@ -1101,8 +1135,7 @@ private fun EditTransactionDialog(
                                     catExpanded = false
                                 }
                             )
-                            val isIncome = selectedType == ImporterTransactionType.INCOME
-                            categories.filter { it.isIncomeCategory == isIncome }.forEach { cat ->
+                            selectableCategories.forEach { cat ->
                                 DropdownMenuItem(
                                     text = { Text(cat.name) },
                                     onClick = {
@@ -1121,7 +1154,7 @@ private fun EditTransactionDialog(
                 val currentAccount = accounts.firstOrNull { it.id == selectedSourceAccountId }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     ExpressiveSelectionField(
-                        label = if (selectedType == ImporterTransactionType.TRANSFER) "From Account" else "Account",
+                        label = if (normalizedType == ImporterTransactionType.TRANSFER) "From Account" else "Account",
                         value = currentAccount?.let { "${it.name}${if (it.isCreditCard) " (Credit Card)" else ""}" } ?: "Select Account",
                         expanded = accExpanded,
                         onClick = {
@@ -1140,6 +1173,9 @@ private fun EditTransactionDialog(
                                 onClick = {
                                     focusManager.clearFocus()
                                     selectedSourceAccountId = acc.id
+                                    if (selectedDestAccountId == acc.id) {
+                                        selectedDestAccountId = null
+                                    }
                                     accExpanded = false
                                 }
                             )
@@ -1147,9 +1183,13 @@ private fun EditTransactionDialog(
                     }
                 }
 
-                // Destination Account selector (only for Transfers)
-                if (selectedType == ImporterTransactionType.TRANSFER) {
+                // Destination Account selector (for Transfers and paired Card Payments)
+                val showDestinationSelector = selectedType == ImporterTransactionType.TRANSFER ||
+                    (selectedType == ImporterTransactionType.CARD_PAYMENT &&
+                        (selectedDestAccountId != null || currentAccount?.isCreditCard != true))
+                if (showDestinationSelector) {
                     var dstExpanded by remember { mutableStateOf(false) }
+                    val eligibleDestAccounts = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, currentAccount)
                     val currentDstAccount = accounts.firstOrNull { it.id == selectedDestAccountId }
                     Box(modifier = Modifier.fillMaxWidth()) {
                         ExpressiveSelectionField(
@@ -1166,7 +1206,7 @@ private fun EditTransactionDialog(
                             onDismissRequest = { dstExpanded = false },
                             modifier = Modifier.fillMaxWidth(0.75f)
                         ) {
-                            accounts.forEach { acc ->
+                            eligibleDestAccounts.forEach { acc ->
                                 DropdownMenuItem(
                                     text = { Text("${acc.name}${if (acc.isCreditCard) " (Credit Card)" else ""}") },
                                     onClick = {
@@ -1195,6 +1235,22 @@ private fun EditTransactionDialog(
                     )
                 }
 
+                val parsedPaisePreview = parsePaiseFromInput(amountInput)
+                val validationError = validateEditTransactionSave(
+                    amountPaise = parsedPaisePreview,
+                    type = selectedType,
+                    sourceAccountId = selectedSourceAccountId,
+                    destinationAccountId = selectedDestAccountId,
+                    accounts = accounts,
+                )
+                if (validationError != null) {
+                    Text(
+                        text = validationError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
                 // Action buttons: Cancel and Save
                 Row(
                     modifier = Modifier
@@ -1219,17 +1275,40 @@ private fun EditTransactionDialog(
                         onClick = {
                             focusManager.clearFocus()
                             val parsedPaise = parsePaiseFromInput(amountInput)
+                            val err = validateEditTransactionSave(
+                                amountPaise = parsedPaise,
+                                type = selectedType,
+                                sourceAccountId = selectedSourceAccountId,
+                                destinationAccountId = selectedDestAccountId,
+                                accounts = accounts,
+                            )
+                            if (err != null) return@Button
+                            val finalDestId = if (selectedType == ImporterTransactionType.TRANSFER ||
+                                selectedType == ImporterTransactionType.CARD_PAYMENT
+                            ) {
+                                selectedDestAccountId
+                            } else {
+                                null
+                            }
+                            val finalCategoryId = if (normalizedType == ImporterTransactionType.TRANSFER) {
+                                null
+                            } else {
+                                selectedCategoryId?.takeIf { id ->
+                                    filterImportEditableCategories(categories, isIncomeType).any { it.id == id }
+                                }
+                            }
                             onSave(
                                 merchant.trim(),
                                 parsedPaise,
                                 selectedDateEpochDay,
                                 selectedType,
-                                selectedCategoryId,
+                                finalCategoryId,
                                 selectedSourceAccountId,
-                                selectedDestAccountId,
+                                finalDestId,
                                 isExcludedFromCalculations
                             )
                         },
+                        enabled = validationError == null,
                         modifier = Modifier.weight(1f),
                         shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(vertical = 12.dp)
@@ -1277,7 +1356,134 @@ private fun EditTransactionDialog(
 }
 
 private fun parsePaiseFromInput(input: String): Long {
-    return parsePaise(input)
+    return parsePaise(input) ?: 0L
+}
+
+internal fun resolveReviewDisplaySign(transaction: NormalizedTransaction): Pair<String, Boolean> = when (transaction.transactionType) {
+    ImporterTransactionType.EXPENSE,
+    ImporterTransactionType.INVESTMENT,
+    ImporterTransactionType.FEE,
+    ImporterTransactionType.CASH_WITHDRAWAL -> "-" to false
+    ImporterTransactionType.INCOME,
+    ImporterTransactionType.REFUND,
+    ImporterTransactionType.INTEREST -> "+" to true
+    ImporterTransactionType.TRANSFER -> if (transaction.destinationAccountId == null && transaction.direction == Direction.CREDIT) {
+        "+" to true
+    } else {
+        "" to false
+    }
+    ImporterTransactionType.CARD_PAYMENT -> if (transaction.destinationAccountId == null && transaction.direction == Direction.CREDIT) {
+        "+" to true
+    } else {
+        "" to false
+    }
+    ImporterTransactionType.UNKNOWN -> if (transaction.direction == Direction.CREDIT) {
+        "+" to true
+    } else {
+        "-" to false
+    }
+}
+
+internal fun resolveInitialEditTransactionType(transaction: NormalizedTransaction): ImporterTransactionType = when (transaction.transactionType) {
+    ImporterTransactionType.UNKNOWN -> if (transaction.direction == Direction.CREDIT) {
+        ImporterTransactionType.INCOME
+    } else {
+        ImporterTransactionType.EXPENSE
+    }
+    ImporterTransactionType.INVESTMENT,
+    ImporterTransactionType.FEE,
+    ImporterTransactionType.CASH_WITHDRAWAL -> ImporterTransactionType.EXPENSE
+    ImporterTransactionType.REFUND -> ImporterTransactionType.INCOME
+    else -> transaction.transactionType
+}
+
+internal fun normalizeEditTransactionTypeForToggle(
+    type: ImporterTransactionType,
+    direction: Direction,
+): ImporterTransactionType = when (type) {
+    ImporterTransactionType.INCOME,
+    ImporterTransactionType.REFUND,
+    ImporterTransactionType.INTEREST -> ImporterTransactionType.INCOME
+    ImporterTransactionType.TRANSFER,
+    ImporterTransactionType.CARD_PAYMENT -> ImporterTransactionType.TRANSFER
+    ImporterTransactionType.UNKNOWN -> if (direction == Direction.CREDIT) {
+        ImporterTransactionType.INCOME
+    } else {
+        ImporterTransactionType.EXPENSE
+    }
+    else -> ImporterTransactionType.EXPENSE
+}
+
+internal fun filterImportEditableCategories(
+    categories: List<CategoryEntity>,
+    isIncome: Boolean,
+): List<CategoryEntity> = categories.filter {
+    !it.isDisabled && !it.isSystemCategory && it.isIncomeCategory == isIncome
+}
+
+internal fun validateEditTransactionSave(
+    amountPaise: Long,
+    type: ImporterTransactionType,
+    sourceAccountId: Long,
+    destinationAccountId: Long?,
+    accounts: List<AccountEntity>,
+): String? {
+    if (amountPaise <= 0L) return "Enter a valid amount greater than ₹0"
+    val sourceAcc = accounts.firstOrNull { it.id == sourceAccountId } ?: return "Select a valid account"
+    return when (type) {
+        ImporterTransactionType.TRANSFER -> {
+            val dstId = destinationAccountId?.takeIf { it > 0L } ?: return "Select a destination account for transfer"
+            if (dstId == sourceAccountId) return "Source and destination accounts must be different"
+            val destAcc = accounts.firstOrNull { it.id == dstId } ?: return "Select a valid destination account"
+            if (!SliceAccountPolicy.canReceiveTransaction(destAcc, TransactionType.TRANSFER, sourceAcc)) {
+                "Slice Atom pockets can only receive transfers from a main Slice savings account"
+            } else {
+                null
+            }
+        }
+        ImporterTransactionType.CARD_PAYMENT -> {
+            val dstId = destinationAccountId?.takeIf { it > 0L }
+            if (dstId != null) {
+                if (dstId == sourceAccountId) return "Source and card accounts must be different"
+                val destAcc = accounts.firstOrNull { it.id == dstId } ?: return "Select a valid destination account"
+                if (!destAcc.isCreditCard) return "Select a destination credit card account"
+                if (sourceAcc.isSliceAtom) return "Slice Atom pockets cannot fund card payments directly"
+                if (!SliceAccountPolicy.canReceiveTransaction(destAcc, TransactionType.TRANSFER, sourceAcc)) {
+                    "Slice Atom pockets cannot receive card payments"
+                } else {
+                    null
+                }
+            } else if (!sourceAcc.isCreditCard) {
+                "Select a destination credit card account"
+            } else {
+                null
+            }
+        }
+        else -> {
+            val txType = if (type == ImporterTransactionType.INCOME ||
+                type == ImporterTransactionType.INTEREST ||
+                type == ImporterTransactionType.REFUND
+            ) {
+                TransactionType.INCOME
+            } else {
+                TransactionType.EXPENSE
+            }
+            val allowed = SliceAccountPolicy.canReceiveTransaction(
+                target = sourceAcc,
+                type = txType,
+                isSystemInterest = type == ImporterTransactionType.INTEREST,
+            )
+            if (!allowed) {
+                if (txType == TransactionType.INCOME) {
+                    "Slice Atom pockets cannot receive external income"
+                } else {
+                    "Slice Atom pockets cannot have direct external expenses"
+                }
+            } else {
+                null
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

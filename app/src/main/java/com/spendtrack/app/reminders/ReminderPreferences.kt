@@ -10,6 +10,7 @@ data class ReminderLeadTimes(val firstDays: Int, val secondDays: Int) {
 object ReminderPreferences {
     private const val FILE_NAME = "spendtrack_reminders"
     private const val KEY_ENABLED = "notifications_enabled"
+    private const val KEY_LAST_EVALUATED_DAY = "last_evaluated_epoch_day"
     private const val CARD_FIRST = "card_first_days"
     private const val CARD_SECOND = "card_second_days"
     private const val LOAN_FIRST = "loan_first_days"
@@ -24,6 +25,19 @@ object ReminderPreferences {
     fun setNotificationsEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_ENABLED, enabled)
+            .remove(KEY_LAST_EVALUATED_DAY)
+            .apply()
+        if (!enabled) ReminderWorker.cancelAllReminders(context)
+    }
+
+    fun lastEvaluatedEpochDay(context: Context, todayEpochDay: Long): Long =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_EVALUATED_DAY, todayEpochDay - 1L)
+            .coerceAtMost(todayEpochDay)
+
+    fun markEvaluated(context: Context, epochDay: Long) {
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_LAST_EVALUATED_DAY, epochDay)
             .apply()
     }
 

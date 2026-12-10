@@ -45,8 +45,9 @@ android {
         applicationId = "com.spendtrack.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 12
-        versionName = "2.6.1"
+        versionCode = 13
+        versionName = "2.6.2"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "SpendWise"
         buildConfigField("String", "DB_NAME", "\"spendtrack.db\"")
         buildConfigField("String", "SUPABASE_URL", "\"${supabaseUrl.escapeBuildConfig()}\"")
@@ -57,6 +58,8 @@ android {
         compose = true
         buildConfig = true
     }
+
+    sourceSets.getByName("androidTest").assets.directories.add("schemas")
 
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 
@@ -132,6 +135,7 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20250517")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.5.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     implementation("com.tom-roush:pdfbox-android:2.0.27.0") {

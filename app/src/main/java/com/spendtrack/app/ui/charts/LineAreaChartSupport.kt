@@ -4,7 +4,6 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -26,6 +25,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -66,7 +66,14 @@ internal fun buildLineAreaPaths(
 ): Pair<Path, Path> {
     val linePath = Path()
     val areaPath = Path()
-    if (points.isEmpty()) return linePath to areaPath
+    updateLineAreaPaths(points, baseline, linePath, areaPath)
+    return linePath to areaPath
+}
+
+private fun updateLineAreaPaths(points: List<Offset>, baseline: Float, linePath: Path, areaPath: Path) {
+    linePath.rewind()
+    areaPath.rewind()
+    if (points.isEmpty()) return
 
     linePath.moveTo(points.first().x, points.first().y)
     areaPath.moveTo(points.first().x, baseline)
@@ -82,63 +89,22 @@ internal fun buildLineAreaPaths(
 
     areaPath.lineTo(points.last().x, baseline)
     areaPath.close()
-    return linePath to areaPath
 }
 
 /**
  * Renders a smooth cubic spline line-area series with soft vertical gradient fill fading
  * to transparent at [baseline], slim active vertical hairline, and highlighted circular dot.
  */
-internal fun DrawScope.drawLineAreaSeries(
+private fun DrawScope.drawLineAreaMarkers(
+    points: List<Offset>,
     values: List<Long>,
-    maxValue: Long,
-    slotWidth: Float,
     chartTop: Float,
     baseline: Float,
-    progress: Float,
     lineColor: Color,
     surfaceColor: Color,
     selectedIndex: Int?,
-    anchorIndex: Int? = null,
+    anchorIndex: Int?,
 ) {
-    if (values.isEmpty()) return
-    val chartHeight = (baseline - chartTop).coerceAtLeast(1f)
-    val safeMax = maxValue.coerceAtLeast(1L)
-    val allZero = values.all { it <= 0L }
-
-    val points = values.mapIndexed { index, value ->
-        val x = index * slotWidth + slotWidth / 2f
-        val fraction = if (allZero) 0f else (value.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
-        val y = (baseline - (chartHeight * fraction * progress)).coerceIn(chartTop, baseline)
-        Offset(x, y)
-    }
-
-    if (points.size >= 2) {
-        val (linePath, areaPath) = buildLineAreaPaths(points, baseline)
-        if (!allZero) {
-            drawPath(
-                path = areaPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        lineColor.copy(alpha = 0.28f),
-                        Color.Transparent,
-                    ),
-                    startY = chartTop,
-                    endY = baseline,
-                ),
-            )
-        }
-        drawPath(
-            path = linePath,
-            color = if (allZero) lineColor.copy(alpha = 0.5f) else lineColor,
-            style = Stroke(
-                width = 2.5.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-    }
-
     val activeIdx = selectedIndex ?: anchorIndex
     points.forEachIndexed { index, pt ->
         val isSelected = selectedIndex == index
@@ -240,6 +206,29 @@ fun SmoothLineAreaChart(
         }
     }
     val progress = if (reducedMotion) 1f else animatable.value
+    val linePath = remember { Path() }
+    val areaPath = remember { Path() }
+    val axisColor = colors.onSurfaceVariant.copy(alpha = 0.72f)
+    val yAxisPaint = remember(density, axisColor, axisTypeface) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = axisColor.toArgb()
+            textSize = with(density) { 10.sp.toPx() }
+            textAlign = Paint.Align.RIGHT
+            fontFeatureSettings = "tnum"
+            if (axisTypeface != null) typeface = axisTypeface
+        }
+    }
+    val dashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f) }
+    }
+    val allZero = remember(values) { values.all { it <= 0L } }
+    val safeMax = remember(values, maxValuePaise) {
+        maxValuePaise.coerceAtLeast(values.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    }
+    val yLabels = remember(safeMax) {
+        listOf(safeMax, safeMax / 2L, 0L).map(SpendingChartsCalculator::formatCompactAxisMoney)
+    }
+
 
     val validSelectedIndex = selectedIndex?.takeIf { it in values.indices }
     val activeHighlightIndex = validSelectedIndex ?: anchorIndex?.takeIf { it in values.indices }
@@ -253,7 +242,7 @@ fun SmoothLineAreaChart(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(chartHeight)
@@ -336,65 +325,65 @@ fun SmoothLineAreaChart(
                             }
                         }
                     }
-                },
-        ) {
-            if (size.width <= 0f || size.height <= 0f || values.isEmpty()) return@Canvas
-
-            val chartWidth = (size.width - yAxisGutterPx).coerceAtLeast(1f)
-            val slotWidth = chartWidth / values.size
-            val chartTop = 12.dp.toPx()
-            val baseline = size.height - 6.dp.toPx()
-            val plotHeight = (baseline - chartTop).coerceAtLeast(1f)
-            val allZero = values.all { it <= 0L }
-            val safeMax = maxValuePaise.coerceAtLeast(values.maxOrNull() ?: 0L).coerceAtLeast(1L)
-
-            val yAxisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = colors.onSurfaceVariant.copy(alpha = 0.72f).toArgb()
-                textSize = 10.sp.toPx()
-                textAlign = Paint.Align.RIGHT
-                fontFeatureSettings = "tnum"
-                if (axisTypeface != null) typeface = axisTypeface
-            }
-
-            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
-
-            val yLevels = listOf(
-                chartTop to (if (allZero) 0L else safeMax),
-                (chartTop + plotHeight / 2f) to (if (allZero) 0L else safeMax / 2L),
-                baseline to 0L,
-            )
-            yLevels.forEachIndexed { levelIdx, (y, levelValue) ->
-                drawLine(
-                    color = colors.outlineVariant.copy(alpha = 0.35f),
-                    start = Offset(0f, y),
-                    end = Offset(chartWidth, y),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = dashEffect,
-                )
-                val showLabel = !allZero || levelIdx == 2 // Show only ₹0 on completely empty period
-                if (showLabel) {
-                    drawContext.canvas.nativeCanvas.drawText(
-                        SpendingChartsCalculator.formatCompactAxisMoney(levelValue),
-                        size.width,
-                        y + 3.5.dp.toPx(),
-                        yAxisPaint,
-                    )
                 }
-            }
+                .drawWithCache {
+                    if (size.width <= 0f || size.height <= 0f || values.isEmpty()) {
+                        return@drawWithCache onDrawBehind {}
+                    }
 
-            drawLineAreaSeries(
-                values = values,
-                maxValue = safeMax,
-                slotWidth = slotWidth,
-                chartTop = chartTop,
-                baseline = baseline,
-                progress = progress,
-                lineColor = colors.primary,
-                surfaceColor = colors.surfaceContainer,
-                selectedIndex = validSelectedIndex,
-                anchorIndex = anchorIndex?.takeIf { it in values.indices },
-            )
-        }
+                    val chartWidth = (size.width - yAxisGutterPx).coerceAtLeast(1f)
+                    val slotWidth = chartWidth / values.size
+                    val chartTop = 12.dp.toPx()
+                    val baseline = size.height - 6.dp.toPx()
+                    val plotHeight = (baseline - chartTop).coerceAtLeast(1f)
+                    val points = values.mapIndexed { index, value ->
+                        val x = index * slotWidth + slotWidth / 2f
+                        val fraction = (value.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
+                        val y = (baseline - plotHeight * fraction * progress).coerceIn(chartTop, baseline)
+                        Offset(x, y)
+                    }
+                    updateLineAreaPaths(points, baseline, linePath, areaPath)
+                    val areaBrush = Brush.verticalGradient(
+                        colors = listOf(colors.primary.copy(alpha = 0.28f), Color.Transparent),
+                        startY = chartTop,
+                        endY = baseline,
+                    )
+                    val lineStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val yLevels = listOf(chartTop, chartTop + plotHeight / 2f, baseline)
+
+                    onDrawBehind {
+                        yLevels.forEachIndexed { index, y ->
+                            drawLine(
+                                color = colors.outlineVariant.copy(alpha = 0.35f),
+                                start = Offset(0f, y),
+                                end = Offset(chartWidth, y),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = dashEffect,
+                            )
+                            if (!allZero || index == 2) {
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    yLabels[index], size.width, y + 3.5.dp.toPx(), yAxisPaint,
+                                )
+                            }
+                        }
+
+                        if (points.size >= 2) {
+                            if (!allZero) drawPath(areaPath, areaBrush)
+                            drawPath(linePath, if (allZero) colors.primary.copy(alpha = 0.5f) else colors.primary, style = lineStroke)
+                        }
+                        drawLineAreaMarkers(
+                            points = points,
+                            values = values,
+                            chartTop = chartTop,
+                            baseline = baseline,
+                            lineColor = colors.primary,
+                            surfaceColor = colors.surfaceContainer,
+                            selectedIndex = validSelectedIndex,
+                            anchorIndex = anchorIndex?.takeIf { it in values.indices },
+                        )
+                    }
+                },
+        )
 
         // Plain, unboxed X-axis labels directly beneath the baseline (no circles or pills)
         val count = xLabels.size

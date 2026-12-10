@@ -3,26 +3,34 @@ package com.spendtrack.app.data.local
 import androidx.room.TypeConverter
 import com.spendtrack.app.sync.SyncStatus
 
+class SyncInvalidEnumException(message: String) : IllegalArgumentException(message)
+
+internal inline fun <reified T : Enum<T>> parseEnumStrict(
+    raw: String,
+    fieldName: String = T::class.java.simpleName,
+): T = enumValues<T>().firstOrNull { it.name == raw }
+    ?: throw SyncInvalidEnumException("Unrecognized ${T::class.java.simpleName} value '$raw' for $fieldName")
+
 class SpendTrackConverters {
     @TypeConverter fun transactionTypeToString(value: TransactionType): String = value.name
     @TypeConverter fun stringToTransactionType(value: String): TransactionType =
-        runCatching { TransactionType.valueOf(value) }.getOrDefault(TransactionType.EXPENSE)
+        parseEnumStrict(value, "TransactionType")
     @TypeConverter fun owedDirectionToString(value: OwedDirection): String = value.name
     @TypeConverter fun stringToOwedDirection(value: String): OwedDirection =
-        runCatching { OwedDirection.valueOf(value) }.getOrDefault(OwedDirection.OWED_TO_ME)
+        parseEnumStrict(value, "OwedDirection")
     @TypeConverter fun fixedDepositStatusToString(value: FixedDepositStatus): String = value.name
     @TypeConverter fun stringToFixedDepositStatus(value: String): FixedDepositStatus =
-        runCatching { FixedDepositStatus.valueOf(value) }.getOrDefault(FixedDepositStatus.ACTIVE)
+        parseEnumStrict(value, "FixedDepositStatus")
     @TypeConverter fun compoundingFrequencyToString(value: CompoundingFrequency): String = value.name
     @TypeConverter fun stringToCompoundingFrequency(value: String): CompoundingFrequency =
-        runCatching { CompoundingFrequency.valueOf(value) }.getOrDefault(CompoundingFrequency.QUARTERLY)
+        parseEnumStrict(value, "CompoundingFrequency")
     @TypeConverter fun recurrenceFrequencyToString(value: RecurrenceFrequency): String = value.name
     @TypeConverter fun stringToRecurrenceFrequency(value: String): RecurrenceFrequency =
-        runCatching { RecurrenceFrequency.valueOf(value) }.getOrDefault(RecurrenceFrequency.MONTHLY)
+        parseEnumStrict(value, "RecurrenceFrequency")
     @TypeConverter fun pendingTransactionStatusToString(value: PendingTransactionStatus): String = value.name
     @TypeConverter fun stringToPendingTransactionStatus(value: String): PendingTransactionStatus =
-        runCatching { PendingTransactionStatus.valueOf(value) }.getOrDefault(PendingTransactionStatus.PENDING)
+        parseEnumStrict(value, "PendingTransactionStatus")
     @TypeConverter fun syncStatusToString(value: SyncStatus): String = value.name
     @TypeConverter fun stringToSyncStatus(value: String): SyncStatus =
-        runCatching { SyncStatus.valueOf(value) }.getOrDefault(SyncStatus.PENDING_CREATE)
+        parseEnumStrict(value, "SyncStatus")
 }

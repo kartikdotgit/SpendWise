@@ -77,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -84,7 +85,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -108,7 +108,7 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
-import com.spendtrack.app.ui.formatIndianMoney
+import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.LocalDate
 
@@ -765,7 +765,7 @@ private data class DonutCenterReadoutState(
     val compactScopeLabel: String = scopeLabel,
 )
 
-private fun buildSquircleSectorPath(geom: SquircleSectorGeometry): Path {
+private fun updateSquircleSectorPath(path: Path, geom: SquircleSectorGeometry) {
     val outerRect = Rect(
         left = geom.centerX - geom.outerRadius,
         top = geom.centerY - geom.outerRadius,
@@ -778,7 +778,8 @@ private fun buildSquircleSectorPath(geom: SquircleSectorGeometry): Path {
         right = geom.centerX + geom.innerRadius,
         bottom = geom.centerY + geom.innerRadius,
     )
-    return Path().apply {
+    path.apply {
+        rewind()
         moveTo(geom.pStartWallOuter.x, geom.pStartWallOuter.y)
         quadraticTo(
             geom.pOuterStart.x,
@@ -901,7 +902,11 @@ private fun CategoryBreakdownDonutSection(
     }
     val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
 
-    val sliceVisuals = arcs.map { arc ->
+    val orderedArcs = remember(arcs, selectedCategoryId) {
+        arcs.sortedBy { if (it.item.categoryId == selectedCategoryId) 1 else 0 }
+    }
+    val sectorPaths = remember(arcs) { arcs.associate { it.item.categoryId to Path() } }
+    val sliceVisuals = orderedArcs.map { arc ->
         key(arc.item.categoryId) {
             val isSelected = selectedCategoryId == arc.item.categoryId
             val isDimmed = selectedCategoryId != null && !isSelected
@@ -952,7 +957,7 @@ private fun CategoryBreakdownDonutSection(
                 modifier = Modifier.size(canvasSizeDp),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(
+                Box(
                     modifier = Modifier
                         .size(canvasSizeDp)
                         .pointerInput(Unit) {
@@ -984,123 +989,77 @@ private fun CategoryBreakdownDonutSection(
                                     DonutHitResult.Outside -> Unit
                                 }
                             }
-                        },
-                ) {
-                    val thickness = ringThicknessDp.toPx()
-                    val gap = radialGapDp.toPx()
-                    val cornerRadius = cornerRadiusDp.toPx()
-                    val margin = safetyMarginDp.toPx()
-                    val rOuterBase = (minOf(size.width, size.height) / 2f) - margin
-                    val rInnerBase = rOuterBase - thickness
-                    if (rInnerBase <= 0f) return@Canvas
+                        }
+                        .drawWithCache {
+                            val thickness = ringThicknessDp.toPx()
+                            val rOuter = (minOf(size.width, size.height) / 2f) - safetyMarginDp.toPx()
+                            val rInner = rOuter - thickness
+                            if (rInner <= 0f) return@drawWithCache onDrawBehind {}
 
-                    val rMidBase = rInnerBase + thickness / 2f
-                    val center = Offset(size.width / 2f, size.height / 2f)
-
-                    // Soft 9% ambient radial halo behind the ring / active slice
-                    if (sliceVisuals.isNotEmpty()) {
-                        val haloOuterRadius = (rOuterBase * activeScale + 8.dp.toPx())
-                            .coerceAtMost(minOf(size.width, size.height) / 2f)
-                        val haloAlpha = (0.09f * sweepProgress).coerceIn(0f, 0.09f)
-                        if (haloOuterRadius > rInnerBase && haloAlpha > 0f) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
+                            val rMid = rInner + thickness / 2f
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val ringStroke = Stroke(width = thickness)
+                            val borderStroke = Stroke(width = 1.dp.toPx())
+                            val wellRadius = (rInner - 3.dp.toPx()).coerceAtLeast(1f)
+                            val wellBrush = Brush.verticalGradient(
+                                colors = listOf(wellTopColor, wellBottomColor),
+                                startY = center.y - wellRadius,
+                                endY = center.y + wellRadius,
+                            )
+                            val haloOuterRadius = (rOuter * activeScale + 8.dp.toPx())
+                                .coerceAtMost(minOf(size.width, size.height) / 2f)
+                            val haloAlpha = (0.09f * sweepProgress).coerceIn(0f, 0.09f)
+                            val haloBrush = if (sliceVisuals.isNotEmpty() && haloOuterRadius > rInner && haloAlpha > 0f) {
+                                Brush.radialGradient(
                                     0f to Color.Transparent,
-                                    ((rInnerBase * 0.85f) / haloOuterRadius).coerceIn(0f, 0.88f) to animatedHaloTint.copy(alpha = haloAlpha * 0.45f),
-                                    (rMidBase / haloOuterRadius).coerceIn(0f, 0.94f) to animatedHaloTint.copy(alpha = haloAlpha),
+                                    ((rInner * 0.85f) / haloOuterRadius).coerceIn(0f, 0.88f) to animatedHaloTint.copy(alpha = haloAlpha * 0.45f),
+                                    (rMid / haloOuterRadius).coerceIn(0f, 0.94f) to animatedHaloTint.copy(alpha = haloAlpha),
                                     1f to Color.Transparent,
                                     center = center,
                                     radius = haloOuterRadius,
-                                ),
-                                radius = haloOuterRadius,
-                                center = center,
-                            )
-                        }
-                    }
+                                )
+                            } else null
 
-                    // Recessed tonal circular dish inside the donut hole with hairline border
-                    val wellRadius = (rInnerBase - 3.dp.toPx()).coerceAtLeast(1f)
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(wellTopColor, wellBottomColor),
-                            startY = center.y - wellRadius,
-                            endY = center.y + wellRadius,
-                        ),
-                        radius = wellRadius,
-                        center = center,
-                    )
-                    drawCircle(
-                        color = wellBorderColor,
-                        radius = wellRadius,
-                        center = center,
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-
-                    // Subtle ambient track behind the squircle sectors
-                    drawCircle(
-                        color = ambientTrackColor,
-                        radius = rMidBase,
-                        center = center,
-                        style = Stroke(width = thickness),
-                    )
-
-                    if (sliceVisuals.isEmpty()) {
-                        // Calm tonal track ring for zero-expense / empty state
-                        drawCircle(
-                            color = emptyTrackColor,
-                            radius = rMidBase,
-                            center = center,
-                            style = Stroke(width = thickness),
-                        )
-                    } else {
-                        val totalAnimatedDeg = 360f * sweepProgress
-                        val orderedSlices = sliceVisuals.sortedBy { (arc, _, _) ->
-                            if (arc.item.categoryId == selectedCategoryId) 1 else 0
-                        }
-                        val sliceCount = orderedSlices.size
-                        orderedSlices.forEach { (arc, sliceScale, alphaAndColor) ->
-                            val (alpha, baseColor) = alphaAndColor
-                            val visibleSlotSweep = if (sweepProgress >= 0.999f) {
-                                arc.sweepDeg
-                            } else {
-                                (totalAnimatedDeg - arc.startDeg).coerceIn(0f, arc.sweepDeg)
-                            }
-                            if (visibleSlotSweep <= 0.1f) return@forEach
-
-                            val sliceColor = baseColor.copy(alpha = alpha)
-                            withTransform({
-                                scale(scaleX = sliceScale, scaleY = sliceScale, pivot = center)
-                            }) {
-                                if (sliceCount == 1 && visibleSlotSweep >= 359.99f) {
-                                    drawCircle(
-                                        color = sliceColor,
-                                        radius = rInnerBase + thickness / 2f,
-                                        center = center,
-                                        style = Stroke(width = thickness),
-                                    )
-                                } else {
-                                    val sectorGeom = computeSquircleSectorGeometry(
+                            val gap = radialGapDp.toPx()
+                            val cornerRadius = cornerRadiusDp.toPx()
+                            val sliceCount = sliceVisuals.size
+                            val visibleSlices = sliceVisuals.mapNotNull { (arc, sliceScale, alphaAndColor) ->
+                                val visibleSweep = if (sweepProgress >= 0.999f) arc.sweepDeg
+                                    else (360f * sweepProgress - arc.startDeg).coerceIn(0f, arc.sweepDeg)
+                                if (visibleSweep <= 0.1f) return@mapNotNull null
+                                val path = if (sliceCount == 1 && visibleSweep >= 359.99f) null else {
+                                    val geom = computeSquircleSectorGeometry(
                                         arc = arc,
                                         sliceCount = sliceCount,
                                         centerX = center.x,
                                         centerY = center.y,
-                                        innerRadius = rInnerBase,
-                                        outerRadius = rOuterBase,
+                                        innerRadius = rInner,
+                                        outerRadius = rOuter,
                                         gapPx = gap,
                                         cornerRadiusPx = cornerRadius,
-                                        visibleSlotSweepDeg = visibleSlotSweep,
-                                    ) ?: return@withTransform
-                                    val path = buildSquircleSectorPath(sectorGeom)
-                                    drawPath(
-                                        path = path,
-                                        color = sliceColor,
-                                        style = Fill,
-                                    )
+                                        visibleSlotSweepDeg = visibleSweep,
+                                    ) ?: return@mapNotNull null
+                                    sectorPaths.getValue(arc.item.categoryId).also { updateSquircleSectorPath(it, geom) }
+                                }
+                                val (alpha, color) = alphaAndColor
+                                Triple(path, sliceScale, color.copy(alpha = alpha))
+                            }
+
+                            onDrawBehind {
+                                if (haloBrush != null) drawCircle(haloBrush, haloOuterRadius, center)
+                                drawCircle(wellBrush, wellRadius, center)
+                                drawCircle(wellBorderColor, wellRadius, center, style = borderStroke)
+                                drawCircle(ambientTrackColor, rMid, center, style = ringStroke)
+                                if (sliceCount == 0) drawCircle(emptyTrackColor, rMid, center, style = ringStroke)
+                                for ((path, scale, color) in visibleSlices) {
+                                    withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
+                                        if (path == null) drawCircle(color, rMid, center, style = ringStroke)
+                                        else drawPath(path, color)
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
+                        },
+                )
 
                 // Bidirectional Interactive Center Readout inside the ring well
                 val centerState = DonutCenterReadoutState(

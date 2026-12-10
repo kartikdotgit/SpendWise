@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
+import android.util.LruCache
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.dashboard.CreditCardUsageSummary
 import kotlin.math.cos
@@ -19,20 +20,25 @@ import kotlin.math.sin
  */
 object CardGaugeBitmapRenderer {
 
+    private data class GaugeKey(
+        val summary: CreditCardUsageSummary,
+        val cardSelected: Boolean,
+        val isLocked: Boolean,
+        val isNight: Boolean,
+        val primaryColor: Int,
+    )
+
+    private val bitmaps = LruCache<GaugeKey, Bitmap>(8)
+
+    @Synchronized
     fun render(
         context: Context,
         summary: CreditCardUsageSummary,
-        cardSelected: Boolean = true,
-        isLocked: Boolean = false,
-        widthPx: Int = 440,
-        heightPx: Int = 230,
+        cardSelected: Boolean,
+        isLocked: Boolean,
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-
         val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-
         val primaryColor = resolveDynamicColor(
             context,
             resId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -40,6 +46,16 @@ object CardGaugeBitmapRenderer {
             } else 0,
             fallback = if (isNight) Color.parseColor("#A8C7FA") else Color.parseColor("#0B57D0"),
         )
+        val key = GaugeKey(summary, cardSelected, isLocked, isNight, primaryColor)
+        return bitmaps[key] ?: drawGauge(key).also { bitmaps.put(key, it) }
+    }
+
+    private fun drawGauge(key: GaugeKey): Bitmap {
+        val (summary, cardSelected, isLocked, isNight, primaryColor) = key
+        val widthPx = 440
+        val heightPx = 230
+        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
         val trackColor = if (isNight) Color.parseColor("#353841") else Color.parseColor("#E3E7EF")
         val textColor = if (isNight) Color.parseColor("#E8EAED") else Color.parseColor("#1F1F1F")
         val subTextColor = if (isNight) Color.parseColor("#B0B5C0") else Color.parseColor("#5F6368")

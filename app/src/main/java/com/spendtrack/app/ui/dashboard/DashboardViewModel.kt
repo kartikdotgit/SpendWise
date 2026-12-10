@@ -176,6 +176,7 @@ class DashboardViewModel(
         val budgets = core.budgets
 
         val isCurrentMonth = selectedMonth == YearMonth.from(todayDate)
+        val isCompletedPastMonth = selectedMonth.isBefore(YearMonth.from(todayDate))
         val startEpoch = selectedMonth.atDay(1).toEpochDay()
         val endEpoch = selectedMonth.atEndOfMonth().toEpochDay()
 
@@ -186,8 +187,21 @@ class DashboardViewModel(
         val monthIncomePaise = inMonth
             .filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }
             .sumOf { it.amountPaise }
-        val availableSavingsPaise = SavingsCalculator.calculateAvailableSavingsPaise(accounts)
-        val cardDuesPaise = accounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
+
+        val snapshotDate = NetWorthCalculator.resolveSnapshotDate(selectedMonth, todayDate)
+        val snapshotAccounts = if (snapshotDate == null) {
+            accounts
+        } else {
+            NetWorthCalculator.reconstructHistoricalAccounts(
+                accounts = accounts,
+                transactions = transactions,
+                compareCutoffEpoch = snapshotDate.toEpochDay(),
+                settlementAllocations = extras.settlementAllocations,
+                fixedDeposits = extras.fixedDeposits,
+            )
+        }
+        val availableSavingsPaise = SavingsCalculator.calculateAvailableSavingsPaise(snapshotAccounts)
+        val cardDuesPaise = snapshotAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
 
         val comparisonDate = NetWorthCalculator.resolveComparisonDate(selectedMonth, todayDate)
         val historicalAccounts = NetWorthCalculator.reconstructHistoricalAccounts(
@@ -207,9 +221,9 @@ class DashboardViewModel(
             todayDate = todayDate,
             historicalAccountsOverride = historicalAccounts,
             settlementAllocations = extras.settlementAllocations,
+            snapshotAccountsOverride = snapshotAccounts,
         )
 
-        val isCompletedPastMonth = selectedMonth.isBefore(YearMonth.from(todayDate))
         val prevMonthEndEpoch = if (isCompletedPastMonth) {
             selectedMonth.minusMonths(1).atEndOfMonth().toEpochDay()
         } else {

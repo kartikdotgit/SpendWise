@@ -39,6 +39,8 @@ object DraftFusionEngine {
     const val SAME_PACKAGE_DEBOUNCE_WINDOW_MS: Long = 15L * 1000L
     const val SELF_TRANSFER_DEDUP_WINDOW_MS: Long = 120L * 1000L
 
+    internal const val BUNDLED_NOTIFICATION_KEY_MARKER = ":inbox:"
+    private val genericMerchantTokens = setOf("cafe", "hotel", "store", "payment", "upi", "bank")
     private val maskedOrTruncatedMerchantRegex = Regex("""\*|\.{3}|…|\bX{2,}\b""")
     private val corporateSuffixRegex = Regex(
         """\b(?:pvt\.?\s*ltd\.?|private\s+limited|limited|ltd\.?|llp|inc\.?|corp\.?)\b""",
@@ -68,7 +70,7 @@ object DraftFusionEngine {
         nowMs: Long = System.currentTimeMillis(),
     ): FusionDecision {
         // 0. Same-package exact snapshot/body repost deduplication
-        // Distinct Android notification keys from the same package never collapse here (handled by UTR or kept separate).
+        // An InboxStyle row may repeat a child notification under a different Android key.
         val exactRepost = (referenceCandidates + fuzzyCandidates + pairedTransferCandidates)
             .distinctBy { it.id }
             .firstOrNull { candidate ->
@@ -153,28 +155,13 @@ object DraftFusionEngine {
                     confidenceScore = computeMergedConfidence(paired, incoming),
                 )
             } else if (candidate.status == PendingTransactionStatus.APPROVED) {
-                val channelsCsv = NotificationSourceChannel.canonicalCsv(listOf(incoming.channel))
-                val incomingTransfer = PendingTransactionEntity(
-                    rawTitle = incoming.rawTitle,
-                    rawText = incoming.rawText,
-                    sourcePackage = incoming.packageName,
-                    postedAt = incoming.eventTimestampMs,
-                    amountPaise = incoming.amountPaise,
-                    type = TransactionType.TRANSFER,
-                    merchantName = "Self Transfer",
-                    matchedAccountId = oppositePairing.debitAccountId,
-                    destinationAccountId = oppositePairing.creditAccountId,
-                    suggestedCategoryId = null,
-                    utrOrRef = incoming.upiReference,
-                    upiReference = incomingRef,
-                    status = PendingTransactionStatus.PENDING,
-                    createdAt = nowMs,
-                    sourceChannels = channelsCsv,
-                    sourceCount = 1,
-                )
-                return FusionDecision.CreateNew(
-                    entity = incomingTransfer,
-                    confidenceScore = incoming.confidenceScore,
+                return handleMatchedCandidate(
+                    existing = candidate,
+                    incoming = incoming,
+                    categories = categories,
+                    resolveCategorySuggestion = resolveCategorySuggestion,
+                    hasSavedMerchantRule = hasSavedMerchantRule,
+                    nowMs = nowMs,
                 )
             }
         }
@@ -411,11 +398,7 @@ object DraftFusionEngine {
         val mergedType = if (upgradedToIncomingTransfer) TransactionType.TRANSFER else existing.type
 
         // Merchant precedence: saved MerchantRule > clean human name (longer/cleaner wins) > raw VPA > generic label
-        val mergedMerchant = if (mergedType == TransactionType.TRANSFER) {
-            existing.merchantName
-        } else {
-            chooseBestMerchant(existing, incoming, hasSavedMerchantRule)
-        }
+        val mergedMerchant = chooseBestMerchant(existing, incoming, hasSavedMerchantRule)
 
         // Account precedence: fill missing accountId without overwriting already-resolved fields
         val mergedAccountId = if (upgradedToIncomingTransfer && existing.type == TransactionType.INCOME) {
@@ -551,7 +534,9 @@ object DraftFusionEngine {
         incoming: ParsedTransactionSignal,
         hasSavedMerchantRule: suspend (merchantName: String) -> Boolean,
     ): MerchantQuality {
-        if (incoming.isGenericMerchant) return MerchantQuality.GENERIC
+        if (incoming.isGenericMerchant ||
+            OfflineTransactionParser.isGenericMerchantLabel(incoming.merchantName, incoming.packageName)
+        ) return MerchantQuality.GENERIC
         if (hasSavedMerchantRule(incoming.merchantName)) return MerchantQuality.SAVED_RULE
         return if (incoming.isRawVpaMerchant) MerchantQuality.RAW_VPA else MerchantQuality.CLEAN_HUMAN_NAME
     }
@@ -595,6 +580,10 @@ object DraftFusionEngine {
                         (candidate.destinationAccountId == null || candidate.destinationAccountId == incoming.destinationAccountId))
                 )
 
+        if ((candidate.type == TransactionType.TRANSFER || incoming.transactionType == TransactionType.TRANSFER) &&
+            !areMerchantsCompatible(candidate, incoming)
+        ) return false
+
         if (!((isSameType && !isComplementarySingleLegTransfer) || isLegOfAlreadyPairedTransfer || isLegOfIncomingPairedTransfer)) {
             return false
         }
@@ -621,6 +610,10 @@ object DraftFusionEngine {
         // Guard 1: Conflicting non-blank UPI references / UTRs NEVER merge
         val candidateRef = SignalNormalization.normalizeUpiReference(candidate.upiReference ?: candidate.utrOrRef)
         if (incomingRef != null && candidateRef != null && !incomingRef.equals(candidateRef, ignoreCase = true)) {
+            return false
+        }
+
+        if (candidate.type == TransactionType.TRANSFER && !areMerchantsCompatible(candidate, incoming)) {
             return false
         }
 
@@ -703,6 +696,7 @@ object DraftFusionEngine {
             abs(candidate.postedAt - incoming.eventTimestampMs) <= SELF_TRANSFER_DEDUP_WINDOW_MS &&
             isReciprocalTransferPair(candidate, incoming)
         if (!matchesPairedTransferLeg(candidate, incoming) && !isReciprocal) return false
+        if (!areMerchantsCompatible(candidate, incoming)) return false
         if ((candidate.status == PendingTransactionStatus.APPROVED || candidate.status == PendingTransactionStatus.DISMISSED) &&
             hasAlreadyMergedFromPackage(candidate, incoming.packageName)
         ) {
@@ -805,7 +799,7 @@ object DraftFusionEngine {
             val hasSharedRef = incomingRef != null && candidateRef != null && incomingRef.equals(candidateRef, ignoreCase = true)
             val deltaMs = abs(candidate.postedAt - incoming.eventTimestampMs)
             val withinTimeWindow = if (hasSharedRef) deltaMs <= TIER1_REFERENCE_WINDOW_MS else deltaMs <= TIER2_FUZZY_WINDOW_MS
-            if (!withinTimeWindow) continue
+            if (!withinTimeWindow || !areMerchantsCompatible(candidate, incoming)) continue
 
             val hasDistinctAccountSameCounterparty = debitAccountId != null &&
                 creditAccountId != null &&
@@ -853,7 +847,15 @@ object DraftFusionEngine {
             postedAt = mergedPostedAt,
             secondarySourcePackage = secondaryPkg,
             type = TransactionType.TRANSFER,
-            merchantName = "Self Transfer",
+            merchantName = when {
+                isMeaningfulMerchant(existing.merchantName) &&
+                    !OfflineTransactionParser.isGenericMerchantLabel(existing.merchantName, existing.sourcePackage) ->
+                    existing.merchantName
+                isMeaningfulMerchant(incoming.merchantName) && !incoming.isGenericMerchant &&
+                    !OfflineTransactionParser.isGenericMerchantLabel(incoming.merchantName, incoming.packageName) ->
+                    incoming.merchantName
+                else -> "Self Transfer"
+            },
             matchedAccountId = debitAccountId,
             destinationAccountId = creditAccountId,
             suggestedCategoryId = null,
@@ -906,7 +908,9 @@ object DraftFusionEngine {
         incoming: ParsedTransactionSignal,
     ): Boolean {
         val existingGeneric = OfflineTransactionParser.isGenericMerchantLabel(existing.merchantName, existing.sourcePackage)
-        if (existingGeneric || incoming.isGenericMerchant) return true
+        val incomingGeneric = incoming.isGenericMerchant ||
+            OfflineTransactionParser.isGenericMerchantLabel(incoming.merchantName, incoming.packageName)
+        if (existingGeneric || incomingGeneric) return true
         if (!isMeaningfulMerchant(existing.merchantName) || !isMeaningfulMerchant(incoming.merchantName)) return true
 
         val normFirst = normalizeMerchantTokens(existing.merchantName)
@@ -917,12 +921,10 @@ object DraftFusionEngine {
         val compactFirst = normFirst.replace(" ", "")
         val compactSecond = normSecond.replace(" ", "")
         if (compactFirst.length >= 3 && compactFirst == compactSecond) return true
-        if (normFirst.length >= 3 && normSecond.contains(normFirst)) return true
-        if (normSecond.length >= 3 && normFirst.contains(normSecond)) return true
-
-        val tokensFirst = normFirst.split(' ').filter { it.length >= 3 }.toSet()
-        val tokensSecond = normSecond.split(' ').filter { it.length >= 3 }.toSet()
-        return tokensFirst.isNotEmpty() && tokensSecond.isNotEmpty() && (tokensFirst intersect tokensSecond).isNotEmpty()
+        val tokensFirst = normFirst.split(' ').filter { it.length >= 3 && it !in genericMerchantTokens }.toSet()
+        val tokensSecond = normSecond.split(' ').filter { it.length >= 3 && it !in genericMerchantTokens }.toSet()
+        return tokensFirst.isNotEmpty() && tokensSecond.isNotEmpty() &&
+            (tokensFirst.containsAll(tokensSecond) || tokensSecond.containsAll(tokensFirst))
     }
 
     private fun isSameNotificationOrDebouncedRepost(
@@ -930,8 +932,10 @@ object DraftFusionEngine {
         incoming: ParsedTransactionSignal,
     ): Boolean {
         if (existing.notificationKey != null && incoming.notificationKey != null) {
-            if (existing.notificationKey != incoming.notificationKey) return false
-            return isSameBodyRepost(existing, incoming)
+            if (existing.notificationKey == incoming.notificationKey) return isSameBodyRepost(existing, incoming)
+            val existingBundled = existing.notificationKey.contains(BUNDLED_NOTIFICATION_KEY_MARKER)
+            val incomingBundled = incoming.notificationKey.contains(BUNDLED_NOTIFICATION_KEY_MARKER)
+            if (existingBundled == incomingBundled) return false
         }
         val deltaMs = abs(existing.postedAt - incoming.eventTimestampMs)
         return deltaMs <= SAME_PACKAGE_DEBOUNCE_WINDOW_MS && isSameBodyRepost(existing, incoming)
@@ -1016,6 +1020,8 @@ object DraftFusionEngine {
         val trimmed = name.trim()
         return trimmed.isNotBlank() &&
             !trimmed.equals("Transaction", ignoreCase = true) &&
-            !trimmed.equals("Merchant", ignoreCase = true)
+            !trimmed.equals("Merchant", ignoreCase = true) &&
+            !trimmed.equals("Self", ignoreCase = true) &&
+            !trimmed.equals("Self Transfer", ignoreCase = true)
     }
 }

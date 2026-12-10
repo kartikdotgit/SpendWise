@@ -14,11 +14,13 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.user.UserInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -80,7 +82,12 @@ private class SupabaseAuthGateway(
 
     override suspend fun currentUser(allowWhileDisabled: Boolean): CloudUserIdentity? {
         val client = SupabaseClientProvider.getOrNull(context, allowWhileDisabled = allowWhileDisabled) ?: return null
-        runCatching { client.auth.awaitInitialization() }
+        try {
+            client.auth.awaitInitialization()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
         val user = client.auth.currentUserOrNull() ?: return null
         return CloudUserIdentity(
             userId = user.id,
@@ -191,14 +198,15 @@ private class SupabaseAuthGateway(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+        } finally {
+            withContext(NonCancellable) {
+                SupabaseClientProvider.clear()
+                try {
+                    KeystoreSessionManager(context).deleteSession()
+                } catch (_: Exception) {
+                }
+            }
         }
-        try {
-            KeystoreSessionManager(context).deleteSession()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-        }
-        SupabaseClientProvider.clear()
     }
 }
 
@@ -370,12 +378,12 @@ class CloudAuthManager internal constructor(
         }
     }
 
-    suspend fun resendSignupOtp(email: String): CloudActionResult {
+    suspend fun resendSignupOtp(email: String): CloudActionResult = stateMutex.withLock {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
-            return CloudActionResult.Error("Supabase keys are missing in local.properties")
+            return@withLock CloudActionResult.Error("Supabase keys are missing in local.properties")
         }
-        return safeCall {
+        safeCall {
             gateway.resendSignupOtp(email.trim())
             CloudActionResult.Success("A fresh 6-digit code was sent.")
         }.getOrElse { err ->
@@ -385,12 +393,12 @@ class CloudAuthManager internal constructor(
         }
     }
 
-    suspend fun resetPasswordForEmail(email: String): CloudActionResult {
+    suspend fun resetPasswordForEmail(email: String): CloudActionResult = stateMutex.withLock {
         if (!gateway.isConfigured()) {
             _authState.value = CloudAuthState.Unconfigured
-            return CloudActionResult.Error("Supabase keys are missing in local.properties")
+            return@withLock CloudActionResult.Error("Supabase keys are missing in local.properties")
         }
-        return safeCall {
+        safeCall {
             gateway.resetPasswordForEmail(email.trim())
             CloudActionResult.Success("Password reset instructions sent if an account exists for that email.")
         }.getOrElse { err ->
@@ -467,7 +475,7 @@ class CloudAuthManager internal constructor(
         _authState.value = if (gateway.isConfigured()) CloudAuthState.Disabled else CloudAuthState.Unconfigured
     }
 
-    fun dismissConflictWarning() {
+    suspend fun dismissConflictWarning() = stateMutex.withLock {
         _authState.value = if (gateway.isConfigured()) CloudAuthState.Disabled else CloudAuthState.Unconfigured
     }
 }

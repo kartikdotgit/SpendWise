@@ -2,6 +2,7 @@ package com.spendtrack.app.data.repository
 
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.sync.SyncCoordinatorProvider
+import com.spendtrack.app.sync.SyncStatus
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.testutil.TestFixtures
 import kotlinx.coroutines.flow.first
@@ -9,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -175,5 +177,173 @@ class FixedDepositAndRecurringManagerTest {
         val secondRun = repo.processDueRecurringTransactionsWithDetails(LocalDate.of(2026, 12, 10).toEpochDay())
         assertEquals(0, secondRun.generatedCount)
         assertEquals(98_000L, db.accounts().getById(bankId)!!.balancePaise)
+    }
+
+    @Test
+    fun updateTransactionAndAddRecurring_updatesAtomicallyWithoutDuplicatingCurrentOccurrence() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(name = "HDFC", balancePaise = 100_000L))
+        val rentCat = categoriesByKey.getValue("default_expense_rent").id
+        val today = LocalDate.of(2026, 12, 10)
+        val todayEpoch = today.toEpochDay()
+
+        val txId = repo.addTransaction(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = rentCat,
+                description = "Internet",
+                amountPaise = 1_000L,
+                type = TransactionType.EXPENSE,
+                dateEpochDay = todayEpoch,
+            ),
+        )
+        assertEquals(99_000L, db.accounts().getById(bankId)!!.balancePaise)
+
+        val editedTx = db.transactions().getById(txId)!!.copy(
+            description = "Fiber Internet",
+            amountPaise = 1_500L,
+        )
+        val schedule = RecurringTransactionEntity(
+            description = "Fiber Internet",
+            amountPaise = 1_500L,
+            categoryId = rentCat,
+            accountId = bankId,
+            type = TransactionType.EXPENSE,
+            frequency = RecurrenceFrequency.MONTHLY,
+            startDateEpochDay = todayEpoch,
+            endDateEpochDay = null,
+            nextOccurrenceEpochDay = todayEpoch,
+            isEnabled = true,
+        )
+
+        val scheduleId = repo.updateTransactionAndAddRecurring(editedTx, schedule, todayEpochDay = todayEpoch)
+
+        // Single transaction updated in place; no duplicate created for todayEpoch
+        val allTxs = db.transactions().observeAll().first()
+        assertEquals(1, allTxs.size)
+        assertEquals("Fiber Internet", allTxs.single().description)
+        assertEquals(1_500L, allTxs.single().amountPaise)
+        assertEquals(98_500L, db.accounts().getById(bankId)!!.balancePaise)
+
+        // Schedule advanced to next month and today's occurrence recorded against txId
+        val savedSchedule = db.recurringTransactions().getById(scheduleId)!!
+        assertEquals(LocalDate.of(2027, 1, 10).toEpochDay(), savedSchedule.nextOccurrenceEpochDay)
+        assertTrue(db.recurringOccurrences().hasOccurrence(scheduleId, todayEpoch))
+
+        // Running due processor on same day produces zero duplicates
+        val catchUp = repo.processDueRecurringTransactionsWithDetails(todayEpoch)
+        assertEquals(0, catchUp.generatedCount)
+        assertEquals(1, db.transactions().observeAll().first().size)
+    }
+
+    @Test
+    fun processDueRecurringSchedule_revivesOccurrenceTombstonesSafely() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(name = "HDFC", balancePaise = 100_000L))
+        val rentCat = categoriesByKey.getValue("default_expense_rent").id
+        val day1 = LocalDate.of(2026, 12, 8).toEpochDay()
+        val schedId = repo.addRecurringTransaction(
+            RecurringTransactionEntity(
+                description = "Subscription",
+                amountPaise = 500L,
+                categoryId = rentCat,
+                accountId = bankId,
+                frequency = RecurrenceFrequency.DAILY,
+                startDateEpochDay = day1,
+                nextOccurrenceEpochDay = day1,
+                syncId = "sched-tomb-revive",
+            ),
+            todayEpochDay = day1 - 1L,
+        )
+        // Seed synced tombstone for (schedId, day1)
+        val tombId = db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(
+                scheduleId = schedId,
+                occurrenceEpochDay = day1,
+                transactionId = 1L,
+                syncId = "occ-tomb",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                serverUpdatedAt = 400L,
+                deletedAt = 500L,
+            ),
+        )
+
+        val result = repo.processDueRecurringTransactionsWithDetails(day1)
+        assertEquals(1, result.generatedCount)
+        val revivedOcc = db.syncQueries().getRecurringOccurrenceByScheduleAndDay(schedId, day1)!!
+        assertEquals(tombId, revivedOcc.id)
+        assertNull(revivedOcc.deletedAt)
+        assertEquals(SyncStatus.PENDING_UPDATE, revivedOcc.syncStatus)
+
+        val day2 = day1 + 1L
+        val existingTxId = repo.addTransaction(
+            TestFixtures.tx(
+                accountId = bankId, categoryId = rentCat, dateEpochDay = day2,
+                amountPaise = 500L, externalHash = "recurring:sched-tomb-revive:$day2",
+            ),
+        )
+        val secondTombstoneId = db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(
+                scheduleId = schedId, occurrenceEpochDay = day2, transactionId = revivedOcc.transactionId,
+                syncId = "second-occ-tomb", syncStatus = SyncStatus.PENDING_DELETE,
+                serverUpdatedAt = 400L, deletedAt = 500L,
+            ),
+        )
+        assertEquals(0, repo.processDueRecurringTransactionsWithDetails(day2).generatedCount)
+        val linkedOccurrence = db.syncQueries().getRecurringOccurrenceByScheduleAndDay(schedId, day2)!!
+        assertEquals(secondTombstoneId, linkedOccurrence.id)
+        assertEquals(existingTxId, linkedOccurrence.transactionId)
+        assertNull(linkedOccurrence.deletedAt)
+        assertEquals(99_000L, db.accounts().getById(bankId)!!.balancePaise)
+    }
+
+    @Test
+    fun recurringAndFixedDeposit_validateAmountsDatesAndEntities() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(name = "HDFC", balancePaise = 100_000L))
+        val rentCat = categoriesByKey.getValue("default_expense_rent").id
+        val incomeCat = categoriesByKey.getValue("default_income_salary").id
+        val start = LocalDate.of(2026, 12, 8).toEpochDay()
+
+        assertTrue(
+            runCatching {
+                repo.addFixedDeposit("Bad", bankId, 0L, 700, start, start + 30L, 1_000L)
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching {
+                repo.addFixedDeposit("BadDates", bankId, 10_000L, 700, start, start, 10_500L)
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching {
+                repo.addRecurringTransaction(
+                    RecurringTransactionEntity(
+                        description = "Neg", amountPaise = 0L, categoryId = rentCat,
+                        accountId = bankId, startDateEpochDay = start, nextOccurrenceEpochDay = start,
+                    ),
+                )
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching {
+                repo.addRecurringTransaction(
+                    RecurringTransactionEntity(
+                        description = "Missing destination", amountPaise = 500L, categoryId = 0L,
+                        accountId = bankId, type = TransactionType.TRANSFER,
+                        startDateEpochDay = start, nextOccurrenceEpochDay = start,
+                    ),
+                    todayEpochDay = start - 1L,
+                )
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching {
+                repo.addRecurringTransaction(
+                    RecurringTransactionEntity(
+                        description = "WrongCat", amountPaise = 500L, categoryId = incomeCat,
+                        accountId = bankId, type = TransactionType.EXPENSE,
+                        startDateEpochDay = start, nextOccurrenceEpochDay = start,
+                    ),
+                )
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
     }
 }

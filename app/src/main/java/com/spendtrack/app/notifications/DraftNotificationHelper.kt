@@ -18,13 +18,17 @@ import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.PendingTransactionStatus
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.SpendTrackDatabase
+import com.spendtrack.app.reminders.ReminderWorker
 import com.spendtrack.app.notifications.island.DraftQueuePresentation
 import com.spendtrack.app.notifications.island.DraftQueuePresentationBuilder
 import com.spendtrack.app.notifications.island.IslandNotificationIds
 import com.spendtrack.app.notifications.island.IslandNotificationPreferences
 import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
-import com.spendtrack.app.ui.formatIndianMoney
+import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.security.BiometricPreferences
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.first
 
 internal data class DraftNotificationPresentation(
@@ -59,8 +63,8 @@ object DraftNotificationHelper {
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
     fun notificationIdForDraft(draftId: Long): Int {
-        val stableId = (draftId.toInt() and 0x03FF_FFFF).let { if (it == 0) 1 else it }
-        return NOTIFICATION_ID_OFFSET + stableId
+        val stableId = (draftId.coerceAtLeast(1L) - 1L) % 99_999L + 1L
+        return NOTIFICATION_ID_OFFSET + stableId.toInt()
     }
 
     fun ensureChannel(context: Context) {
@@ -127,7 +131,7 @@ object DraftNotificationHelper {
         )
     }
 
-    suspend fun showOrUpdateDraftNotification(
+    internal suspend fun showOrUpdateDraftNotificationUnlocked(
         context: Context,
         draft: PendingTransactionEntity,
         isMergedUpdate: Boolean = false,
@@ -140,8 +144,7 @@ object DraftNotificationHelper {
         }
 
         if (IslandNotificationPreferences.isEnabled(context)) {
-            cancelDraftNotification(context, draft.id)
-            syncUnifiedDraftQueue(context, allowReFloat = !isMergedUpdate)
+            syncUnifiedDraftQueueUnlocked(context, DatabaseProvider.get(context), allowReFloat = !isMergedUpdate)
             return
         }
 
@@ -149,23 +152,60 @@ object DraftNotificationHelper {
         postLegacyDraftNotification(context, draft, isMergedUpdate)
     }
 
-    /**
-     * Synchronizes the unified `700_001` draft queue notification after any draft approval, edit,
-     * dismissal, or Island preference toggle. Never leaves stale legacy `600_000+` notifications behind.
-     */
     suspend fun syncAfterDraftMutation(
         context: Context,
         mutatedDraftId: Long,
+        previousNotificationId: Int? = null,
     ) {
-        if (mutatedDraftId > 0L) {
-            cancelDraftNotification(context, mutatedDraftId)
+        val db = DatabaseProvider.get(context)
+        NotificationDraftRepository.withIngestionLock(db) {
+            val active = activeLegacyDraftNotifications(context)
+            val ids = setOf(
+                notificationIdForDraft(mutatedDraftId),
+                oldNotificationIdForDraft(mutatedDraftId),
+                previousNotificationId,
+            )
+            active.filter { it in ids }.forEach { cancelNotificationById(context, it) }
+            syncUnifiedDraftQueueUnlocked(context, db, allowReFloat = false)
         }
-        syncUnifiedDraftQueue(context, allowReFloat = false)
     }
 
-    suspend fun syncUnifiedDraftQueue(
+    suspend fun syncPrivacy(context: Context, allowReFloat: Boolean = false) = supervisorScope {
+        val reminders = async { ReminderWorker.syncActivePrivacy(context) }
+        try {
+            val db = DatabaseProvider.get(context)
+            NotificationDraftRepository.withIngestionLock(db) {
+                val activeLegacyIds = activeLegacyDraftNotifications(context)
+                // Clear old actions and OEM resources before querying fresh content.
+                activeLegacyIds.forEach { cancelNotificationById(context, it) }
+                LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.ID_DRAFT_QUEUE_LIVE)
+                if (IslandNotificationPreferences.isEnabled(context)) {
+                    syncUnifiedDraftQueueUnlocked(context, db, allowReFloat)
+                } else if (activeLegacyIds.isNotEmpty() &&
+                    NotificationAutoDraftPreferences.shouldPostQuickActionNotification(context) &&
+                    LiveUpdateNotificationHelper.hasPostNotificationPermission(context)
+                ) {
+                    db.pendingTransactions().observeByStatus(PendingTransactionStatus.PENDING).first()
+                        .filter { notificationIdForDraft(it.id) in activeLegacyIds || oldNotificationIdForDraft(it.id) in activeLegacyIds }
+                        .forEach { postLegacyDraftNotification(context, it, isMergedUpdate = false) }
+                }
+            }
+        } finally {
+            reminders.await()
+        }
+    }
+
+    suspend fun syncUnifiedDraftQueue(context: Context, allowReFloat: Boolean = false) {
+        val db = DatabaseProvider.get(context)
+        NotificationDraftRepository.withIngestionLock(db) {
+            syncUnifiedDraftQueueUnlocked(context, db, allowReFloat)
+        }
+    }
+
+    private suspend fun syncUnifiedDraftQueueUnlocked(
         context: Context,
-        allowReFloat: Boolean = false,
+        db: SpendTrackDatabase,
+        allowReFloat: Boolean,
     ) {
         if (!IslandNotificationPreferences.isEnabled(context) ||
             !NotificationAutoDraftPreferences.shouldPostQuickActionNotification(context) ||
@@ -175,12 +215,8 @@ object DraftNotificationHelper {
             return
         }
 
-        val db = runCatching { DatabaseProvider.get(context) }.getOrNull() ?: return
-        val pendingDrafts = runCatching {
-            db.pendingTransactions().observeByStatus(PendingTransactionStatus.PENDING).first()
-        }.getOrDefault(emptyList())
-
-        pendingDrafts.forEach { cancelDraftNotification(context, it.id) }
+        activeLegacyDraftNotifications(context).forEach { cancelNotificationById(context, it) }
+        val pendingDrafts = db.pendingTransactions().observeByStatus(PendingTransactionStatus.PENDING).first()
 
         if (pendingDrafts.isEmpty()) {
             LiveUpdateNotificationHelper.cancel(context, IslandNotificationIds.ID_DRAFT_QUEUE_LIVE)
@@ -204,7 +240,7 @@ object DraftNotificationHelper {
                 pendingDrafts = pendingDrafts,
                 accountNamesById = accountNames,
                 categoryNamesById = categoryNames,
-                isLocked = isLocked,
+                isLocked = BiometricPreferences.isEnabled(context),
             )
         ) {
             DraftQueuePresentation.Empty ->
@@ -265,7 +301,7 @@ object DraftNotificationHelper {
             categoryName = categoryName,
             sourceLabel = sourceLabel,
             isMergedUpdate = isMergedUpdate,
-            isLocked = isLocked,
+            isLocked = BiometricPreferences.isEnabled(context),
         )
         val notificationId = notificationIdForDraft(draft.id)
 
@@ -348,14 +384,15 @@ object DraftNotificationHelper {
         manager.notify(notificationId, builder.build())
     }
 
-    fun cancelDraftNotification(context: Context, draftId: Long) {
-        val manager = context.getSystemService<NotificationManager>() ?: return
-        manager.cancel(notificationIdForDraft(draftId))
-    }
+    private fun oldNotificationIdForDraft(draftId: Long): Int =
+        NOTIFICATION_ID_OFFSET + (draftId.toInt() and 0x03FF_FFFF).coerceAtLeast(1)
 
-    fun cancelNotificationById(context: Context, notificationId: Int) {
-        if (notificationId <= 0) return
-        val manager = context.getSystemService<NotificationManager>() ?: return
-        manager.cancel(notificationId)
+    private fun activeLegacyDraftNotifications(context: Context): List<Int> =
+        context.getSystemService<NotificationManager>()?.activeNotifications.orEmpty()
+            .filter { it.notification.channelId == CHANNEL_ID && it.tag == null }
+            .map { it.id }
+
+    private fun cancelNotificationById(context: Context, notificationId: Int) {
+        context.getSystemService<NotificationManager>()?.cancel(notificationId)
     }
 }

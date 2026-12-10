@@ -869,7 +869,7 @@ internal fun DataScreen(
     restoreBackupUri: Uri?,
     onRestoreBackupUriConsumed: () -> Unit,
     onPickRestoreBackup: () -> Unit,
-    onCreateBackup: (String) -> Unit,
+    onCreateBackup: () -> Unit,
     onBack: () -> Unit,
     onImportStatement: (() -> Unit)? = null,
     onOpenDataHealthAudit: (() -> Unit)? = null,
@@ -965,9 +965,7 @@ internal fun DataScreen(
                     shape = expressiveSegmentShape(idx++, actionCount),
                     onClick = {
                         haptics.click()
-                        viewModel.exportBackup { result ->
-                            result.onSuccess(onCreateBackup).onFailure { status = "Backup failed: ${it.localizedMessage ?: "Unable to create backup"}" }
-                        }
+                        onCreateBackup()
                     }
                 )
                 ExpressiveSettingsRow(

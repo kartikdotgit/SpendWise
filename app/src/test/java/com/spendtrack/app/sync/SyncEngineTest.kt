@@ -2,6 +2,7 @@ package com.spendtrack.app.sync
 
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.sync.SyncMetadataEntity
 import com.spendtrack.app.sync.engine.SyncEngine
 import com.spendtrack.app.sync.engine.SyncOutcome
 import com.spendtrack.app.sync.engine.SyncRuntimeStatus
@@ -18,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.LocalDate
 
 class SyncEngineTest {
 
@@ -350,5 +352,436 @@ class SyncEngineTest {
         val conflictOutcome = conflictEngine.syncNow()
         assertTrue(conflictOutcome is SyncOutcome.PermanentFailure)
         assertFalse(SyncRuntimeStatus.state.value.lastError.isNullOrBlank())
+    }
+
+    @Test
+    fun twoPhasePush_pushesAllTombstonesBeforeActiveRowsAcross150RowChunksReusingNaturalKey() = runTest {
+        val cats = TestFixtures.seedStandardCategories(db, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L)
+        val foodCat = cats.getValue("default_expense_food_dining")
+        val bankId = db.accounts().insert(
+            TestFixtures.account(name = "HDFC", syncId = "acc-1", syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L),
+        )
+        val transport = FakeSyncRemoteTransport(enforcePartialUniqueIndexes = true).apply {
+            seedRemote(
+                SyncTables.CATEGORIES,
+                CategoryRemoteDto(syncId = foodCat.syncId, userId = "u1", name = foodCat.name, externalKey = foodCat.externalKey, updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            seedRemote(
+                SyncTables.ACCOUNTS,
+                AccountRemoteDto(syncId = "acc-1", userId = "u1", name = "HDFC", updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            seedRemote(
+                SyncTables.PEOPLE,
+                PersonRemoteDto(syncId = "p-old-reused", userId = "u1", name = "Reused Name", normalizedName = "reused name", updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            seedRemote(
+                SyncTables.TRANSACTIONS,
+                TransactionRemoteDto(
+                    syncId = "tx-old-reused", userId = "u1", dateEpochDay = 20_800L,
+                    description = "Old Imported", amountPaise = 500L, categorySyncId = foodCat.syncId,
+                    accountSyncId = "acc-1", type = TransactionType.EXPENSE.name,
+                    externalHash = "reused-ext-hash", updatedAt = 100L, serverUpdatedAt = 100L,
+                ),
+            )
+        }
+
+        // The replacement is in the first active chunk and its tombstone has a higher local ID than every active row.
+        for (i in 1..155) {
+            val isReused = i == 2
+            db.people().insert(
+                PersonEntity(
+                    name = if (isReused) "Reused Name" else "Person $i",
+                    normalizedName = if (isReused) "reused name" else "person $i",
+                    syncId = "p-new-$i",
+                    syncStatus = SyncStatus.PENDING_CREATE,
+                    updatedAt = 2_000L + i,
+                ),
+            )
+        }
+        db.people().insert(
+            PersonEntity(
+                name = "Reused Name",
+                normalizedName = "reused name",
+                syncId = "p-old-reused",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                updatedAt = 3_000L,
+                serverUpdatedAt = 100L,
+                deletedAt = 3_000L,
+            ),
+        )
+
+        // Same across 155 active transactions reusing externalHash="reused-ext-hash" while tombstone has higher id
+        for (i in 1..155) {
+            db.transactions().insert(
+                TestFixtures.tx(
+                    accountId = bankId,
+                    categoryId = foodCat.id,
+                    description = "Tx $i",
+                    amountPaise = 100L + i,
+                    externalHash = if (i == 1) "reused-ext-hash" else "hash-$i",
+                    syncStatus = SyncStatus.PENDING_CREATE,
+                    updatedAt = 2_000L + i,
+                ).copy(syncId = "tx-new-$i"),
+            )
+        }
+        db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = foodCat.id,
+                description = "Old Imported",
+                amountPaise = 500L,
+                externalHash = "reused-ext-hash",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                updatedAt = 3_000L,
+                serverUpdatedAt = 100L,
+                deletedAt = 3_000L,
+            ).copy(syncId = "tx-old-reused"),
+        )
+
+        val engine = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1"), clock = { 9_000L })
+        val outcome = engine.syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        val pushedRows = transport.upsertCalls.flatMap { it.second }
+        assertEquals(listOf("p-old-reused", "tx-old-reused"), pushedRows.take(2).map { it.syncId })
+        assertTrue(pushedRows.drop(2).all { it.deletedAt == null })
+
+        val peopleCalls = transport.upsertCalls.filter { it.first == SyncTables.PEOPLE }.map { it.second }
+        assertTrue(peopleCalls.size >= 3) // Phase A tombstone + 2 active chunks (150 + 5)
+        assertTrue(peopleCalls.first().all { it.deletedAt != null })
+        assertTrue(peopleCalls.drop(1).flatten().all { it.deletedAt == null })
+
+        val txCalls = transport.upsertCalls.filter { it.first == SyncTables.TRANSACTIONS }.map { it.second }
+        assertTrue(txCalls.size >= 3) // Phase A tombstone + 2 active chunks (150 + 5)
+        assertTrue(txCalls.first().all { it.deletedAt != null })
+        assertTrue(txCalls.drop(1).flatten().all { it.deletedAt == null })
+
+        assertTrue(transport.remoteTables[SyncTables.PEOPLE]?.get("p-old-reused")?.deletedAt != null)
+        assertNull(transport.remoteTables[SyncTables.PEOPLE]?.get("p-new-2")?.deletedAt)
+        assertTrue(transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-old-reused")?.deletedAt != null)
+        assertNull(transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-new-1")?.deletedAt)
+        assertTrue(db.syncQueries().getDirtyPeople().isEmpty())
+        assertTrue(db.syncQueries().getDirtyTransactions().isEmpty())
+    }
+
+    @Test
+    fun twoPhasePush_waitsForTombstoneAcknowledgementsBeforePushingActiveRows() = runTest {
+        db.people().insert(PersonEntity(name = "Replacement", normalizedName = "replacement"))
+        val deletedId = db.people().insert(
+            PersonEntity(
+                name = "Deleted",
+                normalizedName = "deleted",
+                syncId = "person-deleted",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                deletedAt = 500L,
+            ),
+        )
+        val remote = FakeSyncRemoteTransport()
+        var acknowledge = false
+        val transport = object : SyncRemoteTransport by remote {
+            override suspend fun upsertBatch(table: String, rows: List<SyncRemoteDto>): List<UpsertAck> {
+                val acks = remote.upsertBatch(table, rows)
+                return if (acknowledge) acks else emptyList()
+            }
+        }
+        val engine = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1"))
+
+        assertTrue(engine.syncNow() is SyncOutcome.RetryableFailure)
+        assertEquals(listOf("person-deleted"), remote.upsertCalls.flatMap { it.second }.map { it.syncId })
+        assertEquals(deletedId, db.syncQueries().getPersonBySyncId("person-deleted")?.id)
+        assertEquals(SyncStatus.PENDING_DELETE, db.syncQueries().getPersonBySyncId("person-deleted")?.syncStatus)
+
+        acknowledge = true
+        assertTrue(engine.syncNow() is SyncOutcome.Success)
+        assertTrue(db.syncQueries().getDirtyPeople().isEmpty())
+        assertTrue(remote.remoteTables.getValue(SyncTables.PEOPLE).values.any { it.deletedAt == null })
+    }
+
+    @Test
+    fun exact500RowPagination_advancesCursorOnEmptyFinalPage_andGlobalErrorsUseDedicatedRow() = runTest {
+        db.syncMetadata().upsert(
+            SyncMetadataEntity(tableName = SyncTables.ACCOUNTS, lastServerUpdatedAt = 7_777L, lastSyncedAtEpochMs = 1_000L),
+        )
+        val transport = FakeSyncRemoteTransport()
+        val exact500 = (1..500).map { i ->
+            PersonRemoteDto(
+                syncId = "exact-${i.toString().padStart(4, '0')}",
+                userId = "u1",
+                name = "Person $i",
+                normalizedName = "person $i",
+                updatedAt = 100L + i,
+                serverUpdatedAt = 100L + i,
+            )
+        }.toTypedArray()
+        transport.seedRemote(SyncTables.PEOPLE, *exact500)
+
+        val engine = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1"), clock = { 9_000L })
+        val firstOutcome = engine.syncNow()
+        assertTrue(firstOutcome is SyncOutcome.Success)
+        assertEquals(500, db.people().observeAll().first().size)
+        // Exact 500 rows + empty final page must advance persisted cursor to 600L
+        assertEquals(600L, db.syncMetadata().getByTable(SyncTables.PEOPLE)!!.lastServerUpdatedAt)
+
+        transport.pullCalls.clear()
+        val secondOutcome = engine.syncNow()
+        assertTrue(secondOutcome is SyncOutcome.Success)
+        val secondPeoplePulls = transport.pullCalls.filter { it.first == SyncTables.PEOPLE }
+        assertEquals(1, secondPeoplePulls.size)
+        assertEquals(600L, secondPeoplePulls.single().second)
+
+        // Global error writes to __global__, never corrupting ACCOUNTS metadata
+        transport.forceAuthFailure = true
+        val failOutcome = engine.syncNow()
+        assertTrue(failOutcome is SyncOutcome.PermanentFailure)
+        assertNotNull(db.syncMetadata().getByTable("__global__")?.lastError)
+        val accountsMeta = db.syncMetadata().getByTable(SyncTables.ACCOUNTS)!!
+        assertEquals(7_777L, accountsMeta.lastServerUpdatedAt)
+        assertNull(accountsMeta.lastError)
+
+        // Subsequent success clears __global__.lastError
+        transport.forceAuthFailure = false
+        assertTrue(engine.syncNow() is SyncOutcome.Success)
+        assertNull(db.syncMetadata().getByTable("__global__")?.lastError)
+    }
+
+    @Test
+    fun pass2AndPostPullFixups_preserveLocalPendingUpdateUnlinks() = runTest {
+        val cats = TestFixtures.seedStandardCategories(db, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L)
+        val foodCat = cats.getValue("default_expense_food_dining")
+        val mainId = db.accounts().insert(
+            TestFixtures.account(name = "Slice Main", syncId = "acc-main", syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L),
+        )
+        // Locally unlinked atom (PENDING_UPDATE with newer updatedAt than server)
+        val atomId = db.accounts().insert(
+            TestFixtures.account(
+                name = "Atom",
+                isSliceAtom = false,
+                parentAccountId = null,
+                syncId = "acc-atom",
+                syncStatus = SyncStatus.PENDING_UPDATE,
+                updatedAt = 5_000L,
+                serverUpdatedAt = 100L,
+            ),
+        )
+        val parentTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = mainId, categoryId = foodCat.id, description = "Original",
+                amountPaise = 2_000L, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L,
+            ).copy(syncId = "tx-parent"),
+        )
+        // Locally unlinked child tx (PENDING_UPDATE)
+        val childTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = mainId, categoryId = foodCat.id, description = "Recovery",
+                type = TransactionType.INCOME, amountPaise = 500L,
+                originalExpenseId = null, isLoanRepayment = false,
+                syncStatus = SyncStatus.PENDING_UPDATE, updatedAt = 5_000L, serverUpdatedAt = 100L,
+            ).copy(syncId = "tx-child"),
+        )
+
+        val transport = FakeSyncRemoteTransport().apply {
+            seedRemote(
+                SyncTables.CATEGORIES,
+                CategoryRemoteDto(syncId = foodCat.syncId, userId = "u1", name = foodCat.name, externalKey = foodCat.externalKey, updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            // Seed child BEFORE parent in server_updated_at order to exercise postPullLinkFixups AND same-page Pass 2
+            seedRemote(
+                SyncTables.ACCOUNTS,
+                AccountRemoteDto(syncId = "acc-atom", userId = "u1", name = "Atom", isSliceAtom = true, parentAccountSyncId = "acc-main", updatedAt = 200L, serverUpdatedAt = 150L),
+                AccountRemoteDto(syncId = "acc-main", userId = "u1", name = "Slice Main", updatedAt = 100L, serverUpdatedAt = 200L),
+            )
+            seedRemote(
+                SyncTables.TRANSACTIONS,
+                TransactionRemoteDto(syncId = "tx-child", userId = "u1", dateEpochDay = 20_800L, description = "Recovery", amountPaise = 500L, categorySyncId = foodCat.syncId, accountSyncId = "acc-main", type = "INCOME", originalExpenseSyncId = "tx-parent", updatedAt = 200L, serverUpdatedAt = 150L),
+                TransactionRemoteDto(syncId = "tx-parent", userId = "u1", dateEpochDay = 20_800L, description = "Original", amountPaise = 2_000L, categorySyncId = foodCat.syncId, accountSyncId = "acc-main", type = "EXPENSE", updatedAt = 100L, serverUpdatedAt = 200L),
+            )
+        }
+
+        val outcome = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1"), clock = { 8_000L }).syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        val localAtom = db.accounts().getById(atomId)!!
+        assertNull(localAtom.parentAccountId)
+        assertEquals(SyncStatus.SYNCED, localAtom.syncStatus)
+        val remoteAtom = transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-atom") as AccountRemoteDto
+        assertNull(remoteAtom.parentAccountSyncId)
+
+        val localChild = db.transactions().getById(childTxId)!!
+        assertNull(localChild.originalExpenseId)
+        assertEquals(SyncStatus.SYNCED, localChild.syncStatus)
+        val remoteChild = transport.remoteTables[SyncTables.TRANSACTIONS]?.get("tx-child") as TransactionRemoteDto
+        assertNull(remoteChild.originalExpenseSyncId)
+    }
+
+    @Test
+    fun pullUnknownEnum_returnsPermanentFailureWithoutInsertingCorruptRow() = runTest {
+        val cats = TestFixtures.seedStandardCategories(db, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L)
+        val foodCat = cats.getValue("default_expense_food_dining")
+        val transport = FakeSyncRemoteTransport().apply {
+            seedRemote(
+                SyncTables.CATEGORIES,
+                CategoryRemoteDto(syncId = foodCat.syncId, userId = "u1", name = foodCat.name, externalKey = foodCat.externalKey, updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            seedRemote(
+                SyncTables.ACCOUNTS,
+                AccountRemoteDto(syncId = "acc-1", userId = "u1", name = "HDFC", updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            seedRemote(
+                SyncTables.TRANSACTIONS,
+                TransactionRemoteDto(
+                    syncId = "tx-corrupt-enum", userId = "u1", dateEpochDay = 20_800L,
+                    description = "Corrupt", amountPaise = 100L, categorySyncId = foodCat.syncId,
+                    accountSyncId = "acc-1", type = "UNSUPPORTED_ENUM", updatedAt = 200L, serverUpdatedAt = 200L,
+                ),
+            )
+        }
+
+        val outcome = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1")).syncNow()
+        assertTrue(outcome is SyncOutcome.PermanentFailure)
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+        assertNotNull(SyncRuntimeStatus.state.value.lastError)
+        assertNotNull(db.syncMetadata().getByTable("__global__")?.lastError)
+    }
+
+    @Test
+    fun localWinningAccount_reconcilesRemoteFixedDepositAndSettlementAllocationAndPushesUpdatedBalance() = runTest {
+        val cats = TestFixtures.seedStandardCategories(db, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L)
+        val incCat = cats.getValue("default_income_transfer")
+        val accId = db.accounts().insert(
+            TestFixtures.account(
+                name = "HDFC Winning",
+                balancePaise = 50_000L,
+                syncId = "acc-win",
+                syncStatus = SyncStatus.PENDING_UPDATE,
+                updatedAt = 9_000L,
+                serverUpdatedAt = 100L,
+            ),
+        )
+        val transport = FakeSyncRemoteTransport().apply {
+            seedRemote(
+                SyncTables.CATEGORIES,
+                CategoryRemoteDto(syncId = incCat.syncId, userId = "u1", name = incCat.name, isIncomeCategory = true, externalKey = incCat.externalKey, updatedAt = 100L, serverUpdatedAt = 100L),
+            )
+            // Stale remote account loses LWW to local (50,000)
+            seedRemote(
+                SyncTables.ACCOUNTS,
+                AccountRemoteDto(syncId = "acc-win", userId = "u1", name = "HDFC Winning", balancePaise = 40_000L, updatedAt = 1_000L, serverUpdatedAt = 200L),
+            )
+            seedRemote(
+                SyncTables.TRANSACTIONS,
+                TransactionRemoteDto(
+                    syncId = "tx-settle", userId = "u1", dateEpochDay = 20_800L,
+                    description = "Settlement Inflow", amountPaise = 5_000L,
+                    categorySyncId = incCat.syncId, accountSyncId = "acc-win",
+                    type = TransactionType.INCOME.name, isExcludedFromReports = true,
+                    keepInAccountBalance = false, updatedAt = 300L, serverUpdatedAt = 300L,
+                ),
+            )
+            seedRemote(
+                SyncTables.OWED,
+                OwedRemoteDto(
+                    syncId = "owed-1", userId = "u1", personName = "Rohan",
+                    amountPaise = 0L, direction = OwedDirection.OWED_TO_ME.name,
+                    originalAmountPaise = 5_000L, repaidAmountPaise = 5_000L,
+                    updatedAt = 305L, serverUpdatedAt = 305L,
+                ),
+            )
+            seedRemote(
+                SyncTables.SETTLEMENT_ALLOCATIONS,
+                SettlementAllocationRemoteDto(
+                    syncId = "alloc-1", userId = "u1",
+                    settlementTransactionSyncId = "tx-settle", owedSyncId = "owed-1",
+                    appliedPaise = 5_000L, personName = "Rohan", direction = OwedDirection.OWED_TO_ME.name,
+                    dateEpochDay = 20_800L, affectedAccountBalance = true,
+                    updatedAt = 310L, serverUpdatedAt = 310L,
+                ),
+            )
+            seedRemote(
+                SyncTables.FIXED_DEPOSITS,
+                FixedDepositRemoteDto(
+                    syncId = "fd-1", userId = "u1", name = "FD New",
+                    linkedAccountSyncId = "acc-win", principalPaise = 10_000L,
+                    interestRateBps = 700, startDateEpochDay = 20_800L,
+                    maturityDateEpochDay = 21_165L, maturityAmountPaise = 10_700L,
+                    status = FixedDepositStatus.ACTIVE.name, isExisting = false,
+                    updatedAt = 320L, serverUpdatedAt = 320L,
+                ),
+            )
+        }
+
+        val outcome = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1"), clock = { 10_000L }).syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+
+        // 50,000 + 5,000 (settlement allocation) - 10,000 (non-existing active FD) = 45,000
+        val finalAcc = db.accounts().getById(accId)!!
+        assertEquals(45_000L, finalAcc.balancePaise)
+        assertEquals(SyncStatus.SYNCED, finalAcc.syncStatus)
+        val remoteAcc = transport.remoteTables[SyncTables.ACCOUNTS]?.get("acc-win") as AccountRemoteDto
+        assertEquals(45_000L, remoteAcc.balancePaise)
+    }
+
+    @Test
+    fun syncEngine_pullsNewActivePersonAndOccurrenceAlongsideTombstonesUnderV28() = runTest {
+        val cats = TestFixtures.seedStandardCategories(db, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L)
+        val foodCat = cats.getValue("default_expense_food_dining")
+        val accId = db.accounts().insert(TestFixtures.account(syncId = "acc-1", syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L))
+        val txId = db.transactions().insert(
+            TestFixtures.tx(accountId = accId, categoryId = foodCat.id, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L).copy(syncId = "tx-1"),
+        )
+        val schedId = db.recurringTransactions().insert(
+            RecurringTransactionEntity(
+                description = "Gym", amountPaise = 1_500L, categoryId = foodCat.id, accountId = accId,
+                startDateEpochDay = 20_800L, nextOccurrenceEpochDay = 20_830L,
+                syncId = "sched-1", syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L,
+            ),
+        )
+        db.people().insert(
+            PersonEntity(
+                name = "Rohan", normalizedName = "rohan",
+                syncId = "person-tombstone", syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L, serverUpdatedAt = 100L, deletedAt = 100L,
+            ),
+        )
+        db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(
+                scheduleId = schedId, occurrenceEpochDay = 20_800L, transactionId = txId,
+                syncId = "occ-tombstone", syncStatus = SyncStatus.SYNCED,
+                updatedAt = 100L, serverUpdatedAt = 100L, deletedAt = 100L,
+            ),
+        )
+        db.people().insert(
+            PersonEntity(
+                name = "Dev", normalizedName = "dev",
+                syncId = "person-pending-delete", syncStatus = SyncStatus.PENDING_DELETE,
+                updatedAt = 1_000L, serverUpdatedAt = 100L, deletedAt = 1_000L,
+            ),
+        )
+        db.recurringOccurrences().insert(
+            RecurringOccurrenceEntity(
+                scheduleId = schedId, occurrenceEpochDay = 20_801L, transactionId = txId,
+                syncId = "occ-pending-delete", syncStatus = SyncStatus.PENDING_DELETE,
+                updatedAt = 1_000L, serverUpdatedAt = 100L, deletedAt = 1_000L,
+            ),
+        )
+
+        val transport = FakeSyncRemoteTransport().apply {
+            seedRemote(SyncTables.CATEGORIES, CategoryRemoteDto(syncId = foodCat.syncId, userId = "u1", name = foodCat.name, externalKey = foodCat.externalKey, updatedAt = 100L, serverUpdatedAt = 100L))
+            seedRemote(SyncTables.ACCOUNTS, AccountRemoteDto(syncId = "acc-1", userId = "u1", name = "HDFC Savings", updatedAt = 100L, serverUpdatedAt = 100L))
+            seedRemote(SyncTables.TRANSACTIONS, TransactionRemoteDto(syncId = "tx-1", userId = "u1", dateEpochDay = 20_800L, description = "Gym", amountPaise = 1_500L, categorySyncId = foodCat.syncId, accountSyncId = "acc-1", type = "EXPENSE", updatedAt = 100L, serverUpdatedAt = 100L))
+            seedRemote(SyncTables.RECURRING_TRANSACTIONS, RecurringTransactionRemoteDto(syncId = "sched-1", userId = "u1", description = "Gym", amountPaise = 1_500L, categorySyncId = foodCat.syncId, accountSyncId = "acc-1", startDateEpochDay = 20_800L, nextOccurrenceEpochDay = 20_830L, updatedAt = 100L, serverUpdatedAt = 100L))
+            seedRemote(SyncTables.PEOPLE, PersonRemoteDto(syncId = "person-active-new", userId = "u1", name = "Rohan Kumar", normalizedName = "rohan", updatedAt = 500L, serverUpdatedAt = 500L, deletedAt = null))
+            seedRemote(SyncTables.RECURRING_OCCURRENCES, RecurringOccurrenceRemoteDto(syncId = "occ-active-new", userId = "u1", scheduleSyncId = "sched-1", occurrenceEpochDay = 20_800L, transactionSyncId = "tx-1", updatedAt = 500L, serverUpdatedAt = 500L, deletedAt = null))
+            seedRemote(SyncTables.PEOPLE, PersonRemoteDto(syncId = "person-replacement", userId = "u1", name = "Dev", normalizedName = "dev", updatedAt = 600L, serverUpdatedAt = 600L))
+            seedRemote(SyncTables.RECURRING_OCCURRENCES, RecurringOccurrenceRemoteDto(syncId = "occ-replacement", userId = "u1", scheduleSyncId = "sched-1", occurrenceEpochDay = 20_801L, transactionSyncId = "tx-1", updatedAt = 600L, serverUpdatedAt = 600L))
+        }
+
+        val outcome = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1")).syncNow()
+        assertTrue(outcome is SyncOutcome.Success)
+        assertEquals("Rohan Kumar", db.people().getByNormalizedName("rohan")?.name)
+        assertEquals("occ-active-new", db.syncQueries().getRecurringOccurrenceByScheduleAndDay(schedId, 20_800L)?.syncId)
+        assertEquals("person-replacement", db.people().getByNormalizedName("dev")?.syncId)
+        assertEquals("occ-replacement", db.syncQueries().getRecurringOccurrenceByScheduleAndDay(schedId, 20_801L)?.syncId)
+        assertNotNull(transport.remoteTables.getValue(SyncTables.PEOPLE)["person-pending-delete"]?.deletedAt)
+        assertNotNull(transport.remoteTables.getValue(SyncTables.RECURRING_OCCURRENCES)["occ-pending-delete"]?.deletedAt)
     }
 }

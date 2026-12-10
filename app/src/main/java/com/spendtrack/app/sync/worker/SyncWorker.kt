@@ -13,6 +13,7 @@ import com.spendtrack.app.sync.remote.SupabaseClientProvider
 import com.spendtrack.app.sync.remote.SupabaseSyncRemoteTransport
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.CancellationException
 
 private class AndroidSyncEnvironment(
     private val appContext: Context,
@@ -28,7 +29,12 @@ private class AndroidSyncEnvironment(
 
     override suspend fun getActiveUserId(): String? {
         val client = SupabaseClientProvider.getOrNull(appContext) ?: return null
-        runCatching { client.auth.awaitInitialization() }
+        try {
+            client.auth.awaitInitialization()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
         return client.auth.currentUserOrNull()?.id
     }
 

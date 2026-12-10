@@ -133,20 +133,20 @@ import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.tabular
-import com.spendtrack.app.ui.formatDate
+import com.spendtrack.app.domain.PersonLedgerSummary
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.ui.formatDdMmmYyyy
 import com.spendtrack.app.ui.formatEpochDate
-import com.spendtrack.app.ui.formatIndianTrimmedMoney
-import com.spendtrack.app.ui.formatPaiseInput
+import com.spendtrack.app.domain.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatPaiseInput
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
+import com.spendtrack.app.domain.parsePercentBps
+import com.spendtrack.app.ui.formatDate
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.ledger.LoanRepaymentHistoryCalculator
 import com.spendtrack.app.ui.ledger.LoanRepaymentRecord
-import com.spendtrack.app.ui.ledger.PersonLedgerSummary
-import com.spendtrack.app.ui.ledger.PersonalLedgerCalculator
-import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
-import com.spendtrack.app.ui.money
-import com.spendtrack.app.ui.parsePaise
-import com.spendtrack.app.ui.parsePercentBps
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -1244,6 +1244,63 @@ private fun SquareOffConfirmDialog(
     )
 }
 
+internal data class SharedExpensesPeopleStats(
+    val txCountByPerson: Map<String, Int>,
+    val balanceByPerson: Map<String, Long>,
+    val historyPeopleKeys: Set<String>,
+)
+
+internal fun computeSharedExpensesPeopleStats(
+    transactions: List<TransactionEntity>,
+    owed: List<OwedEntity>,
+    recurringTransactions: List<RecurringTransactionEntity>,
+): SharedExpensesPeopleStats {
+    val countsByKey = HashMap<String, Int>()
+    val historyKeys = HashSet<String>()
+    transactions.forEach { tx ->
+        val participantKeys = HashSet<String>()
+        val split = SharedExpenseHelper.deserialize(tx.splitDetails)
+        split?.participants.orEmpty().forEach { n ->
+            PersonalLedgerCalculator.normalizePersonKey(n)
+                .takeIf(String::isNotBlank)
+                ?.let(participantKeys::add)
+        }
+        split?.shares?.keys.orEmpty().forEach { n ->
+            PersonalLedgerCalculator.normalizePersonKey(n)
+                .takeIf(String::isNotBlank)
+                ?.let(historyKeys::add)
+        }
+        tx.sharedWith.split(",").forEach { n ->
+            PersonalLedgerCalculator.normalizePersonKey(n)
+                .takeIf(String::isNotBlank)
+                ?.let(participantKeys::add)
+        }
+        participantKeys.forEach { key ->
+            historyKeys.add(key)
+            countsByKey[key] = (countsByKey[key] ?: 0) + 1
+        }
+    }
+    val balanceByKey = HashMap<String, Long>()
+    PersonalLedgerCalculator.consolidateByPerson(owed).forEach { summary ->
+        if (summary.normalizedName.isNotBlank()) {
+            historyKeys.add(summary.normalizedName)
+            balanceByKey[summary.normalizedName] = summary.netSignedPaise
+        }
+    }
+    recurringTransactions.forEach { rt ->
+        rt.sharedWith.split(",").forEach { n ->
+            PersonalLedgerCalculator.normalizePersonKey(n)
+                .takeIf(String::isNotBlank)
+                ?.let(historyKeys::add)
+        }
+    }
+    return SharedExpensesPeopleStats(
+        txCountByPerson = countsByKey,
+        balanceByPerson = balanceByKey,
+        historyPeopleKeys = historyKeys,
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SharedExpensesPeopleScreen(
@@ -1267,44 +1324,15 @@ internal fun SharedExpensesPeopleScreen(
 
     // Precompute split metadata once instead of parsing JSON inside every visible list item
     val splitStats = remember(transactions, owed, recurringTransactions) {
-        val countsByKey = HashMap<String, Int>()
-        val historyKeys = HashSet<String>()
-        transactions.forEach { tx ->
-            val participantKeys = HashSet<String>()
-            val split = SharedExpenseHelper.deserialize(tx.splitDetails)
-            split?.participants.orEmpty().forEach { n ->
-                n.trim().takeIf(String::isNotBlank)?.let { participantKeys.add(it.lowercase(Locale.ROOT)) }
-            }
-            split?.shares?.keys.orEmpty().forEach { n ->
-                n.trim().takeIf(String::isNotBlank)?.let { historyKeys.add(it.lowercase(Locale.ROOT)) }
-            }
-            tx.sharedWith.split(",").forEach { n ->
-                n.trim().takeIf(String::isNotBlank)?.let { participantKeys.add(it.lowercase(Locale.ROOT)) }
-            }
-            participantKeys.forEach { key ->
-                historyKeys.add(key)
-                countsByKey[key] = (countsByKey[key] ?: 0) + 1
-            }
-        }
-        val balanceByKey = HashMap<String, Long>()
-        owed.forEach { entry ->
-            val key = entry.personName.trim().lowercase(Locale.ROOT)
-            if (key.isNotBlank()) {
-                historyKeys.add(key)
-                val delta = if (entry.direction == OwedDirection.OWED_TO_ME) entry.amountPaise else -entry.amountPaise
-                balanceByKey[key] = (balanceByKey[key] ?: 0L) + delta
-            }
-        }
-        recurringTransactions.forEach { rt ->
-            rt.sharedWith.split(",").forEach { n ->
-                n.trim().takeIf(String::isNotBlank)?.let { historyKeys.add(it.lowercase(Locale.ROOT)) }
-            }
-        }
-        Triple(countsByKey, balanceByKey, historyKeys)
+        computeSharedExpensesPeopleStats(
+            transactions = transactions,
+            owed = owed,
+            recurringTransactions = recurringTransactions,
+        )
     }
-    val txCountByPerson = splitStats.first
-    val balanceByPerson = splitStats.second
-    val historyPeopleKeys = splitStats.third
+    val txCountByPerson = splitStats.txCountByPerson
+    val balanceByPerson = splitStats.balanceByPerson
+    val historyPeopleKeys = splitStats.historyPeopleKeys
 
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
@@ -1352,7 +1380,7 @@ internal fun SharedExpensesPeopleScreen(
             )
         }
         items(people, key = { it.id }) { person ->
-            val personKey = person.name.trim().lowercase(Locale.ROOT)
+            val personKey = PersonalLedgerCalculator.normalizePersonKey(person.name)
             val relatedCount = txCountByPerson[personKey] ?: 0
             val balance = balanceByPerson[personKey] ?: 0L
             Card(
@@ -1398,7 +1426,7 @@ internal fun SharedExpensesPeopleScreen(
         }
     }
     managing?.let { person ->
-        val hasHistory = person.name.trim().lowercase(Locale.ROOT) in historyPeopleKeys
+        val hasHistory = PersonalLedgerCalculator.normalizePersonKey(person.name) in historyPeopleKeys
         AlertDialog(
             onDismissRequest = { managing = null },
             shape = MaterialTheme.shapes.extraLarge,
@@ -1440,7 +1468,11 @@ internal fun SharedExpensesPeopleScreen(
             title = { Text(if (isRename) "Rename person" else "Delete person?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 if (isRename) {
-                    val duplicate = people.any { it.id != dialogPerson.id && it.name.trim().equals(renameName.trim(), ignoreCase = true) }
+                    val normalizedRename = PersonalLedgerCalculator.normalizePersonKey(renameName)
+                    val duplicate = people.any {
+                        it.id != dialogPerson.id &&
+                            PersonalLedgerCalculator.normalizePersonKey(it.name) == normalizedRename
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = renameName, onValueChange = { renameName = it }, label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
                         if (duplicate) Text("A person with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -1454,7 +1486,10 @@ internal fun SharedExpensesPeopleScreen(
                         else if (!isRename) onDelete(dialogPerson.id)
                         editing = null; deleting = null
                     },
-                    enabled = !isRename || (renameName.isNotBlank() && people.none { it.id != dialogPerson.id && it.name.trim().equals(renameName.trim(), ignoreCase = true) }),
+                    enabled = !isRename || (renameName.isNotBlank() && people.none {
+                        it.id != dialogPerson.id &&
+                            PersonalLedgerCalculator.normalizePersonKey(it.name) == PersonalLedgerCalculator.normalizePersonKey(renameName)
+                    }),
                     shapes = ButtonDefaults.shapes()
                 ) { Text(if (isRename) "Save" else "Delete") }
             },
@@ -1732,7 +1767,7 @@ private fun LoanRepaySheet(
     var selectedAccountIndex by remember(paymentAccounts) { mutableIntStateOf(0) }
     var accountMenuExpanded by remember { mutableStateOf(false) }
     val selectedAccount = paymentAccounts.getOrNull(selectedAccountIndex)
-    val repaymentPaise = parsePaise(repayment).coerceAtMost(loan.currentOutstandingPaise)
+    val repaymentPaise = (parsePaise(repayment) ?: 0L).coerceAtMost(loan.currentOutstandingPaise)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1891,6 +1926,9 @@ internal fun EditLoanScreen(
 
     val editValidationError = when {
         name.trim().isBlank() -> "Enter a loan name."
+        parsedPrincipal == null || parsedPaid == null || parsedOutstanding == null ||
+            parsedInterestBps == null || parsedEmi == null || parsedInterestPaid == null ->
+            "Enter amounts and interest within the supported range."
         parsedPrincipal <= 0L -> "Total principal must be greater than ₹0.00."
         parsedPaid < 0L -> "Paid principal cannot be negative."
         parsedPaid > parsedPrincipal -> "Paid principal cannot exceed total principal."
@@ -1988,14 +2026,14 @@ internal fun EditLoanScreen(
                         onSave(
                             loan.copy(
                                 name = name.trim(),
-                                originalPrincipalPaise = parsedPrincipal,
-                                currentOutstandingPaise = parsedPrincipal - parsedPaid,
-                                interestRateBps = parsedInterestBps,
-                                emiPaise = parsedEmi,
+                                originalPrincipalPaise = requireNotNull(parsedPrincipal),
+                                currentOutstandingPaise = requireNotNull(parsedPrincipal) - requireNotNull(parsedPaid),
+                                interestRateBps = requireNotNull(parsedInterestBps),
+                                emiPaise = requireNotNull(parsedEmi),
                                 nextDueEpochDay = dueEpochDay,
                                 remainingTenureMonths = parsedTenure.coerceAtLeast(0),
-                                principalPaidPaise = parsedPaid,
-                                interestPaidPaise = parsedInterestPaid,
+                                principalPaidPaise = requireNotNull(parsedPaid),
+                                interestPaidPaise = requireNotNull(parsedInterestPaid),
                                 includeInNetWorth = includeInNetWorth,
                             )
                         )
@@ -2052,7 +2090,7 @@ internal fun EditLoanScreen(
                     principalText = next
                     val nextPrincipal = parsePaise(next)
                     val currentPaid = parsePaise(paidText)
-                    if (nextPrincipal >= 0L && currentPaid >= 0L && nextPrincipal >= currentPaid) {
+                    if (nextPrincipal != null && currentPaid != null && nextPrincipal >= 0L && currentPaid >= 0L && nextPrincipal >= currentPaid) {
                         outstandingText = formatPaiseInput(nextPrincipal - currentPaid)
                     }
                 },
@@ -2070,7 +2108,7 @@ internal fun EditLoanScreen(
                         paidText = next
                         val nextPaid = parsePaise(next)
                         val currentPrincipal = parsePaise(principalText)
-                        if (currentPrincipal >= 0L && nextPaid >= 0L) {
+                        if (currentPrincipal != null && nextPaid != null && currentPrincipal >= 0L && nextPaid >= 0L) {
                             outstandingText = formatPaiseInput((currentPrincipal - nextPaid).coerceAtLeast(0L))
                         }
                     },
@@ -2087,7 +2125,7 @@ internal fun EditLoanScreen(
                         outstandingText = next
                         val nextOut = parsePaise(next)
                         val currentPrincipal = parsePaise(principalText)
-                        if (currentPrincipal >= 0L && nextOut >= 0L) {
+                        if (currentPrincipal != null && nextOut != null && currentPrincipal >= 0L && nextOut >= 0L) {
                             paidText = formatPaiseInput((currentPrincipal - nextOut).coerceAtLeast(0L))
                         }
                     },
@@ -2411,7 +2449,7 @@ private fun SettleBalanceBottomSheet(
 
     var amountText by remember(itemKey) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
     var roundOffEnabled by remember(itemKey) { mutableStateOf(false) }
-    val enteredPaise = parsePaise(amountText)
+    val enteredPaise = parsePaise(amountText) ?: 0L
     val roundOffUi = SettlementRoundOffPolicy.computeSettleUpUiState(
         pendingPaise = maxAmountPaise,
         enteredPaise = enteredPaise,
@@ -2981,7 +3019,10 @@ internal fun AddLoanScreen(onBack: () -> Unit, onSave: (LoanEntity) -> Unit) {
     var includeNetWorth by remember { mutableStateOf(true) }
     var dueEpochDay by remember { mutableLongStateOf(LocalDate.now().plusMonths(1).toEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
-    val toPaise = { value: String -> parsePaise(value) }
+    val principalPaise = parsePaise(principal)
+    val outstandingPaise = parsePaise(outstanding)
+    val emiPaise = parsePaise(emi)
+    val rateBps = parsePercentBps(interest)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         ExpressiveScreenHeader(
@@ -3023,19 +3064,20 @@ internal fun AddLoanScreen(onBack: () -> Unit, onSave: (LoanEntity) -> Unit) {
                 onSave(
                     LoanEntity(
                         name = name.trim(),
-                        originalPrincipalPaise = toPaise(principal),
-                        currentOutstandingPaise = toPaise(outstanding),
-                        interestRateBps = parsePercentBps(interest),
-                        emiPaise = toPaise(emi),
+                        originalPrincipalPaise = requireNotNull(principalPaise),
+                        currentOutstandingPaise = requireNotNull(outstandingPaise),
+                        interestRateBps = requireNotNull(rateBps),
+                        emiPaise = requireNotNull(emiPaise),
                         nextDueEpochDay = dueEpochDay,
                         remainingTenureMonths = tenure.toIntOrNull() ?: 0,
-                        principalPaidPaise = (toPaise(principal) - toPaise(outstanding)).coerceAtLeast(0),
+                        principalPaidPaise = (requireNotNull(principalPaise) - requireNotNull(outstandingPaise)).coerceAtLeast(0),
                         interestPaidPaise = 0,
                         includeInNetWorth = includeNetWorth
                     )
                 )
             },
-            enabled = name.isNotBlank() && toPaise(principal) > 0 && toPaise(outstanding) >= 0,
+            enabled = name.isNotBlank() && principalPaise != null && principalPaise > 0L &&
+                outstandingPaise != null && outstandingPaise >= 0L && emiPaise != null && rateBps != null,
             shapes = ButtonDefaults.shapes(),
             interactionSource = saveInteraction,
             modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(saveInteraction)
@@ -3056,7 +3098,7 @@ internal fun AddOwedScreen(people: List<PersonEntity>, onBack: () -> Unit, onSav
     var note by remember { mutableStateOf("") }
     var owesMe by remember { mutableStateOf(true) }
     var personMenu by remember { mutableStateOf(false) }
-    val paise = parsePaise(amount)
+    val paise = parsePaise(amount) ?: 0L
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         ExpressiveScreenHeader(

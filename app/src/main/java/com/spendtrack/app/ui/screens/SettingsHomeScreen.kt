@@ -74,7 +74,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -404,13 +404,13 @@ internal fun Settings(
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val userProfile by UserProfilePreferences.observe(context).collectAsState()
+    val userProfile by UserProfilePreferences.observe(context).collectAsStateWithLifecycle()
     val authManager = remember(context) { CloudAuthManagerProvider.get(context.applicationContext) }
-    val authState by authManager.authState.collectAsState()
+    val authState by authManager.authState.collectAsStateWithLifecycle()
     val syncUiState by remember(context) {
         val appCtx = context.applicationContext
         WorkManagerSyncCoordinator.observeUiState(appCtx, DatabaseProvider.get(appCtx))
-    }.collectAsState(initial = SyncUiState())
+    }.collectAsStateWithLifecycle(initialValue = SyncUiState())
     LaunchedEffect(authManager) {
         authManager.refreshState()
     }

@@ -1,15 +1,21 @@
 package com.spendtrack.app.widget
 
 import android.content.Context
+import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.dashboard.SavingsCalculator
 import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
-import com.spendtrack.app.ui.formatIndianWholeRupees
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.formatIndianWholeRupees
 import com.spendtrack.app.ui.security.BiometricPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -48,22 +54,25 @@ data class WidgetSnapshot(
     val topBudgetPercentFormatted: String = "",
     val topBudgets: List<WidgetBudgetItem> = emptyList(),
     val recentTransactions: List<WidgetTransaction> = emptyList(),
-    val isLocked: Boolean = false
+    val isLocked: Boolean = false,
+    val isUnavailable: Boolean = false,
 )
 
 object WidgetDataProvider {
 
+    internal fun lockedSnapshot(today: LocalDate = LocalDate.now()): WidgetSnapshot =
+        WidgetSnapshot(monthName = formatMonth(YearMonth.from(today)), isLocked = true)
+
+    internal fun observeGaugeAccounts(context: Context, isLocked: Boolean) = flow<List<AccountEntity>?> {
+        if (isLocked) emit(emptyList()) else emitAll(DatabaseProvider.get(context).accounts().observeAll())
+    }.catch { emit(null) }
+
     suspend fun loadSnapshot(context: Context): WidgetSnapshot {
-        return runCatching {
-            val currentYm = YearMonth.now()
-            if (BiometricPreferences.isEnabled(context)) {
-                return WidgetSnapshot(
-                    monthName = currentYm.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())),
-                    isLocked = true
-                )
-            }
+        val today = LocalDate.now()
+        if (BiometricPreferences.isEnabled(context)) return lockedSnapshot(today)
+        val currentYm = YearMonth.from(today)
+        return try {
             val db = DatabaseProvider.get(context)
-            val today = LocalDate.now()
             val todayEpoch = today.toEpochDay()
             val startOfMonthEpoch = currentYm.atDay(1).toEpochDay()
             val endOfMonthEpoch = currentYm.atEndOfMonth().toEpochDay()
@@ -99,7 +108,7 @@ object WidgetDataProvider {
 
             val cash = accounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
             val activeFdPrincipal = fds.filter { it.status == FixedDepositStatus.ACTIVE }.sumOf { it.principalPaise }
-            val personSummaries = com.spendtrack.app.ui.ledger.PersonalLedgerCalculator.consolidateByPerson(owed)
+            val personSummaries = PersonalLedgerCalculator.consolidateByPerson(owed)
             val owedNet = personSummaries.sumOf {
                 if (it.netDirection == OwedDirection.OWED_TO_ME) it.netAmountPaise else -it.netAmountPaise
             }
@@ -142,7 +151,7 @@ object WidgetDataProvider {
                 )
             }
 
-            val monthNameStr = currentYm.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
+            if (BiometricPreferences.isEnabled(context)) return lockedSnapshot(today)
 
             WidgetSnapshot(
                 todaySpentPaise = todaySpent,
@@ -150,7 +159,7 @@ object WidgetDataProvider {
                 monthIncomePaise = monthIncome,
                 netWorthPaise = netWorth,
                 availableSavingsPaise = availableSavings,
-                monthName = monthNameStr,
+                monthName = formatMonth(currentYm),
                 topBudgetName = topBudget?.categoryName.orEmpty(),
                 topBudgetSpentPaise = topBudget?.spentPaise ?: 0L,
                 topBudgetTotalPaise = topBudget?.budgetPaise ?: 0L,
@@ -159,10 +168,16 @@ object WidgetDataProvider {
                 topBudgets = widgetTopBudgets,
                 recentTransactions = recentTxs
             )
-        }.getOrElse {
-            WidgetSnapshot(monthName = YearMonth.now().format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (BiometricPreferences.isEnabled(context)) lockedSnapshot(today)
+            else WidgetSnapshot(monthName = formatMonth(currentYm), isUnavailable = true)
         }
     }
+
+    private fun formatMonth(month: YearMonth): String =
+        month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
 
     fun formatMoney(paise: Long, isLocked: Boolean = false): String {
         if (isLocked) return "₹••••"

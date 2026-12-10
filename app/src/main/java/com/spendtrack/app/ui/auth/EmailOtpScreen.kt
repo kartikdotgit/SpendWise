@@ -45,9 +45,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -76,7 +77,7 @@ fun EmailOtpScreen(
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
     val colors = MaterialTheme.colorScheme
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -312,9 +313,11 @@ fun EmailOtpScreen(
     }
 
     if (uiState.showChangeEmailSheet) {
+        val sheetBusy by rememberUpdatedState(uiState.isUpdatingEmail)
         val sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            confirmValueChange = { target -> target != SheetValue.Hidden || !sheetBusy },
         )
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissChangeEmailSheet,

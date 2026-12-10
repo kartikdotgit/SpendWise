@@ -1,6 +1,7 @@
 package com.spendtrack.app.notifications
 
 import android.app.Notification
+import androidx.biometric.BiometricManager.Authenticators
 import androidx.work.ListenableWorker
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.FinanceRepository
@@ -10,6 +11,7 @@ import com.spendtrack.app.reminders.ReminderWorker
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.security.BiometricAuthHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -114,6 +116,104 @@ class ListenerCoordinatorAndActionsTest {
         assertEquals(ListenerOutcomeReasons.SAVED_DRAFT, rSaved.outcomeReason)
         assertEquals(1, capturedCallbacks.size)
         assertEquals(7, draftRepo.getRecentListenerEvents().size)
+    }
+
+    @Test
+    fun inboxStyleLinesCaptureSameAmountAlertsAndBackfillSkipsDismissedSnapshots() = runTest {
+        val pkg = "com.google.android.apps.messaging"
+        val now = TestFixtures.FIXED_NOW_MS
+        val firstAlert = "Rs 250 spent at North Cafe from A/c XX9001"
+        val secondAlert = "Rs 250 spent at River Hotel from A/c XX9001"
+        val payload = ExtractedNotificationPayload(
+            title = "Messages",
+            text = "2 new messages",
+            textLines = listOf(firstAlert, "A non-transactional message", secondAlert),
+        )
+        val captured = mutableListOf<CaptureResult>()
+        NotificationListenerCoordinator.process(
+            repository = draftRepo,
+            packageName = pkg,
+            postedAt = now,
+            isMasterEnabled = true,
+            isPackageEnabled = true,
+            isOngoing = false,
+            isGroupSummary = true,
+            payload = payload,
+            notificationKey = "inbox",
+            onCaptured = { captured += it },
+        )
+
+        val drafts = captured.filterIsInstance<CaptureResult.Created>().map { it.draft }
+        assertEquals(2, drafts.size)
+        assertEquals(setOf(firstAlert, secondAlert), drafts.map { it.rawText }.toSet())
+        assertTrue(draftRepo.dismissDraft(drafts.first().id))
+        val dismissed = requireNotNull(db.pendingTransactions().getById(drafts.first().id))
+        assertEquals("", dismissed.rawText)
+        assertTrue(requireNotNull(dismissed.snapshotDigests).matches(Regex("[0-9a-f]{64}")))
+        assertTrue(draftRepo.hasCapturedNotificationSnapshot(pkg, now, firstAlert))
+        assertFalse(draftRepo.hasCapturedNotificationSnapshot(pkg, now + 1, firstAlert))
+        assertFalse(draftRepo.hasCapturedNotificationSnapshot(pkg, now, "Rs 250 spent at another shop"))
+
+        // A partially handled bundle still backfills only its new line.
+        val newAlert = "Rs 125 spent at Metro from A/c XX9001"
+        val backfillPayload = payload.copy(textLines = listOf(firstAlert, secondAlert, newAlert))
+        val backfilled = NotificationListenerCoordinator.backfillRecentActiveNotifications(
+            repository = draftRepo,
+            snapshots = listOf(ActiveNotificationSnapshot(pkg, now, false, true, null, backfillPayload, "inbox")),
+            nowMs = now,
+            isMasterEnabled = true,
+            isAllowlisted = { it == pkg },
+            isPackageEnabled = { true },
+        )
+        assertEquals(1, backfilled)
+        assertEquals(setOf(secondAlert, newAlert), draftRepo.pendingDrafts.first().map { it.rawText }.toSet())
+    }
+
+    @Test
+    fun legacyDraftNotificationIdsStayWithinTheirBand() {
+        assertEquals(600_001, DraftNotificationHelper.notificationIdForDraft(1))
+        assertEquals(699_999, DraftNotificationHelper.notificationIdForDraft(99_999))
+        assertEquals(600_001, DraftNotificationHelper.notificationIdForDraft(100_000))
+        listOf(Long.MIN_VALUE, 0L, 100_001L, Int.MAX_VALUE.toLong(), Long.MAX_VALUE).forEach {
+            assertTrue(DraftNotificationHelper.notificationIdForDraft(it) in 600_001..699_999)
+        }
+    }
+
+    @Test
+    fun receiverActionsCannotSaveOrDismissWhenAppLockIsEnabled() = runTest {
+        val created = draftRepo.ingestNotification(
+            TestFixtures.capturedNotification("HDFC Bank", "Rs 125 spent at Metro from A/c XX9001"),
+        ) as CaptureResult.Created
+        for (action in listOf(DraftActionReceiver.ACTION_SAVE_DRAFT, DraftActionReceiver.ACTION_DISMISS_DRAFT)) {
+            val outcome = DraftActionExecutor.execute(action, created.draft.id, draftRepo, isAppLockEnabled = { true })
+            assertEquals(DraftActionOutcome.BlockedByAppLock, outcome)
+        }
+        assertEquals(PendingTransactionStatus.PENDING, db.pendingTransactions().getById(created.draft.id)?.status)
+        assertTrue(db.transactions().observeAll().first().isEmpty())
+    }
+
+    @Test
+    fun unlockAuthenticatorsAllowCredentialsOnLegacyAndWeakBiometricDevices() {
+        assertEquals(
+            true to Authenticators.BIOMETRIC_WEAK,
+            BiometricAuthHelper.resolvePromptAuthenticators(true, sdkInt = 26),
+        )
+        assertEquals(
+            true to (Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL),
+            BiometricAuthHelper.resolvePromptAuthenticators(true, sdkInt = 30, hasStrong = false),
+        )
+        assertEquals(
+            false to Authenticators.BIOMETRIC_STRONG,
+            BiometricAuthHelper.resolvePromptAuthenticators(false, sdkInt = 29),
+        )
+    }
+
+    @Test
+    fun reminderLeadDayCatchesUpOnceAfterSkippingMultipleDays() {
+        val leadTimes = ReminderLeadTimes(10, 5)
+        assertEquals(5L, ReminderWorker.latestReminderLeadDay(leadTimes, 120, 117, 108))
+        assertEquals(null, ReminderWorker.latestReminderLeadDay(leadTimes, 120, 118, 117))
+        assertEquals(10L, ReminderWorker.latestReminderLeadDay(leadTimes, 120, 110, 109))
     }
 
     @Test

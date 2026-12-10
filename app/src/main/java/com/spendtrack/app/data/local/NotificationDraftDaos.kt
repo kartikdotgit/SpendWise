@@ -126,6 +126,9 @@ interface PendingTransactionDao {
         postedAt: Long
     ): List<PendingTransactionEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_transactions WHERE instr(snapshotDigests, :digest) > 0)")
+    suspend fun hasSnapshotDigest(digest: String): Boolean
+
     @Insert
     suspend fun insert(entity: PendingTransactionEntity): Long
 
@@ -141,6 +144,12 @@ interface PendingTransactionDao {
 
 @Dao
 interface MerchantRuleDao {
+    @Query("SELECT * FROM merchant_rules WHERE deletedAt IS NULL AND categoryId = :categoryId")
+    suspend fun getByCategoryId(categoryId: Long): List<MerchantRuleEntity>
+
+    @Query("SELECT * FROM merchant_rules WHERE deletedAt IS NULL ORDER BY matchCount DESC, lastUpdatedAt DESC")
+    suspend fun getAll(): List<MerchantRuleEntity>
+
     @Query("SELECT * FROM merchant_rules WHERE deletedAt IS NULL ORDER BY matchCount DESC, lastUpdatedAt DESC")
     fun observeAll(): Flow<List<MerchantRuleEntity>>
 

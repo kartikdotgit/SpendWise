@@ -5,6 +5,54 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.2] - 2026-12-10
+
+### Changed
+- Moved Indian currency formatting, Personal Ledger calculations, and settlement matching into the shared domain package.
+- Upgraded Room schema to v28 (`MIGRATION_27_28`), rebuilding `people.normalizedName` and `recurring_occurrences.(scheduleId, occurrenceEpochDay)` indexes non-uniquely to align with Postgres `WHERE deleted_at IS NULL` partial unique indexes and enable seamless tombstone revival across local operations and cloud sync pulls (`SyncStatus.nextOnRevive`).
+- Switched cloud sync pushes to a two-phase tombstone-first pipeline (`deletedAt IS NOT NULL` pushed and acknowledged before active rows across `PUSH_BATCH_SIZE = 150` chunks) to eliminate `23505` natural-key collisions when recreating deleted rows.
+- Replaced SQLite `strftime('%s', 'now') * 1000` in `TransactionDao.updateRecordAsIncomeForCategory` with an explicit bound `:nowMs` parameter stamped deterministically from `FinanceRepository`.
+- Replaced silent `EXPENSE` / `OWED_TO_ME` enum coercion with strict parsing (`parseEnumStrict` / `SyncInvalidEnumException`) across `SpendTrackConverters`, `SyncEntityMapper`, and `BackupRepository.restore()` (surfacing sync corruption as `SyncOutcome.PermanentFailure`).
+- Updated manual SAF backup export in `MainActivity` to stream directly off the main thread on `Dispatchers.IO` after document creation instead of caching plaintext `pending_backup.json` in `cacheDir`.
+
+- Made Compose flow collection lifecycle-aware, centralized reduced-motion detection, and cached chart drawing resources, merchant matching, and widget gauge bitmaps.
+- Batched sync lookups and recurring Slice interest updates, replaced repository table scans with scoped queries, and reused consistent Room snapshots during data health repair.
+- Streamed bounded statement PDFs through PDFBox using temporary disk storage.
+
+### Fixed
+- Preserved active forms under App Lock and waited for Room before restoring editors and ledger details. Restored the OTP email and resend deadline after process death.
+- Routed Spending links to the Spending screen even when its tab is unpinned.
+- Cancelled pending auth requests on exit, kept busy sheets open, and closed the profile editor after a successful save.
+- Rejected monetary overflow, handled out-of-range transaction dates, restricted card suffixes to digits, and excluded disabled and system categories from new budgets.
+- Recorded settlement overpayments as open IOUs in the opposite direction and repaired legacy inverted carry-overs through Data Health. Shared Expenses and Personal Ledger now agree on balances and person names with repeated spaces.
+- Rolled back in-place settlement allocations for historical Net Worth and used month-end balances for past-month Net Worth, Savings, and Credit Card Dues.
+- Resolved the transaction editor's category after categories load, restored the previous calculation exclusion when clearing a staged settlement link, and saved recurring edits in one database transaction.
+- Used four weekly buckets when averaging spending for a 28-day February.
+- Stripped Slice PDF footer text from transaction narrations, normalized daily interest with trailing text, required whole-word CRED matching, and excluded interest from transfer pairing. Removed unreachable Slice CSV parsing and the dead card-parser `Spends` branch.
+- Kept imported transfers two-legged: unresolved incoming bank transfers use Income with the Transfer category/review cue, and standalone card repayments use a linked income credit. Preserved matched bank-to-card payment records, enforced Slice Atom restrictions, and corrected legacy single-leg transfer deletion and daily balance reconstruction.
+- Applied date-effective savings rate schedules to monthly and quarterly postings even with a zero base rate, and used balance-affecting settlement flags when reconstructing balances.
+- Hardened bank/credit markers and running-balance inference across PDF parsers, retained later SBI pages, sorted statement end-of-day balances chronologically, and keyed file mappings by URI so duplicate display names remain distinct.
+- Made duplicate detection direction- and destination-aware with one-to-one consumption across exact and fuzzy matches, preserving refunds and repeated same-day purchases. Corrected import review/edit type rendering, filtered disabled/system categories, and validated transfer/card destinations.
+- Prevented Pass 2 and cross-page `postPullLinkFixups` in `SyncEngine` from overwriting local `PENDING_UPDATE` `parentAccountId` or `originalExpenseId` unlinks.
+- Fixed exact 500-row pull pagination stalls by persisting `sync_metadata.lastServerUpdatedAt` on empty final pages when `cursorServerUpdatedAt > initialCursor`, and isolated global sync errors/completions under the dedicated `__global__` metadata row instead of polluting `ACCOUNTS`.
+- Reconciled local-winning account balances after remote `FIXED_DEPOSITS` and `SETTLEMENT_ALLOCATIONS` pulls (`applyWinningAccountBalanceDeltas`) and propagated `localWinningAccountIds` into `pushTableWithConflictRetry`.
+- Serialized `BackupRepository.restore()` against `SyncExecutionLock.mutex` after cancelling and awaiting WorkManager sync work (`WorkManagerSyncCoordinator.cancelAndAwaitSync`), preserved standalone `CardPaymentEntity` rows with `sourceAccountId == 0L`, validated `originalExpenseId` against both `restoredTxIds` and `restoredLoanIds`, enforced `amountPaise >= 0L` on pending drafts, deduplicated backup `people` by normalized name, and included `recurringTransactions` in historical person backfill.
+- Hardened `DailyBackupManager.performDailyBackup` to write `.tmp` files, flush/sync and validate JSON structure cleanly, and atomically rename before pruning old backups.
+- Rethrew `kotlinx.coroutines.CancellationException` across suspend catch blocks and workers (`DailyBackupManager`, `CloudAuthManager`, `SyncWorker`, `ImportRepository`, `ImportViewModel`, `ReminderWorker`, `FinanceViewModel`, `DataHealthRepairManager`) and removed defensive `runCatching` wrappers from unconditional Room queries.
+- Added domain validation guards across `FinanceRepository` and `FixedDepositAndRecurringManager` (amounts, categories, destination accounts, FD/recurring schedules), detached child `originalExpenseId` links when deleting parent transactions or loans (`deleteLoan` wrapped atomically in `withTransaction`), synchronized `_authState` mutations in `CloudAuthManager` via `stateMutex`, added `InvalidKeyException` handling to `KeystoreSessionManager.isPermanentSessionCorruption`, and awaited `SupabaseClient.close()` in `SupabaseClientProvider.clear()`.
+- Guarded `IslandCapabilities.detect` with an inline `Build.VERSION.SDK_INT >= 36` check before `canPostPromotedSafe(context)` and isolated `Notification.EXTRA_REQUEST_PROMOTED_ONGOING` / `Notification.Builder.setRequestPromotedOngoing(true)` inside an API 36.1 (`Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1`) helper in `LiveUpdateNotificationHelper` to clear Android Lint `[NewApi]` / `[InlinedApi]` issues and avoid API 36.0 ART verification overhead.
+
+- Captured each bundled bank alert independently, kept SHA-256 notification snapshots after draft dismissal and date edits (Room v29), and tightened transfer fusion and finalized-transaction matching.
+- Prioritized credit and refund cues over generic payment wording and filtered scheduled auto-debit mandate notices.
+- Restored biometric unlock callbacks across activity recreation and enabled device-credential fallback on Android 8 through 10, with Class 2 biometric support alongside device credentials on Android 11 and later.
+- Kept HyperOS compact actions in sync, isolated legacy draft IDs, caught up on reminder lead days missed in Doze, and canceled all reminder types when disabled.
+- Refreshed widgets at local date rollover and surfaced data errors without showing zero balances.
+- Opened Spending from widgets and Analytics while its navigation tab is unpinned. App Lock now hides the active screen behind a secure overlay and preserves unsaved form input.
+
+### Security
+- Re-rendered active draft and reminder notifications when App Lock changes, blocked background draft actions while locked, and masked card counts, limits, and configuration in widgets.
+- Replaced hardcoded personal names, account last-4 suffixes, and sample UTR tokens in `NotificationDraftScreens` (`NotificationAutoDraftSettingsScreen` and `TestParserSandboxScreen`) with generic synthetic placeholders.
+
 ## [2.6.1] - 2026-12-09
 
 ### Fixed

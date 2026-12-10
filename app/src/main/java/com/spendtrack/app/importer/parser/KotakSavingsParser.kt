@@ -4,7 +4,6 @@ import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.importer.normalization.MerchantNormalizer
-import com.spendtrack.app.ui.parsePaise
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
@@ -16,17 +15,27 @@ class KotakSavingsParser : StatementParser {
     private val dateFormatter = DateTimeFormatterBuilder()
         .parseCaseInsensitive()
         .appendOptional(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US))
+        .appendOptional(DateTimeFormatter.ofPattern("d/M/yyyy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.US))
+        .appendOptional(DateTimeFormatter.ofPattern("d-M-yyyy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("d-MMM-yyyy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("dd/MM/yy", Locale.US))
+        .appendOptional(DateTimeFormatter.ofPattern("d/M/yy", Locale.US))
         .appendOptional(DateTimeFormatter.ofPattern("dd-MM-yy", Locale.US))
+        .appendOptional(DateTimeFormatter.ofPattern("d-M-yy", Locale.US))
+        .appendOptional(DateTimeFormatter.ofPattern("d-MMM-yy", Locale.US))
+        .appendOptional(DateTimeFormatter.ofPattern("d MMM yy", Locale.US))
         .toFormatter(Locale.US)
 
     // Regex matching row start: optional serial number, then date: e.g. "1 01/09/2026", "01-Sep-2026"
     private val rowStartRegex = Regex("""^\s*(?:\d+\s+)?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}(?:-|\s+)[A-Za-z]{3}(?:-|\s+)\d{2,4})\b""")
+    private val creditMarkerRegex = Regex("""\(CR\.\)|\b(?:CR|CASHBACK|INT\.PD|DEPOSIT)\b""")
+    private val interestWordRegex = Regex("""\bINTEREST\b""")
+    private val selfTransferCueRegex = Regex("""/SELF\b|\bSELF\b|\bPAYMENT\s+FROM\s+SL(?:ICE)?\b|\bOWN\s+A/?C\b""")
+    private val mfWordRegex = Regex("""\bMF\b""")
 
     // Amount patterns in Kotak:
     // 1. Withdrawal: <amount> - <balance> (e.g. "500.00 - 10,500.00")
@@ -61,8 +70,8 @@ class KotakSavingsParser : StatementParser {
                 for (line in rawLines) {
                     val wMatch = withdrawalDashPattern.find(line)
                     if (wMatch != null) {
-                        parsedAmt = parsePaise(wMatch.groupValues[1])
-                        parsedBal = parsePaise(wMatch.groupValues[2])
+                        parsedAmt = parseStatementPaise(wMatch.groupValues[1])
+                        parsedBal = parseStatementPaise(wMatch.groupValues[2])
                         direction = Direction.DEBIT
                         val beforeToken = line.substring(0, wMatch.range.first).trim().split(Regex("""\s+""")).lastOrNull()
                         if (beforeToken != null && beforeToken.isNotBlank() && beforeToken != "-" &&
@@ -74,8 +83,8 @@ class KotakSavingsParser : StatementParser {
 
                     val dMatch = depositDashPattern.find(line)
                     if (dMatch != null) {
-                        parsedAmt = parsePaise(dMatch.groupValues[1])
-                        parsedBal = parsePaise(dMatch.groupValues[2])
+                        parsedAmt = parseStatementPaise(dMatch.groupValues[1])
+                        parsedBal = parseStatementPaise(dMatch.groupValues[2])
                         direction = Direction.CREDIT
                         val beforeToken = line.substring(0, dMatch.range.first).trim().split(Regex("""\s+""")).lastOrNull()
                         if (beforeToken != null && beforeToken.isNotBlank() && beforeToken != "-" &&
@@ -91,8 +100,8 @@ class KotakSavingsParser : StatementParser {
                     for (i in rawLines.indices.reversed()) {
                         val m = genericTwoAmountsPattern.find(rawLines[i])
                         if (m != null) {
-                            val amt = parsePaise(m.groupValues[1])
-                            val bal = parsePaise(m.groupValues[2])
+                            val amt = parseStatementPaise(m.groupValues[1])
+                            val bal = parseStatementPaise(m.groupValues[2])
                             parsedAmt = amt
                             parsedBal = bal
 
@@ -134,8 +143,7 @@ class KotakSavingsParser : StatementParser {
 
                 // If direction still not set, look for explicit markers
                 if (direction == null) {
-                    if (upperText.contains("(CR.)") || upperText.contains(" CR ") || upperText.endsWith(" CR") ||
-                        upperText.contains("CASHBACK") || upperText.contains("INT.PD") || upperText.contains("DEPOSIT")) {
+                    if (creditMarkerRegex.containsMatchIn(upperText)) {
                         direction = Direction.CREDIT
                     } else {
                         direction = Direction.DEBIT
@@ -158,13 +166,15 @@ class KotakSavingsParser : StatementParser {
 
                 // Classify transaction type per Kotak rules
                 val txType = when {
-                    upperText.contains("CASHBACK EARNED") || upperText.contains("CASHBACK") -> ImporterTransactionType.INCOME
-                    upperText.contains("INT.PD:") || upperText.contains("INTEREST") -> ImporterTransactionType.INTEREST
+                    direction == Direction.CREDIT &&
+                        (upperText.contains("CASHBACK EARNED") || Regex("""\bCASHBACK\b""").containsMatchIn(upperText)) -> ImporterTransactionType.INCOME
+                    direction == Direction.CREDIT &&
+                        (upperText.contains("INT.PD:") || interestWordRegex.containsMatchIn(upperText)) -> ImporterTransactionType.INTEREST
                     upperText.contains("KOTAK_AUTOFUND") -> ImporterTransactionType.TRANSFER
-                    upperText.contains("/SELF") || upperText.contains(" SELF") || upperText.contains("PAYMENT FROM SL") || upperText.contains("OWN A/C") -> ImporterTransactionType.TRANSFER
+                    selfTransferCueRegex.containsMatchIn(upperText) -> ImporterTransactionType.TRANSFER
                     upperText.contains("NACH-MUT-DR") || upperText.contains("ZERODHA") ||
-                            ((upperText.contains("MUTUAL") || upperText.contains("MF ")) && direction == Direction.DEBIT) -> ImporterTransactionType.INVESTMENT
-                    upperText.contains("SALARY") -> ImporterTransactionType.INCOME
+                            ((upperText.contains("MUTUAL") || mfWordRegex.containsMatchIn(upperText)) && direction == Direction.DEBIT) -> ImporterTransactionType.INVESTMENT
+                    direction == Direction.CREDIT && upperText.contains("SALARY") -> ImporterTransactionType.INCOME
                     direction == Direction.CREDIT -> ImporterTransactionType.INCOME
                     else -> ImporterTransactionType.EXPENSE
                 }
@@ -173,7 +183,11 @@ class KotakSavingsParser : StatementParser {
                     .replace(withdrawalDashPattern, "")
                     .replace(depositDashPattern, "")
                     .replace(genericTwoAmountsPattern, "")
-                    .let { t -> if (reference != null) t.replace(reference, "") else t }
+                    .let { t ->
+                        if (reference != null) {
+                            t.replace(Regex("""(?:^|\s)${Regex.escape(reference)}(?=\s|$)"""), " ")
+                        } else t
+                    }
                     .replace(Regex("""\s+"""), " ")
                     .trim()
 
@@ -204,7 +218,7 @@ class KotakSavingsParser : StatementParser {
 
         val openingBalMatch = Regex("""Opening\s+Balance.*?([\d,]+\.\d{2})""", RegexOption.IGNORE_CASE).find(rawText)
         if (openingBalMatch != null) {
-            lastBalancePaise = parsePaise(openingBalMatch.groupValues[1])
+            lastBalancePaise = parseStatementPaise(openingBalMatch.groupValues[1])
         }
 
         for (rawLine in lines) {
@@ -220,7 +234,7 @@ class KotakSavingsParser : StatementParser {
             if (!inTxSection) continue
 
             // End of transaction table markers
-            if (upper.contains("TOTAL WITHDRAWAL") || upper.contains("TOTAL DEPOSIT") || upper.contains("CLOSING BALANCE") || upper.contains("TRANSACTION TOTAL") || upper.contains("END OF STATEMENT")) {
+            if (line == "===POSITIONAL===" || upper.contains("TOTAL WITHDRAWAL") || upper.contains("TOTAL DEPOSIT") || upper.contains("CLOSING BALANCE") || upper.contains("TRANSACTION TOTAL") || upper.contains("END OF STATEMENT")) {
                 if (currentCollector != null) {
                     val (tx, newBal) = currentCollector.build(lastBalancePaise)
                     if (tx != null) {

@@ -24,6 +24,7 @@ data class NormalizedTransaction(
     val isExcludedFromCalculations: Boolean = false,
     val calculatedInterestPaise: Long? = null,
     val interestMismatchPaise: Long? = null,
+    val sourceFileKey: String = sourceFilename,
 ) {
     val isAccepted: Boolean
         get() = reviewStatus == ReviewStatus.ACCEPTED || reviewStatus == ReviewStatus.EDITED

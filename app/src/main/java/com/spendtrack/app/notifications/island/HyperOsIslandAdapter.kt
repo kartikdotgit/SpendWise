@@ -69,11 +69,13 @@ internal object HyperOsIslandAdapter {
             return HyperOsAttachmentResult(attached = false)
         }
         return runCatching {
-            val builder = buildStructuredNotification(context, spec, compactForByteLimit = false)
+            var compact = false
+            var builder = buildStructuredNotification(context, spec, compactForByteLimit = compact)
             var jsonParam = builder.buildJsonParam()
             if (jsonParam.toByteArray(Charsets.UTF_8).size > MAX_FOCUS_PARAM_BYTES) {
-                val compactBuilder = buildStructuredNotification(context, spec, compactForByteLimit = true)
-                jsonParam = compactBuilder.buildJsonParam()
+                compact = true
+                builder = buildStructuredNotification(context, spec, compactForByteLimit = compact)
+                jsonParam = builder.buildJsonParam()
             }
             if (jsonParam.isBlank() || jsonParam.toByteArray(Charsets.UTF_8).size > MAX_FOCUS_PARAM_BYTES) {
                 return@runCatching HyperOsAttachmentResult(attached = false)
@@ -86,7 +88,7 @@ internal object HyperOsIslandAdapter {
                 extrasTarget.putAll(kitBundle)
             } else {
                 // Fallback resource bundle if user explicitly forced HyperOS Focus when HyperIslandNotification.isSupported returned false
-                extrasTarget.putAll(buildFallbackResourceBundle(context, spec))
+                extrasTarget.putAll(buildFallbackResourceBundle(context, spec, compact))
             }
 
             HyperOsAttachmentResult(
@@ -210,7 +212,11 @@ internal object HyperOsIslandAdapter {
         return builder
     }
 
-    private fun buildFallbackResourceBundle(context: Context, spec: HyperOsIslandSpec): Bundle {
+    private fun buildFallbackResourceBundle(
+        context: Context,
+        spec: HyperOsIslandSpec,
+        compact: Boolean,
+    ): Bundle {
         val picsBundle = Bundle().apply {
             putParcelable(
                 "miui.focus.pic_$PIC_KEY_MAIN",
@@ -219,7 +225,7 @@ internal object HyperOsIslandAdapter {
         }
         val actionsBundle = Bundle().apply {
             val transparentIcon = Icon.createWithResource(context, spec.smallIconRes)
-            spec.buttons.take(3).forEach { button ->
+            spec.buttons.take(if (compact) 2 else 3).forEach { button ->
                 val action = Notification.Action.Builder(
                     transparentIcon,
                     button.label,

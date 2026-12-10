@@ -4,7 +4,6 @@ import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
-import com.spendtrack.app.ui.parsePaise
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
@@ -12,12 +11,17 @@ import java.util.Locale
 
 open class SliceSavingsBaseParser(override val identifier: String) : StatementParser {
 
+    private val statementPeriodLineRegex = Regex(
+        """^\d{1,2}\s+[A-Za-z]{3}\s+'\d{2}\s*-\s*\d{1,2}\s+[A-Za-z]{3}\s+'\d{2}$"""
+    )
+    private val pageNumberSlashRegex = Regex("""^\d+\s*/\s*\d+$""")
+    private val pageFooterRegex = Regex("""^Page\s+\d+(?:\s*/\s*\d+|\s+of\s+\d+)?$""", RegexOption.IGNORE_CASE)
+    private val inlineFooterTailRegex = Regex(
+        """\s*(?:Generated\s+on\b.*|Need\s+help\?.*|slice\s+small\s+finance\s+bank\s*)$""",
+        RegexOption.IGNORE_CASE
+    )
+
     override fun parse(rawText: String, sourceFilename: String): List<NormalizedTransaction> {
-        val trimmed = rawText.trim()
-        if (looksLikeCsv(trimmed)) {
-            val csvTxs = parseCsv(trimmed, sourceFilename)
-            if (csvTxs.isNotEmpty()) return csvTxs
-        }
         val lines = rawText.lines()
         val transactions = mutableListOf<NormalizedTransaction>()
 
@@ -72,6 +76,12 @@ open class SliceSavingsBaseParser(override val identifier: String) : StatementPa
         var passedHeader = false
 
         for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed == "===POSITIONAL===") {
+                buildTx()
+                inTx = false
+                break
+            }
             if (line.contains("DETAILS") && line.contains("REF NO.") && line.contains("AMOUNT")) {
                 passedHeader = true
                 continue
@@ -105,8 +115,18 @@ open class SliceSavingsBaseParser(override val identifier: String) : StatementPa
                     inTx = true
                 }
             } else {
-                if (inTx && line.isNotBlank() && !line.contains("Page ") && !line.contains("Opening balance")) {
-                    currentNarration += " " + line.trim()
+                if (trimmed.isEmpty()) continue
+                if (isPageBoundaryFooter(trimmed)) {
+                    buildTx()
+                    inTx = false
+                    continue
+                }
+                if (isBoilerplateLine(trimmed)) continue
+                if (inTx) {
+                    val cleanedContinuation = trimmed.replace(inlineFooterTailRegex, "").trim()
+                    if (cleanedContinuation.isNotEmpty()) {
+                        currentNarration += " $cleanedContinuation"
+                    }
                 }
             }
         }
@@ -115,80 +135,26 @@ open class SliceSavingsBaseParser(override val identifier: String) : StatementPa
         return transactions
     }
 
-    private fun looksLikeCsv(text: String): Boolean {
-        val header = text.lineSequence().firstOrNull { it.isNotBlank() }?.lowercase(Locale.ENGLISH).orEmpty()
-        return header.contains(",") && header.contains("date") && (header.contains("amount") || header.contains("credit"))
-    }
+    private fun isPageBoundaryFooter(trimmed: String): Boolean =
+        trimmed.startsWith("Generated on", ignoreCase = true) ||
+            trimmed.startsWith("Need help?", ignoreCase = true) ||
+            trimmed.contains("Contact our support team", ignoreCase = true) ||
+            trimmed.equals("slice small finance bank", ignoreCase = true) ||
+            pageFooterRegex.matches(trimmed) ||
+            trimmed.startsWith("Page ", ignoreCase = true) ||
+            trimmed.startsWith("End of statement", ignoreCase = true)
 
-    private fun parseCsv(rawText: String, sourceFilename: String): List<NormalizedTransaction> {
-        val rows = rawText.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-        if (rows.size < 2) return emptyList()
-        val dateFormatters = listOf(
-            DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd-MMM-yyyy").toFormatter(Locale.ENGLISH),
-            DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd MMM ''yy").toFormatter(Locale.ENGLISH),
-            DateTimeFormatter.ISO_LOCAL_DATE,
-            DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd/MM/yyyy").toFormatter(Locale.ENGLISH),
-        )
-        fun parseCsvDate(raw: String): Long? = dateFormatters.firstNotNullOfOrNull { fmt ->
-            runCatching { LocalDate.parse(raw.trim(), fmt).toEpochDay() }.getOrNull()
-        }
-
-        val result = mutableListOf<NormalizedTransaction>()
-        for (line in rows.drop(1)) {
-            val cols = splitCsvLine(line)
-            if (cols.size < 3) continue
-            val parsedDate = parseCsvDate(cols[0]) ?: continue
-            val narration = cols[1].trim().replace(Regex("""\s+"""), " ")
-            if (narration.isBlank()) continue
-            val ref = if (cols.size >= 5) cols[2].trim().takeIf { it.isNotBlank() } else null
-            val amountRaw = if (cols.size >= 5) cols[3] else cols[2]
-            val balRaw = cols.lastOrNull()?.takeIf { cols.size >= 4 && it != amountRaw }
-            val amtPaise = parseAmount(amountRaw)
-            if (amtPaise <= 0L) continue
-            val isInterest = SavingsInterestCalculator.isAutomatedInterestDescription(narration) ||
-                narration.startsWith("Daily interest cr.", ignoreCase = true)
-            val dir = if (isInterest || !amountRaw.contains("-")) Direction.CREDIT else Direction.DEBIT
-            val type = if (isInterest) ImporterTransactionType.INTEREST else ImporterTransactionType.UNKNOWN
-            val balPaise = balRaw?.let { parseAmount(it) }?.takeIf { balRaw.any(Char::isDigit) }
-            result += NormalizedTransaction(
-                dateEpochDay = parsedDate,
-                amountPaise = amtPaise,
-                direction = dir,
-                rawNarration = narration,
-                normalizedMerchant = "",
-                referenceNumber = ref,
-                transactionType = type,
-                sourceAccountId = 0L,
-                balanceAfterPaise = balPaise,
-                sourceFilename = sourceFilename,
-                parserIdentifier = identifier,
-                duplicateFingerprint = "${parsedDate}_${amtPaise}_${dir.name}_${narration.hashCode()}",
-            )
-        }
-        return result
-    }
-
-    private fun splitCsvLine(line: String): List<String> {
-        val out = mutableListOf<String>()
-        val sb = StringBuilder()
-        var inQuotes = false
-        for (c in line) {
-            when {
-                c == '"' -> inQuotes = !inQuotes
-                c == ',' && !inQuotes -> {
-                    out += sb.toString()
-                    sb.setLength(0)
-                }
-                else -> sb.append(c)
-            }
-        }
-        out += sb.toString()
-        return out
-    }
+    private fun isBoilerplateLine(trimmed: String): Boolean =
+        trimmed.contains("Opening balance", ignoreCase = true) ||
+            trimmed.contains("Closing balance", ignoreCase = true) ||
+            trimmed.startsWith("This is a computer generated", ignoreCase = true) ||
+            trimmed.startsWith("This is a system generated", ignoreCase = true) ||
+            pageNumberSlashRegex.matches(trimmed) ||
+            statementPeriodLineRegex.matches(trimmed)
 
     private fun parseAmount(str: String): Long {
         val cleanStr = str.replace("₹", "").replace("-", "").trim()
-        return parsePaise(cleanStr)
+        return parseStatementPaise(cleanStr)
     }
 }
 

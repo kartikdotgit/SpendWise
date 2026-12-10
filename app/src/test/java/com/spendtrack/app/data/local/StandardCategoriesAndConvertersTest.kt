@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -110,33 +111,43 @@ class StandardCategoriesAndConvertersTest {
     }
 
     @Test
-    fun spendTrackConverters_roundTripsAndFallsBackSafelyOnUnknownValues() {
+    fun spendTrackConverters_roundTripsAndRejectsUnknownValuesExplicitly() {
         val converters = SpendTrackConverters()
 
         for (value in TransactionType.entries) {
             assertEquals(value, converters.stringToTransactionType(converters.transactionTypeToString(value)))
         }
-        assertEquals(TransactionType.EXPENSE, converters.stringToTransactionType("UNKNOWN"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToTransactionType("UNKNOWN")
+        }
 
         for (value in OwedDirection.entries) {
             assertEquals(value, converters.stringToOwedDirection(converters.owedDirectionToString(value)))
         }
-        assertEquals(OwedDirection.OWED_TO_ME, converters.stringToOwedDirection("INVALID"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToOwedDirection("INVALID")
+        }
 
         for (value in FixedDepositStatus.entries) {
             assertEquals(value, converters.stringToFixedDepositStatus(converters.fixedDepositStatusToString(value)))
         }
-        assertEquals(FixedDepositStatus.ACTIVE, converters.stringToFixedDepositStatus("BOGUS"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToFixedDepositStatus("BOGUS")
+        }
 
         for (value in CompoundingFrequency.entries) {
             assertEquals(value, converters.stringToCompoundingFrequency(converters.compoundingFrequencyToString(value)))
         }
-        assertEquals(CompoundingFrequency.QUARTERLY, converters.stringToCompoundingFrequency("NONE"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToCompoundingFrequency("NONE")
+        }
 
         for (value in RecurrenceFrequency.entries) {
             assertEquals(value, converters.stringToRecurrenceFrequency(converters.recurrenceFrequencyToString(value)))
         }
-        assertEquals(RecurrenceFrequency.MONTHLY, converters.stringToRecurrenceFrequency("BIWEEKLY"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToRecurrenceFrequency("BIWEEKLY")
+        }
 
         for (value in PendingTransactionStatus.entries) {
             assertEquals(
@@ -144,12 +155,16 @@ class StandardCategoriesAndConvertersTest {
                 converters.stringToPendingTransactionStatus(converters.pendingTransactionStatusToString(value)),
             )
         }
-        assertEquals(PendingTransactionStatus.PENDING, converters.stringToPendingTransactionStatus("LOST"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToPendingTransactionStatus("LOST")
+        }
 
         for (value in SyncStatus.entries) {
             assertEquals(value, converters.stringToSyncStatus(converters.syncStatusToString(value)))
         }
-        assertEquals(SyncStatus.PENDING_CREATE, converters.stringToSyncStatus("STALE"))
+        assertThrows(SyncInvalidEnumException::class.java) {
+            converters.stringToSyncStatus("STALE")
+        }
     }
 
     @Test

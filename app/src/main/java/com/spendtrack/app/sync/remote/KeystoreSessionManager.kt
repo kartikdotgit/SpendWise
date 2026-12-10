@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
@@ -63,6 +64,11 @@ class KeystoreSessionManager internal constructor(
             } catch (t: Throwable) {
                 if (isPermanentSessionCorruption(t)) {
                     prefs.edit().remove(KEY_ENCRYPTED_SESSION).commit()
+                    if (isKeyCorruption(t)) {
+                        runCatching {
+                            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(KEY_ALIAS)
+                        }
+                    }
                 }
                 null
             }
@@ -126,12 +132,19 @@ class KeystoreSessionManager internal constructor(
         private const val KEY_ALIAS = "spendwise_cloud_session_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
-        private fun isPermanentSessionCorruption(error: Throwable): Boolean = when (error) {
+        internal fun isPermanentSessionCorruption(error: Throwable): Boolean = when (error) {
             is AEADBadTagException,
             is UnrecoverableKeyException,
+            is InvalidKeyException,
             is IllegalArgumentException,
             is SerializationException -> true
             else -> error.cause?.let(::isPermanentSessionCorruption) ?: false
+        }
+
+        private fun isKeyCorruption(error: Throwable): Boolean = when (error) {
+            is UnrecoverableKeyException,
+            is InvalidKeyException -> true
+            else -> error.cause?.let(::isKeyCorruption) ?: false
         }
     }
 }

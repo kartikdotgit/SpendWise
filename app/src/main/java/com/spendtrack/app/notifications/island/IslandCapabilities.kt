@@ -122,8 +122,7 @@ object IslandCapabilities {
 
     fun detect(context: Context): IslandCapabilityStatus {
         val sdkInt = Build.VERSION.SDK_INT
-        val supportsLiveUpdates = sdkInt >= 36
-        val canPostPromoted = if (supportsLiveUpdates) {
+        val canPostPromoted = if (Build.VERSION.SDK_INT >= 36) {
             canPostPromotedSafe(context)
         } else {
             false
@@ -149,7 +148,7 @@ object IslandCapabilities {
 
         return IslandCapabilityStatus(
             sdkInt = sdkInt,
-            supportsAndroidLiveUpdates = supportsLiveUpdates,
+            supportsAndroidLiveUpdates = sdkInt >= 36,
             canPostPromotedNotifications = canPostPromoted,
             isXiaomiBrand = isXiaomiBrand,
             hyperOsVersionName = osName,

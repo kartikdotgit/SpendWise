@@ -9,6 +9,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.data.local.PendingTransactionStatus
 import com.spendtrack.app.notifications.island.BackfillProgressThrottler
 import com.spendtrack.app.notifications.island.IslandNotificationIds
 import com.spendtrack.app.notifications.island.IslandNotificationPreferences
@@ -30,7 +31,10 @@ data class ExtractedNotificationPayload(
     val summaryText: String = "",
     val textLines: List<String> = emptyList(),
     val hasExplicitBigText: Boolean = bigText.isNotBlank(),
-)
+) {
+    internal val hasBundledLines: Boolean
+        get() = textLines.count(String::isNotBlank) > 1
+}
 
 object ListenerOutcomeReasons {
     const val SAVED_DRAFT = "Saved Draft"
@@ -132,6 +136,7 @@ object NotificationListenerCoordinator {
         isEmailNotificationsEnabled: Boolean = true,
         notificationKey: String? = null,
         onCaptured: suspend (CaptureResult) -> Unit = {},
+        skipCapturedSnapshots: Boolean = false,
     ): ListenerProcessOutcome {
         if (!isMasterEnabled) {
             repository.recordListenerEventUnlocked(
@@ -168,7 +173,7 @@ object NotificationListenerCoordinator {
             )
             return ListenerProcessOutcome.Skipped(reason)
         }
-        if (isGroupSummary) {
+        if (isGroupSummary && payload?.hasBundledLines != true) {
             repository.recordListenerEventUnlocked(
                 packageName = packageName,
                 outcomeReason = ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY,
@@ -176,7 +181,7 @@ object NotificationListenerCoordinator {
             )
             return ListenerProcessOutcome.Skipped(ListenerOutcomeReasons.SKIPPED_GROUP_SUMMARY)
         }
-        if (payload == null || (payload.title.isBlank() && payload.bigText.isBlank() && payload.text.isBlank() && payload.subText.isBlank())) {
+        if (payload == null || (payload.title.isBlank() && payload.bigText.isBlank() && payload.text.isBlank() && payload.subText.isBlank() && payload.textLines.none(String::isNotBlank))) {
             repository.recordListenerEventUnlocked(
                 packageName = packageName,
                 outcomeReason = ListenerOutcomeReasons.SKIPPED_EMPTY_REDACTED,
@@ -185,17 +190,57 @@ object NotificationListenerCoordinator {
             return ListenerProcessOutcome.Skipped(ListenerOutcomeReasons.SKIPPED_EMPTY_REDACTED)
         }
 
-        val input = CapturedNotificationInput(
-            sourcePackage = packageName,
-            postedAt = postedAt,
-            title = payload.title,
-            text = payload.text,
-            bigText = payload.bigText.ifBlank { payload.text },
-            subText = payload.subText,
-            isGroupSummary = false,
-            hasExplicitBigText = payload.hasExplicitBigText,
-            notificationKey = notificationKey,
-        )
+        val bundled = payload.textLines.filter(String::isNotBlank)
+        val inputs = if (bundled.size <= 1) {
+            listOf(
+                CapturedNotificationInput(
+                    sourcePackage = packageName,
+                    postedAt = postedAt,
+                    title = payload.title,
+                    text = payload.text,
+                    bigText = payload.bigText.ifBlank { bundled.firstOrNull() ?: payload.text },
+                    subText = payload.subText,
+                    hasExplicitBigText = payload.hasExplicitBigText,
+                    notificationKey = notificationKey,
+                )
+            )
+        } else {
+            bundled.map { line ->
+                CapturedNotificationInput(
+                    sourcePackage = packageName,
+                    postedAt = postedAt,
+                    title = "",
+                    text = line,
+                    bigText = line,
+                    subText = payload.subText,
+                    notificationKey = notificationKey?.let {
+                        "$it${DraftFusionEngine.BUNDLED_NOTIFICATION_KEY_MARKER}${NotificationDraftRepository.sha256(line)}"
+                    },
+                )
+            }
+        }
+
+        var outcome: ListenerProcessOutcome.Handled? = null
+        for (input in inputs) {
+            if (skipCapturedSnapshots && repository.hasCapturedNotificationSnapshotUnlocked(
+                    sourcePackage = packageName,
+                    postedAt = postedAt,
+                    rawText = input.preferredBody,
+                )
+            ) continue
+
+            val handled = ingestLine(repository, input, customAllowlistedPackages, onCaptured)
+            if (outcome == null || handled.captureResult !is CaptureResult.Ignored) outcome = handled
+        }
+        return outcome ?: ListenerProcessOutcome.Skipped(ListenerOutcomeReasons.SKIPPED_DUPLICATE)
+    }
+
+    private suspend fun ingestLine(
+        repository: NotificationDraftRepository,
+        input: CapturedNotificationInput,
+        customAllowlistedPackages: Set<String>,
+        onCaptured: suspend (CaptureResult) -> Unit,
+    ): ListenerProcessOutcome.Handled {
         val result = repository.ingestNotificationUnlocked(
             input = input,
             checkPackageAllowlist = true,
@@ -219,9 +264,9 @@ object NotificationListenerCoordinator {
             }
         }
         repository.recordListenerEventUnlocked(
-            packageName = packageName,
+            packageName = input.sourcePackage,
             outcomeReason = outcomeReason,
-            timestamp = postedAt
+            timestamp = input.postedAt
         )
         onCaptured(result)
         return ListenerProcessOutcome.Handled(
@@ -281,7 +326,7 @@ object NotificationListenerCoordinator {
             .asSequence()
             .filter { snapshot ->
                 !snapshot.isOngoing &&
-                    !snapshot.isGroupSummary &&
+                    (!snapshot.isGroupSummary || snapshot.payload?.hasBundledLines == true) &&
                     !isNonTransactionalCategory(snapshot.category) &&
                     isAllowlisted(snapshot.packageName) &&
                     snapshot.postedAt > 0L &&
@@ -298,42 +343,29 @@ object NotificationListenerCoordinator {
                 if (isBurst) {
                     onBurstProgress(index + 1, eligible.size)
                 }
-                val payload = snapshot.payload
-                val rawBody = payload?.let {
-                    it.bigText.ifBlank { it.text }.ifBlank { it.subText }
-                }.orEmpty()
                 val didProcess = repository.withIngestionLock {
-                    if (rawBody.isNotBlank() &&
-                        repository.hasCapturedNotificationSnapshotUnlocked(
-                            sourcePackage = snapshot.packageName,
-                            postedAt = snapshot.postedAt,
-                            rawText = rawBody
-                        )
-                    ) {
-                        false
-                    } else {
-                        processUnlocked(
-                            repository = repository,
-                            packageName = snapshot.packageName,
-                            postedAt = snapshot.postedAt,
-                            isMasterEnabled = true,
-                            isPackageEnabled = isPackageEnabled(snapshot.packageName),
-                            isOngoing = false,
-                            isGroupSummary = false,
-                            payload = payload,
-                            customAllowlistedPackages = customAllowlistedPackages,
-                            category = snapshot.category,
-                            notificationKey = snapshot.notificationKey,
-                            onCaptured = { result ->
-                                if (isBurst) {
-                                    burstCaptured.add(result)
-                                } else {
-                                    onCaptured(result)
-                                }
-                            },
-                        )
-                        true
-                    }
+                    val outcome = processUnlocked(
+                        repository = repository,
+                        packageName = snapshot.packageName,
+                        postedAt = snapshot.postedAt,
+                        isMasterEnabled = true,
+                        isPackageEnabled = isPackageEnabled(snapshot.packageName),
+                        isOngoing = false,
+                        isGroupSummary = snapshot.isGroupSummary,
+                        payload = snapshot.payload,
+                        customAllowlistedPackages = customAllowlistedPackages,
+                        category = snapshot.category,
+                        notificationKey = snapshot.notificationKey,
+                        skipCapturedSnapshots = true,
+                        onCaptured = { result ->
+                            if (isBurst) {
+                                burstCaptured.add(result)
+                            } else {
+                                onCaptured(result)
+                            }
+                        },
+                    )
+                    outcome != ListenerProcessOutcome.Skipped(ListenerOutcomeReasons.SKIPPED_DUPLICATE)
                 }
                 if (didProcess) {
                     processedCount++
@@ -402,7 +434,6 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                     isAllowlisted &&
                     isPkgEnabled &&
                     !isOngoing &&
-                    !isGroupSummary &&
                     !NotificationListenerCoordinator.isNonTransactionalCategory(category)
                 ) {
                     extractNotificationPayload(notification.extras)
@@ -464,8 +495,15 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                         allowReFloat = hasNewDraft,
                     )
                 } else {
-                    for (result in burstCaptured) {
-                        notifyDraftIfNeeded(appContext, result)
+                    repo.withIngestionLock {
+                        for (result in burstCaptured) {
+                            NotificationListenerCoordinator.dispatchDraftNotification(result) { draft, _, isMergedUpdate ->
+                                val current = db.pendingTransactions().getById(draft.id)
+                                if (current?.status == PendingTransactionStatus.PENDING) {
+                                    DraftNotificationHelper.showOrUpdateDraftNotificationUnlocked(appContext, current, isMergedUpdate)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -511,7 +549,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
         }
         val isSystemCategory = NotificationListenerCoordinator.isNonTransactionalCategory(category)
 
-        val payload = if (isMasterEnabled && isPackageEnabled && !isOngoing && !isGroupSummary && !isSystemCategory) {
+        val payload = if (isMasterEnabled && isPackageEnabled && !isOngoing && !isSystemCategory) {
             extractNotificationPayload(notification.extras)
         } else {
             null
@@ -555,7 +593,7 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
 
     private suspend fun notifyDraftIfNeeded(appContext: Context, result: CaptureResult) {
         NotificationListenerCoordinator.dispatchDraftNotification(result) { draft, _, isMergedUpdate ->
-            DraftNotificationHelper.showOrUpdateDraftNotification(
+            DraftNotificationHelper.showOrUpdateDraftNotificationUnlocked(
                 context = appContext,
                 draft = draft,
                 isMergedUpdate = isMergedUpdate

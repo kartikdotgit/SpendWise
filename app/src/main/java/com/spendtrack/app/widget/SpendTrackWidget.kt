@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import com.spendtrack.app.BuildConfig
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -16,6 +18,8 @@ import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
+import androidx.glance.currentState
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
@@ -43,6 +47,7 @@ import androidx.glance.unit.ColorProvider
 import com.spendtrack.app.MainActivity
 import com.spendtrack.app.R
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.security.BiometricPreferences
 
 class SpendTrackWidget : GlanceAppWidget() {
 
@@ -57,11 +62,18 @@ class SpendTrackWidget : GlanceAppWidget() {
         setOf(SMALL, MEDIUM, LARGE, EXPANDED)
     )
 
+    override val stateDefinition = PreferencesGlanceStateDefinition
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetDataProvider.loadSnapshot(context)
+        val initialSnapshot = WidgetDataProvider.loadSnapshot(context)
         provideContent {
+            val refresh = currentState(WIDGET_REFRESH_KEY)
+            val isLocked = BiometricPreferences.isEnabled(context)
+            val snapshot by produceState(initialSnapshot, refresh, isLocked) {
+                value = WidgetDataProvider.loadSnapshot(context)
+            }
             GlanceTheme {
-                SpendTrackWidgetContent(snapshot)
+                SpendTrackWidgetContent(if (isLocked) WidgetDataProvider.lockedSnapshot() else snapshot)
             }
         }
     }
@@ -73,7 +85,7 @@ internal fun buildWidgetLaunchIntent(context: Context, action: String?): Intent 
         if (action != null) {
             putExtra("extra_action", action)
         }
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
     }
 }
 
@@ -107,6 +119,13 @@ fun SpendTrackWidgetContent(snapshot: WidgetSnapshot) {
             .clickable(actionStartActivity(homeIntent))
     ) {
         when {
+            snapshot.isUnavailable -> {
+                Text(
+                    text = "SpendWise data unavailable",
+                    modifier = GlanceModifier.padding(12.dp),
+                    style = TextStyle(color = GlanceTheme.colors.onSurface),
+                )
+            }
             size.height >= 200.dp && size.width >= 200.dp -> {
                 LargeDashboardWidget(
                     snapshot = snapshot,

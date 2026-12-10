@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui.notifications
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
@@ -57,10 +58,10 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.*
-import com.spendtrack.app.ui.formatIndianMoney
+import com.spendtrack.app.domain.EligibleSettlementPerson
+import com.spendtrack.app.domain.SettlementTransactionMatcher
+import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.ledger.EligibleSettlementPerson
-import com.spendtrack.app.ui.ledger.SettlementTransactionMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -839,13 +840,13 @@ fun NotificationAutoDraftSettingsScreen(
     var importProgressEnabled by remember { mutableStateOf(IslandNotificationPreferences.isImportProgressEnabled(context)) }
     var islandStatus by remember { mutableStateOf<IslandCapabilityStatus?>(null) }
     var lastPromotedDiagnostic by remember { mutableStateOf(IslandNotificationPreferences.getLastDiagnostic(context)) }
-    val testRunnerState by LiveUpdateNotificationHelper.testRunnerState.collectAsState()
+    val testRunnerState by LiveUpdateNotificationHelper.testRunnerState.collectAsStateWithLifecycle()
     var delayTestLaunch by remember { mutableStateOf(true) }
     var showAllSupportedApps by remember { mutableStateOf(false) }
     var showAllEmailApps by remember { mutableStateOf(false) }
 
-    val isListenerBound by SpendWiseNotificationListenerService.isListenerBound.collectAsState()
-    val lastConnectedAtMs by SpendWiseNotificationListenerService.lastConnectedAtMs.collectAsState()
+    val isListenerBound by SpendWiseNotificationListenerService.isListenerBound.collectAsStateWithLifecycle()
+    val lastConnectedAtMs by SpendWiseNotificationListenerService.lastConnectedAtMs.collectAsStateWithLifecycle()
     var rebindRequested by remember { mutableStateOf(false) }
     var showRebindSettingsFallback by remember { mutableStateOf(false) }
 
@@ -1197,7 +1198,7 @@ fun NotificationAutoDraftSettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Legal Name & Optional Aliases") },
-                        placeholder = { Text("e.g. Kartik Kiran Deshpande, Kartik Deshpande") },
+                        placeholder = { Text("e.g. Aarav Mohan Sharma, Aarav Sharma") },
                         supportingText = {
                             Text("Separate multiple aliases with commas. Opposite-leg bank & UPI alerts also pair automatically.")
                         },
@@ -2338,14 +2339,14 @@ fun TestParserSandboxScreen(
 
     val samples = remember {
         listOf(
-            "Slice Income" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹1 from TUSHAR NITENDRA BISEN in your slice bank a/c xx7164. Avl. Bal. ₹333.45"),
-            "Slice SFB" to Triple("indwin.c3.shareapp", "Slice SFB", "Rs.250.00 debited from Slice SFB A/c XX7164 on 20-11-26 to SWIGGY INDIA. UPI Ref 612345678901. Avl Bal Rs.15,400.00"),
-            "HDFC Card" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "Alert: INR 1,299.00 spent on HDFC Bank Credit Card XX9642 at AMAZON PAY INDIA on 20-11-26. Avl Lmt INR 88,701.00"),
+            "Slice Income" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹1 from NEHA VERMA in your slice bank a/c xx1234. Avl. Bal. ₹333.45"),
+            "Slice SFB" to Triple("indwin.c3.shareapp", "Slice SFB", "Rs.250.00 debited from Slice SFB A/c XX1234 on 20-11-26 to SWIGGY INDIA. UPI Ref 612345678901. Avl Bal Rs.15,400.00"),
+            "HDFC Card" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "Alert: INR 1,299.00 spent on HDFC Bank Credit Card XX5678 at AMAZON PAY INDIA on 20-11-26. Avl Lmt INR 88,701.00"),
             "GPay" to Triple("com.google.android.apps.nbu.paisa.user", "Swiggy", "Paid ₹340.00 to Zomato via UPI. Ref: 612345678902"),
-            "Email Alert" to Triple("com.google.android.gm", "HDFC Bank InstaAlerts", "Dear Customer, Rs. 150.00 has been debited from account **9642 to VPA chaipoint@okhdfcbank CHAI POINT on 05-12-26. Your UPI transaction reference number is 633912345678."),
-            "Self Debit" to Triple("com.android.mms", "AD-HDFCBK", "Sent Rs.2.00 From HDFC Bank A/C *9642 To KARTIK KIRAN DESHPANDE On 01-12-26 Ref 133602714152"),
-            "Self Credit" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹2 from KARTIK KIRAN DESHPANDE in your slice bank a/c xx7164. Avl. Bal. ₹335.45"),
-            "Self Transfer" to Triple("com.google.android.apps.messaging", "HDFC Bank", "Paid ₹15,000.00 from HDFC XX7164 towards HDFC Credit Card XX9642 bill payment. Ref 699887766554"),
+            "Email Alert" to Triple("com.google.android.gm", "HDFC Bank InstaAlerts", "Dear Customer, Rs. 150.00 has been debited from account **5678 to VPA chaipoint@okhdfcbank CHAI POINT on 05-12-26. Your UPI transaction reference number is 612345678903."),
+            "Self Debit" to Triple("com.android.mms", "AD-HDFCBK", "Sent Rs.2.00 From HDFC Bank A/C *5678 To AARAV SHARMA On 01-12-26 Ref 612345678904"),
+            "Self Credit" to Triple("indwin.c3.shareapp", "UPI payment received!", "You’ve got ₹2 from AARAV SHARMA in your slice bank a/c xx1234. Avl. Bal. ₹335.45"),
+            "Self Transfer" to Triple("com.google.android.apps.messaging", "HDFC Bank", "Paid ₹15,000.00 from HDFC XX1234 towards HDFC Credit Card XX5678 bill payment. Ref 612345678905"),
             "OTP Noise" to Triple("com.google.android.apps.messaging", "AD-HDFCBK", "482910 is your OTP for transaction of Rs. 2,500.00 at Flipkart. Do not share this OTP."),
             "Promo Noise" to Triple("com.dreamplug.androidapp", "CRED", "Win up to ₹1,000 cashback offer! Pay your bill now.")
         )
@@ -2472,7 +2473,7 @@ fun TestParserSandboxScreen(
                     onValueChange = { selfNamesInput = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Your Name / Aliases (Optional Self-Transfer Context)") },
-                    placeholder = { Text("e.g. Kartik Kiran Deshpande, Kartik Deshpande") },
+                    placeholder = { Text("e.g. Aarav Mohan Sharma, Aarav Sharma") },
                     shape = MaterialTheme.shapes.medium,
                     singleLine = true
                 )

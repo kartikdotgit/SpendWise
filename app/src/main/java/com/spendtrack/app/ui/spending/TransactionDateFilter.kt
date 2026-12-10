@@ -41,12 +41,12 @@ data class TransactionDateFilter(
                 start..end
             }
             DateFilterType.LAST_7_DAYS -> {
-                val start = today.minusDays(6).toEpochDay()
+                val start = (today.toEpochDay() - 6).coerceAtLeast(VALID_EPOCH_DAYS.first)
                 val end = today.toEpochDay()
                 start..end
             }
             DateFilterType.LAST_30_DAYS -> {
-                val start = today.minusDays(29).toEpochDay()
+                val start = (today.toEpochDay() - 29).coerceAtLeast(VALID_EPOCH_DAYS.first)
                 val end = today.toEpochDay()
                 start..end
             }
@@ -84,8 +84,8 @@ data class TransactionDateFilter(
             DateFilterType.LAST_7_DAYS -> "Last 7 Days"
             DateFilterType.LAST_30_DAYS -> "Last 30 Days"
             DateFilterType.CUSTOM_RANGE -> {
-                val start = customStartDateEpochDay?.let { LocalDate.ofEpochDay(it) }
-                val end = customEndDateEpochDay?.let { LocalDate.ofEpochDay(it) }
+                val start = customStartDateEpochDay?.let(::dateFromEpochDay)
+                val end = customEndDateEpochDay?.let(::dateFromEpochDay)
                 if (start != null && end != null) {
                     val startStr = "${start.dayOfMonth} ${start.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())}"
                     val endStr = "${end.dayOfMonth} ${end.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())}"
@@ -98,11 +98,17 @@ data class TransactionDateFilter(
     }
 
     companion object {
+        private val VALID_EPOCH_DAYS = LocalDate.MIN.toEpochDay()..LocalDate.MAX.toEpochDay()
+
+        private fun dateFromEpochDay(epochDay: Long): LocalDate? =
+            if (epochDay in VALID_EPOCH_DAYS) LocalDate.ofEpochDay(epochDay) else null
+
         private val DD_MM_YYYY_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH)
         private val D_MMM_YYYY_FORMATTER = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
 
         fun isValidCustomRange(startEpochDay: Long?, endEpochDay: Long?): Boolean {
-            return startEpochDay != null && endEpochDay != null && startEpochDay <= endEpochDay
+            return startEpochDay != null && endEpochDay != null &&
+                startEpochDay in VALID_EPOCH_DAYS && endEpochDay in VALID_EPOCH_DAYS && startEpochDay <= endEpochDay
         }
 
         fun matchesTransactionQuery(t: TransactionEntity, query: String): Boolean {
@@ -137,17 +143,18 @@ data class TransactionDateFilter(
             }
 
             // 4. Date matching (ISO, d MMM yyyy, dd/MM/yyyy, month name, day of week)
-            val date = LocalDate.ofEpochDay(t.dateEpochDay)
-            if (date.toString().contains(q, ignoreCase = true)) return true
-            val ddMmYyyy = date.format(DD_MM_YYYY_FORMATTER)
-            if (ddMmYyyy.contains(q, ignoreCase = true)) return true
-            if (q.length >= 3) {
-                val dMmmYyyy = date.format(D_MMM_YYYY_FORMATTER)
-                val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-                val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-                if (dMmmYyyy.contains(q, ignoreCase = true) ||
-                    monthName.contains(q, ignoreCase = true) ||
-                    dayOfWeek.contains(q, ignoreCase = true)) return true
+            dateFromEpochDay(t.dateEpochDay)?.let { date ->
+                if (date.toString().contains(q, ignoreCase = true)) return true
+                val ddMmYyyy = date.format(DD_MM_YYYY_FORMATTER)
+                if (ddMmYyyy.contains(q, ignoreCase = true)) return true
+                if (q.length >= 3) {
+                    val dMmmYyyy = date.format(D_MMM_YYYY_FORMATTER)
+                    val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                    val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                    if (dMmmYyyy.contains(q, ignoreCase = true) ||
+                        monthName.contains(q, ignoreCase = true) ||
+                        dayOfWeek.contains(q, ignoreCase = true)) return true
+                }
             }
 
             // 5. Transaction type & metadata (exact match or prefix when 4+ characters)

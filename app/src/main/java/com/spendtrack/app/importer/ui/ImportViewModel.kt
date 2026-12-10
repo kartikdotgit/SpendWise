@@ -15,6 +15,7 @@ import com.spendtrack.app.importer.detector.StatementDetector
 import com.spendtrack.app.importer.detector.StatementFormat
 import com.spendtrack.app.importer.duplicate.DuplicateDetector
 import com.spendtrack.app.importer.matching.TransferMatcher
+import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImportBatch
 import com.spendtrack.app.importer.model.ImportStatus
 import com.spendtrack.app.importer.model.ImporterTransactionType
@@ -27,6 +28,7 @@ import com.spendtrack.app.importer.reconciliation.Reconciler
 import com.spendtrack.app.importer.repository.ImportRepository
 import com.spendtrack.app.notifications.island.IslandNotificationIds
 import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +41,7 @@ sealed class ImportState {
     data class Analyzing(val message: String) : ImportState()
     data class AccountMapping(
         val files: List<StatementFileEntry>,
-        val mappings: Map<String, Long> // filename -> accountId
+        val mappings: Map<String, Long> // fileKey -> accountId
     ) : ImportState()
     data class Review(
         val batch: ImportBatch,
@@ -137,6 +139,7 @@ class ImportViewModel(
                 val totalFiles = uris.size
 
                 uris.forEachIndexed { index, uri ->
+                    val fileKey = uri.toString()
                     val filename = uri.lastPathSegment ?: "statement.pdf"
                     postImportProgressSafe(
                         context = context,
@@ -168,7 +171,8 @@ class ImportViewModel(
                                 format = StatementFormat.UNSUPPORTED,
                                 fileHash = "",
                                 isAlreadyImported = false,
-                                rawText = ""
+                                rawText = "",
+                                fileKey = fileKey,
                             )
                         )
                         return@forEachIndexed
@@ -185,7 +189,8 @@ class ImportViewModel(
                             format = format,
                             fileHash = hash,
                             isAlreadyImported = isAlreadyImported,
-                            rawText = text
+                            rawText = text,
+                            fileKey = fileKey,
                         )
                     )
                 }
@@ -231,7 +236,7 @@ class ImportViewModel(
                     }
 
                     if (matchedAccount != null) {
-                        initialMappings[file.filename] = matchedAccount.id
+                        initialMappings[file.fileKey] = matchedAccount.id
                     }
                 }
 
@@ -239,6 +244,8 @@ class ImportViewModel(
                     files = validFiles,
                     mappings = initialMappings
                 ))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 updateState(ImportState.Error("Error inspecting statement: ${e.message}"))
             } finally {
@@ -248,15 +255,22 @@ class ImportViewModel(
     }
 
     /**
-     * Updates mapped SpendTrack account for a specific file.
+     * Updates mapped SpendTrack account for a specific file key (`uri.toString()` or filename).
      */
-    fun updateAccountMapping(filename: String, accountId: Long) {
+    fun updateAccountMapping(fileKey: String, accountId: Long) {
         val currentState = _state.value
         if (currentState is ImportState.AccountMapping) {
             val newMappings = currentState.mappings.toMutableMap()
-            newMappings[filename] = accountId
+            newMappings[fileKey] = accountId
             updateState(currentState.copy(mappings = newMappings))
         }
+    }
+
+    internal fun seedAccountMappingForTest(
+        files: List<StatementFileEntry>,
+        mappings: Map<String, Long>,
+    ) {
+        updateState(ImportState.AccountMapping(files = files, mappings = mappings))
     }
 
     /**
@@ -275,7 +289,7 @@ class ImportViewModel(
         val mappings = currentState.mappings
 
         for (f in validFiles) {
-            if ((mappings[f.filename] ?: 0L) <= 0L) {
+            if ((mappings[f.fileKey] ?: 0L) <= 0L) {
                 updateState(ImportState.Error("Please select a SpendWise account for ${f.filename}"))
                 return
             }
@@ -292,7 +306,7 @@ class ImportViewModel(
                     context?.getSharedPreferences("statement_account_mappings", Context.MODE_PRIVATE)?.let { prefs ->
                         val editor = prefs.edit()
                         for (file in validFiles) {
-                            mappings[file.filename]?.let { acctId ->
+                            mappings[file.fileKey]?.let { acctId ->
                                 editor.putLong("mapping_${file.format.name}", acctId)
                             }
                         }
@@ -313,7 +327,7 @@ class ImportViewModel(
                         detail = file.filename,
                     )
                     val parser = parsers[file.format] ?: return@forEachIndexed
-                    val accountId = mappings[file.filename] ?: 0L
+                    val accountId = mappings[file.fileKey] ?: 0L
                     val parsed = parser.parse(file.rawText, file.filename)
 
                     val normalizedBase = parsed.map { tx ->
@@ -324,6 +338,7 @@ class ImportViewModel(
                             sourceAccountId = accountId,
                             categoryId = cat?.id,
                             sourceFilename = file.filename,
+                            sourceFileKey = file.fileKey,
                             duplicateFingerprint = "${file.fileHash}_${tx.dateEpochDay}_${tx.amountPaise}_${tx.direction.name}",
                             reviewStatus = ReviewStatus.PENDING
                         )
@@ -354,7 +369,7 @@ class ImportViewModel(
                 )
                 // In-memory duplicate & transfer detection
                 val afterDuplicates = DuplicateDetector.flagDuplicates(allTransactions, existingTransactions)
-                val afterTransfers = TransferMatcher.matchTransfers(afterDuplicates)
+                val afterTransfers = TransferMatcher.matchTransfers(afterDuplicates, accounts.associateBy { it.id })
 
                 val batch = ImportBatch(
                     files = parsedFiles,
@@ -367,6 +382,8 @@ class ImportViewModel(
                     batch = batch,
                     currentFilter = ReviewFilter.ALL
                 ))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 updateState(ImportState.Error("Parsing failed: ${e.message}"))
             } finally {
@@ -411,14 +428,15 @@ class ImportViewModel(
             normalizedBase
         }
         val afterDuplicates = DuplicateDetector.flagDuplicates(normalized, existingTransactions)
-        val afterTransfers = TransferMatcher.matchTransfers(afterDuplicates)
+        val afterTransfers = TransferMatcher.matchTransfers(afterDuplicates, account?.let { mapOf(it.id to it) }.orEmpty())
         val fileEntry = StatementFileEntry(
             filename = filename,
             format = format,
             fileHash = fileHash,
             transactionCount = normalized.size,
             isReconciled = Reconciler.reconcile(normalized).isSuccessful,
-            rawText = text
+            rawText = text,
+            fileKey = filename,
         )
         val batch = ImportBatch(
             files = listOf(fileEntry),
@@ -433,8 +451,24 @@ class ImportViewModel(
         mappedAccount: AccountEntity?,
     ): List<NormalizedTransaction> {
         if (transactions.isEmpty()) return transactions
+        val datedWithBalance = transactions.filter { it.balanceAfterPaise != null }
+        val isReverseChronological = if (datedWithBalance.size >= 2) {
+            val firstDay = datedWithBalance.first().dateEpochDay
+            val lastDay = datedWithBalance.last().dateEpochDay
+            when {
+                firstDay > lastDay -> true
+                firstDay < lastDay -> false
+                else -> Reconciler.reconcile(datedWithBalance).failureCount >
+                    Reconciler.reconcile(datedWithBalance.asReversed()).failureCount
+            }
+        } else {
+            false
+        }
+        val baseOrdered = if (isReverseChronological) transactions.asReversed() else transactions
+        val chronologicalTransactions = baseOrdered.sortedBy { it.dateEpochDay }
+
         val statementEodByDay = linkedMapOf<Long, Long>()
-        for (tx in transactions) {
+        for (tx in chronologicalTransactions) {
             val bal = tx.balanceAfterPaise ?: continue
             statementEodByDay[tx.dateEpochDay] = bal
         }
@@ -506,14 +540,32 @@ class ImportViewModel(
         isExcludedFromCalculations: Boolean = false
     ) {
         updateTransactionInReview(txId) { tx ->
+            val resolvedDirection = when (type) {
+                ImporterTransactionType.INCOME,
+                ImporterTransactionType.REFUND,
+                ImporterTransactionType.INTEREST -> Direction.CREDIT
+                ImporterTransactionType.EXPENSE,
+                ImporterTransactionType.INVESTMENT,
+                ImporterTransactionType.FEE,
+                ImporterTransactionType.CASH_WITHDRAWAL -> Direction.DEBIT
+                ImporterTransactionType.TRANSFER -> if (destinationAccountId != null) Direction.DEBIT else tx.direction
+                ImporterTransactionType.CARD_PAYMENT -> if (destinationAccountId != null) Direction.DEBIT else Direction.CREDIT
+                ImporterTransactionType.UNKNOWN -> tx.direction
+            }
+            val resolvedDest = when (type) {
+                ImporterTransactionType.TRANSFER,
+                ImporterTransactionType.CARD_PAYMENT -> destinationAccountId
+                else -> null
+            }
             tx.copy(
                 normalizedMerchant = merchant,
                 amountPaise = amountPaise,
                 dateEpochDay = dateEpochDay,
+                direction = resolvedDirection,
                 transactionType = type,
                 categoryId = categoryId,
                 sourceAccountId = sourceAccountId,
-                destinationAccountId = destinationAccountId,
+                destinationAccountId = resolvedDest,
                 isExcludedFromCalculations = isExcludedFromCalculations,
                 reviewStatus = ReviewStatus.EDITED,
                 isEdited = true

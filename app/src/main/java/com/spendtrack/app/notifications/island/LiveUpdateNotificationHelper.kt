@@ -24,7 +24,7 @@ import com.spendtrack.app.notifications.AllowlistedApps
 import com.spendtrack.app.notifications.DraftActionReceiver
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
-import com.spendtrack.app.ui.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatIndianTrimmedMoney
 import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -722,7 +722,7 @@ object LiveUpdateNotificationHelper {
         isUrgentPromoted: Boolean,
         contentIntent: PendingIntent,
         payNowAction: PendingIntent?,
-        dismissAction: PendingIntent,
+        dismissAction: PendingIntent?,
         businessKey: String,
         primaryActionLabel: String = "Pay Now",
         secondaryAction: IslandActionItem? = null,
@@ -732,6 +732,7 @@ object LiveUpdateNotificationHelper {
         hyperOsOngoingOverride: Boolean? = null,
         highlightColorHex: String = "#B45309",
         diagnosticLabel: String = "Due Reminder",
+        allowReFloat: Boolean = true,
     ): IslandPostDiagnostics? {
         if (!hasPostNotificationPermission(context)) return null
         val manager = context.getSystemService<NotificationManager>() ?: return null
@@ -760,15 +761,17 @@ object LiveUpdateNotificationHelper {
             if (secondaryAction != null) {
                 add(secondaryAction)
             }
-            add(
-                IslandActionItem(
-                    key = "dismiss_reminder",
-                    title = "Dismiss",
-                    pendingIntent = dismissAction,
-                    isBroadcastAction = true,
-                    isPrimary = false,
-                ),
-            )
+            if (dismissAction != null) {
+                add(
+                    IslandActionItem(
+                        key = "dismiss_reminder",
+                        title = "Dismiss",
+                        pendingIntent = dismissAction,
+                        isBroadcastAction = true,
+                        isPrimary = false,
+                    ),
+                )
+            }
         }
 
         val targetChannel = if (islandEnabled) {
@@ -789,7 +792,7 @@ object LiveUpdateNotificationHelper {
             pillSubtitle = pillSubtitle,
             smallIconRes = R.drawable.ic_notif_card,
             highlightColorHex = highlightColorHex,
-            enableFloat = islandEnabled,
+            enableFloat = islandEnabled && allowReFloat,
             reopen = false,
             isOngoing = hyperOsOngoing,
             timeoutMs = timeoutAfterMs,
@@ -819,7 +822,7 @@ object LiveUpdateNotificationHelper {
             isOngoing = islandEnabled,
             autoCancel = effectiveAutoCancel,
             onlyAlertOnce = true,
-            silent = false,
+            silent = !allowReFloat,
             category = Notification.CATEGORY_REMINDER,
             requestPromotedOngoing = islandEnabled && resolvedPath != ResolvedIslandPath.HYPEROS_FOCUS,
             progressCurrent = null,
@@ -1332,8 +1335,9 @@ object LiveUpdateNotificationHelper {
         }
 
         if (isOngoing && requestPromotedOngoing) {
-            extraBundle.putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
-            runCatching { builder.setRequestPromotedOngoing(true) }
+            if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+                requestPromotedOngoingApi36_1(builder, extraBundle)
+            }
             if (!shortCriticalText.isNullOrBlank()) {
                 runCatching { builder.setShortCriticalText(shortCriticalText) }
             }
@@ -1409,6 +1413,15 @@ object LiveUpdateNotificationHelper {
             builder.addAction(0, item.title, item.pendingIntent)
         }
         return builder.build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    private fun requestPromotedOngoingApi36_1(
+        builder: Notification.Builder,
+        extraBundle: Bundle,
+    ) {
+        extraBundle.putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+        runCatching { builder.setRequestPromotedOngoing(true) }
     }
 
     @RequiresApi(36)

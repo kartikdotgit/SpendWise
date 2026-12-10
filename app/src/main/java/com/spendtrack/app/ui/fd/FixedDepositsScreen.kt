@@ -35,7 +35,7 @@ import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
-import com.spendtrack.app.ui.parsePercentBps
+import com.spendtrack.app.domain.parsePercentBps
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -43,9 +43,9 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
-import com.spendtrack.app.ui.formatIndianMoney
 import com.spendtrack.app.ui.formatEpochDate
-import com.spendtrack.app.ui.parsePaise
+import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.Instant
 import java.time.LocalDate
@@ -425,9 +425,6 @@ fun FixedDepositFormScreen(
     var maturityDateEpochDay by remember(initial?.id) {
         mutableLongStateOf(initial?.maturityDateEpochDay ?: LocalDate.now().plusYears(1).toEpochDay())
     }
-    var maturityAmount by remember(initial?.id) {
-        mutableStateOf(initial?.let { String.format(Locale.US, "%.2f", it.maturityAmountPaise / 100.0) }.orEmpty())
-    }
     var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }
     var frequency by remember(initial?.id) { mutableStateOf(initial?.compoundingFrequency ?: CompoundingFrequency.QUARTERLY) }
     var isExisting by remember(initial?.id) { mutableStateOf(initial?.isExisting ?: false) }
@@ -441,18 +438,17 @@ fun FixedDepositFormScreen(
 
     val principalPaise = parsePaise(principal)
     val rateBps = parsePercentBps(interestRate)
-    val maturityAmountPaise = parsePaise(maturityAmount)
 
     val initialMaturityPaise = initial?.maturityAmountPaise ?: 0L
-    val calculatedMaturityAmountPaise = remember(principal, interestRate, startDateEpochDay, maturityDateEpochDay, frequency, isMatured) {
+    val calculatedMaturityAmountPaise = remember(principalPaise, rateBps, startDateEpochDay, maturityDateEpochDay, frequency, isMatured) {
         if (isMatured) {
             initialMaturityPaise
+        } else if (principalPaise == null || rateBps == null) {
+            0L
         } else {
-            val p = parsePaise(principal)
-            val r = parsePercentBps(interestRate)
             FixedDepositCalculator.calculateMaturityAmountPaise(
-                principalPaise = p,
-                interestRateBps = r,
+                principalPaise = principalPaise,
+                interestRateBps = rateBps,
                 startDateEpochDay = startDateEpochDay,
                 maturityDateEpochDay = maturityDateEpochDay,
                 frequency = frequency
@@ -472,11 +468,11 @@ fun FixedDepositFormScreen(
     // Validation
     val isNameValid = name.isNotBlank()
     val isAccountValid = selectedAccount != null
-    val isPrincipalValid = principalPaise > 0
-    val isRateValid = rateBps >= 0
+    val isPrincipalValid = principalPaise != null && principalPaise > 0
+    val isRateValid = rateBps != null && !interestRate.trim().startsWith("-")
     val isDateValid = maturityDateEpochDay > startDateEpochDay
-    val isMaturityAmountValid = calculatedMaturityAmountPaise >= principalPaise
-    val isBalanceSufficient = isMatured || isExisting || availableBalance >= principalPaise
+    val isMaturityAmountValid = principalPaise != null && calculatedMaturityAmountPaise >= principalPaise
+    val isBalanceSufficient = isMatured || isExisting || principalPaise == null || availableBalance >= principalPaise
 
     val canSave = isNameValid && isAccountValid && isPrincipalValid && isRateValid && isDateValid && isMaturityAmountValid && isBalanceSufficient
 
@@ -567,6 +563,7 @@ fun FixedDepositFormScreen(
             value = principal,
             onValueChange = { principal = it },
             label = { Text("Principal amount (₹)") },
+            isError = principalPaise == null,
             shape = MaterialTheme.shapes.medium,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
@@ -586,6 +583,7 @@ fun FixedDepositFormScreen(
             value = interestRate,
             onValueChange = { interestRate = it },
             label = { Text("Interest rate (% p.a.)") },
+            isError = !isRateValid,
             shape = MaterialTheme.shapes.medium,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
@@ -648,7 +646,7 @@ fun FixedDepositFormScreen(
             enabled = !isMatured,
             modifier = Modifier.fillMaxWidth(),
             supportingText = {
-                val interestPaise = (calculatedMaturityAmountPaise - principalPaise).coerceAtLeast(0L)
+                val interestPaise = (calculatedMaturityAmountPaise - (principalPaise ?: 0L).coerceAtLeast(0L)).coerceAtLeast(0L)
                 Text(
                     "Estimated interest: ${money(interestPaise)} · Compounded ${frequency.displayName.lowercase()}",
                     style = MaterialTheme.typography.bodySmall,
@@ -657,7 +655,7 @@ fun FixedDepositFormScreen(
             }
         )
 
-        if (!isMaturityAmountValid && principalPaise > 0) {
+        if (!isMaturityAmountValid && isPrincipalValid) {
             Text(
                 "Maturity amount must be at least the principal amount.",
                 color = MaterialTheme.colorScheme.error,
@@ -688,6 +686,7 @@ fun FixedDepositFormScreen(
         Button(
             onClick = {
                 val linkedAccount = selectedAccount ?: return@Button
+                if (principalPaise == null || rateBps == null) return@Button
                 haptics.confirm()
                 onSave(
                     (initial ?: FixedDepositEntity(

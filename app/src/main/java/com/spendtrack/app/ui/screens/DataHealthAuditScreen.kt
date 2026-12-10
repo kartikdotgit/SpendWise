@@ -62,7 +62,7 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.money
+import com.spendtrack.app.domain.money
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -72,7 +72,7 @@ import java.util.Locale
 @Composable
 internal fun DataHealthAuditScreen(
     viewModel: FinanceViewModel,
-    onCreateBackup: (String) -> Unit,
+    onCreateBackup: () -> Unit,
     onBack: () -> Unit,
     bottomContentPadding: Dp = 8.dp,
     applyStatusBarPadding: Boolean = true,
@@ -257,10 +257,7 @@ internal fun DataHealthAuditScreen(
                         FilledTonalButton(
                             onClick = {
                                 haptics.click()
-                                viewModel.exportBackup { result ->
-                                    result.onSuccess(onCreateBackup)
-                                        .onFailure { statusMessage = "Backup failed: ${it.localizedMessage ?: "Unable to export"}" }
-                                }
+                                onCreateBackup()
                             },
                             enabled = !isRepairing,
                             shapes = ButtonDefaults.shapes(),

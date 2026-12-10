@@ -4,7 +4,6 @@ import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.importer.normalization.MerchantNormalizer
-import com.spendtrack.app.ui.parsePaise
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
@@ -39,15 +38,19 @@ class SliceCreditCardParser : StatementParser {
             if (line.isBlank()) continue
 
             // Stop markers: end of transaction sections
-            if (line.startsWith("GST details", ignoreCase = true) ||
-                line.startsWith("monies", ignoreCase = true) ||
+            if (line == "===POSITIONAL===" ||
+                line.startsWith("GST details", ignoreCase = true) ||
+                line.equals("monies", ignoreCase = true) ||
                 line.startsWith("Glossary", ignoreCase = true) ||
                 line.startsWith("End of Statement", ignoreCase = true)) {
                 break
             }
 
             // Section markers
-            if (line.equals("Refunds & repayments", ignoreCase = true) || line.equals("Repayments", ignoreCase = true)) {
+            if (line.equals("Refunds & repayments", ignoreCase = true) ||
+                line.equals("Refunds and repayments", ignoreCase = true) ||
+                line.equals("Repayments", ignoreCase = true) ||
+                line.equals("Refunds", ignoreCase = true)) {
                 isRefundSection = true
                 pendingMerchant = null
                 pendingAmountStr = null
@@ -71,12 +74,11 @@ class SliceCreditCardParser : StatementParser {
 
                     val parsedDate = runCatching { LocalDate.parse(dateRawStr, dateFormatter) }.getOrNull()
                     if (parsedDate != null) {
-                        val amountPaise = parsePaise(pendingAmountStr)
+                        val amountPaise = parseStatementPaise(pendingAmountStr)
                         val merchant = pendingMerchant
 
                         val isRepayment = isRefundSection ||
-                                merchant.contains("Repayment", ignoreCase = true) ||
-                                merchant.contains("Refund", ignoreCase = true)
+                                Regex("""\b(?:Repayment|Refund)\b""", RegexOption.IGNORE_CASE).containsMatchIn(merchant)
 
                         val direction = if (isRepayment) Direction.CREDIT else Direction.DEBIT
 
@@ -118,8 +120,8 @@ class SliceCreditCardParser : StatementParser {
                     }
                 }
 
-                // If line is a 1-character icon line (e.g. "S", "P", "J") or "Spends" page header, ignore and keep waiting for date line
-                if (line.length <= 2 || line.equals("Spends", ignoreCase = true)) {
+                // If line is a 1-character icon line (e.g. "S", "P", "J"), ignore and keep waiting for date line
+                if (line.length <= 2) {
                     continue
                 }
             }

@@ -32,7 +32,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,11 +53,13 @@ import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.MainActivity
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.DatabaseProvider
+import com.spendtrack.app.ui.animation.LocalReducedMotion
+import com.spendtrack.app.ui.animation.isReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
-import com.spendtrack.app.ui.money
+import com.spendtrack.app.domain.money
 import com.spendtrack.app.ui.screens.BiometricLockScreen
 import com.spendtrack.app.ui.security.BiometricAuthHelper
 import com.spendtrack.app.ui.security.BiometricPreferences
@@ -68,6 +71,7 @@ import kotlinx.coroutines.launch
 /** Configuration activity shown when adding or reconfiguring a specific credit card gauge widget. */
 class CardWidgetConfigActivity : FragmentActivity() {
 
+    private var reducedMotion by mutableStateOf(false)
     private var appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var biometricEnabled by mutableStateOf(false)
     private var isUnlocked by mutableStateOf(true)
@@ -108,69 +112,76 @@ class CardWidgetConfigActivity : FragmentActivity() {
                 AppThemeMode.DARK -> true
             }
 
-            SpendTrackTheme(darkTheme = darkTheme, trueBlack = trueBlack) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (biometricEnabled && !isUnlocked) {
-                        BiometricLockScreen(
-                            onUnlock = {
-                                if (!promptShowing) {
-                                    BiometricAuthHelper.authenticate(
-                                        activity = this@CardWidgetConfigActivity,
-                                        allowDeviceCredential = true,
-                                        onPromptShowingChange = { promptShowing = it },
-                                        onErrorResetLock = { if (biometricEnabled) isUnlocked = false },
-                                        onSuccess = { isUnlocked = true },
-                                    )
+            CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+                SpendTrackTheme(darkTheme = darkTheme, trueBlack = trueBlack) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        if (biometricEnabled && !isUnlocked) {
+                            BiometricLockScreen(
+                                onUnlock = {
+                                    if (!promptShowing) {
+                                        BiometricAuthHelper.authenticate(
+                                            activity = this@CardWidgetConfigActivity,
+                                            allowDeviceCredential = true,
+                                            onPromptShowingChange = { promptShowing = it },
+                                            onErrorResetLock = { if (biometricEnabled) isUnlocked = false },
+                                            onSuccess = { isUnlocked = true },
+                                        )
+                                    }
                                 }
-                            }
-                        )
-                    } else {
-                        val db = remember { DatabaseProvider.get(applicationContext) }
-                        val accounts by db.accounts().observeAll().collectAsState(initial = emptyList())
-                        val creditCards = remember(accounts) { accounts.filter { it.isCreditCard } }
-                        val scope = rememberCoroutineScope()
+                            )
+                        } else {
+                            val db = remember { DatabaseProvider.get(applicationContext) }
+                            val accounts by db.accounts().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+                            val creditCards = remember(accounts) { accounts.filter { it.isCreditCard } }
+                            val scope = rememberCoroutineScope()
 
-                        CardWidgetPickerScreen(
-                            creditCards = creditCards,
-                            initialSelectedCardId = initialSelectedCardId,
-                            onSelectCard = { card ->
-                                val appCtx = applicationContext
-                                CardWidgetPreferences.setSelectedCardId(appCtx, appWidgetId, card.id)
-                                scope.launch {
-                                    withContext(NonCancellable) {
-                                        runCatching {
-                                            val manager = GlanceAppWidgetManager(appCtx)
-                                            val glanceId = manager.getGlanceIdBy(appWidgetId)
-                                            updateAppWidgetState(appCtx, glanceId) { prefs ->
-                                                prefs[SpendTrackCardGaugeWidget.SELECTED_CARD_ID_KEY] = card.id
+                            CardWidgetPickerScreen(
+                                creditCards = creditCards,
+                                initialSelectedCardId = initialSelectedCardId,
+                                onSelectCard = { card ->
+                                    val appCtx = applicationContext
+                                    CardWidgetPreferences.setSelectedCardId(appCtx, appWidgetId, card.id)
+                                    scope.launch {
+                                        withContext(NonCancellable) {
+                                            runCatching {
+                                                val manager = GlanceAppWidgetManager(appCtx)
+                                                val glanceId = manager.getGlanceIdBy(appWidgetId)
+                                                updateAppWidgetState(appCtx, glanceId) { prefs ->
+                                                    prefs[SpendTrackCardGaugeWidget.SELECTED_CARD_ID_KEY] = card.id
+                                                }
+                                                SpendTrackCardGaugeWidget().update(appCtx, glanceId)
+                                            }.onFailure {
+                                                runCatching { SpendTrackCardGaugeWidget().updateAll(appCtx) }
                                             }
-                                            SpendTrackCardGaugeWidget().update(appCtx, glanceId)
-                                        }.onFailure {
-                                            runCatching { SpendTrackCardGaugeWidget().updateAll(appCtx) }
                                         }
+                                        val resultValue = Intent().apply {
+                                            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                                        }
+                                        setResult(RESULT_OK, resultValue)
+                                        finish()
                                     }
-                                    val resultValue = Intent().apply {
-                                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                                    }
-                                    setResult(RESULT_OK, resultValue)
+                                },
+                                onOpenSpendTrack = {
+                                    startActivity(
+                                        Intent(this, MainActivity::class.java).apply {
+                                            action = "${BuildConfig.APPLICATION_ID}.widget.accounts"
+                                            putExtra("extra_action", "accounts")
+                                        }
+                                    )
                                     finish()
-                                }
-                            },
-                            onOpenSpendTrack = {
-                                startActivity(
-                                    Intent(this, MainActivity::class.java).apply {
-                                        action = "${BuildConfig.APPLICATION_ID}.widget.accounts"
-                                        putExtra("extra_action", "accounts")
-                                    }
-                                )
-                                finish()
-                            },
-                            onCancel = { finish() },
-                        )
+                                },
+                                onCancel = { finish() },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        reducedMotion = isReducedMotionEnabled(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -5,9 +5,8 @@ import android.content.Context
 import android.content.Intent
 import com.spendtrack.app.BuildConfig
 import com.spendtrack.app.data.local.DatabaseProvider
-import com.spendtrack.app.notifications.island.IslandNotificationIds
-import com.spendtrack.app.notifications.island.IslandNotificationPreferences
 import com.spendtrack.app.ui.DefaultAccountPreferences
+import com.spendtrack.app.ui.security.BiometricPreferences
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +16,7 @@ import kotlinx.coroutines.launch
 sealed class DraftActionOutcome {
     data class Saved(val transactionId: Long) : DraftActionOutcome()
     data object Dismissed : DraftActionOutcome()
+    data object BlockedByAppLock : DraftActionOutcome()
     data object AlreadyHandledOrIgnored : DraftActionOutcome()
     data class NeedsEdit(val reason: String) : DraftActionOutcome()
 }
@@ -29,19 +29,21 @@ object DraftActionExecutor {
         action: String?,
         draftId: Long,
         repository: NotificationDraftRepository,
-        fallbackDefaultAccountId: Long? = null
-    ): DraftActionOutcome {
-        if (draftId <= 0L) return DraftActionOutcome.AlreadyHandledOrIgnored
-        return when (action) {
+        fallbackDefaultAccountId: Long? = null,
+        isAppLockEnabled: () -> Boolean = { false },
+    ): DraftActionOutcome = repository.withIngestionLock {
+        if (isAppLockEnabled()) return@withIngestionLock DraftActionOutcome.BlockedByAppLock
+        if (draftId <= 0L) return@withIngestionLock DraftActionOutcome.AlreadyHandledOrIgnored
+        when (action) {
             DraftActionReceiver.ACTION_SAVE_DRAFT -> {
-                when (val result = repository.approveDraft(draftId, fallbackDefaultAccountId)) {
+                when (val result = repository.approveDraftUnlocked(draftId, fallbackDefaultAccountId)) {
                     is ApproveResult.Approved -> DraftActionOutcome.Saved(result.transactionId)
                     ApproveResult.AlreadyHandled -> DraftActionOutcome.AlreadyHandledOrIgnored
                     is ApproveResult.NeedsAttention -> DraftActionOutcome.NeedsEdit(result.reason)
                 }
             }
             DraftActionReceiver.ACTION_DISMISS_DRAFT -> {
-                val dismissed = repository.dismissDraft(draftId)
+                val dismissed = repository.dismissDraftUnlocked(draftId)
                 if (dismissed) DraftActionOutcome.Dismissed
                 else DraftActionOutcome.AlreadyHandledOrIgnored
             }
@@ -61,7 +63,7 @@ class DraftActionReceiver : BroadcastReceiver() {
             EXTRA_NOTIFICATION_ID,
             if (draftId > 0L) DraftNotificationHelper.notificationIdForDraft(draftId) else -1
         )
-        if (draftId <= 0L) return
+        if (draftId <= 0L || BiometricPreferences.isEnabled(context)) return
 
         val pendingResult = goAsync()
         val appContext = context.applicationContext
@@ -71,7 +73,9 @@ class DraftActionReceiver : BroadcastReceiver() {
                 val db = DatabaseProvider.get(appContext)
                 val repo = NotificationDraftRepository(appContext, db)
                 val fallbackDefaultAccountId = DefaultAccountPreferences.getDefaultAccountId(appContext)
-                val outcome = DraftActionExecutor.execute(action, draftId, repo, fallbackDefaultAccountId)
+                val outcome = DraftActionExecutor.execute(action, draftId, repo, fallbackDefaultAccountId) {
+                    BiometricPreferences.isEnabled(appContext)
+                }
                 when (outcome) {
                     is DraftActionOutcome.Saved -> {
                         shouldSyncOrCancel = true
@@ -86,6 +90,7 @@ class DraftActionReceiver : BroadcastReceiver() {
                     DraftActionOutcome.AlreadyHandledOrIgnored -> {
                         shouldSyncOrCancel = true
                     }
+                    DraftActionOutcome.BlockedByAppLock,
                     is DraftActionOutcome.NeedsEdit -> {
                         // Leave notification intact so user can tap it to pick missing account/destination
                         shouldSyncOrCancel = false
@@ -95,15 +100,7 @@ class DraftActionReceiver : BroadcastReceiver() {
                 shouldSyncOrCancel = false
             } finally {
                 if (shouldSyncOrCancel) {
-                    if (notificationId > 0 && notificationId != IslandNotificationIds.ID_DRAFT_QUEUE_LIVE) {
-                        DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
-                    }
-                    if (IslandNotificationPreferences.isEnabled(appContext)) {
-                        runCatching { DraftNotificationHelper.syncAfterDraftMutation(appContext, draftId) }
-                    } else {
-                        DraftNotificationHelper.cancelNotificationById(appContext, notificationId)
-                        DraftNotificationHelper.cancelDraftNotification(appContext, draftId)
-                    }
+                    runCatching { DraftNotificationHelper.syncAfterDraftMutation(appContext, draftId, notificationId) }
                 }
                 pendingResult.finish()
             }

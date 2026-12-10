@@ -170,14 +170,17 @@ class SavingsInterestCalculatorTest {
         val d3 = LocalDate.of(2026, 12, 3).toEpochDay()
         val today = LocalDate.of(2026, 12, 4).toEpochDay()
 
-        // Starting balance on Dec 1 EOD = 10,000; Dec 2 expense -2,000 -> 8,000; Dec 3 income +5,000 -> 13,000 (today balance)
+        // Dec 1 EOD = 10,000; Dec 2 expense -2,000 -> 8,000;
+        // Dec 3 income +5,000 and legacy incoming transfer +4,000 -> 17,000.
         val txs = listOf(
             TestFixtures.tx(id = 1L, accountId = 1L, dateEpochDay = d2, amountPaise = 2_000L, type = TransactionType.EXPENSE),
             TestFixtures.tx(id = 2L, accountId = 1L, dateEpochDay = d3, amountPaise = 5_000L, type = TransactionType.INCOME),
             TestFixtures.tx(id = 3L, accountId = 1L, destinationAccountId = 1L, dateEpochDay = d3, amountPaise = 1_000L, type = TransactionType.TRANSFER),
+            // Legacy single-leg transfer (destinationAccountId = null) must not cause sign inversion
+            TestFixtures.tx(id = 4L, accountId = 1L, destinationAccountId = null, dateEpochDay = d3, amountPaise = 4_000L, type = TransactionType.TRANSFER),
         )
         val reconstructed = SavingsInterestCalculator.reconstructDailyBalances(
-            currentBalancePaise = 13_000L,
+            currentBalancePaise = 17_000L,
             todayEpochDay = today,
             accountTransactions = txs,
             startEpochDay = d1,
@@ -185,12 +188,12 @@ class SavingsInterestCalculatorTest {
         ).toMutableMap()
         assertEquals(10_000L, reconstructed[d1])
         assertEquals(8_000L, reconstructed[d2])
-        assertEquals(13_000L, reconstructed[d3])
+        assertEquals(17_000L, reconstructed[d3])
 
         SavingsInterestCalculator.propagateCreditedInterest(reconstructed, postDateEpochDay = d2, throughEpochDay = d3, interestPaise = 150L)
         assertEquals(10_000L, reconstructed[d1])
         assertEquals(8_150L, reconstructed[d2])
-        assertEquals(13_150L, reconstructed[d3])
+        assertEquals(17_150L, reconstructed[d3])
 
         // Duplicate detection & accrual date parsing
         val stmtInterest = TestFixtures.tx(

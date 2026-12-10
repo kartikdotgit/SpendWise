@@ -12,10 +12,11 @@ data class StatementFileEntry(
     val rawText: String = "",
     val transactionCount: Int = 0,
     val isReconciled: Boolean = false,
+    val fileKey: String = uri?.toString() ?: filename,
 )
 
 data class ImportBatch(
     val files: List<StatementFileEntry>,
-    val accountMappings: Map<String, Long>, // filename -> accountId
+    val accountMappings: Map<String, Long>, // fileKey -> accountId
     val transactions: List<NormalizedTransaction>
 )

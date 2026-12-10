@@ -1,7 +1,6 @@
 package com.spendtrack.app.sync
 
 import com.spendtrack.app.data.local.*
-import kotlinx.coroutines.flow.first
 import java.util.Locale
 
 /**
@@ -112,8 +111,13 @@ suspend fun SpendTrackDatabase.ensureIncomeCategory(
     fallbackNames: List<String> = emptyList(),
     existingCategories: List<CategoryEntity>? = null,
 ): CategoryEntity {
-    val all = existingCategories ?: categories().observeAll().first()
     val candidates = listOf(name) + fallbackNames
+    val all = existingCategories ?: categories().findIncomeCategories(
+        names = candidates,
+        externalKeys = candidates.mapNotNull { DefaultCategoryKeys.externalKeyFor(it, isIncomeCategory = true) }
+            .flatMap(StandardCategories::equivalentExternalKeys)
+            .distinct(),
+    )
     for (candidate in candidates) {
         val candidateKey = DefaultCategoryKeys.externalKeyFor(candidate, isIncomeCategory = true)
         all.firstOrNull {
@@ -270,8 +274,7 @@ suspend fun SpendTrackDatabase.smartDeleteOwedBySourceTransaction(transactionId:
 }
 
 suspend fun SpendTrackDatabase.smartDeleteOwedByLinkedTransaction(transactionId: Long, now: Long = System.currentTimeMillis()) {
-    owed().observeAll().first()
-        .filter { it.linkedTransactionId == transactionId && it.deletedAt == null }
+    owed().getAllByLinkedTransactionId(transactionId)
         .forEach { smartDeleteOwed(it, now) }
 }
 
@@ -367,13 +370,7 @@ suspend fun SpendTrackDatabase.smartDeleteCardPaymentsMatching(
     dateEpochDay: Long,
     now: Long = System.currentTimeMillis(),
 ) {
-    cardPayments().observeAll().first()
-        .filter {
-            it.cardAccountId == cardId &&
-                it.sourceAccountId == sourceId &&
-                it.amountPaise == amountPaise &&
-                it.dateEpochDay == dateEpochDay
-        }
+    cardPayments().findMatching(cardId, sourceId, amountPaise, dateEpochDay)
         .forEach { smartDeleteCardPayment(it, now) }
 }
 
@@ -462,8 +459,13 @@ suspend fun SpendTrackDatabase.upsertSyncedMerchantRule(
     now: Long = System.currentTimeMillis(),
 ) {
     val active = merchantRules().getByMerchant(normalizedMerchant)
-    val existingAny = active ?: runCatching { syncQueries().getMerchantRuleIncludingDeleted(normalizedMerchant) }.getOrNull()
+    val existingAny = active ?: syncQueries().getMerchantRuleIncludingDeleted(normalizedMerchant)
     val nextRule = if (existingAny != null) {
+        val nextStatus = if (existingAny.deletedAt != null) {
+            existingAny.syncStatus.nextOnRevive(existingAny.serverUpdatedAt)
+        } else {
+            existingAny.syncStatus.nextOnLocalUpdate()
+        }
         existingAny.copy(
             categoryId = categoryId,
             defaultType = defaultType,
@@ -471,7 +473,7 @@ suspend fun SpendTrackDatabase.upsertSyncedMerchantRule(
             lastUpdatedAt = now,
             updatedAt = now,
             deletedAt = null,
-            syncStatus = existingAny.syncStatus.nextOnLocalUpdate(),
+            syncStatus = nextStatus,
         )
     } else {
         MerchantRuleEntity(

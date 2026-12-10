@@ -324,4 +324,94 @@ class FinanceRepositoryLoansBudgetsCategoriesTest {
         // Historical delete must throw
         assertTrue(runCatching { repo.deletePerson(aliceId) }.exceptionOrNull() is IllegalArgumentException)
     }
+
+    @Test
+    fun personRevivalClearsPendingDelete_andRenameWorksAlongsideTombstone() = runTest {
+        SyncCoordinatorProvider.set(RecordingSyncCoordinator(enabled = true))
+        val bobId = db.people().insert(
+            PersonEntity(
+                name = "Bob",
+                normalizedName = "bob",
+                syncId = "person-bob",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                deletedAt = 1_000L,
+                updatedAt = 1_000L,
+                serverUpdatedAt = 500L,
+            ),
+        )
+        val revivedId = repo.createPerson("Bob")
+        assertEquals(bobId, revivedId)
+        val revived = db.people().getById(bobId)!!
+        assertNull(revived.deletedAt)
+        assertEquals(SyncStatus.PENDING_UPDATE, revived.syncStatus)
+
+        // Coexisting tombstone with same normalizedName doesn't block renamePerson
+        db.people().insert(
+            PersonEntity(
+                name = "Charlie",
+                normalizedName = "charlie",
+                syncId = "person-charlie-old",
+                syncStatus = SyncStatus.PENDING_DELETE,
+                deletedAt = 1_000L,
+                updatedAt = 1_000L,
+                serverUpdatedAt = 500L,
+            ),
+        )
+        repo.renamePerson(bobId, "Charlie")
+        assertEquals("Charlie", db.people().getById(bobId)!!.name)
+    }
+
+    @Test
+    fun deleteLoan_detachesChildRepaymentsAtomicallyAndNoOpsOnMissing_andCategoryUpdateStampsNow() = runTest {
+        val bankId = db.accounts().insert(TestFixtures.account(name = "HDFC", balancePaise = 100_000L))
+        val loan = LoanEntity(
+            name = "Personal Loan",
+            originalPrincipalPaise = 50_000L,
+            currentOutstandingPaise = 40_000L,
+            interestRateBps = 1_000,
+            emiPaise = 5_000L,
+            nextDueEpochDay = TestFixtures.FIXED_EPOCH_DAY,
+            remainingTenureMonths = 8,
+            principalPaidPaise = 10_000L,
+            interestPaidPaise = 1_000L,
+        )
+        val loanId = repo.addLoan(loan)
+        val savedLoan = db.loans().getById(loanId)!!
+        val cats = TestFixtures.seedStandardCategories(db)
+        val incCat = cats.getValue("default_income_refund")
+        val repayTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = incCat.id,
+                description = "Loan Repayment: Personal Loan",
+                amountPaise = 5_000L,
+                originalExpenseId = loanId,
+                isLoanRepayment = true,
+            ),
+        )
+
+        repo.deleteLoan(savedLoan)
+        assertNull(db.loans().getById(loanId))
+        val detachedRepay = db.transactions().getById(repayTxId)!!
+        assertNull(detachedRepay.originalExpenseId)
+
+        // Repeating delete on nonexistent loan is safe; updateAccount rejects missing/blank account
+        repo.deleteLoan(savedLoan.copy(id = 99_999L))
+        assertTrue(runCatching { repo.updateAccount(TestFixtures.account(id = 99_999L, name = "Ghost")) }.exceptionOrNull() is IllegalStateException)
+
+        val linkedTxId = db.transactions().insert(
+            TestFixtures.tx(
+                accountId = bankId,
+                categoryId = incCat.id,
+                type = TransactionType.INCOME,
+                amountPaise = 1_000L,
+                recordAsIncome = true,
+            ),
+        )
+        val beforeUpdate = System.currentTimeMillis()
+        repo.updateCategory(incCat.copy(recordAsIncome = false))
+        val updatedTx = db.transactions().getById(linkedTxId)!!
+        assertTrue(updatedTx.updatedAt in beforeUpdate..System.currentTimeMillis())
+        assertFalse(updatedTx.recordAsIncome)
+    }
 }

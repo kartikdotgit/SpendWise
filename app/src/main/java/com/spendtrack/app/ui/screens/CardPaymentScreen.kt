@@ -51,10 +51,10 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
-import com.spendtrack.app.ui.formatPaiseInput
+import com.spendtrack.app.domain.formatPaiseInput
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.money
-import com.spendtrack.app.ui.parsePaise
 
 private enum class CardPaymentMode { STATEMENT, FULL, CUSTOM }
 
@@ -102,7 +102,7 @@ internal fun CardPaymentScreen(
     val amountPaise = when (paymentMode) {
         CardPaymentMode.STATEMENT -> statementAmountPaise
         CardPaymentMode.FULL -> fullOutstandingPaise
-        CardPaymentMode.CUSTOM -> parsePaise(customAmount)
+        CardPaymentMode.CUSTOM -> parsePaise(customAmount) ?: 0L
     }
 
     val availableModes = if (fullOutstandingPaise > statementAmountPaise && statementAmountPaise > 0L) {

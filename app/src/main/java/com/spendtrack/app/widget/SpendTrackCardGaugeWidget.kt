@@ -18,7 +18,6 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.currentState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.spendtrack.app.BuildConfig
-import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.flow.first
@@ -41,14 +40,18 @@ class SpendTrackCardGaugeWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }.getOrDefault(-1)
-        val db = DatabaseProvider.get(context)
-        val initialAccounts = runCatching { db.accounts().observeAll().first() }.getOrDefault(emptyList())
-        val isLocked = BiometricPreferences.isEnabled(context)
+        val initiallyLocked = BiometricPreferences.isEnabled(context)
+        val initialAccounts = WidgetDataProvider.observeGaugeAccounts(context, initiallyLocked).first()
         val fallbackPrefCardId = CardWidgetPreferences.getSelectedCardId(context, appWidgetId)
 
         provideContent {
             val prefs = currentState<Preferences>()
-            val accounts by remember { db.accounts().observeAll() }.collectAsState(initial = initialAccounts)
+            val refresh = currentState(WIDGET_REFRESH_KEY)
+            val isLocked = BiometricPreferences.isEnabled(context)
+            val loadedAccounts by remember(refresh, isLocked) {
+                WidgetDataProvider.observeGaugeAccounts(context, isLocked)
+            }.collectAsState(initial = initialAccounts)
+            val accounts = if (isLocked) emptyList() else loadedAccounts.orEmpty()
 
             val selectedCardId = prefs[SELECTED_CARD_ID_KEY]?.takeIf { it > 0L }
                 ?: CardWidgetPreferences.getSelectedCardId(context, appWidgetId)
@@ -65,14 +68,14 @@ class SpendTrackCardGaugeWidget : GlanceAppWidget() {
             }
 
             val cardSelected = selectedCard != null
-            val clickIntent = if (cardSelected || appWidgetId <= 0) {
+            val clickIntent = if (isLocked || loadedAccounts == null || cardSelected || appWidgetId <= 0) {
                 buildWidgetLaunchIntent(context, action = "accounts")
             } else {
                 Intent(context, CardWidgetConfigActivity::class.java).apply {
                     action = "${BuildConfig.APPLICATION_ID}.widget.CONFIGURE_CARD_$appWidgetId"
                     data = Uri.parse("spendtrack://card_widget/configure/$appWidgetId")
                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
             }
 
@@ -85,11 +88,16 @@ class SpendTrackCardGaugeWidget : GlanceAppWidget() {
             GlanceTheme {
                 CreditCardMeterGaugeWidgetContent(
                     title = widgetTitle,
-                    badgeText = badge,
+                    badgeText = if (!isLocked && loadedAccounts == null) "Unavailable" else badge,
                     summary = summary,
                     cardSelected = cardSelected,
                     isLocked = isLocked,
-                    emptyMessage = if (cardSelected) "Set credit limit in Accounts" else "Tap to choose a credit card",
+                    isUnavailable = loadedAccounts == null,
+                    emptyMessage = when {
+                        loadedAccounts == null -> "SpendWise data unavailable"
+                        cardSelected -> "Set credit limit in Accounts"
+                        else -> "Tap to choose a credit card"
+                    },
                     clickIntent = clickIntent,
                 )
             }

@@ -27,6 +27,7 @@ private data class ProfileBusyFlags(
     val isSyncToggleBusy: Boolean = false,
     val isSigningOut: Boolean = false,
     val isSavingProfile: Boolean = false,
+    val profileSaveSucceeded: Boolean = false,
     val isSendingPasswordReset: Boolean = false,
     val feedbackMessage: String? = null,
 )
@@ -53,6 +54,7 @@ class ProfileViewModel internal constructor(
             isSyncToggleBusy = busy.isSyncToggleBusy,
             isSigningOut = busy.isSigningOut,
             isSavingProfile = busy.isSavingProfile,
+            profileSaveSucceeded = busy.profileSaveSucceeded,
             isSendingPasswordReset = busy.isSendingPasswordReset,
             feedbackMessage = busy.feedbackMessage,
         )
@@ -96,18 +98,21 @@ class ProfileViewModel internal constructor(
     }
 
     fun dismissConflictWarning() {
-        authManager.dismissConflictWarning()
+        viewModelScope.launch {
+            authManager.dismissConflictWarning()
+        }
     }
 
     fun saveDisplayName(name: String) {
         if (busyFlags.value.isSavingProfile) return
-        busyFlags.update { it.copy(isSavingProfile = true, feedbackMessage = null) }
+        busyFlags.update { it.copy(isSavingProfile = true, profileSaveSucceeded = false, feedbackMessage = null) }
         viewModelScope.launch {
             when (val result = authManager.updateDisplayName(name)) {
                 is CloudActionResult.Success -> {
                     busyFlags.update {
                         it.copy(
                             isSavingProfile = false,
+                            profileSaveSucceeded = true,
                             feedbackMessage = result.note,
                         )
                     }
@@ -122,6 +127,10 @@ class ProfileViewModel internal constructor(
                 }
             }
         }
+    }
+
+    fun consumeProfileSaveSuccess() {
+        busyFlags.update { it.copy(profileSaveSucceeded = false) }
     }
 
     fun sendPasswordReset() {

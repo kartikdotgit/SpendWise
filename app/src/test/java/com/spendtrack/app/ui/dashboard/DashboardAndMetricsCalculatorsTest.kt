@@ -334,16 +334,15 @@ class DashboardAndMetricsCalculatorsTest {
         val owed = listOf(
             // Rohan owed 600 from shared expense after cutoff + 1,000 pre-cutoff
             OwedEntity(id = 1L, personName = "Rohan", amountPaise = 1_600_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = afterCutoff),
-            // Settlement reducing Meera owed amount after cutoff
-            OwedEntity(id = 2L, personName = "Meera", amountPaise = 500_00L, direction = OwedDirection.I_OWE, dateEpochDay = beforeCutoff),
+            // Real in-place IOU reduction: Meera originally owed 500 pre-cutoff, settled 300 via allocation -> 200 remaining
             OwedEntity(
-                id = 3L,
+                id = 2L,
                 personName = "Meera",
-                amountPaise = 300_00L,
+                amountPaise = 200_00L,
+                originalAmountPaise = 500_00L,
+                repaidAmountPaise = 300_00L,
                 direction = OwedDirection.I_OWE,
-                isSettlement = true,
-                linkedTransactionId = 104L,
-                dateEpochDay = afterCutoff,
+                dateEpochDay = beforeCutoff,
             ),
         )
         val txns = listOf(
@@ -519,12 +518,198 @@ class DashboardAndMetricsCalculatorsTest {
         assertEquals(5, (vm.uiState.value as DashboardUiState.Ready).pendingDraftCount)
 
         // Select previous completed month (2026-11): includes both nov5 and nov20 expenses (2,500)
+        // and reconstructs Nov 30 closing savings (50,000 - 20,000 - 4,000 + 1,000 - 5,000 minBal = 22,000)
         vm.selectMonth(YearMonth.of(2026, 11))
         advanceUntilIdle()
         val novState = vm.uiState.value as DashboardUiState.Ready
         assertEquals(YearMonth.of(2026, 11), novState.selectedMonth)
         assertFalse(novState.isCurrentMonth)
         assertEquals(2_500_00L, novState.monthSpendingPaise)
+        assertEquals(22_000_00L, novState.availableSavingsPaise)
+        assertEquals(3_000_00L, novState.cardDuesPaise)
+    }
+
+    @Test
+    fun netWorthCalculator_andDashboardViewModel_reconstructPastMonthClosingBalancesAcrossAllMetrics() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mainOverridden = true
+
+        // Today is Dec 10; user inspects completed month Nov 2026 (closing Nov 30 vs Oct 31)
+        val today = LocalDate.of(2026, 12, 10)
+        val oct20 = LocalDate.of(2026, 10, 20).toEpochDay()
+        val nov15 = LocalDate.of(2026, 11, 15).toEpochDay()
+        val nov25 = LocalDate.of(2026, 11, 25).toEpochDay()
+        val dec5 = LocalDate.of(2026, 12, 5).toEpochDay()
+
+        assertEquals(
+            LocalDate.of(2026, 10, 31),
+            NetWorthCalculator.resolveComparisonDate(YearMonth.of(2026, 11), today),
+        )
+        assertEquals(
+            LocalDate.of(2026, 11, 30),
+            NetWorthCalculator.resolveSnapshotDate(YearMonth.of(2026, 11), today),
+        )
+        assertNull(NetWorthCalculator.resolveSnapshotDate(YearMonth.of(2026, 12), today))
+
+        // Live balances on Dec 10:
+        // Bank = 80,000 (min 10,000 -> live savings = 70,000)
+        // Card = 4,000
+        // Dec 5 activity:
+        //   - Salary +25,000 into Bank
+        //   - Card expense +2,000 on Card
+        //   - Excluded settlement +5,000 into Bank settling 3,000 OWED_TO_ME (in-place) + 2,000 I_OWE carry-over
+        //   - New active FD 10,000 from Bank
+        //   - Loan EMI 3,000 from Bank on Loan(live=12,000)
+        // Nov activity (on or before Nov 30, after Oct 31):
+        //   - Nov 15: Salary +15,000 into Bank
+        //   - Nov 25: Card payment Transfer 3,000 (Bank -> Card)
+        val bank = TestFixtures.account(id = 1L, name = "HDFC", balancePaise = 80_000_00L, minimumBalancePaise = 10_000_00L)
+        val card = TestFixtures.account(id = 2L, name = "Coral", isCreditCard = true, balancePaise = 4_000_00L)
+        val fds = listOf(
+            FixedDepositEntity(
+                id = 1L,
+                name = "Dec FD",
+                linkedAccountId = 1L,
+                principalPaise = 10_000_00L,
+                interestRateBps = 700,
+                startDateEpochDay = dec5,
+                maturityDateEpochDay = LocalDate.of(2027, 12, 5).toEpochDay(),
+                maturityAmountPaise = 10_700_00L,
+                status = FixedDepositStatus.ACTIVE,
+                isExisting = false,
+            ),
+        )
+        val loans = listOf(
+            LoanEntity(
+                id = 10L,
+                name = "Car Loan",
+                originalPrincipalPaise = 50_000_00L,
+                currentOutstandingPaise = 12_000_00L,
+                interestRateBps = 900,
+                emiPaise = 3_000_00L,
+                nextDueEpochDay = LocalDate.of(2027, 1, 5).toEpochDay(),
+                remainingTenureMonths = 4,
+                principalPaidPaise = 38_000_00L,
+                interestPaidPaise = 1_000_00L,
+                includeInNetWorth = true,
+            ),
+        )
+        // In-place settled IOU (originally 3,000 owed by Kabir) + 2,000 plain carry-over I_OWE from Dec 5 settlement tx #203
+        val owed = listOf(
+            OwedEntity(
+                id = 1L,
+                personName = "Kabir",
+                amountPaise = 0L,
+                originalAmountPaise = 3_000_00L,
+                repaidAmountPaise = 3_000_00L,
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = oct20,
+            ),
+            OwedEntity(
+                id = 2L,
+                personName = "Kabir",
+                amountPaise = 2_000_00L,
+                originalAmountPaise = 2_000_00L,
+                repaidAmountPaise = 0L,
+                direction = OwedDirection.I_OWE,
+                sourceTransactionId = 203L,
+                isSettlement = false,
+                linkedTransactionId = null,
+                dateEpochDay = dec5,
+            ),
+        )
+        val allocations = listOf(
+            SettlementAllocationEntity(
+                id = 1L,
+                settlementTransactionId = 203L,
+                owedId = 1L,
+                appliedPaise = 3_000_00L,
+                personName = "Kabir",
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = dec5,
+                affectedAccountBalance = true,
+            ),
+        )
+        val txns = listOf(
+            TestFixtures.tx(id = 101L, accountId = 1L, type = TransactionType.INCOME, amountPaise = 15_000_00L, recordAsIncome = true, dateEpochDay = nov15),
+            TestFixtures.tx(id = 102L, accountId = 1L, destinationAccountId = 2L, type = TransactionType.TRANSFER, amountPaise = 3_000_00L, dateEpochDay = nov25),
+            TestFixtures.tx(id = 201L, accountId = 1L, type = TransactionType.INCOME, amountPaise = 25_000_00L, recordAsIncome = true, dateEpochDay = dec5),
+            TestFixtures.tx(id = 202L, accountId = 2L, type = TransactionType.EXPENSE, amountPaise = 2_000_00L, dateEpochDay = dec5),
+            TestFixtures.tx(id = 203L, accountId = 1L, type = TransactionType.INCOME, amountPaise = 5_000_00L, isExcludedFromCalculations = true, dateEpochDay = dec5),
+            TestFixtures.tx(id = 204L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 3_000_00L, isLoanRepayment = true, originalExpenseId = 10L, isExcludedFromCalculations = true, dateEpochDay = dec5),
+        )
+
+        val novNw = NetWorthCalculator.calculate(
+            accounts = listOf(bank, card),
+            transactions = txns,
+            fixedDeposits = fds,
+            loans = loans,
+            owed = owed,
+            selectedMonth = YearMonth.of(2026, 11),
+            todayDate = today,
+            settlementAllocations = allocations,
+        )
+        val octNw = NetWorthCalculator.calculate(
+            accounts = listOf(bank, card),
+            transactions = txns,
+            fixedDeposits = fds,
+            loans = loans,
+            owed = owed,
+            selectedMonth = YearMonth.of(2026, 10),
+            todayDate = today,
+            settlementAllocations = allocations,
+        )
+
+        // Nov 30 closing state:
+        // Bank = 80k - 25k (Dec salary) - 5k (Dec settlement) + 10k (Dec FD) + 3k (Dec EMI) = 63,000
+        // Card = 4k - 2k (Dec card expense) = 2,000
+        // FD = 0 (Dec FD not started yet)
+        // Loan = 12k + 3k = 15,000
+        // Owed = +3,000 OWED_TO_ME (Dec settlement + carry-over rolled back)
+        // Nov 30 Net Worth = 63,000 + 0 + 3,000 - 2,000 - 15,000 = 49,000
+        assertEquals(63_000_00L, novNw.cashTotalPaise)
+        assertEquals(2_000_00L, novNw.creditCardDuesPaise)
+        assertEquals(0L, novNw.activeFdPrincipalPaise)
+        assertEquals(15_000_00L, novNw.loansOutstandingPaise)
+        assertEquals(3_000_00L, novNw.owedToMeTotalPaise)
+        assertEquals(0L, novNw.iOweTotalPaise)
+        assertEquals(49_000_00L, novNw.netWorthPaise)
+        assertEquals(LocalDate.of(2026, 10, 31), novNw.comparisonDate)
+        // Oct 31 closing state matches novNw.previousNetWorthPaise identically:
+        // Bank = 63,000 - 15,000 + 3,000 = 51,000; Card = 2,000 + 3,000 = 5,000; Owed = +3,000; Loan = 15,000 -> 34,000
+        assertEquals(34_000_00L, octNw.netWorthPaise)
+        assertEquals(octNw.netWorthPaise, novNw.previousNetWorthPaise)
+        assertEquals(15_000_00L, novNw.netWorthDeltaPaise) // +15,000 Nov salary
+
+        val dataSource = FakeDashboardDataSource(
+            accountsFlow = MutableStateFlow(listOf(bank, card)),
+            categoriesFlow = MutableStateFlow(listOf(CategoryEntity(id = 1L, name = "Food"))),
+            transactionsFlow = MutableStateFlow(txns),
+            budgetsFlow = MutableStateFlow(emptyList()),
+            fixedDepositsFlow = MutableStateFlow(fds),
+            loansFlow = MutableStateFlow(loans),
+            owedFlow = MutableStateFlow(owed),
+            settlementAllocationsFlow = MutableStateFlow(allocations),
+        )
+        val vm = DashboardViewModel(
+            dataSource = dataSource,
+            initialMonth = YearMonth.of(2026, 11),
+            todayProvider = { today },
+            computationDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        val ready = vm.uiState.value as DashboardUiState.Ready
+        assertEquals(53_000_00L, ready.availableSavingsPaise) // Nov 30 Bank 63k - 10k minBalance (NOT live 70k)
+        assertEquals(2_000_00L, ready.cardDuesPaise) // Nov 30 Card 2k (NOT live 4k)
+        assertEquals(49_000_00L, ready.netWorthBreakdown.netWorthPaise)
+        // Savings trend vs Oct 31 (51k - 10k = 41k -> 53k, +12k / 41k = +29%)
+        assertTrue(ready.savingsTrend.isUp)
+        assertEquals(29, ready.savingsTrend.percentage)
+        // Card dues trend vs Oct 31 (5k -> 2k, -60%, positive)
+        assertFalse(ready.cardDuesTrend.isUp)
+        assertTrue(ready.cardDuesTrend.isPositive)
+        assertEquals(60, ready.cardDuesTrend.percentage)
     }
 
     private class FakeDashboardDataSource(

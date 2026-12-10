@@ -20,7 +20,7 @@ object Categorizer {
             transaction.transactionType == ImporterTransactionType.INTEREST
 
         val eligibleCategories = existingCategories.filter {
-            !it.isDisabled && it.isIncomeCategory == isIncome
+            !it.isDisabled && !it.isSystemCategory && it.isIncomeCategory == isIncome
         }
         if (eligibleCategories.isEmpty()) return null
 

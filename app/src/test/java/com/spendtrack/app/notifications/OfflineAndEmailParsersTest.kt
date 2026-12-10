@@ -205,6 +205,35 @@ class OfflineAndEmailParsersTest {
     }
 
     @Test
+    fun creditCuesWinOverGenericPurchaseWordingAndUpcomingMandatesAreIgnored() {
+        val accounts = listOf(TestFixtures.account(id = 1L, name = "HDFC Savings", bank = "HDFC", maskedNumber = "9001"))
+        val credit = "Rs 650 credited to A/c XX9001 for a purchase you paid last week."
+        val debit = "Rs 650 debited from A/c XX9001 and credited to North Cafe."
+        val mandate = "Per RBI guidelines, Rs 650 will be debited from A/c XX9001 tomorrow for your AutoPay mandate."
+        val sms = { body: String ->
+            OfflineTransactionParser.parse(TestFixtures.capturedNotification("HDFC Bank", body), accounts)
+        }
+        val email = { body: String ->
+            EmailNotificationParser.parse(
+                TestFixtures.capturedNotification(
+                    title = "HDFC Bank InstaAlerts",
+                    text = "Transaction alert",
+                    bigText = body,
+                    sourcePackage = "com.google.android.gm",
+                ),
+                accounts,
+            )
+        }
+
+        assertEquals(TransactionType.INCOME, (sms(credit) as ParseOutcome.Parsed).transaction.type)
+        assertEquals(TransactionType.INCOME, (email(credit) as EmailParseOutcome.Parsed).signal.transactionType)
+        assertEquals(TransactionType.EXPENSE, (sms(debit) as ParseOutcome.Parsed).transaction.type)
+        assertEquals(TransactionType.EXPENSE, (email(debit) as EmailParseOutcome.Parsed).signal.transactionType)
+        assertEquals(RejectionReason.PAYMENT_REQUEST_OR_MANDATE, (sms(mandate) as ParseOutcome.Ignored).reason)
+        assertEquals(RejectionReason.PAYMENT_REQUEST_OR_MANDATE, (email(mandate) as EmailParseOutcome.Ignored).reason)
+    }
+
+    @Test
     fun merchantCategoryMatcher_resolvesTier1LearnedRulesBeforeTier2Keywords() = runTest {
         val db = FakeSpendTrackDatabase()
         val cats = TestFixtures.seedStandardCategories(db).values.toList()
