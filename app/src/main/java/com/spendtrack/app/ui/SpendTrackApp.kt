@@ -216,6 +216,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
+import com.spendtrack.app.widget.WIDGET_ACTION_ADD_OWED
 
 private enum class Overlay { NONE, PROFILE, AUTH_LOGIN, AUTH_SIGN_UP, AUTH_EMAIL_OTP, TRANSACTION, EDIT_TRANSACTION, ACCOUNTS, EDIT_ACCOUNT, CATEGORIES, BUDGETS, DATA, DATA_HEALTH_AUDIT, REMINDERS, APPEARANCE, ABOUT, ADD_LOAN, EDIT_LOAN, ADD_OWED, CARD_PAYMENT, LOAN_OWED_CHOOSER, FIXED_DEPOSITS, RECURRING_TRANSACTIONS, IMPORT_STATEMENT, SHARED_EXPENSES, PERSON_LEDGER_DETAIL, NET_WORTH_BREAKDOWN, TRANSACTION_DRAFTS, EDIT_DRAFT, NOTIFICATION_AUTO_DRAFT, TEST_PARSER_SANDBOX }
 
@@ -372,6 +373,10 @@ fun SpendTrackApp(
             "add_transfer" -> {
                 transactionInitialType = TransactionType.TRANSFER
                 overlay = Overlay.TRANSACTION
+                onWidgetActionConsumed()
+            }
+            WIDGET_ACTION_ADD_OWED -> {
+                overlay = Overlay.ADD_OWED
                 onWidgetActionConsumed()
             }
             "add_transaction" -> {
@@ -639,28 +644,30 @@ fun SpendTrackApp(
                             overlay = otpReturnOverlay
                         },
                     )
-                    Overlay.TRANSACTION -> AddTransactionScreen(
-                        accounts = accounts,
-                        categories = categories,
-                        initialType = transactionInitialType,
-                        defaultAccountId = defaultAccountId,
-                        onSaved = {
-                            viewModel.addTransaction(it)
-                            transactionInitialType = TransactionType.EXPENSE
-                            overlay = Overlay.NONE
-                        },
-                        onCancel = {
-                            transactionInitialType = TransactionType.EXPENSE
-                            overlay = Overlay.NONE
-                        },
-                        onSaveRecurring = {
-                            viewModel.addRecurringTransaction(it)
-                            transactionInitialType = TransactionType.EXPENSE
-                            overlay = Overlay.NONE
-                        },
-                        owedParticipants = activeOwedParticipants,
-                        onCreatePerson = viewModel::createPerson
-                    )
+                    Overlay.TRANSACTION -> key(transactionInitialType) {
+                        AddTransactionScreen(
+                            accounts = accounts,
+                            categories = categories,
+                            initialType = transactionInitialType,
+                            defaultAccountId = defaultAccountId,
+                            onSaved = {
+                                viewModel.addTransaction(it)
+                                transactionInitialType = TransactionType.EXPENSE
+                                overlay = Overlay.NONE
+                            },
+                            onCancel = {
+                                transactionInitialType = TransactionType.EXPENSE
+                                overlay = Overlay.NONE
+                            },
+                            onSaveRecurring = {
+                                viewModel.addRecurringTransaction(it)
+                                transactionInitialType = TransactionType.EXPENSE
+                                overlay = Overlay.NONE
+                            },
+                            owedParticipants = activeOwedParticipants,
+                            onCreatePerson = viewModel::createPerson
+                        )
+                    }
                     Overlay.EDIT_TRANSACTION -> {
                         val transaction = transactions.find { it.id == editingTransactionId }
                         if (transaction == null && transactionsSnapshot != null) {

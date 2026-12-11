@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/kartikdotgit/SpendWise/releases/latest">
-    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v2.6.3)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v3.0.0)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Offline--First-Local%20Room%20DB-black?style=for-the-badge" alt="Offline-First Local Room DB" />
@@ -153,15 +153,12 @@ Optionally capture transaction alerts directly on-device as drafts from allowlis
 
 ### Home Screen Widgets
 
-SpendWise includes five Material 3 Expressive Jetpack Glance widgets for your Android home screen:
+SpendWise includes two Material 3 Expressive home-screen widgets:
 
-1. **SpendWise Overview** — Resizable dashboard card showing today's spend, monthly spend vs. income, net worth, top budgets, and recent activity with quick-add shortcuts.
-2. **SpendWise Quick Actions** — Compact pill bar to jump straight into logging an Expense, Income, or Transfer.
-3. **SpendWise Quick Capture** — Hero-pill quick-capture layout with a prominent **Add Expense** button paired with **Income** and **Transfer** actions.
-4. **All Cards Limit Gauge** — Semi-circular utilization meter across all your credit cards showing the 30% recommended usage stop.
-5. **Credit Card Limit Gauge** — Configurable per-card meter gauge for tracking a single card's utilization at a glance.
+- **Review Drafts (4×2)** shows the pending count and latest draft. Tap the draft to review it, or use the arrow to view the full queue. App Lock hides draft details on the home screen.
+- **Quick Actions (2×2)** opens the Expense, Income, Transfer, and Owed forms from a grid of distinct shapes.
 
-When **Biometric Authentication** is enabled, all financial figures across widgets automatically mask themselves (`₹••••`) for privacy.
+Both widgets use Material You colors on Android 12 and later, with light and dark fallback palettes. Add the new widgets from the Android widget picker after upgrading.
 
 ---
 
@@ -186,7 +183,7 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdotgit/SpendWise/releases/latest) page:
 
-1. Download **`SpendWise.v2.6.3.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v3.0.0.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
 3. Launch **SpendWise** — works completely offline out of the box, with optional Cloud Sync in Settings.
 
@@ -240,7 +237,7 @@ app/src/main/java/com/spendtrack/app/
 │   ├── spending/                    # Date range, month & amount filtering
 │   ├── theme/                       # Material 3 Expressive light, dark & true black themes
 │   └── transactions/                # Add/Edit transaction & bill-splitting screen
-└── widget/                          # Jetpack Glance home screen widgets & card limit gauge renderer
+└── widget/                          # Jetpack Glance home screen widgets and refresh logic
 ```
 
 ---

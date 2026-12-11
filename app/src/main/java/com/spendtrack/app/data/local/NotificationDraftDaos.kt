@@ -8,6 +8,13 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class PendingDraftSummary(
+    val draftId: Long,
+    val label: String,
+    val amountPaise: Long,
+    val pendingCount: Int,
+)
+
 @Dao
 interface PendingTransactionDao {
     @Query("SELECT * FROM pending_transactions WHERE status = :status ORDER BY postedAt DESC, id DESC")
@@ -18,6 +25,22 @@ interface PendingTransactionDao {
 
     @Query("SELECT COUNT(*) FROM pending_transactions WHERE status = 'PENDING'")
     fun observePendingCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT id AS draftId,
+          COALESCE(NULLIF(TRIM(merchantName), ''), (
+            SELECT name FROM accounts WHERE accounts.id = matchedAccountId AND deletedAt IS NULL
+          ), '') AS label,
+          amount AS amountPaise,
+          (SELECT COUNT(*) FROM pending_transactions WHERE status = 'PENDING') AS pendingCount
+        FROM pending_transactions
+        WHERE status = 'PENDING'
+        ORDER BY postedAt DESC, id DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getPendingDraftSummary(): PendingDraftSummary?
 
     @Query("SELECT * FROM pending_transactions WHERE id = :id")
     suspend fun getById(id: Long): PendingTransactionEntity?

@@ -5,6 +5,15 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-11
+
+### Breaking Changes
+- Retired the Overview, Quick Actions, Quick Capture, All Cards Limit Gauge, and Credit Card Limit Gauge widgets. Add their replacements from the Android widget picker after upgrading.
+
+### Added
+- Added two Material 3 Expressive home-screen widgets with responsive layouts and light and dark palettes.
+- Review Drafts shows the pending count and links directly to the latest draft. Quick Actions opens Expense, Income, Transfer, and Owed forms in one tap.
+
 ## [2.6.3] - 2026-12-10
 
 ### Fixed

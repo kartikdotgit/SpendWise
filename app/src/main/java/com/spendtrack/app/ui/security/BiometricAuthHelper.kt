@@ -9,7 +9,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
 /**
- * Shared BiometricPrompt helper for MainActivity and exported activities such as widget configuration.
+ * Shared BiometricPrompt helper for unlocking SpendWise.
  * Prefers Class 3 (BIOMETRIC_STRONG) authentication when hardware supports it.
  */
 object BiometricAuthHelper {

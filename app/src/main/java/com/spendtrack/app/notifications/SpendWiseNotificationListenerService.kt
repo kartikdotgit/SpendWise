@@ -14,6 +14,7 @@ import com.spendtrack.app.notifications.island.BackfillProgressThrottler
 import com.spendtrack.app.notifications.island.IslandNotificationIds
 import com.spendtrack.app.notifications.island.IslandNotificationPreferences
 import com.spendtrack.app.notifications.island.LiveUpdateNotificationHelper
+import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -488,6 +489,9 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
                 }
             }
             if (hadBurst) {
+                if (burstCaptured.any { it is CaptureResult.Created || it is CaptureResult.Merged }) {
+                    SpendTrackWidgetUpdater.updateReviewDrafts(appContext)
+                }
                 if (IslandNotificationPreferences.isEnabled(appContext)) {
                     val hasNewDraft = burstCaptured.any { it is CaptureResult.Created }
                     DraftNotificationHelper.syncUnifiedDraftQueue(
@@ -592,6 +596,9 @@ class SpendWiseNotificationListenerService : NotificationListenerService() {
     }
 
     private suspend fun notifyDraftIfNeeded(appContext: Context, result: CaptureResult) {
+        if (result is CaptureResult.Created || result is CaptureResult.Merged) {
+            serviceScope.launch { SpendTrackWidgetUpdater.updateReviewDrafts(appContext) }
+        }
         NotificationListenerCoordinator.dispatchDraftNotification(result) { draft, _, isMergedUpdate ->
             DraftNotificationHelper.showOrUpdateDraftNotificationUnlocked(
                 context = appContext,

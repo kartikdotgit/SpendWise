@@ -30,6 +30,7 @@ import com.spendtrack.app.ui.security.BiometricPreferences
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.first
+import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 
 internal data class DraftNotificationPresentation(
     val title: String,
@@ -168,6 +169,7 @@ object DraftNotificationHelper {
             active.filter { it in ids }.forEach { cancelNotificationById(context, it) }
             syncUnifiedDraftQueueUnlocked(context, db, allowReFloat = false)
         }
+        SpendTrackWidgetUpdater.updateReviewDrafts(context)
     }
 
     suspend fun syncPrivacy(context: Context, allowReFloat: Boolean = false) = supervisorScope {

@@ -1,0 +1,16 @@
+<resources>
+    <color name="widget_shell">#282C3C</color>
+    <color name="widget_on_surface">#EEF0FA</color>
+    <color name="widget_on_surface_variant">#C7CADB</color>
+    <color name="widget_draft_card">#363B4E</color>
+    <color name="widget_badge">#BEC5FF</color>
+    <color name="widget_on_badge">#1B234A</color>
+    <color name="widget_expense">#394879</color>
+    <color name="widget_on_expense">#E2E7FF</color>
+    <color name="widget_income">#5D3B53</color>
+    <color name="widget_on_income">#FFD8EC</color>
+    <color name="widget_transfer">#4A4D56</color>
+    <color name="widget_on_transfer">#E6E6EB</color>
+    <color name="widget_owed">#4D5263</color>
+    <color name="widget_on_owed">#E3E2F4</color>
+</resources>

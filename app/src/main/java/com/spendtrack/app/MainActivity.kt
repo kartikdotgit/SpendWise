@@ -42,7 +42,6 @@ import com.spendtrack.app.ui.security.BiometricPreferences
 import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.theme.resolveSpendTrackColorScheme
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
-import com.spendtrack.app.widget.WidgetDateRefreshWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -175,7 +174,6 @@ class MainActivity : FragmentActivity() {
         }
         lifecycleScope.launch(Dispatchers.Default) {
             ReminderWorker.schedule(applicationContext)
-            WidgetDateRefreshWorker.schedule(applicationContext)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)

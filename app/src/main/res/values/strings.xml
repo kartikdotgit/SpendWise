@@ -1,13 +1,25 @@
 <resources>
-    <string name="widget_spendtrack_name">SpendWise Overview</string>
-    <string name="widget_spendtrack_description">Glanceable spending, net worth, and quick transaction capture in Material 3 Expressive style.</string>
-    <string name="widget_quick_actions_name">SpendWise Quick Actions</string>
-    <string name="widget_quick_actions_description">One-tap quick access to record expenses, income, and transfers.</string>
-    <string name="widget_gemini_actions_name">SpendWise Quick Capture</string>
-    <string name="widget_gemini_actions_description">Gemini-style pill widget with Add Expense hero pill and Income &amp; Transfer buttons.</string>
-    <string name="widget_all_cards_gauge_name">All Cards Limit Gauge</string>
-    <string name="widget_all_cards_gauge_description">Meter gauge showing combined credit card limit usage against the 30% recommended stop.</string>
-    <string name="widget_specific_card_gauge_name">Credit Card Limit Gauge</string>
-    <string name="widget_specific_card_gauge_description">Select a credit card to track its limit usage against the 30% recommended stop on a meter gauge.</string>
+    <string name="widget_review_drafts_name">Review drafts</string>
+    <string name="widget_review_drafts_description">See how many transaction drafts are pending and open the latest one.</string>
+    <string name="widget_quick_actions_name">Quick actions</string>
+    <string name="widget_quick_actions_description">Log an expense, income, transfer, or IOU from your home screen.</string>
+    <string name="widget_open_drafts">Open draft review</string>
+    <string name="widget_to_review">To review</string>
+    <string name="widget_draft_latest">Latest draft</string>
+    <string name="widget_draft_unknown">Transaction draft</string>
+    <string name="widget_drafts_empty">All caught up</string>
+    <string name="widget_drafts_empty_detail">No pending drafts</string>
+    <string name="widget_locked">Locked</string>
+    <string name="widget_open_to_unlock">Open SpendWise to unlock</string>
+    <string name="widget_unavailable">Drafts unavailable</string>
+    <string name="widget_try_again">Open drafts to try again</string>
+    <string name="widget_expense">Expense</string>
+    <string name="widget_income">Income</string>
+    <string name="widget_transfer">Transfer</string>
+    <string name="widget_owed">Owed</string>
+    <string name="widget_add_expense">Add expense</string>
+    <string name="widget_add_income">Add income</string>
+    <string name="widget_add_transfer">Add transfer</string>
+    <string name="widget_add_owed">Add an IOU</string>
     <string name="notification_listener_label">SpendWise Auto-Draft Listener</string>
 </resources>

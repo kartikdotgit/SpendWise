@@ -909,6 +909,16 @@ class FakeSpendTrackDatabase(
         override fun observeAll(): Flow<List<PendingTransactionEntity>> = pendingTransactionsFlow
         override fun observePendingCount(): Flow<Int> =
             pendingTransactionsFlow.map { list -> list.count { it.status == PendingTransactionStatus.PENDING } }
+        override suspend fun getPendingDraftSummary(): PendingDraftSummary? {
+            val pending = pendingTransactionsList.filter { it.status == PendingTransactionStatus.PENDING }
+            val latest = pending.maxWithOrNull(
+                compareBy<PendingTransactionEntity> { it.postedAt }.thenBy { it.id },
+            ) ?: return null
+            val label = latest.merchantName.trim().ifBlank {
+                latest.matchedAccountId?.let { accounts().getById(it)?.name }.orEmpty()
+            }
+            return PendingDraftSummary(latest.id, label, latest.amountPaise, pending.size)
+        }
         override suspend fun getById(id: Long): PendingTransactionEntity? =
             pendingTransactionsList.firstOrNull { it.id == id }
         override suspend fun findByUtr(utrOrRef: String): PendingTransactionEntity? =

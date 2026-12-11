@@ -1,6 +1,9 @@
 package com.spendtrack.app.ui.widget
 
-import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.PendingTransactionEntity
+import com.spendtrack.app.data.local.PendingTransactionStatus
+import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.ui.MAX_NAV_BAR_TABS
 import com.spendtrack.app.ui.MIN_NAV_BAR_TABS
 import com.spendtrack.app.ui.TOP_LEVEL_PAGER_ROUTE
@@ -16,9 +19,8 @@ import com.spendtrack.app.ui.sanitizeNavBarDestinationRoutes
 import com.spendtrack.app.ui.toggleNavBarDestination
 import com.spendtrack.app.ui.topLevelIndexForRoute
 import com.spendtrack.app.ui.topLevelRouteForIndex
-import com.spendtrack.app.widget.WidgetBudgetItem
-import com.spendtrack.app.widget.WidgetDataProvider
-import com.spendtrack.app.widget.WidgetTransaction
+import com.spendtrack.app.widget.formatDraftAmount
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,22 +42,38 @@ class WidgetAndDomainFormattingTest {
     }
 
     @Test
-    fun widgetDataProvider_formatsLockedAndCompactMoneyAndModelDefaults() {
-        assertEquals("₹••••", WidgetDataProvider.formatMoney(50_000_00L, isLocked = true))
-        assertEquals("₹••••", WidgetDataProvider.formatCompactMoney(50_000_00L, isLocked = true))
+    fun draftAmounts_keepPaiseAndFitLargeAmounts() {
+        assertEquals("₹1", formatDraftAmount(100L))
+        assertEquals("₹0.50", formatDraftAmount(50L))
+        assertEquals("₹99,999", formatDraftAmount(99_999_00L))
+        assertEquals("₹2.5L", formatDraftAmount(2_50_000_00L))
+        assertEquals("₹1.5Cr", formatDraftAmount(1_50_00_000_00L))
+    }
 
-        assertEquals("₹1,500", WidgetDataProvider.formatMoney(1_499_60L, isLocked = false))
-        assertEquals("−₹250", WidgetDataProvider.formatMoney(-250_00L, isLocked = false))
+    @Test
+    fun draftSummary_usesLatestPendingIdAndFallsBackToItsAccountLabel() = runTest {
+        val database = FakeSpendTrackDatabase()
+        val drafts = database.pendingTransactions()
+        assertNull(drafts.getPendingDraftSummary())
+        val accountId = database.accounts().insert(AccountEntity(name = "Bank account"))
+        val draft = PendingTransactionEntity(
+            rawTitle = "",
+            rawText = "",
+            sourcePackage = "test",
+            postedAt = 10,
+            amountPaise = 100,
+            merchantName = "Earlier",
+        )
+        drafts.insert(draft)
+        drafts.insert(draft.copy(postedAt = 20, merchantName = "Same time, lower ID"))
+        val latestId = drafts.insert(draft.copy(postedAt = 20, merchantName = " ", matchedAccountId = accountId))
+        drafts.insert(draft.copy(postedAt = 30, status = PendingTransactionStatus.APPROVED))
 
-        assertEquals("₹1.5Cr", WidgetDataProvider.formatCompactMoney(1_50_00_000_00L))
-        assertEquals("₹2.5L", WidgetDataProvider.formatCompactMoney(2_50_000_00L))
-        assertEquals("−₹12.5K", WidgetDataProvider.formatCompactMoney(-12_500_00L))
-        assertEquals("₹999", WidgetDataProvider.formatCompactMoney(999_00L))
-
-        val overBudget = WidgetBudgetItem("Dining", spentPaise = 1_200_00L, budgetPaise = 1_000_00L, progress = 1f, percentFormatted = "120%")
-        assertTrue(overBudget.isOverBudget)
-        val widgetTx = WidgetTransaction(1L, "Coffee", "Dining", 250_00L, isExpense = true, dateText = "Today")
-        assertEquals(TransactionType.EXPENSE, widgetTx.transactionType)
+        val summary = requireNotNull(drafts.getPendingDraftSummary())
+        assertEquals(latestId, summary.draftId)
+        assertEquals("Bank account", summary.label)
+        assertEquals(3, summary.pendingCount)
+        assertEquals(100L, summary.amountPaise)
     }
 
     @Test

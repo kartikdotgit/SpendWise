@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_review_drafts_description"
+    android:minWidth="250dp"
+    android:minHeight="112dp"
+    android:minResizeWidth="220dp"
+    android:minResizeHeight="112dp"
+    android:maxResizeWidth="410dp"
+    android:maxResizeHeight="188dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:initialLayout="@layout/widget_loading"
+    android:previewImage="@drawable/ic_spendtrack"
+    android:previewLayout="@layout/widget_review_drafts_preview" />
