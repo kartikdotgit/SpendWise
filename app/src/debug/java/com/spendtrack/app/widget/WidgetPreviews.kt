@@ -17,7 +17,7 @@ import com.spendtrack.app.R
 private fun ReviewDraftsPreview() = WidgetPickerPreview(R.layout.widget_review_drafts_preview)
 
 @Preview(name = "Quick actions · Light", widthDp = 176, heightDp = 176, uiMode = Configuration.UI_MODE_NIGHT_NO)
-@Preview(name = "Quick actions · Dark · 1.3×", widthDp = 176, heightDp = 176,
+@Preview(name = "Quick actions · Wide · Dark · 1.3×", widthDp = 196, heightDp = 146,
     uiMode = Configuration.UI_MODE_NIGHT_YES, fontScale = 1.3f)
 @Composable
 private fun QuickActionsPreview() = WidgetPickerPreview(R.layout.widget_quick_actions_preview)

@@ -5,8 +5,9 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="16dp"
+    android:padding="14dp"
     android:background="@drawable/bg_widget_shell"
+    android:backgroundTint="@color/widget_shell"
     tools:ignore="HardcodedText">
     <LinearLayout
         android:layout_width="match_parent"
@@ -28,8 +29,8 @@
         <FrameLayout
             android:layout_width="36dp"
             android:layout_height="36dp"
-            android:background="@drawable/bg_tile_circle"
-            android:backgroundTint="@color/widget_owed">
+            android:background="@drawable/bg_tile_pill"
+            android:backgroundTint="@color/widget_draft_action">
             <ImageView
                 android:layout_width="18dp"
                 android:layout_height="18dp"
@@ -40,23 +41,26 @@
     </LinearLayout>
     <FrameLayout
         android:layout_width="1dp"
-        android:layout_height="12dp" />
+        android:layout_height="8dp" />
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="84dp"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
         <LinearLayout
-            android:layout_width="84dp"
-            android:layout_height="84dp"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
             android:orientation="vertical"
             android:gravity="center"
-            android:background="@drawable/bg_cookie_badge">
+            android:background="@drawable/bg_cookie_badge"
+            android:backgroundTint="@color/widget_badge">
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="2"
+                android:text="4"
                 android:textColor="@color/widget_on_badge"
-                android:textSize="30sp"
+                android:textSize="28sp"
                 android:fontFamily="sans-serif"
                 android:includeFontPadding="false"
                 android:maxLines="1"
@@ -80,12 +84,14 @@
             android:layout_height="1dp" />
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="84dp"
+            android:layout_height="match_parent"
             android:orientation="vertical"
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:paddingHorizontal="14dp"
-            android:background="@drawable/bg_widget_draft_card">
+            android:paddingVertical="12dp"
+            android:background="@drawable/bg_draft_card"
+            android:backgroundTint="@color/widget_draft_card">
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -101,7 +107,7 @@
                 android:layout_height="wrap_content"
                 android:text="Xx1017"
                 android:textColor="@color/widget_on_surface"
-                android:textSize="16sp"
+                android:textSize="15sp"
                 android:fontFamily="sans-serif"
                 android:includeFontPadding="false"
                 android:maxLines="1"
@@ -110,10 +116,11 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="₹1"
-                android:textColor="@color/widget_on_surface"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium"
+                android:text="₹50"
+                android:textColor="@color/widget_draft_amount"
+                android:textSize="18sp"
+                android:fontFamily="sans-serif"
+                android:textStyle="bold"
                 android:includeFontPadding="false"
                 android:maxLines="1"
                 android:ellipsize="end"

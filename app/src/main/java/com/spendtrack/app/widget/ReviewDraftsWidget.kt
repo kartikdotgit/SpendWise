@@ -3,7 +3,6 @@ package com.spendtrack.app.widget
 import android.content.Context
 import android.util.TypedValue
 import android.widget.RemoteViews
-import androidx.annotation.LayoutRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -32,6 +31,7 @@ import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxHeight
@@ -82,16 +82,14 @@ internal fun ReviewDraftsContent(state: ReviewDraftsUiState) {
     val size = LocalSize.current
     val full = size.height >= 164.dp
     val compact = size.height < 136.dp
-    val horizontalPadding = if (full) 16.dp else 12.dp
-    val verticalPadding = if (full) 16.dp else if (compact) 6.dp else 10.dp
-    val gap = if (full) 12.dp else if (compact) 4.dp else 8.dp
-    val badgeSize = if (full) 84.dp else if (compact) 60.dp else 68.dp
+    val verticalPadding = if (full) 14.dp else if (compact) 6.dp else 10.dp
+    val headerGap = if (full) 8.dp else 4.dp
+    val badgeSize = if (full) 88.dp else if (compact) 60.dp else 72.dp
 
     Column(
         modifier = GlanceModifier.fillMaxSize().appWidgetBackground()
             .widgetShape(R.drawable.bg_widget_shell, palette.shell)
-            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-        verticalAlignment = Alignment.Vertical.CenterVertically,
+            .padding(horizontal = 14.dp, vertical = verticalPadding),
     ) {
         Row(
             modifier = GlanceModifier.fillMaxWidth().height(36.dp),
@@ -100,7 +98,7 @@ internal fun ReviewDraftsContent(state: ReviewDraftsUiState) {
             WidgetText(context.getString(R.string.widget_review_drafts_name), palette.onSurface, 16.sp,
                 FontWeight.Bold, GlanceModifier.defaultWeight())
             Box(
-                modifier = GlanceModifier.size(36.dp).widgetShape(R.drawable.bg_tile_circle, palette.owed.container)
+                modifier = GlanceModifier.size(36.dp).widgetShape(R.drawable.bg_tile_pill, palette.draftAction.container)
                     .clickable(actionStartActivity(widgetLaunchIntent(context, DraftNotificationHelper.ACTION_OPEN_DRAFTS))),
                 contentAlignment = Alignment.Center,
             ) {
@@ -108,12 +106,15 @@ internal fun ReviewDraftsContent(state: ReviewDraftsUiState) {
                     ImageProvider(R.drawable.ic_widget_north_east),
                     contentDescription = context.getString(R.string.widget_open_drafts),
                     modifier = GlanceModifier.size(18.dp),
-                    colorFilter = ColorFilter.tint(ColorProvider(palette.owed.content)),
+                    colorFilter = ColorFilter.tint(ColorProvider(palette.draftAction.content)),
                 )
             }
         }
-        Spacer(GlanceModifier.height(gap))
-        Row(modifier = GlanceModifier.fillMaxWidth().height(badgeSize)) {
+        Spacer(GlanceModifier.height(headerGap))
+        Row(
+            modifier = GlanceModifier.defaultWeight().fillMaxWidth(),
+            verticalAlignment = Alignment.Vertical.CenterVertically,
+        ) {
             DraftBadge(state, palette.badge, full, badgeSize)
             Spacer(GlanceModifier.width(if (compact) 8.dp else 10.dp))
             DraftCard(state, palette, compact, full, GlanceModifier.defaultWeight().fillMaxHeight())
@@ -124,30 +125,46 @@ internal fun ReviewDraftsContent(state: ReviewDraftsUiState) {
 @Composable
 private fun DraftBadge(state: ReviewDraftsUiState, tone: WidgetTone, full: Boolean, size: Dp) {
     val context = LocalContext.current
-    Column(
-        modifier = GlanceModifier.size(size).widgetShape(
-            if (full) R.drawable.bg_cookie_badge else R.drawable.bg_badge_compact, tone.container,
-        ),
-        horizontalAlignment = Alignment.Horizontal.CenterHorizontally,
-        verticalAlignment = Alignment.Vertical.CenterVertically,
-    ) {
+    Box(modifier = GlanceModifier.size(size), contentAlignment = Alignment.Center) {
+        // Reserve this first layer for the drawable. Native Glance text sits in the foreground.
+        Image(
+            provider = ImageProvider(R.drawable.bg_cookie_badge),
+            contentDescription = null,
+            modifier = GlanceModifier.fillMaxSize(),
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.tint(ColorProvider(tone.container)),
+        )
         if (state is ReviewDraftsUiState.Pending) {
             val shortCount = if (state.count > 999) "999+" else state.count.toString()
             val countSize = when {
-                shortCount.length == 4 -> 18f
-                full -> 30f
-                else -> 22f
+                shortCount.length == 4 -> 18.sp
+                full -> 28.sp
+                else -> 22.sp
             }
-            TabularNumber(shortCount, tone.content, countSize, layout = R.layout.widget_tabular_count)
-            WidgetText(context.getString(R.string.widget_to_review), tone.content.copy(alpha = 0.9f), 11.sp)
+            Column(
+                horizontalAlignment = Alignment.Horizontal.CenterHorizontally,
+                verticalAlignment = Alignment.Vertical.CenterVertically,
+            ) {
+                WidgetText(shortCount, tone.content, countSize, FontWeight.Bold)
+                WidgetText(
+                    context.getString(R.string.widget_to_review),
+                    tone.content.copy(alpha = 0.9f),
+                    11.sp,
+                    FontWeight.Medium,
+                )
+            }
         } else {
             val icon = when (state) {
                 ReviewDraftsUiState.Empty -> R.drawable.ic_widget_check
                 ReviewDraftsUiState.Locked -> R.drawable.ic_widget_lock
                 else -> R.drawable.ic_widget_info
             }
-            Image(ImageProvider(icon), contentDescription = null, modifier = GlanceModifier.size(24.dp),
-                colorFilter = ColorFilter.tint(ColorProvider(tone.content)))
+            Image(
+                provider = ImageProvider(icon),
+                contentDescription = null,
+                modifier = GlanceModifier.size(24.dp),
+                colorFilter = ColorFilter.tint(ColorProvider(tone.content)),
+            )
         }
     }
 }
@@ -171,7 +188,7 @@ private fun DraftCard(
     }
 
     Column(
-        modifier = modifier.widgetShape(R.drawable.bg_widget_draft_card, palette.draftCard)
+        modifier = modifier.widgetShape(R.drawable.bg_draft_card, palette.draftCard)
             .clickable(actionStartActivity(intent))
             .padding(horizontal = if (full) 14.dp else 10.dp, vertical = verticalPadding),
         verticalAlignment = Alignment.Vertical.CenterVertically,
@@ -179,15 +196,15 @@ private fun DraftCard(
         if (state is ReviewDraftsUiState.Pending) {
             WidgetText(context.getString(R.string.widget_draft_latest), palette.onSurfaceVariant, 11.sp)
             WidgetText(state.label.ifBlank { context.getString(R.string.widget_draft_unknown) },
-                palette.onSurface, if (compact) 13.sp else 16.sp, FontWeight.Bold)
-            TabularNumber(formatDraftAmount(state.amountPaise), palette.onSurface, if (compact) 12f else 15f)
+                palette.onSurface, if (compact) 13.sp else 15.sp, FontWeight.Bold)
+            TabularNumber(formatDraftAmount(state.amountPaise), palette.draftAmount, if (compact) 13f else 18f)
         } else {
             val (title, detail) = when (state) {
                 ReviewDraftsUiState.Empty -> R.string.widget_drafts_empty to R.string.widget_drafts_empty_detail
                 ReviewDraftsUiState.Locked -> R.string.widget_locked to R.string.widget_open_to_unlock
                 else -> R.string.widget_unavailable to R.string.widget_try_again
             }
-            WidgetText(context.getString(title), palette.onSurface, if (compact) 13.sp else 16.sp, FontWeight.Bold)
+            WidgetText(context.getString(title), palette.onSurface, if (compact) 13.sp else 15.sp, FontWeight.Bold)
             WidgetText(context.getString(detail), palette.onSurfaceVariant, 11.sp)
         }
     }
@@ -198,10 +215,9 @@ private fun TabularNumber(
     value: String,
     color: Color,
     sizeSp: Float,
-    @LayoutRes layout: Int = R.layout.widget_tabular_number,
 ) {
     val context = LocalContext.current
-    val views = RemoteViews(context.packageName, layout).apply {
+    val views = RemoteViews(context.packageName, R.layout.widget_tabular_number).apply {
         setTextViewText(R.id.widget_number, value)
         setTextColor(R.id.widget_number, color.toArgb())
         setTextViewTextSize(R.id.widget_number, TypedValue.COMPLEX_UNIT_SP, sizeSp)

@@ -1,16 +1,19 @@
 <resources>
-    <color name="widget_shell">#282C3C</color>
-    <color name="widget_on_surface">#EEF0FA</color>
-    <color name="widget_on_surface_variant">#C7CADB</color>
-    <color name="widget_draft_card">#363B4E</color>
-    <color name="widget_badge">#BEC5FF</color>
-    <color name="widget_on_badge">#1B234A</color>
-    <color name="widget_expense">#394879</color>
-    <color name="widget_on_expense">#E2E7FF</color>
-    <color name="widget_income">#5D3B53</color>
+    <color name="widget_shell">#1B1D26</color>
+    <color name="widget_on_surface">#F2F4FC</color>
+    <color name="widget_on_surface_variant">#A6ACC4</color>
+    <color name="widget_draft_card">#2B2F3F</color>
+    <color name="widget_draft_amount">#BAC3FF</color>
+    <color name="widget_draft_action">#363B50</color>
+    <color name="widget_on_draft_action">#E3E6F8</color>
+    <color name="widget_badge">#BAC3FF</color>
+    <color name="widget_on_badge">#141D48</color>
+    <color name="widget_expense">#344478</color>
+    <color name="widget_on_expense">#E4E8FF</color>
+    <color name="widget_income">#633552</color>
     <color name="widget_on_income">#FFD8EC</color>
-    <color name="widget_transfer">#4A4D56</color>
-    <color name="widget_on_transfer">#E6E6EB</color>
-    <color name="widget_owed">#4D5263</color>
-    <color name="widget_on_owed">#E3E2F4</color>
+    <color name="widget_transfer">#323642</color>
+    <color name="widget_on_transfer">#E5E7F0</color>
+    <color name="widget_owed">#47446B</color>
+    <color name="widget_on_owed">#E6E3FF</color>
 </resources>

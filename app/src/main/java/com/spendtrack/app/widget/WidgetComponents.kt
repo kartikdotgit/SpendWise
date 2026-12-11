@@ -43,6 +43,8 @@ internal data class WidgetPalette(
     val onSurface: Color,
     val onSurfaceVariant: Color,
     val draftCard: Color,
+    val draftAmount: Color,
+    val draftAction: WidgetTone,
     val badge: WidgetTone,
     val expense: WidgetTone,
     val income: WidgetTone,
@@ -56,11 +58,13 @@ internal fun widgetPalette(context: Context): WidgetPalette {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val colors = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         return WidgetPalette(
-            shell = colors.surfaceContainerHigh,
+            shell = if (dark) colors.surfaceContainer else colors.surfaceContainerHigh,
             onSurface = colors.onSurface,
             onSurfaceVariant = colors.onSurfaceVariant,
             draftCard = if (dark) colors.surfaceContainerHighest else colors.surfaceContainerLowest,
-            badge = WidgetTone(colors.secondary, colors.onSecondary),
+            draftAmount = colors.primary,
+            draftAction = WidgetTone(colors.secondaryContainer, colors.onSecondaryContainer),
+            badge = WidgetTone(colors.primary, colors.onPrimary),
             expense = WidgetTone(colors.primaryContainer, colors.onPrimaryContainer),
             income = WidgetTone(colors.tertiaryContainer, colors.onTertiaryContainer),
             transfer = WidgetTone(colors.surfaceVariant, colors.onSurfaceVariant),
@@ -74,6 +78,8 @@ internal fun widgetPalette(context: Context): WidgetPalette {
         onSurface = color(R.color.widget_on_surface),
         onSurfaceVariant = color(R.color.widget_on_surface_variant),
         draftCard = color(R.color.widget_draft_card),
+        draftAmount = color(R.color.widget_draft_amount),
+        draftAction = WidgetTone(color(R.color.widget_draft_action), color(R.color.widget_on_draft_action)),
         badge = WidgetTone(color(R.color.widget_badge), color(R.color.widget_on_badge)),
         expense = WidgetTone(color(R.color.widget_expense), color(R.color.widget_on_expense)),
         income = WidgetTone(color(R.color.widget_income), color(R.color.widget_on_income)),
@@ -85,8 +91,9 @@ internal fun widgetPalette(context: Context): WidgetPalette {
 internal fun GlanceModifier.widgetShape(
     @DrawableRes shape: Int,
     color: Color,
-    scale: ContentScale = ContentScale.FillBounds,
-): GlanceModifier = background(ImageProvider(shape), scale, ColorFilter.tint(ColorProvider(color)))
+): GlanceModifier = background(
+    ImageProvider(shape), ContentScale.FillBounds, ColorFilter.tint(ColorProvider(color)),
+)
 
 @Composable
 internal fun WidgetText(
