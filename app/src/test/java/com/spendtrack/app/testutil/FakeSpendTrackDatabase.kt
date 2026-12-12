@@ -72,8 +72,10 @@ class FakeSpendTrackDatabase(
     private val syncMetadataFlow = MutableStateFlow<List<SyncMetadataEntity>>(emptyList())
     private val pendingSyncCountFlow = MutableStateFlow(0)
 
+    internal var beforeTransactionInsert: (TransactionEntity) -> Unit = {}
+
     // Transaction / rollback state
-    private data class Snapshot(
+    internal data class Snapshot(
         val accounts: List<AccountEntity>,
         val categories: List<CategoryEntity>,
         val transactions: List<TransactionEntity>,
@@ -100,7 +102,7 @@ class FakeSpendTrackDatabase(
     private val txSuccessStack = ArrayDeque<Boolean>()
     private var anyNestedFailed = false
 
-    private fun captureSnapshot() = Snapshot(
+    internal fun captureSnapshot() = Snapshot(
         accounts = accountsList.toList(),
         categories = categoriesList.toList(),
         transactions = transactionsList.toList(),
@@ -389,6 +391,7 @@ class FakeSpendTrackDatabase(
 
         override fun observeAll(): Flow<List<TransactionEntity>> = transactionsFlow
         override suspend fun insert(entity: TransactionEntity): Long {
+            beforeTransactionInsert(entity)
             val id = nextId(transactionsList, transactionsList.map { it.id }, entity.id)
             check(transactionsList.none { it.id == id }) { "PRIMARY KEY constraint failed: transactions.id ($id)" }
             checkUniqueSyncIdOnInsert(transactionsList, entity.syncId, "transactions")

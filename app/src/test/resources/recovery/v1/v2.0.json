@@ -1,0 +1,27 @@
+{
+  "format": "spendtrack-backup",
+  "version": 1,
+  "accounts": [
+    {
+      "id": 41,
+      "name": "Archive wallet",
+      "bank": "Synthetic",
+      "masked": "",
+      "balance": 15000,
+      "card": false,
+      "minimumBalancePaise": 0,
+      "interestRateBps": 0,
+      "interestCalculationMethod": "DAILY",
+      "interestCreditFrequency": "QUARTERLY"
+    }
+  ],
+  "categories": [],
+  "transactions": [],
+  "budgets": [],
+  "loans": [],
+  "owed": [],
+  "cardPayments": [],
+  "fixedDeposits": [],
+  "recurringTransactions": [],
+  "recurringOccurrences": []
+}

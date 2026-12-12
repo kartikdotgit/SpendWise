@@ -1,0 +1,20 @@
+{
+  "format": "spendtrack-backup",
+  "version": 1,
+  "accounts": [],
+  "categories": [],
+  "transactions": [],
+  "budgets": [],
+  "loans": [],
+  "owed": [],
+  "settlementAllocations": [],
+  "people": [],
+  "cardPayments": [],
+  "fixedDeposits": [],
+  "recurringTransactions": [],
+  "recurringOccurrences": [],
+  "importHistory": [],
+  "pendingTransactions": [],
+  "merchantRules": [],
+  "mutedSenderRules": []
+}
