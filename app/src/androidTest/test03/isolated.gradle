@@ -1,0 +1,9 @@
+// Opt in only for the disposable TEST-03 build. No variant or dependency changes in normal builds.
+beforeProject { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            android.testBuildType = 'cloudTest'
+            android.sourceSets.cloudTest.manifest.srcFile('src/androidTest/test03/isolated.xml')
+        }
+    }
+}

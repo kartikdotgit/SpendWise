@@ -1,0 +1,135 @@
+package com.spendtrack.app.data.reliability
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.sync.SyncCoordinatorProvider
+import com.spendtrack.app.sync.SyncTables
+import com.spendtrack.app.testutil.Paise
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class RoomWriterTest {
+    // Separate Room pools avoid mistaking one instance's transaction executor for SQLite exclusion.
+    // Hold A after its bank write until B dispatches BEGIN. The third pool never joins either writer.
+    private suspend fun RoomLab.race(
+        bankAfterFirst: Long,
+        rejectSecond: Boolean = false,
+        first: suspend () -> Long,
+        second: suspend FinanceRepository.() -> Unit,
+    ): Long = coroutineScope {
+        val paused = CountDownLatch(1)
+        val attempted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val peer = open { if (paused.count == 0L) attempted.countDown() }
+        val reader = open()
+        val before = reader.snapshot()
+        var firstPost: Snapshot? = null
+        var secondPost: Snapshot? = null
+        try {
+            onWrite { table ->
+                if (db.openHelper.writableDatabase.inTransaction()) {
+                    if (table == SyncTables.ACCOUNTS && paused.count != 0L) {
+                        assertNotEquals(before, db.snapshot())
+                        paused.countDown()
+                        check(release.await(15, TimeUnit.SECONDS)) { "A not released" }
+                    }
+                    // Last mutation includes all preceding rows on A's own connection.
+                    firstPost = db.snapshot()
+                } else {
+                    check(peer.openHelper.writableDatabase.inTransaction())
+                    assertEquals(requireNotNull(firstPost), reader.snapshot())
+                    assertEquals(bankAfterFirst, reader.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+                    secondPost = peer.snapshot()
+                }
+            }
+            val a = async(Dispatchers.IO) { first() }
+            check(paused.await(15, TimeUnit.SECONDS)) { "A did not reach bank update" }
+            val b = async(Dispatchers.IO) { FinanceRepository(peer).second() }
+            check(attempted.await(15, TimeUnit.SECONDS)) { "B did not attempt BEGIN" }
+            assertFalse(b.isCompleted)
+            assertEquals(before, reader.snapshot())
+            release.countDown()
+            val id = a.await()
+            b.await()
+            val committed = requireNotNull(firstPost)
+            val final = if (rejectSecond) {
+                assertNull(secondPost)
+                committed
+            } else requireNotNull(secondPost)
+            assertEquals(final, reader.snapshot())
+            val bank = reader.scalar("SELECT balancePaise FROM accounts WHERE id=1")
+            if (rejectSecond) assertEquals(bankAfterFirst, bank)
+            report("writer A bank=$bankAfterFirst final=$bank snapshots ${before.digest()} -> ${committed.digest()} -> ${final.digest()}")
+            id
+        } finally {
+            release.countDown()
+            SyncCoordinatorProvider.reset()
+            reader.close()
+            peer.close()
+        }
+    }
+
+    @Test fun twoWritersKeepBothWalletEffects() = roomTest {
+        val tx = expense(1_200)
+        val id = race(bankAfterFirst = 9_300, first = { repo.addTransaction(transfer()) }) { addTransaction(tx) }
+        oracle.post("transfer", Paise(bank = -700, cardDebt = -700))
+        oracle.post("expense", Paise(bank = -1_200, spent = 1_200))
+        reopen(db.snapshot())
+        val rows = db.transactions().getAll()
+        assertEquals(2, rows.size)
+        assertEquals(2L, rows.single { it.id == id }.destinationAccountId)
+        assertEquals(tx.syncId, rows.single { it.id != id }.syncId)
+        checkMoney()
+    }
+
+    @Test fun settlementAndExpenseKeepAllocationAndCash() = roomTest {
+        val owed = dinner()
+        val tx = expense(300)
+        val id = race(bankAfterFirst = 6_000, first = { collect(owed) }) { addTransaction(tx) }
+        oracle.post("receipt", Paise.settlement(2_000))
+        oracle.post("expense", Paise(bank = -300, spent = 300))
+        reopen(db.snapshot())
+        assertEquals(3, db.transactions().getAll().size)
+        val link = db.settlementAllocations().getAll().single()
+        assertEquals(id, link.settlementTransactionId)
+        assertEquals(owed, link.owedId)
+        assertEquals(2_000L, link.appliedPaise)
+        checkMoney()
+    }
+
+    @Test fun invalidTransferDoesNotUndoCommittedWriter() = roomTest {
+        val invalid = transfer().copy(destinationAccountId = 1)
+        val tx = expense(1_200)
+        val id = race(bankAfterFirst = 8_800, rejectSecond = true, first = { repo.addTransaction(tx) }) {
+            try {
+                addTransaction(invalid)
+                fail("Accepted self-transfer")
+            } catch (failure: IllegalArgumentException) {
+                assertTrue(failure.message.orEmpty().contains("different"))
+            }
+        }
+        oracle.post("expense", Paise(bank = -1_200, spent = 1_200))
+        reopen(db.snapshot())
+        assertEquals(id, db.transactions().getAll().single().id)
+        checkMoney()
+    }
+
+    @Test fun sw03_metadataSavePreservesConcurrentExpense() = roomTest {
+        val edit = db.accounts().getById(1)!!.copy(name = "Renamed")
+        val tx = expense(1_200)
+        val id = race(bankAfterFirst = 8_800, first = { repo.addTransaction(tx) }) { updateAccount(edit) }
+        oracle.post("expense", Paise(bank = -1_200, spent = 1_200))
+        reopen(db.snapshot())
+        assertEquals("Renamed", db.accounts().getById(1)!!.name)
+        assertEquals(id, db.transactions().getAll().single().id)
+        assertEquals(1_200L, db.transactions().getById(id)!!.amountPaise)
+        checkMoney()
+    }
+}
