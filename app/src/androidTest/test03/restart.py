@@ -12,7 +12,10 @@ TEST = "com.spendtrack.app.data.reliability.RoomRestartTest#committedGraphSurviv
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="Owner-designated disposable test installation only")
-    parser.add_argument("boundary", choices=["interrupt", "commit"])
+    parser.add_argument("boundary", choices=[
+        "interrupt", "commit", "carry-current-cash", "carry-current-allocation",
+        "carry-legacy-cash", "carry-legacy-allocation",
+    ])
     args = parser.parse_args()
     token = str(uuid.uuid4())
     shell = ["adb", "-s", args.serial, "shell"]

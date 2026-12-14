@@ -1,0 +1,881 @@
+package com.spendtrack.app.data.repository
+
+import com.spendtrack.app.data.local.*
+import com.spendtrack.app.data.local.OwedDirection.*
+import com.spendtrack.app.data.local.TransactionType.*
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.sync.SyncStatus
+import com.spendtrack.app.testutil.MoneyOracle
+import com.spendtrack.app.testutil.Paise
+import com.spendtrack.app.ui.dashboard.NetWorthCalculator
+import com.spendtrack.app.ui.dashboard.TopBudgetsCalculator
+import java.lang.Math.addExact
+import java.lang.Math.negateExact
+import java.lang.Math.subtractExact
+import java.time.LocalDate
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+// Same commands and hand-worked assertions for the existing fake and RoomLab.
+// A Room checkpoint compares every column across close/reopen, so never cache the repository.
+internal class MutationLedger(
+    private val database: () -> SpendTrackDatabase,
+    val snapshot: () -> Any,
+    val trace: (String) -> Unit,
+) {
+    val db get() = database()
+    val repo get() = FinanceRepository(db)
+    val date = LocalDate.of(2026, 11, 5).toEpochDay()
+
+    suspend fun cash() = db.accounts().getById(1)!!.balancePaise
+    suspend fun tx(id: Long) = requireNotNull(db.transactions().getById(id))
+    suspend fun due() = db.owed().getAll().fold(0L) { net, row ->
+        if (row.direction == OWED_TO_ME) addExact(net, row.amountPaise) else subtractExact(net, row.amountPaise)
+    }
+
+    suspend fun summary() = PersonalLedgerCalculator.consolidateByPerson(
+        db.owed().getAll(), db.settlementAllocations().getAll()
+    ).single()
+
+    suspend fun mark(label: String): Any {
+        val state = snapshot()
+        val rows = db.owed().getAll().sortedBy { it.id }
+        val payments = db.transactions().getAll().sortedBy { it.id }
+        val links = db.settlementAllocations().getAll().sortedBy { it.id }
+        trace("$label bank=${cash()} card=${db.accounts().getById(2)!!.balancePaise} N=${due()} " +
+            "tx(id,type,amount,account,dest,source,excluded,keep,wallet,round,self)=" +
+            payments.map { listOf(it.id, it.type, it.amountPaise, it.accountId, it.destinationAccountId,
+                it.originalExpenseId, it.isExcludedFromCalculations, it.keepInAccountBalance,
+                it.affectsWalletBalance, it.isSettlementRoundoff, it.mySharePaise) } +
+            " owed(id,name,dir,left,original,repaid,source,linked,flag)=" +
+            rows.map { listOf(it.id, it.personName, it.direction, it.amountPaise, it.originalAmountPaise,
+                it.repaidAmountPaise, it.sourceTransactionId, it.linkedTransactionId, it.isSettlement) } +
+            " links(id,tx,owed,name,dir,amount,wallet)=" + links.map { listOf(it.id, it.settlementTransactionId,
+                it.owedId, it.personName, it.direction, it.appliedPaise, it.affectedAccountBalance) } +
+            " cards=" + db.cardPayments().getAll().map { it.id to it.transactionId })
+        val ids = payments.map { it.id }.toSet()
+        assertEquals(payments.size, payments.distinctBy { it.syncId }.size)
+        for (row in rows) {
+            assertEquals(row.originalAmountPaise, addExact(row.amountPaise, row.repaidAmountPaise))
+            assertTrue(row.amountPaise >= 0 && row.repaidAmountPaise >= 0)
+            listOfNotNull(row.sourceTransactionId, row.linkedTransactionId).forEach { assertTrue(it in ids) }
+        }
+        for (link in links) {
+            assertTrue(link.id > 0 && link.appliedPaise > 0)
+            assertTrue(link.settlementTransactionId in ids)
+            val target = rows.singleOrNull { it.id == link.owedId }
+            assertNotNull("Allocation #${link.id} points to missing obligation #${link.owedId}", target)
+            assertEquals(target!!.direction, link.direction)
+        }
+        return state
+    }
+
+    suspend fun money(bank: Long, net: Long = 0, card: Long = 10_000) {
+        assertEquals(listOf(bank, net, card), listOf(cash(), due(), db.accounts().getById(2)!!.balancePaise))
+    }
+
+    suspend fun reporting(personal: Long, earned: Long = 0) {
+        val transactions = db.transactions().getAll()
+        val spent = transactions.map { it.categoryId }.distinct().fold(0L) { sum, category ->
+            addExact(sum, TopBudgetsCalculator.calculateCategorySpendingPaise(transactions, category, "2026-11"))
+        }
+        val income = transactions.filter { it.type == INCOME && !it.isExcludedFromReports && it.recordAsIncome }
+            .fold(0L) { sum, tx -> addExact(sum, tx.amountPaise) }
+        assertEquals("personal spend and reportable income", personal to earned, spent to income)
+    }
+
+    suspend fun conserved(beforeBank: Long, beforeDue: Long, adjustment: Long = 0) {
+        val reduction = subtractExact(beforeDue, due())
+        val change = subtractExact(cash(), beforeBank)
+        assertEquals("signed reduction=$reduction bank delta=$change adjustment=$adjustment",
+            reduction, addExact(change, adjustment))
+    }
+
+    suspend fun reject(label: String, command: suspend () -> Unit) {
+        val before = snapshot()
+        val failure = runCatching { command() }.exceptionOrNull()
+        val after = mark("$label failure=$failure")
+        assertEquals(label, listOf(true, true), listOf(failure is IllegalArgumentException ||
+            failure is IllegalStateException || failure is ArithmeticException, before == after))
+    }
+
+    suspend fun inverseAgain(id: Long) {
+        val before = snapshot()
+        repo.deleteTransaction(id)
+        assertEquals("Replayed delete changed state", before, snapshot())
+    }
+
+    suspend fun row(id: Long, original: Long, paid: Long, direction: OwedDirection = OWED_TO_ME,
+                    name: String = "Ava"): OwedEntity {
+        val r = db.owed().getById(id)!!
+        assertEquals(listOf(id, name, direction, original, paid, subtractExact(original, paid)),
+            listOf(r.id, r.personName, r.direction, r.originalAmountPaise, r.repaidAmountPaise, r.amountPaise))
+        return r
+    }
+
+    // Signed values identify both the target and its direction, even for a zero total.
+    suspend fun allocations(id: Long, vararg expected: Pair<Long, Long>, wallet: Boolean = true, name: String = "Ava") {
+        val links = db.settlementAllocations().getByTransactionId(id)
+        assertEquals(expected.size, links.size)
+        assertEquals(expected.toMap(), links.associate {
+            assertEquals(id, it.settlementTransactionId)
+            assertEquals(name, it.personName)
+            assertEquals(wallet, it.affectedAccountBalance)
+            assertEquals(tx(id).dateEpochDay, it.dateEpochDay)
+            it.owedId to if (it.direction == OWED_TO_ME) it.appliedPaise else negateExact(it.appliedPaise)
+        })
+    }
+
+    suspend fun settlement(id: Long, signed: Long) {
+        val t = tx(id)
+        assertEquals(if (signed > 0) INCOME else EXPENSE, t.type)
+        assertEquals(signed, if (t.type == INCOME) t.amountPaise else negateExact(t.amountPaise))
+        assertEquals(1L, t.accountId)
+        assertTrue(t.isExcludedFromReports && t.affectsWalletBalance && !t.isSettlementRoundoff)
+        assertTrue(t.keepInAccountBalance || db.settlementAllocations().getByTransactionId(id).any { it.affectedAccountBalance })
+    }
+
+    fun entry(amount: Long, type: TransactionType = EXPENSE) = TransactionEntity(
+        dateEpochDay = date, description = "Dinner", amountPaise = amount, accountId = 1, categoryId = 0, type = type)
+
+    suspend fun dinner(): Long {
+        val source = repo.addTransaction(entry(6_000).copy(isShared = true, mySharePaise = 2_000, sharedWith = "Ava",
+            categoryId = db.categories().getAll().single { it.externalKey == "default_expense_food_dining" }.id))
+        val owed = db.owed().getBySourceTransactionId(source).single().id
+        mark("dinner")
+        money(4_000, 4_000)
+        assertEquals(source, row(owed, 4_000, 0).sourceTransactionId)
+        assertEquals(2_000L, tx(source).mySharePaise)
+        assertFalse(tx(source).isExcludedFromReports)
+        reporting(2_000)
+        return owed
+    }
+
+    suspend fun collect(owed: Long, amount: Long = 2_000): Long {
+        val id = repo.settleOwed(owed, amount, 1, date + 1)
+        mark("receipt A")
+        money(addExact(4_000, amount), subtractExact(4_000, amount))
+        assertEquals(row(owed, 4_000, amount).sourceTransactionId, tx(id).originalExpenseId)
+        settlement(id, amount)
+        reporting(2_000)
+        conserved(4_000, 4_000)
+        allocations(id, owed to amount)
+        return id
+    }
+
+    private fun magnitude(value: Long) = if (value < 0) negateExact(value) else value
+
+    suspend fun add(id: Long, signed: Long) = db.owed().insert(OwedEntity(
+        id = id, personName = "Ava", amountPaise = magnitude(signed),
+        originalAmountPaise = magnitude(signed), direction = if (signed > 0) OWED_TO_ME else I_OWE,
+        dateEpochDay = date))
+
+    suspend fun restoreLegacy(vararg origins: Pair<Long, Long>) {
+        val backup = BackupRepository(db)
+        val payload = JSONObject(backup.export())
+        assertEquals(1, payload.getInt("version"))
+        val rows = payload.getJSONArray("owed")
+        for ((carry, origin) in origins) {
+            val legacy = (0 until rows.length()).map { rows.getJSONObject(it) }.single { it.getLong("id") == carry }
+            assertEquals(origin, legacy.getLong("source"))
+            legacy.remove("source")
+            legacy.put("linkedTransactionId", origin).put("isSettlement", true)
+        }
+        backup.restore(payload.toString())
+        mark("v1 legacy")
+        for ((carry, origin) in origins) {
+            val restored = db.owed().getById(carry)!!
+            assertTrue(restored.isSettlement && restored.sourceTransactionId == null)
+            assertEquals(origin, restored.linkedTransactionId)
+        }
+    }
+
+    // Mirror the entire four-row seed for a paid advance. Keep the origin as real linked cash.
+    suspend fun advance(legacy: Boolean, outgoing: Boolean = false, mixed: Boolean = false): Long {
+        db.accounts().update(db.accounts().getById(1)!!.copy(balancePaise = 100_000))
+        val person = repo.createPerson("Ava")
+        fun signed(amount: Long) = if (outgoing) negateExact(amount) else amount
+        val original = listOf(400L, 4_650L, 10_000L, -10_000L).map(::signed)
+        original.forEachIndexed { i, amount -> add(i + 1L, amount) }
+        money(100_000, signed(5_050))
+        val id = repo.addTransaction(entry(10_000, if (outgoing) EXPENSE else INCOME).copy(dateEpochDay = date + 1))
+        val bank = if (outgoing) 90_000L else 110_000L
+        money(bank, signed(5_050))
+        repo.linkTransactionToSettlement(id, person)
+        mark("advance")
+        val carry = db.owed().getBySourceTransactionId(id).single()
+        assertEquals(5L, carry.id)
+        assertFalse(carry.isSettlement)
+        assertNull(carry.linkedTransactionId)
+        if (legacy) restoreLegacy(5L to id)
+        money(bank, signed(-4_950))
+        conserved(100_000, signed(5_050))
+        reporting(0)
+        settlement(id, signed(10_000))
+        if (!outgoing) assertFalse(tx(id).recordAsIncome)
+        allocations(id, 1L to original[0], 2L to original[1], 3L to original[2], 4L to original[3])
+        original.forEachIndexed { i, amount ->
+            row(i + 1L, magnitude(amount), magnitude(amount), if (amount > 0) OWED_TO_ME else I_OWE)
+        }
+        row(5, 4_950, 0, if (outgoing) OWED_TO_ME else I_OWE)
+        if (mixed) {
+            add(11, signed(-10_000))
+            add(12, signed(70_000))
+            money(bank, signed(55_050))
+            mark("mixed")
+        }
+        return id
+    }
+
+    suspend fun net(amount: Long) = repo.settlePersonNet("ava", amount, 1, date + 2)
+}
+
+internal abstract class MutationSequences {
+    abstract fun scenario(block: suspend MutationLedger.() -> Unit)
+
+    @Test fun ir02_equalReceiptsThenUndoOnlyTheSecond() = scenario {
+        val owed = dinner()
+        val a = collect(owed)
+        val b = repo.settleOwed(owed, 2_000, 1, date + 1)
+        mark("receipt B")
+        val both = cash() to due()
+        val links = db.settlementAllocations().getAll().map { it.settlementTransactionId to it.appliedPaise }
+        val payments = db.transactions().getAll().filter { it.originalExpenseId != null }
+        val repaid = db.owed().getById(owed)!!.repaidAmountPaise
+        repo.deleteTransaction(b)
+        mark("undo B")
+        inverseAgain(b)
+        assertEquals("A=$a B=$b links=$links", listOf(8_000L, 0L, 4_000L, true, 6_000L, 2_000L),
+            listOf(both.first, both.second, repaid, a != b, cash(), due()))
+        assertEquals(setOf(a to 2_000L, b to 2_000L), links.toSet())
+        assertEquals(2, payments.size)
+        assertTrue(payments.all { it.amountPaise == 2_000L && it.isExcludedFromReports && it.keepInAccountBalance })
+        row(owed, 4_000, 2_000)
+        allocations(a, owed to 2_000L)
+        assertNull(db.transactions().getById(b))
+    }
+
+    @Test fun ir02_equalReceiptsThenEditOnlyTheSecond() = scenario {
+        val owed = dinner()
+        val a = collect(owed)
+        val b = repo.settleOwed(owed, 2_000, 1, date + 1)
+        mark("receipt B")
+        val prior = cash()
+        repo.updateTransaction(tx(b).copy(amountPaise = 1_500))
+        mark("edit B")
+        money(7_500, 500)
+        assertEquals(8_000L, prior)
+        assertNotEquals(a, b)
+        row(owed, 4_000, 3_500)
+        settlement(a, 2_000)
+        settlement(b, 1_500)
+        allocations(a, owed to 2_000L)
+        allocations(b, owed to 1_500L)
+    }
+
+    @Test fun opposingSharesAndGroupedWriteOffReverseTogether() = scenario {
+        val owed = dinner()
+        add(9, -1_000)
+        money(4_000, 3_000)
+        val group = repo.settlePersonWithRoundOff("ava", 2_800, 1, date + 1)
+        val payment = group.cashTransactionId!!
+        val adjustment = group.roundOffTransactionId!!
+        mark("grouped cash and write-off")
+        money(6_800)
+        conserved(4_000, 3_000, 200)
+        reporting(2_200)
+        settlement(payment, 2_800)
+        allocations(payment, owed to 3_800L, 9L to -1_000L)
+        allocations(adjustment, owed to 200L, wallet = false)
+        val writeOff = tx(adjustment)
+        assertEquals(200L, writeOff.amountPaise)
+        assertEquals(EXPENSE, writeOff.type)
+        assertTrue(writeOff.isSettlementRoundoff && !writeOff.affectsWalletBalance && writeOff.accountId == 0L)
+        assertNotNull(group.settlementGroupId)
+        assertEquals(group.settlementGroupId, writeOff.settlementGroupId)
+        assertEquals(group.settlementGroupId, tx(payment).settlementGroupId)
+        reject("group amount edit") { repo.updateTransaction(tx(payment).copy(amountPaise = 2_700)) }
+        repo.deleteTransaction(payment, deleteLinkedSettlementGroup = true)
+        mark("group inverse")
+        money(4_000, 3_000)
+        row(owed, 4_000, 0)
+        row(9, 1_000, 0, I_OWE)
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertEquals(1, db.transactions().getAll().size)
+        reporting(2_000)
+        inverseAgain(payment)
+    }
+
+    @Test fun groupedOverpaymentRejectsPartialDelete() = scenario {
+        val owed = dinner()
+        val group = repo.settlePersonWithRoundOff("ava", 4_100, 1, date + 1)
+        val payment = group.cashTransactionId!!
+        val adjustment = group.roundOffTransactionId!!
+        mark("overpayment plus non-cash income")
+        money(8_100)
+        conserved(4_000, 4_000, -100)
+        reporting(2_000, 100)
+        settlement(payment, 4_100)
+        allocations(payment, owed to 4_000L)
+        allocations(adjustment)
+        val t = tx(adjustment)
+        assertEquals(INCOME, t.type)
+        assertEquals(100L, t.amountPaise)
+        assertTrue(t.isSettlementRoundoff && !t.affectsWalletBalance)
+        assertEquals(tx(payment).settlementGroupId, t.settlementGroupId)
+        reject("partial group deletion") { repo.deleteTransaction(adjustment) }
+        repo.deleteTransaction(adjustment, true)
+        mark("paired inverse")
+        money(4_000, 4_000)
+        row(owed, 4_000, 0)
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+    }
+
+    @Test fun ir03_excludedSingleSource() = provenance(applied = false, multi = false)
+    @Test fun ir03_appliedSingleSource() = provenance(applied = true, multi = false)
+    @Test fun ir03_excludedMultipleSources() = provenance(applied = false, multi = true)
+    @Test fun ir03_appliedMultipleSources() = provenance(applied = true, multi = true)
+
+    private fun provenance(applied: Boolean, multi: Boolean) = scenario {
+        val owed = dinner()
+        val extra = if (multi) repo.addTransaction(entry(1_000).copy(
+            isShared = true, mySharePaise = 500, sharedWith = "Ava")) else null
+        val other = extra?.let { db.owed().getBySourceTransactionId(it).single().id }
+        val before = if (multi) 3_000L else 4_000L
+        val amount = if (multi) 4_500L else 1_000L
+        val total = if (multi) 4_500L else 4_000L
+        val posted = if (applied) addExact(before, amount) else before
+        val receipt = repo.addTransaction(entry(amount, INCOME).copy(
+            dateEpochDay = date + 1, isExcludedFromCalculations = !applied))
+        money(posted, total)
+        repo.linkTransactionToSettlement(receipt, db.people().getByNormalizedName("ava")!!.id)
+        mark("linked applied=$applied multi=$multi")
+        money(posted, subtractExact(total, amount))
+        assertTrue(tx(receipt).isExcludedFromReports && !tx(receipt).recordAsIncome)
+        if (other == null) allocations(receipt, owed to amount, wallet = applied)
+        else allocations(receipt, owed to 4_000L, other to 500L, wallet = applied)
+        reporting(if (multi) 2_500 else 2_000)
+        val history = NetWorthCalculator.reconstructHistoricalAccounts(db.accounts().getAll(),
+            db.transactions().getAll(), date, db.settlementAllocations().getAll()).single { it.id == 1L }
+        repo.deleteTransaction(receipt)
+        mark("delete linked historical=${history.balancePaise}")
+        inverseAgain(receipt)
+        assertEquals("cutoff and inverse", listOf(before, before), listOf(history.balancePaise, cash()))
+        money(before, total)
+        row(owed, 4_000, 0)
+        other?.let { row(it, 500, 0) }
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+    }
+
+    @Test fun ir03_excludedEditAndUnlinkPreserveProvenanceThroughRestore() = scenario {
+        val owed = dinner()
+        val id = repo.addTransaction(entry(1_000, INCOME).copy(isExcludedFromCalculations = true))
+        repo.linkTransactionToSettlement(id, db.people().getByNormalizedName("ava")!!.id)
+        BackupRepository(db).apply { restore(export()) }
+        mark("v1 excluded")
+        allocations(id, owed to 1_000L, wallet = false)
+        money(4_000, 3_000)
+        repo.updateTransaction(tx(id).copy(amountPaise = 1_500))
+        mark("excluded edit")
+        val edited = listOf(cash(), due())
+        val link = db.settlementAllocations().getByTransactionId(id).single()
+        assertTrue(repo.unlinkTransactionFromSettlement(id))
+        mark("excluded unlink")
+        assertEquals(listOf(4_000L, 2_500L), edited)
+        assertEquals(owed, link.owedId)
+        assertFalse(link.affectedAccountBalance)
+        assertEquals(1_500L, link.appliedPaise)
+        money(4_000, 4_000)
+        assertNull(tx(id).originalExpenseId)
+    }
+
+    @Test fun ir18_explicitUnlinkThenReplayAndRelink() = scenario {
+        val owed = dinner()
+        val receipt = collect(owed, 1_000)
+        assertTrue(repo.unlinkTransactionFromSettlement(receipt))
+        val unlinked = mark("explicit unlink")
+        money(5_000, 4_000)
+        row(owed, 4_000, 0)
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertNull(tx(receipt).originalExpenseId)
+        assertTrue(tx(receipt).keepInAccountBalance)
+        assertFalse(repo.unlinkTransactionFromSettlement(receipt))
+        assertEquals(unlinked, snapshot())
+        repo.linkTransactionToSettlement(receipt, db.people().getByNormalizedName("ava")!!.id)
+        mark("relink")
+        money(5_000, 3_000)
+        allocations(receipt, owed to 1_000L)
+        repo.deleteTransaction(receipt)
+        mark("delete relink")
+        money(4_000, 4_000)
+    }
+
+    @Test fun ir04_renameThenEditPreservesOwedIdentity() = scenario {
+        val owed = dinner()
+        val receipt = collect(owed, 1_000)
+        val person = db.people().getByNormalizedName("ava")!!.id
+        repo.renamePerson(person, "Bea")
+        mark("rename")
+        money(5_000, 3_000)
+        row(owed, 4_000, 1_000, name = "Bea")
+        val linkedName = db.settlementAllocations().getByTransactionId(receipt).single().personName
+        repo.updateTransaction(tx(receipt).copy(amountPaise = 1_500))
+        mark("edited after rename")
+        money(5_500, 2_500)
+        assertEquals(listOf("Bea" to 2_500L), db.owed().getAll().map { it.personName to it.amountPaise })
+        assertEquals("Bea", linkedName)
+        allocations(receipt, owed to 1_500L, name = "Bea")
+        row(owed, 4_000, 1_500, name = "Bea")
+        assertEquals(person, db.people().getByNormalizedName("bea")!!.id)
+    }
+
+    @Test fun ir05_changePayerAfterReceipt() = unsafeShare {
+        it.copy(splitDetails = SharedExpenseHelper.serialize(SplitDetails(
+            payer = "Ava", splitMethod = SplitMethod.CUSTOM, participants = listOf("You", "Ava"),
+            shares = mapOf("You" to 2_000L, "Ava" to 4_000L))))
+    }
+
+    @Test fun ir05_shrinkBelowPaid() = unsafeShare { it.copy(mySharePaise = 5_000) }
+    @Test fun ir05_removePaidParticipant() = unsafeShare { it.copy(isShared = false, sharedWith = "", mySharePaise = null) }
+    @Test fun ir05_reassignPaidParticipant() = unsafeShare { it.copy(sharedWith = "Bea") }
+
+    private fun unsafeShare(edit: (TransactionEntity) -> TransactionEntity) = scenario {
+        val owed = dinner()
+        val receipt = collect(owed, 3_000)
+        val expense = tx(tx(receipt).originalExpenseId!!)
+        reject("paid share") { repo.updateTransaction(edit(expense)) }
+        money(7_000, 1_000)
+        row(owed, 4_000, 3_000)
+        allocations(receipt, owed to 3_000L)
+    }
+
+    @Test fun ir05_paidBoundaryIncreaseNoOpAndInverse() = scenario {
+        val owed = dinner()
+        val receipt = collect(owed, 3_000)
+        val source = tx(receipt).originalExpenseId!!
+        for ((self, share) in listOf(2_000L to 4_000L, 3_000L to 3_000L, 1_000L to 5_000L)) {
+            repo.updateTransaction(tx(source).copy(mySharePaise = self))
+            mark("share $share")
+            money(7_000, subtractExact(share, 3_000))
+            reporting(self)
+            assertEquals(self, tx(source).mySharePaise)
+            row(owed, share, 3_000)
+            allocations(receipt, owed to 3_000L)
+        }
+        repo.deleteTransaction(receipt)
+        mark("reverse after increase")
+        money(4_000, 5_000)
+        row(owed, 5_000, 0)
+        inverseAgain(receipt)
+    }
+
+    @Test fun sw03_staleRename() = scenario {
+        val stale = db.accounts().getById(1)!!
+        val id = repo.addTransaction(entry(1_000))
+        money(9_000)
+        repo.updateAccount(stale.copy(name = "Renamed"))
+        mark("stale rename")
+        assertEquals("Renamed", db.accounts().getById(1)!!.name)
+        assertEquals(SyncStatus.PENDING_CREATE, tx(id).syncStatus)
+        assertEquals(1_000L, tx(id).amountPaise)
+        money(9_000)
+    }
+
+    @Test fun sw06_identicalCardPaymentsDeleteOnlyOne() = scenario {
+        repo.payCard(2, 1, 1_000, date)
+        reporting(0)
+        val first = db.cardPayments().getAll().single()
+        money(9_000, card = 9_000)
+        repo.payCard(2, 1, 1_000, date)
+        mark("two payments")
+        money(8_000, card = 8_000)
+        val second = db.cardPayments().getAll().single { it.id != first.id }
+        val a = first.transactionId!!
+        val b = second.transactionId!!
+        assertNotEquals(a, b)
+        for (id in listOf(a, b)) {
+            val t = tx(id)
+            assertEquals(listOf(TRANSFER, 1L, 2L, 1_000L, date), listOf(t.type, t.accountId,
+                t.destinationAccountId, t.amountPaise, t.dateEpochDay))
+        }
+        val peer = tx(b)
+        repo.deleteTransaction(a)
+        mark("delete first payment")
+        inverseAgain(a)
+        money(9_000, card = 9_000)
+        reporting(0)
+        assertEquals(listOf(peer), db.transactions().getAll())
+        assertEquals(listOf(second), db.cardPayments().getAll())
+    }
+
+    private suspend fun MutationLedger.legacyCredit(card: Boolean = false): TransactionEntity {
+        val account = db.accounts().getById(if (card) 2 else 1)!!
+        db.accounts().update(account.copy(balancePaise = if (card) 8_000 else 12_000))
+        val id = db.transactions().insert(entry(2_000, TRANSFER).copy(accountId = account.id,
+            description = "Legacy import credit", externalHash = "synthetic-credit"))
+        mark("historical credit")
+        return tx(id)
+    }
+
+    @Test fun sw09_bankHistory() = history(false)
+    @Test fun sw09_cardHistory() = history(true)
+    private fun history(card: Boolean) = scenario {
+        val credit = legacyCredit(card)
+        val prior = NetWorthCalculator.reconstructHistoricalAccounts(db.accounts().getAll(),
+            listOf(credit), date - 1).single { it.id == credit.accountId }
+        repo.deleteTransaction(credit.id)
+        mark("credit inverse")
+        money(10_000)
+        inverseAgain(credit.id)
+        assertEquals(10_000L, prior.balancePaise)
+    }
+
+    @Test fun sw09_descriptionOnlyPreservesCredit() = scenario {
+        val prior = legacyCredit()
+        val before = snapshot()
+        try {
+            repo.updateTransaction(prior.copy(description = "Renamed credit"))
+        } catch (e: IllegalArgumentException) {
+            assertEquals(before, snapshot())
+            fail("Proven credit metadata rejected: ${e.message}")
+        }
+        mark("metadata")
+        assertEquals("Renamed credit", tx(prior.id).description)
+        assertEquals(prior.syncId, tx(prior.id).syncId)
+        money(12_000)
+    }
+
+    @Test fun sw09_convertBankCreditToFundedTransfer() = scenario {
+        val prior = legacyCredit()
+        repo.updateTransaction(prior.copy(destinationAccountId = 2))
+        mark("convert")
+        assertEquals(prior.syncId, tx(prior.id).syncId)
+        assertEquals(2L, tx(prior.id).destinationAccountId)
+        val bank = cash()
+        val card = db.accounts().getById(2)!!.balancePaise
+        repo.deleteTransaction(prior.id)
+        mark("conversion inverse")
+        assertEquals(listOf(8_000L, 8_000L, 10_000L), listOf(bank, card, cash()))
+        money(10_000)
+    }
+
+    @Test fun sw14_lastValidCreditThenOverflow() = scenario {
+        db.accounts().update(db.accounts().getById(1)!!.copy(balancePaise = subtractExact(Long.MAX_VALUE, 1)))
+        val id = repo.addTransaction(entry(1, INCOME))
+        mark("last valid credit")
+        money(Long.MAX_VALUE)
+        reject("max + 1") { repo.addTransaction(entry(1, INCOME)) }
+        assertEquals(id, db.transactions().getAll().single().id)
+    }
+
+    @Test fun sw14_secondLegOverflowLeavesBothAccountsIntact() = scenario {
+        db.accounts().update(db.accounts().getById(2)!!.copy(balancePaise = Long.MIN_VALUE))
+        reject("card minimum minus one") { repo.addTransaction(entry(1, TRANSFER).copy(destinationAccountId = 2)) }
+    }
+
+    @Test fun sw14_editOverflow() = scenario {
+        db.accounts().update(db.accounts().getById(1)!!.copy(balancePaise = subtractExact(Long.MAX_VALUE, 1)))
+        val id = repo.addTransaction(entry(1, INCOME))
+        money(Long.MAX_VALUE)
+        reject("edited credit") { repo.updateTransaction(tx(id).copy(amountPaise = 2)) }
+    }
+
+    @Test fun sw14_inverseOverflow() = scenario {
+        db.accounts().update(db.accounts().getById(1)!!.copy(balancePaise = Long.MAX_VALUE))
+        val expense = repo.addTransaction(entry(1))
+        repo.addTransaction(entry(1, INCOME))
+        money(Long.MAX_VALUE)
+        reject("inverse at maximum") { repo.deleteTransaction(expense) }
+    }
+
+    @Test fun sw36_linkedPrincipalCannotBeResetBeforeInverse() = scenario {
+        val loan = repo.addLoan(LoanEntity(name = "Synthetic", originalPrincipalPaise = 10_000,
+            currentOutstandingPaise = 10_000, interestRateBps = 0, emiPaise = 2_000, nextDueEpochDay = date,
+            remainingTenureMonths = 5, principalPaidPaise = 0, interestPaidPaise = 0))
+        val receipt = repo.repayLoan(loan, 1, 2_000, date)
+        val payment = tx(receipt)
+        assertTrue(payment.isLoanRepayment && payment.isExcludedFromReports && payment.originalExpenseId == loan)
+        money(8_000)
+        reporting(0)
+        val paid = db.loans().getById(loan)!!
+        assertEquals(2_000L, paid.principalPaidPaise)
+        assertEquals(8_000L, paid.currentOutstandingPaise)
+        val before = snapshot()
+        val failure = runCatching { repo.updateLoanDetails(paid.copy(
+            principalPaidPaise = 0, currentOutstandingPaise = 10_000)) }.exceptionOrNull()
+        val changed = before != mark("reset loan=${db.loans().getById(loan)}")
+        money(8_000)
+        assertEquals(payment, tx(receipt))
+        repo.deleteTransaction(receipt)
+        val restored = db.loans().getById(loan)!!
+        mark("inverse loan=$restored")
+        inverseAgain(receipt)
+        money(10_000)
+        assertEquals(listOf(true, false, 10_000L, 0L), listOf(failure is IllegalArgumentException ||
+            failure is IllegalStateException, changed, restored.currentOutstandingPaise, restored.principalPaidPaise))
+    }
+
+    @Test fun ir21_currentGroupedCarry() = groupedCarry(false)
+    @Test fun ir21_legacyGroupedCarry() = groupedCarry(true)
+
+    private fun groupedCarry(legacy: Boolean) = scenario {
+        advance(legacy)
+        val group = repo.settlePersonWithRoundOff("ava", 4_900, 1, date + 2)
+        val payment = group.cashTransactionId!!
+        val adjustment = group.roundOffTransactionId!!
+        mark("carry payment with 50 waived")
+        val actual = listOf(cash(), due(), tx(payment).type, tx(adjustment).type)
+        val links = db.settlementAllocations().getAll().filter { it.settlementTransactionId in setOf(payment, adjustment) }
+        assertEquals(group.settlementGroupId, tx(payment).settlementGroupId)
+        assertEquals(group.settlementGroupId, tx(adjustment).settlementGroupId)
+        assertTrue(tx(adjustment).isSettlementRoundoff && !tx(adjustment).affectsWalletBalance)
+        assertEquals(50L, tx(adjustment).amountPaise)
+        reject("grouped carry edit") { repo.updateTransaction(tx(payment).copy(amountPaise = 4_800)) }
+        repo.deleteTransaction(payment, true)
+        mark("carry group inverse")
+        money(110_000, -4_950)
+        row(5, 4_950, 0, I_OWE)
+        assertEquals(listOf(105_100L, 0L, EXPENSE, INCOME), actual)
+        assertEquals(2, links.size)
+        assertTrue(links.all { it.owedId == 5L && it.direction == I_OWE })
+        assertEquals(mapOf(payment to (4_900L to true), adjustment to (50L to false)),
+            links.associate { it.settlementTransactionId to (it.appliedPaise to it.affectedAccountBalance) })
+    }
+
+    @Test fun ir21_legacyOverLimitRejectsWithoutMutation() = scenario {
+        advance(true, mixed = true)
+        reject("one above true principal") { net(55_051) }
+    }
+
+    @Test fun ir21_currentOverLimitRejectsWithoutMutation() = scenario {
+        advance(false, mixed = true)
+        reject("one above true principal") { net(55_051) }
+    }
+
+    @Test fun ir21_sw14_walletOverflowRejectsSettlement() = scenario {
+        db.accounts().update(db.accounts().getById(1)!!.copy(balancePaise = Long.MAX_VALUE))
+        add(1, 1)
+        reject("settlement wallet overflow") { net(1) }
+    }
+
+    @Test fun ir21_currentSuggestedThenZero() = suggested(false)
+    @Test fun ir21_legacySuggestedThenZero() = suggested(true)
+
+    private fun suggested(legacy: Boolean) = scenario {
+        val origin = advance(legacy, mixed = true)
+        val expected = MoneyOracle(Paise(bank = 110_000, due = 55_050))
+            .post("net", Paise.settlement(55_050))
+        val before = cash()
+        val first = summary()
+        val id = net(first.netAmountPaise)
+        val checkpoint = mark("first suggested=${first.netSignedPaise}")
+        val bank = cash()
+        val netAfter = due()
+        val second = summary()
+        val attempt = runCatching { net(second.netAmountPaise.coerceAtLeast(1)) }
+        val final = mark("second suggested=${second.netSignedPaise} result=$attempt")
+        reporting(0)
+        val delta = subtractExact(bank, before)
+        val again = subtractExact(cash(), bank)
+        assertEquals("wallet Δ=$delta,$again excess=${subtractExact(addExact(delta, again), 55_050)}",
+            listOf(55_050L, OWED_TO_ME, 55_050L, 0L, 0L, 0L, 0L, expected.bank, expected.due, true, true),
+            listOf(first.netSignedPaise, first.netDirection, delta, netAfter, second.netSignedPaise,
+                again, subtractExact(netAfter, due()), cash(), due(),
+                attempt.exceptionOrNull() is IllegalArgumentException, checkpoint == final))
+        assertNotEquals(origin, id)
+        settlement(id, 55_050)
+        allocations(id, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+        assertEquals(7, db.owed().getAll().size)
+        assertTrue(db.owed().getAll().all { it.amountPaise == 0L })
+    }
+
+    @Test fun ir21_currentPartialThenFullPayment() = partial(false, false)
+    @Test fun ir21_currentPartialThenFullReceipt() = partial(false, true)
+    @Test fun ir21_legacyPartialThenFullPayment() = partial(true, false)
+    @Test fun ir21_legacyPartialThenFullReceipt() = partial(true, true)
+
+    private fun partial(legacy: Boolean, outgoing: Boolean) = scenario {
+        val origin = advance(legacy, outgoing)
+        val direction = if (outgoing) OWED_TO_ME else I_OWE
+        val first = if (outgoing) 2_000L else -2_000L
+        val rest = if (outgoing) 2_950L else -2_950L
+        val start = if (outgoing) 90_000L else 110_000L
+        val suggestion = summary()
+        val a = net(2_000)
+        mark("partial suggested=${suggestion.netSignedPaise}")
+        val partial = listOf(cash(), due(), db.owed().getById(5)!!.repaidAmountPaise)
+        val b = net(2_950)
+        mark("complete")
+        assertEquals(listOf(addExact(start, first), rest, 2_000L, addExact(start, addExact(first, rest)), 0L),
+            partial + listOf(cash(), due()))
+        assertEquals(addExact(first, rest), suggestion.netSignedPaise)
+        assertEquals(direction, suggestion.netDirection)
+        assertEquals(1, suggestion.pendingEntryCount)
+        assertNotEquals(a, b)
+        settlement(a, first)
+        settlement(b, rest)
+        allocations(a, 5L to first)
+        allocations(b, 5L to rest)
+        val carry = row(5, 4_950, 4_950, direction)
+        assertEquals(origin, carry.linkedTransactionId ?: carry.sourceTransactionId)
+        reject("no principal") { net(1) }
+        repo.deleteTransaction(b)
+        mark("partial restored")
+        money(addExact(start, first), rest)
+        row(5, 4_950, 2_000, direction)
+        allocations(a, 5L to first)
+        inverseAgain(b)
+    }
+
+    @Test fun ir21_currentCorrectAmountThenInverse() = followUp(false, false)
+    @Test fun ir21_legacyCorrectAmountThenInverse() = followUp(true, false)
+    @Test fun ir21_currentEditThenInverse() = followUp(false, true)
+    @Test fun ir21_legacyEditThenInverse() = followUp(true, true)
+
+    private fun followUp(legacy: Boolean, edit: Boolean) = scenario {
+        val origin = advance(legacy, mixed = true)
+        val opening = db.owed().getAll().associateBy { it.id }
+        val originalLinks = db.settlementAllocations().getAll().associateBy { it.id }
+        val id = net(55_050)
+        mark("correct input")
+        money(165_050)
+        conserved(110_000, 55_050)
+        val syncId = tx(id).syncId
+        val initial = db.settlementAllocations().getByTransactionId(id)
+        val amount = if (edit) 50_000L else 55_050L
+        if (edit) {
+            repo.updateTransaction(tx(id).copy(amountPaise = amount, dateEpochDay = date + 3))
+            mark("follow-up edit")
+        }
+        val remaining = subtractExact(55_050, amount)
+        money(addExact(110_000, amount), remaining)
+        conserved(165_050, 0)
+        settlement(id, amount)
+        assertEquals(syncId, tx(id).syncId)
+        val applied = db.settlementAllocations().getByTransactionId(id)
+        val rows = db.owed().getAll().associateBy { it.id }
+        val postedDay = tx(id).dateEpochDay
+        repo.deleteTransaction(id)
+        mark("follow-up inverse")
+        conserved(addExact(110_000, amount), remaining)
+        money(110_000, 55_050)
+        assertEquals(listOf(origin), db.transactions().getAll().map { it.id })
+        assertEquals(originalLinks, db.settlementAllocations().getAll().associateBy { it.id })
+        assertEquals(opening, db.owed().getAll().associate { it.id to it.copy(updatedAt = opening.getValue(it.id).updatedAt) })
+        inverseAgain(id)
+        fun signed(links: List<SettlementAllocationEntity>) = links.associate {
+            assertTrue(it.affectedAccountBalance && it.settlementTransactionId == id && it.personName == "Ava")
+            it.owedId to if (it.direction == OWED_TO_ME) it.appliedPaise else negateExact(it.appliedPaise)
+        }
+        assertEquals(mapOf(5L to -4_950L, 11L to -10_000L, 12L to subtractExact(70_000, remaining)), signed(applied))
+        assertTrue(applied.all { it.dateEpochDay == postedDay })
+        assertEquals(mapOf(5L to -4_950L, 11L to -10_000L, 12L to 70_000L), signed(initial))
+        assertEquals(remaining, rows.getValue(12).amountPaise)
+        assertEquals(4_950L, rows.getValue(5).repaidAmountPaise)
+        assertEquals(10_000L, rows.getValue(11).repaidAmountPaise)
+    }
+
+    @Test fun ir21_currentOriginDeleteWithDependencies() = dependent(false, false)
+    @Test fun ir21_legacyOriginDeleteWithDependencies() = dependent(true, false)
+    @Test fun ir21_currentOriginEditWithDependencies() = dependent(false, true)
+    @Test fun ir21_legacyOriginEditWithDependencies() = dependent(true, true)
+
+    private fun dependent(legacy: Boolean, edit: Boolean) = scenario {
+        // Establish a valid dependent allocation BEFORE projecting its origin into historical v1.
+        // An excluded legacy carry could otherwise pass this test without any dependent at all.
+        val origin = advance(false, mixed = true)
+        val follow = net(55_050)
+        if (legacy) restoreLegacy(5L to origin)
+        allocations(follow, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+        money(165_050)
+        val before = mark("dependent")
+        val followCash = tx(follow)
+        val result = runCatching {
+            if (edit) repo.updateTransaction(tx(origin).copy(amountPaise = 9_000))
+            else repo.deleteTransaction(origin)
+        }
+        val after = mark("origin edit=$edit result=$result")
+        if (result.isFailure) {
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException || result.exceptionOrNull() is IllegalStateException)
+            assertEquals(before, after)
+        } else {
+            assertEquals(followCash, tx(follow))
+            if (edit) {
+                assertEquals(9_000L, tx(origin).amountPaise)
+                money(164_050, 1_000)
+            } else {
+                assertNull(db.transactions().getById(origin))
+                money(155_050, 10_000)
+            }
+            // Do not prescribe which valid reallocation the owner must choose.
+            val links = db.settlementAllocations().getByTransactionId(follow)
+            assertEquals(55_050L, links.fold(0L) { n, l ->
+                if (l.direction == OWED_TO_ME) addExact(n, l.appliedPaise) else subtractExact(n, l.appliedPaise)
+            })
+            assertTrue(links.all { it.personName == "Ava" && it.affectedAccountBalance })
+        }
+    }
+
+    @Test fun ir21_legacyZeroRejectsWithoutCash() = zero(true)
+    @Test fun ir21_currentZeroRejectsWithoutCash() = zero(false)
+    private fun zero(legacy: Boolean) = scenario {
+        advance(legacy)
+        add(11, 4_950)
+        money(110_000)
+        reject("offsetting net") { net(4_950) }
+        assertNull(summary().netDirection)
+        assertEquals(0L, summary().netAmountPaise)
+    }
+
+    @Test fun ir21_multipleLegacyCarries() = multiple(true)
+    @Test fun ir21_multipleCurrentCarries() = multiple(false)
+    private fun multiple(legacy: Boolean) = scenario {
+        repo.createPerson("Ava")
+        val origins = listOf(200L, 300L).mapIndexed { i, amount ->
+            val id = repo.addTransaction(entry(amount, INCOME).copy(isExcludedFromCalculations = false))
+            val owed = db.owed().insert(OwedEntity(id = 201L + i, personName = "Ava", amountPaise = amount,
+                originalAmountPaise = amount, direction = I_OWE, sourceTransactionId = id, dateEpochDay = date))
+            owed to id
+        }
+        if (legacy) restoreLegacy(*origins.toTypedArray())
+        add(11, 900)
+        add(12, -100)
+        money(10_500, 300)
+        val offer = summary()
+        val id = net(offer.netAmountPaise)
+        mark("multiple suggested=${offer.netSignedPaise}")
+        conserved(10_500, 300)
+        money(10_800)
+        assertEquals(300L, offer.netSignedPaise)
+        settlement(id, 300)
+        allocations(id, 201L to -200L, 202L to -300L, 11L to 900L, 12L to -100L)
+        assertTrue(db.owed().getAll().all { it.amountPaise == 0L })
+    }
+
+    @Test fun ir21_legacyNonCash() = nonCash(true)
+    @Test fun ir21_currentNonCash() = nonCash(false)
+    private fun nonCash(legacy: Boolean) = scenario {
+        val origin = advance(false)
+        val payment = net(4_850)
+        allocations(payment, 5L to -4_850L)
+        if (legacy) restoreLegacy(5L to origin)
+        money(105_150, -100)
+        val result = repo.settlePersonWithRoundOff("ava", 0, null, date + 3)
+        val id = result.roundOffTransactionId!!
+        mark("zero cash")
+        val adjustment = tx(id)
+        assertNull(result.cashTransactionId)
+        assertEquals(0L, adjustment.accountId)
+        assertTrue(adjustment.isSettlementRoundoff && !adjustment.affectsWalletBalance)
+        assertEquals(100L, adjustment.amountPaise)
+        conserved(105_150, -100, -100)
+        assertEquals(listOf(INCOME, 105_150L, 0L), listOf(adjustment.type, cash(), due()))
+        allocations(id, 5L to -100L, wallet = false)
+        repo.deleteTransaction(id)
+        mark("waiver inverse")
+        money(105_150, -100)
+        row(5, 4_950, 4_850, I_OWE)
+        inverseAgain(id)
+    }
+}

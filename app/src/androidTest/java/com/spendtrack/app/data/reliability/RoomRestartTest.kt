@@ -3,6 +3,7 @@ package com.spendtrack.app.data.reliability
 import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.sync.SyncTables
 import com.spendtrack.app.testutil.Paise
@@ -22,7 +23,43 @@ class RoomRestartTest {
         val phase = args.getString("test03phase") ?: "reopen"
         val token = args.getString("test03token") ?: UUID.randomUUID().toString()
         val resume = phase == "verify"
+        val boundary = if (resume) args.getString("test03boundary")!! else phase
         roomTest(token, resume) {
+            if (boundary.startsWith("carry-")) {
+                val legacy = boundary.startsWith("carry-legacy-")
+                val ledger = ledger()
+                if (resume) {
+                    assertNotEquals(args.getString("test03pid")!!.toInt(), Process.myPid())
+                    assertEquals(args.getString("test03digest"), db.snapshot().digest())
+                    val state = db.snapshot()
+                    repeat(2) {
+                        reopen(state)
+                        ledger.money(110_000, 55_050)
+                        val carry = ledger.row(5, 4_950, 0, OwedDirection.I_OWE)
+                        assertEquals(legacy, carry.isSettlement)
+                        assertEquals(1L, carry.sourceTransactionId ?: carry.linkedTransactionId)
+                        assertEquals(1, db.transactions().getAll().size)
+                        ledger.allocations(1, 1L to 400L, 2L to 4_650L, 3L to 10_000L, 4L to -10_000L)
+                    }
+                    report("verified $token ${Process.myPid()} ${state.digest()}")
+                    return@roomTest
+                }
+                ledger.advance(legacy, mixed = true)
+                val before = db.snapshot()
+                val cash = boundary.endsWith("-cash")
+                val target = if (cash) SyncTables.ACCOUNTS else SyncTables.SETTLEMENT_ALLOCATIONS
+                onWrite { table ->
+                    if (table == target) {
+                        check(db.openHelper.writableDatabase.inTransaction())
+                        assertEquals(165_050L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+                        assertEquals(if (cash) 0L else 1L,
+                            db.scalar("SELECT count(*) FROM settlement_allocations WHERE settlementTransactionId=2"))
+                        barrier(token, phase, before)
+                    }
+                }
+                ledger.net(55_050)
+                fail("Missed $target boundary")
+            }
             if (resume) {
                 assertNotEquals(args.getString("test03pid")!!.toInt(), Process.myPid())
                 assertEquals(args.getString("test03digest"), db.snapshot().digest())

@@ -6,5 +6,8 @@
         <service android:name=".notifications.SpendWiseNotificationListenerService" tools:node="remove" />
         <receiver android:name=".notifications.ListenerRebindReceiver" tools:node="remove" />
         <activity android:name=".MainActivity" tools:node="remove" />
+        <!-- TEST-04 hosts the transaction editor alone, without application startup. -->
+        <activity android:name="androidx.activity.ComponentActivity" android:exported="false"
+            android:showWhenLocked="true" android:turnScreenOn="true" />
     </application>
 </manifest>

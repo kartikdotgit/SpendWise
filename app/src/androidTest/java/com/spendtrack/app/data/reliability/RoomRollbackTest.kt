@@ -14,7 +14,6 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class RoomRollbackTest {
-    private class Abort : RuntimeException()
 
     @Test fun roomControlAbortsAfterMetadata() = roomTest {
         val before = db.snapshot()
@@ -28,38 +27,6 @@ class RoomRollbackTest {
         } catch (_: Abort) {
             reopen(before)
         }
-    }
-
-    // Do not wrap the commands below in an outer transaction. Each must own its rollback.
-    private suspend fun RoomLab.interrupt(
-        target: String,
-        verifyBoundary: () -> Unit,
-        command: suspend () -> Unit,
-    ) {
-        val before = db.snapshot()
-        val reader = open()
-        try {
-            onWrite { table ->
-                if (table == target) {
-                    check(db.openHelper.writableDatabase.inTransaction())
-                    verifyBoundary()
-                    assertEquals(before, reader.snapshot())
-                    report("abort after $target, isolated reader ${before.digest()}")
-                    throw Abort()
-                }
-            }
-            try {
-                command()
-                fail("Missing abort at $target")
-            } catch (_: Abort) {
-                assertEquals(before, reader.snapshot())
-            }
-        } finally {
-            SyncCoordinatorProvider.reset()
-            reader.close()
-        }
-        reopen(before)
-        checkMoney()
     }
 
     @Test fun transferStopsBetweenLegs() = roomTest {
@@ -124,4 +91,39 @@ class RoomRollbackTest {
         reopen(before)
         checkMoney()
     }
+}
+
+private class Abort : RuntimeException()
+
+// Do not wrap the commands below in an outer transaction. Each must own its rollback.
+internal suspend fun RoomLab.interrupt(
+    target: String,
+    verifyBoundary: () -> Unit,
+    verifyRollback: suspend () -> Unit = { checkMoney() },
+    command: suspend () -> Unit,
+) {
+    val before = db.snapshot()
+    val reader = open()
+    try {
+        onWrite { table ->
+            if (table == target) {
+                check(db.openHelper.writableDatabase.inTransaction())
+                verifyBoundary()
+                assertEquals(before, reader.snapshot())
+                report("abort after $target, isolated reader ${before.digest()}")
+                throw Abort()
+            }
+        }
+        try {
+            command()
+            fail("Missing abort at $target")
+        } catch (_: Abort) {
+            assertEquals(before, reader.snapshot())
+        }
+    } finally {
+        SyncCoordinatorProvider.reset()
+        reader.close()
+    }
+    reopen(before)
+    verifyRollback()
 }
