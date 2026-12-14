@@ -5,6 +5,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.SettlementCommand
+import com.spendtrack.app.data.repository.SettlementReversedException
+import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.sync.SyncTables
 import com.spendtrack.app.testutil.Paise
 import java.util.UUID
@@ -25,6 +28,65 @@ class RoomRestartTest {
         val resume = phase == "verify"
         val boundary = if (resume) args.getString("test03boundary")!! else phase
         roomTest(token, resume) {
+            if (boundary.startsWith("receipt-")) {
+                val owed = if (resume) db.owed().getAll().single().id else dinner()
+                // The external sender retains the nonce and exact synthetic request across PIDs.
+                val command = SettlementCommand(SettlementTarget.Owed(owed), OwedDirection.OWED_TO_ME,
+                    2_000, 1, dateEpochDay = day + 1, nonce = UUID.fromString(token))
+                val before = db.snapshot()
+                if (!resume) {
+                    if (boundary == "receipt-interrupt") {
+                        onWrite { table ->
+                            if (table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                                check(db.openHelper.writableDatabase.inTransaction())
+                                assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+                                assertEquals(2_000L, db.scalar("SELECT appliedPaise FROM settlement_allocations"))
+                                barrier(token, phase, before)
+                            }
+                        }
+                    }
+                    val payment = repo.confirmSettlement(command).cashTransactionId!!
+                    check(boundary != "receipt-interrupt")
+                    if (boundary == "receipt-reversed") repo.deleteTransaction(payment)
+                    // Do not acknowledge delivery to the sender.
+                    barrier(token, phase, db.snapshot())
+                }
+                assertNotEquals(args.getString("test03pid")!!.toInt(), Process.myPid())
+                assertEquals(args.getString("test03digest"), before.digest())
+                oracle.post("dinner", Paise.sharedExpense(6_000, 2_000, 4_000))
+                val prior = db.syncQueries().getTransactionBySyncId(command.syncId)
+                if (boundary == "receipt-reversed") {
+                    assertNotNull(prior!!.deletedAt)
+                    try {
+                        repo.confirmSettlement(command)
+                        fail("A replay after restart recreated a reversed payment")
+                    } catch (_: SettlementReversedException) {
+                        assertEquals(before, db.snapshot())
+                    }
+                    checkMoney()
+                    assertTrue(db.settlementAllocations().getAll().isEmpty())
+                } else {
+                    if (boundary == "receipt-interrupt") {
+                        assertNull(prior)
+                        checkMoney()
+                    } else assertNotNull(prior)
+                    val payment = repo.confirmSettlement(command)
+                    if (boundary == "receipt-commit") {
+                        assertEquals(prior!!.id, payment.cashTransactionId)
+                        assertEquals(before, db.snapshot())
+                    }
+                    oracle.post("A", Paise.settlement(2_000))
+                    verifyGraph(false)
+                    val posted = db.snapshot()
+                    assertEquals(payment, repo.confirmSettlement(command))
+                    assertEquals(posted, db.snapshot())
+                }
+                val final = db.snapshot()
+                repeat(2) { reopen(final) }
+                report("receipt $boundary after retry ${final.digest()}")
+                report("verified $token ${Process.myPid()} ${before.digest()}")
+                return@roomTest
+            }
             if (boundary.startsWith("carry-")) {
                 val legacy = boundary.startsWith("carry-legacy-")
                 val ledger = ledger()

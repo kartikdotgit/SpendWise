@@ -80,7 +80,8 @@ internal suspend fun RoomLab.race(
     bankAfterFirst: Long,
     secondRejected: () -> Boolean = { false },
     expectReplay: Boolean = false,
-    first: suspend () -> Long,
+    firstReplay: Boolean = false,
+    first: suspend FinanceRepository.() -> Long,
     second: suspend FinanceRepository.() -> Unit,
 ): Long = coroutineScope {
     val paused = CountDownLatch(1)
@@ -90,7 +91,13 @@ internal suspend fun RoomLab.race(
     val reader = open()
     val before = reader.snapshot()
     var observedBank: Long? = null
-    var firstPost: Snapshot? = null
+    // A successful replay has no mutation callback. Hold its indexed lookup after BEGIN
+    // instead, and require the entire pre-state to remain visible until the inverse.
+    val replayPool = if (firstReplay) open(onReceiptLookup = {
+        paused.countDown()
+        check(release.await(15, TimeUnit.SECONDS)) { "Replay not released" }
+    }) else null
+    var firstPost: Snapshot? = before.takeIf { firstReplay }
     var secondPost: Snapshot? = null
     try {
         onWrite { table ->
@@ -111,8 +118,8 @@ internal suspend fun RoomLab.race(
                 secondPost = peer.snapshot()
             }
         }
-        val a = async(Dispatchers.IO) { first() }
-        check(paused.await(15, TimeUnit.SECONDS)) { "A did not reach bank update" }
+        val a = async(Dispatchers.IO) { FinanceRepository(replayPool ?: db).first() }
+        check(paused.await(15, TimeUnit.SECONDS)) { "A did not reach its barrier" }
         val b = async(Dispatchers.IO) { FinanceRepository(peer).second() }
         check(attempted.await(15, TimeUnit.SECONDS)) { "B did not attempt BEGIN" }
         assertFalse(b.isCompleted)
@@ -143,6 +150,7 @@ internal suspend fun RoomLab.race(
     } finally {
         release.countDown()
         SyncCoordinatorProvider.reset()
+        replayPool?.close()
         reader.close()
         peer.close()
     }

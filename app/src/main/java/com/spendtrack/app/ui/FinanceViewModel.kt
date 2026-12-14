@@ -21,6 +21,7 @@ import com.spendtrack.app.data.local.MutedSenderRuleEntity
 import com.spendtrack.app.data.repository.DataHealthReport
 import com.spendtrack.app.data.repository.DataHealthRepairSummary
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.data.repository.SettlementCommand
 import com.spendtrack.app.data.repository.InterestBackfillPreview
 import com.spendtrack.app.data.repository.InterestBackfillResult
 import com.spendtrack.app.data.repository.BackupRepository
@@ -339,33 +340,18 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun updateOwed(owed: OwedEntity) = launchAction { repository.updateOwed(owed); notifyWidgets() }
     fun deleteOwed(owed: OwedEntity) = launchAction { repository.deleteOwed(owed); notifyWidgets() }
     fun settleOwed(owed: OwedEntity, amountPaise: Long) = launchAction { repository.settleOwed(owed, amountPaise); notifyWidgets() }
-    fun settleOwed(owedId: Long, amountPaise: Long, accountId: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), settlementNote: String = "") = launchAction {
-        repository.settleOwed(owedId, amountPaise, accountId, dateEpochDay, settlementNote)
-        notifyWidgets()
-    }
-    fun settleOwedWithRoundOff(
-        owedId: Long,
-        actualAmountPaise: Long,
-        accountId: Long?,
-        dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
-        settlementNote: String = "",
-    ) = launchAction {
-        repository.settleOwedWithRoundOff(owedId, actualAmountPaise, accountId, dateEpochDay, settlementNote)
-        notifyWidgets()
-    }
-    fun settlePersonNet(normalizedPersonName: String, amountPaise: Long, accountId: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), settlementNote: String = "") = launchAction {
-        repository.settlePersonNet(normalizedPersonName, amountPaise, accountId, dateEpochDay, settlementNote)
-        notifyWidgets()
-    }
-    fun settlePersonWithRoundOff(
-        normalizedPersonName: String,
-        actualAmountPaise: Long,
-        accountId: Long?,
-        dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
-        settlementNote: String = "",
-    ) = launchAction {
-        repository.settlePersonWithRoundOff(normalizedPersonName, actualAmountPaise, accountId, dateEpochDay, settlementNote)
-        notifyWidgets()
+    internal fun confirmSettlement(command: SettlementCommand) = launchAction {
+        try {
+            repository.confirmSettlement(command)
+            notifyWidgets()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (invalid: IllegalArgumentException) {
+            throw invalid
+        } catch (failure: Exception) {
+            // A failure after commit does not mean the payment failed. Never issue a new key here.
+            throw IllegalStateException("Check the ledger before recording another settlement.", failure)
+        }
     }
     fun squareOffPerson(normalizedPersonName: String) = launchAction {
         repository.squareOffPersonBalances(normalizedPersonName)

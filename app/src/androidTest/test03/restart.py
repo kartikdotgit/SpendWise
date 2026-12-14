@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="Owner-designated disposable test installation only")
     parser.add_argument("boundary", choices=[
+        "receipt-interrupt", "receipt-commit", "receipt-reversed",
         "interrupt", "commit", "carry-current-cash", "carry-current-allocation",
         "carry-legacy-cash", "carry-legacy-allocation",
     ])

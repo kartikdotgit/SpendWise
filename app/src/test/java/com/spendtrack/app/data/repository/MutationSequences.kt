@@ -234,6 +234,203 @@ internal class MutationLedger(
 internal abstract class MutationSequences {
     abstract fun scenario(block: suspend MutationLedger.() -> Unit)
 
+    @Test fun ir02_replayBothReceiptsAndRejectDelayedReversal() = scenario {
+        val owed = dinner()
+        val model = MoneyOracle(Paise(bank = 4_000, due = 4_000))
+        val effect = Paise.settlement(2_000)
+        fun receipt() = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = date + 1)
+        val a = receipt()
+        val b = receipt()
+        assertNotEquals(a.syncId, b.syncId)
+        val first = repo.confirmSettlement(a)
+        val firstId = first.cashTransactionId!!
+        val firstTx = tx(firstId)
+        val firstLink = db.settlementAllocations().getByTransactionId(firstId).single()
+        assertEquals(a.syncId, firstTx.syncId)
+        assertEquals(2_000L, firstLink.appliedPaise)
+        val once = mark("A committed before acknowledgement")
+        model.post("A", effect)
+        assertEquals(first, repo.confirmSettlement(a))
+        model.post("A", effect).let { money(it.bank, it.due) }
+        assertEquals(once, snapshot())
+        val second = repo.confirmSettlement(b)
+        val secondId = second.cashTransactionId!!
+        assertNotEquals(firstId, secondId)
+        assertEquals(b.syncId, tx(secondId).syncId)
+        assertEquals(firstTx.description, tx(secondId).description)
+        model.post("B", effect).let { money(it.bank, it.due) }
+        val both = mark("A and B")
+        assertEquals(first, repo.confirmSettlement(a))
+        assertEquals(second, repo.confirmSettlement(b))
+        assertEquals(both, snapshot())
+        allocations(firstId, owed to 2_000L)
+        allocations(secondId, owed to 2_000L)
+        conserved(4_000, 4_000)
+        repo.deleteTransaction(secondId)
+        val reversed = mark("only B reversed")
+        inverseAgain(secondId)
+        model.reverse("B")
+        try {
+            repo.confirmSettlement(b)
+            fail("Replayed a reversed payment")
+        } catch (_: SettlementReversedException) {
+            assertEquals(reversed, snapshot())
+        }
+        model.post("B", effect).let { money(it.bank, it.due) }
+        assertEquals(firstTx, tx(firstId))
+        assertEquals(listOf(firstLink), db.settlementAllocations().getAll())
+        val marker = db.syncQueries().getTransactionBySyncId(b.syncId)!!
+        assertNotNull(marker.deletedAt)
+        assertEquals("", marker.description)
+        assertEquals(0L, marker.amountPaise)
+        assertTrue(db.syncQueries().getDirtyTransactions().none { it.syncId == b.syncId })
+    }
+
+    @Test fun ir02_conflictingDeliveryAndEditPreserveOriginalIdentity() = scenario {
+        val owed = dinner()
+        val a = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = date + 1)
+        val first = repo.confirmSettlement(a).cashTransactionId!!
+        val original = tx(first)
+        val link = db.settlementAllocations().getByTransactionId(first)
+        val b = SettlementCommand(a.target, a.direction, a.amountPaise, a.accountId, dateEpochDay = date + 1)
+        val second = repo.confirmSettlement(b)
+        val id = second.cashTransactionId!!
+        repo.updateTransaction(tx(id).copy(amountPaise = 1_500))
+        val edited = mark("edited B")
+        assertEquals(b.syncId, tx(id).syncId)
+        assertEquals(second, repo.confirmSettlement(b))
+        assertEquals(edited, snapshot())
+        listOf(
+            b.copy(amountPaise = 1_500), b.copy(target = SettlementTarget.Owed(owed + 1)),
+            b.copy(target = SettlementTarget.Person("ava")), b.copy(direction = I_OWE),
+            b.copy(accountId = 2), b.copy(roundOff = true), b.copy(dateEpochDay = date),
+            b.copy(note = "Changed"), b.copy(syncId = original.syncId),
+        ).forEach { conflict ->
+            assertTrue(runCatching { repo.confirmSettlement(conflict) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(edited, snapshot())
+        }
+        assertEquals(original, tx(first))
+        assertEquals(link, db.settlementAllocations().getByTransactionId(first))
+        allocations(id, owed to 1_500L)
+        money(7_500, 500)
+        conserved(4_000, 4_000)
+    }
+
+    @Test fun ir02_outgoingPartialThenFullAndLateReplay() = scenario {
+        add(1, -4_000)
+        val a = SettlementCommand(SettlementTarget.Owed(1), I_OWE, 2_000, 1, dateEpochDay = date)
+        val b = SettlementCommand(SettlementTarget.Owed(1), I_OWE, 2_000, 1, dateEpochDay = date)
+        val first = repo.confirmSettlement(a)
+        money(8_000, -2_000)
+        val second = repo.confirmSettlement(b)
+        val both = mark("two outgoing")
+        money(6_000)
+        conserved(10_000, -4_000)
+        for ((command, result) in listOf(a to first, b to second)) {
+            assertEquals(result, repo.confirmSettlement(command))
+            assertEquals(both, snapshot())
+            settlement(result.cashTransactionId!!, -2_000)
+            allocations(result.cashTransactionId, 1L to -2_000L)
+        }
+    }
+
+    @Test fun ir02_mixedGroupAndZeroCashReplay() = scenario {
+        val owed = dinner()
+        add(9, -1_000)
+        val command = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 2_800, 1, true, date + 1)
+        val group = repo.confirmSettlement(command)
+        val settled = mark("opposing obligations and group")
+        assertEquals(group, repo.confirmSettlement(command))
+        assertEquals(settled, snapshot())
+        money(6_800)
+        conserved(4_000, 3_000, 200)
+        allocations(group.cashTransactionId!!, owed to 3_800L, 9L to -1_000L)
+        allocations(group.roundOffTransactionId!!, owed to 200L, wallet = false)
+        repo.deleteTransaction(group.cashTransactionId, deleteLinkedSettlementGroup = true)
+        reject("reversed group") { repo.confirmSettlement(command) }
+        money(4_000, 3_000)
+        val close = SettlementCommand(SettlementTarget.Owed(9), I_OWE, 0, null, true, date + 1)
+        val waiver = repo.confirmSettlement(close)
+        val waived = mark("non-cash")
+        assertNull(waiver.cashTransactionId)
+        assertEquals(waiver, repo.confirmSettlement(close))
+        assertEquals(waived, snapshot())
+        allocations(waiver.roundOffTransactionId!!, 9L to -1_000L, wallet = false)
+        money(4_000, 4_000)
+        conserved(4_000, 3_000, -1_000)
+        repo.deleteTransaction(waiver.roundOffTransactionId)
+        reject("reversed waiver") { repo.confirmSettlement(close) }
+        money(4_000, 3_000)
+    }
+
+    @Test fun ir02_linkedExistingPaymentAndNewEqualPaymentRemainSeparate() = scenario {
+        val owed = dinner()
+        val person = db.people().getByNormalizedName("ava")!!.id
+        val paid = repo.addTransaction(entry(2_000, INCOME).copy(
+            description = "Settlement from Ava: Dinner", dateEpochDay = date + 1))
+        money(6_000, 4_000)
+        repo.linkTransactionToSettlement(paid, person)
+        val linked = mark("link existing cash")
+        repo.linkTransactionToSettlement(paid, person)
+        assertEquals(linked, snapshot())
+        money(6_000, 2_000)
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1,
+            dateEpochDay = date + 1, note = tx(paid).description)
+        val another = repo.confirmSettlement(command).cashTransactionId!!
+        assertNotEquals(paid, another)
+        allocations(paid, owed to 2_000L)
+        allocations(another, owed to 2_000L)
+        money(8_000)
+        conserved(4_000, 4_000)
+        repo.deleteTransaction(another)
+        money(6_000, 2_000)
+        allocations(paid, owed to 2_000L)
+    }
+
+    @Test fun ir02_activeReceiptSurvivesV1AndSyncedReversal() = scenario {
+        val owed = dinner()
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = date + 1)
+        val receipt = repo.confirmSettlement(command)
+        val id = receipt.cashTransactionId!!
+        val backup = BackupRepository(db)
+        val payload = backup.export()
+        assertEquals(1, JSONObject(payload).getInt("version"))
+        backup.restore(payload)
+        val restored = mark("active receipt v1")
+        assertEquals(command.syncId, tx(id).syncId)
+        assertEquals(receipt, repo.confirmSettlement(command))
+        assertEquals(restored, snapshot())
+        money(6_000, 2_000)
+        allocations(id, owed to 2_000L)
+        // Synthetic server acknowledgement. No network or real coordinator.
+        db.transactions().update(tx(id).copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 123))
+        repo.deleteTransaction(id)
+        val deleted = db.syncQueries().getTransactionBySyncId(command.syncId)!!
+        assertEquals(SyncStatus.PENDING_DELETE, deleted.syncStatus)
+        assertEquals(123L, deleted.serverUpdatedAt)
+        assertNotNull(deleted.deletedAt)
+        reject("synced reversal") { repo.confirmSettlement(command) }
+        money(4_000, 4_000)
+    }
+
+    @Test fun ir02_netDirectionAndGroupedOutgoingRetry() = scenario {
+        add(1, -4_000)
+        add(2, 1_000)
+        val person = SettlementTarget.Person("ava")
+        reject("direction changed") {
+            repo.confirmSettlement(SettlementCommand(person, OWED_TO_ME, 2_900, 1, true, date))
+        }
+        val command = SettlementCommand(person, I_OWE, 2_900, 1, true, date)
+        val group = repo.confirmSettlement(command)
+        val settled = mark("outgoing with opposing principal")
+        money(7_100)
+        conserved(10_000, -3_000, -100)
+        allocations(group.cashTransactionId!!, 1L to -3_900L, 2L to 1_000L)
+        allocations(group.roundOffTransactionId!!, 1L to -100L, wallet = false)
+        assertEquals(group, repo.confirmSettlement(command))
+        assertEquals(settled, snapshot())
+    }
+
     @Test fun ir02_equalReceiptsThenUndoOnlyTheSecond() = scenario {
         val owed = dinner()
         val a = collect(owed)

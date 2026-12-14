@@ -117,6 +117,8 @@ import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.SettlementCommand
+import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.data.repository.SettlementLedgerManager
 import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.ui.ActionIcon
@@ -436,10 +438,7 @@ internal fun PersonLedgerDetailScreen(
     onBack: () -> Unit,
     onUpdateOwed: (OwedEntity) -> Unit,
     onDeleteOwed: (OwedEntity) -> Unit,
-    onSettleOwed: (Long, Long, Long) -> Unit,
-    onSettleOwedWithRoundOff: (Long, Long, Long?) -> Unit = { _, _, _ -> },
-    onSettlePersonNet: (String, Long, Long) -> Unit,
-    onSettlePersonWithRoundOff: (String, Long, Long?) -> Unit = { _, _, _ -> },
+    onConfirmSettlement: (SettlementCommand) -> Unit,
     onLinkExistingTransaction: (Long, Long) -> Unit,
     onUnlinkSettlement: (Long) -> Unit,
     onSquareOffPerson: (String) -> Unit,
@@ -971,14 +970,9 @@ internal fun PersonLedgerDetailScreen(
             transactions = transactions,
             linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingOwed = null },
-            onSettle = { amount, accountId ->
+            onConfirm = { command ->
                 haptics.confirm()
-                onSettleOwed(entry.id, amount, accountId)
-                settlingOwed = null
-            },
-            onSettleWithRoundOff = { actualAmount, accountId ->
-                haptics.confirm()
-                onSettleOwedWithRoundOff(entry.id, actualAmount, accountId)
+                onConfirmSettlement(command)
                 settlingOwed = null
             },
             onLinkExisting = if (resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L) {
@@ -1001,19 +995,14 @@ internal fun PersonLedgerDetailScreen(
             maxAmountPaise = summary.netAmountPaise,
             isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
             accounts = accounts,
-            itemKey = "net_${summary.normalizedName}",
+            target = SettlementTarget.Person(summary.normalizedName),
             personSummary = summary,
             transactions = transactions,
             linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingNet = false },
-            onSettle = { amount, accountId ->
+            onConfirm = { command ->
                 haptics.confirm()
-                onSettlePersonNet(summary.normalizedName, amount, accountId)
-                settlingNet = false
-            },
-            onSettleWithRoundOff = { actualAmount, accountId ->
-                haptics.confirm()
-                onSettlePersonWithRoundOff(summary.normalizedName, actualAmount, accountId)
+                onConfirmSettlement(command)
                 settlingNet = false
             },
             onLinkExisting = personId?.let { targetPersonId ->
@@ -1038,6 +1027,9 @@ internal fun PersonLedgerDetailScreen(
         )
     }
     if (confirmingQuickClose && summary.netDirection != null && summary.netAmountPaise in 1L..SettlementLedgerManager.QUICK_CLOSE_MAX_PAISE) {
+        val command = remember(summary.normalizedName, summary.netDirection) {
+            lazy { SettlementCommand(SettlementTarget.Person(summary.normalizedName), summary.netDirection, 0, null, roundOff = true) }
+        }
         QuickCloseConfirmDialog(
             displayName = summary.displayName,
             amountPaise = summary.netAmountPaise,
@@ -1045,7 +1037,7 @@ internal fun PersonLedgerDetailScreen(
             onDismiss = { confirmingQuickClose = false },
             onConfirm = {
                 haptics.confirm()
-                onSettlePersonWithRoundOff(summary.normalizedName, 0L, null)
+                onConfirmSettlement(command.value)
                 confirmingQuickClose = false
             }
         )
@@ -2387,8 +2379,7 @@ private fun SettleOwedDialog(
     transactions: List<TransactionEntity> = emptyList(),
     linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onSettle: (Long, Long) -> Unit,
-    onSettleWithRoundOff: (Long, Long) -> Unit = onSettle,
+    onConfirm: (SettlementCommand) -> Unit,
     onLinkExisting: ((Long) -> Unit)? = null,
 ) {
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
@@ -2402,13 +2393,12 @@ private fun SettleOwedDialog(
         maxAmountPaise = owed.amountPaise,
         isIncoming = isIncoming,
         accounts = accounts,
-        itemKey = "owed_${owed.id}",
+        target = SettlementTarget.Owed(owed.id),
         personSummary = personSummary,
         transactions = transactions,
         linkedTransactionIds = linkedTransactionIds,
         onDismiss = onDismiss,
-        onSettle = onSettle,
-        onSettleWithRoundOff = onSettleWithRoundOff,
+        onConfirm = onConfirm,
         onLinkExisting = onLinkExisting,
     )
 }
@@ -2421,13 +2411,12 @@ private fun SettleBalanceBottomSheet(
     maxAmountPaise: Long,
     isIncoming: Boolean,
     accounts: List<AccountEntity>,
-    itemKey: Any,
+    target: SettlementTarget,
     personSummary: PersonLedgerSummary? = null,
     transactions: List<TransactionEntity> = emptyList(),
     linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onSettle: (Long, Long) -> Unit,
-    onSettleWithRoundOff: (Long, Long) -> Unit = onSettle,
+    onConfirm: (SettlementCommand) -> Unit,
     onLinkExisting: ((Long) -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -2437,7 +2426,7 @@ private fun SettleBalanceBottomSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     val canLinkExisting = onLinkExisting != null && personSummary != null && personSummary.netDirection != null
-    var activeTab by remember(itemKey) { mutableStateOf(SettleUpTab.RECORD_NEW) }
+    var activeTab by remember(target) { mutableStateOf(SettleUpTab.RECORD_NEW) }
 
     val eligibleAccounts = remember(accounts, isIncoming) {
         if (isIncoming) accounts.filterNot { it.isSliceAtom }
@@ -2447,8 +2436,10 @@ private fun SettleBalanceBottomSheet(
     var accountMenuExpanded by remember { mutableStateOf(false) }
     val selectedAccount = eligibleAccounts.getOrNull(selectedAccountIndex)
 
-    var amountText by remember(itemKey) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
-    var roundOffEnabled by remember(itemKey) { mutableStateOf(false) }
+    // The sheet owns one confirmation. Freeze the day and details on the first dispatch.
+    var submitted by remember(target) { mutableStateOf<SettlementCommand?>(null) }
+    var amountText by remember(target) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
+    var roundOffEnabled by remember(target) { mutableStateOf(false) }
     val enteredPaise = parsePaise(amountText) ?: 0L
     val roundOffUi = SettlementRoundOffPolicy.computeSettleUpUiState(
         pendingPaise = maxAmountPaise,
@@ -2466,8 +2457,8 @@ private fun SettleBalanceBottomSheet(
     val isRoundOffExpense = roundOffUi.isRoundOffExpense
     val canConfirmRecordNew = enteredPaise > 0L && selectedAccount != null
 
-    var searchQuery by remember(itemKey) { mutableStateOf("") }
-    var selectedTxId by remember(itemKey) { mutableStateOf<Long?>(null) }
+    var searchQuery by remember(target) { mutableStateOf("") }
+    var selectedTxId by remember(target) { mutableStateOf<Long?>(null) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val allEligibleTransactions = remember(personSummary, transactions, linkedTransactionIds) {
         SettlementTransactionMatcher.findEligibleTransactions(
@@ -2739,11 +2730,14 @@ private fun SettleBalanceBottomSheet(
                         val account = selectedAccount
                         if (enteredPaise > 0L && account != null) {
                             haptics.confirm()
-                            if (differsFromPending && effectiveRoundOff) {
-                                onSettleWithRoundOff(enteredPaise, account.id)
-                            } else {
-                                onSettle(enteredPaise, account.id)
-                            }
+                            val command = submitted ?: SettlementCommand(
+                                target = target,
+                                direction = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE,
+                                amountPaise = enteredPaise,
+                                accountId = account.id,
+                                roundOff = differsFromPending && effectiveRoundOff,
+                            ).also { submitted = it }
+                            onConfirm(command)
                         }
                     },
                     enabled = canConfirmRecordNew,

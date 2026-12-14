@@ -289,12 +289,46 @@ internal class SettlementLedgerManager(
     private val onBalanceHistoryChanged: suspend (Long?, Long) -> Unit,
 ) {
 
+    // Serialize the lookup with all wallet, allocation, obligation and paired writes.
+    // Look up before validating the *current* outstanding, which may now be zero.
+    suspend fun confirm(command: SettlementCommand): SettlementRoundOffResult = database.withTransaction {
+        command.verify()
+        val prior = database.syncQueries().getTransactionBySyncId(command.syncId)
+        if (prior != null) {
+            if (prior.deletedAt != null) throw SettlementReversedException()
+            val adjustment = prior.settlementGroupId?.let { group ->
+                database.transactions().getBySettlementGroupId(group).single { it.isSettlementRoundoff }
+            }
+            return@withTransaction SettlementRoundOffResult(
+                cashTransactionId = prior.id.takeUnless { prior.isSettlementRoundoff },
+                roundOffTransactionId = if (prior.isSettlementRoundoff) prior.id else adjustment?.id,
+                settlementGroupId = prior.settlementGroupId,
+            )
+        }
+        with(command) {
+            if (roundOff) {
+                when (val to = target) {
+                    is SettlementTarget.Owed -> settleOwedWithRoundOff(to.id, amountPaise, accountId, dateEpochDay, note, command)
+                    is SettlementTarget.Person -> settlePersonWithRoundOff(to.normalizedName, amountPaise, accountId, dateEpochDay, note, command)
+                }
+            } else {
+                val account = requireNotNull(accountId) { "Choose an account for payment" }
+                val id = when (val to = target) {
+                    is SettlementTarget.Owed -> settleOwed(to.id, amountPaise, account, dateEpochDay, note, command)
+                    is SettlementTarget.Person -> settlePersonNet(to.normalizedName, amountPaise, account, dateEpochDay, note, command)
+                }
+                SettlementRoundOffResult(id, null, null)
+            }
+        }
+    }
+
     suspend fun settleOwed(
         owedId: Long,
         amountPaise: Long,
         accountId: Long,
         dateEpochDay: Long = LocalDate.now().toEpochDay(),
         settlementNote: String = "",
+        command: SettlementCommand? = null,
     ): Long = database.withTransaction {
         val owed = database.owed().getById(owedId) ?: error("Owed record not found")
         require(!owed.isSettlement && owed.linkedTransactionId == null) {
@@ -305,6 +339,7 @@ internal class SettlementLedgerManager(
         val account = database.accounts().getById(accountId) ?: error("Account not found")
 
         val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
+        command?.checkDirection(isIncoming)
         val transactionType = if (isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
         require(SliceAccountPolicy.canReceiveTransaction(account, transactionType, isSystemInterest = false)) {
             "Slice Atom pockets cannot be used for external settlements"
@@ -323,30 +358,21 @@ internal class SettlementLedgerManager(
             else -> "Settlement to ${owed.personName}${if (owed.note.isNotBlank()) ": ${owed.note}" else ""}"
         }
 
-        val existingLinked = if (owed.sourceTransactionId != null) {
-            database.transactions().getByOriginalExpenseId(owed.sourceTransactionId)
-                .firstOrNull { it.dateEpochDay == dateEpochDay && it.amountPaise == amountPaise && it.accountId == accountId && it.description == desc }
-        } else null
-
-        val txId = if (existingLinked != null) {
-            existingLinked.id
-        } else {
-            val transaction = TransactionEntity(
-                dateEpochDay = dateEpochDay,
-                description = desc,
-                amountPaise = amountPaise,
-                categoryId = 0L,
-                accountId = accountId,
-                type = transactionType,
-                isExcludedFromCalculations = true,
-                originalExpenseId = owed.sourceTransactionId,
-                keepInAccountBalance = true,
-            )
-            val newId = database.transactions().insert(transaction)
-            notifySyncMutation(SyncTables.TRANSACTIONS)
-            database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + delta))
-            newId
-        }
+        val transaction = TransactionEntity(
+            syncId = command?.syncId ?: UuidV7.generate(),
+            dateEpochDay = dateEpochDay,
+            description = desc,
+            amountPaise = amountPaise,
+            categoryId = 0L,
+            accountId = accountId,
+            type = transactionType,
+            isExcludedFromCalculations = true,
+            originalExpenseId = owed.sourceTransactionId,
+            keepInAccountBalance = true,
+        )
+        val txId = database.transactions().insert(transaction)
+        notifySyncMutation(SyncTables.TRANSACTIONS)
+        database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise + delta))
 
         upsertSettlementAllocation(
             settlementTransactionId = txId,
@@ -356,7 +382,6 @@ internal class SettlementLedgerManager(
             direction = owed.direction,
             dateEpochDay = dateEpochDay,
             affectedAccountBalance = true,
-            accumulateIfActive = existingLinked != null,
         )
 
         val originalAmt = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise else owed.amountPaise
@@ -399,6 +424,7 @@ internal class SettlementLedgerManager(
         accountId: Long,
         dateEpochDay: Long = LocalDate.now().toEpochDay(),
         settlementNote: String = "",
+        command: SettlementCommand? = null,
     ): Long = database.withTransaction {
         require(amountPaise > 0L) { "Settlement amount must be positive" }
         val account = database.accounts().getById(accountId) ?: error("Account not found")
@@ -414,6 +440,7 @@ internal class SettlementLedgerManager(
         require(amountPaise <= absNet) { "Settlement amount ($amountPaise) cannot exceed net balance ($absNet)" }
 
         val isIncoming = netSigned > 0L
+        command?.checkDirection(isIncoming)
         val displayName = database.people().getByNormalizedName(targetKey)?.name?.trim()?.takeIf { it.isNotBlank() }
             ?: allPersonEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim()
             ?: normalizedPersonName
@@ -435,6 +462,7 @@ internal class SettlementLedgerManager(
 
         val txId = database.transactions().insert(
             TransactionEntity(
+                syncId = command?.syncId ?: UuidV7.generate(),
                 dateEpochDay = dateEpochDay,
                 description = desc,
                 amountPaise = amountPaise,
@@ -527,6 +555,7 @@ internal class SettlementLedgerManager(
         accountId: Long?,
         dateEpochDay: Long = LocalDate.now().toEpochDay(),
         settlementNote: String = "",
+        command: SettlementCommand? = null,
     ): SettlementRoundOffResult = database.withTransaction {
         require(actualAmountPaise >= 0L) { "Settlement amount cannot be negative" }
         val targetKey = normalizePersonName(normalizedPersonName)
@@ -544,6 +573,7 @@ internal class SettlementLedgerManager(
                 accountId = chosenAccountId,
                 dateEpochDay = dateEpochDay,
                 settlementNote = settlementNote,
+                command = command,
             )
             return@withTransaction SettlementRoundOffResult(
                 cashTransactionId = txId,
@@ -561,6 +591,7 @@ internal class SettlementLedgerManager(
         }
 
         val isIncoming = netSigned > 0L
+        command?.checkDirection(isIncoming)
         val displayName = database.people().getByNormalizedName(targetKey)?.name?.trim()?.takeIf { it.isNotBlank() }
             ?: allPersonEntries.firstOrNull { it.personName.isNotBlank() }?.personName?.trim()
             ?: normalizedPersonName
@@ -578,6 +609,7 @@ internal class SettlementLedgerManager(
 
         if (actualAmountPaise > 0L) {
             val insertedCashId = insertCashSettlementEntry(
+                syncId = command?.syncId ?: UuidV7.generate(),
                 accountId = requireNotNull(accountId),
                 dateEpochDay = dateEpochDay,
                 description = if (settlementNote.isNotBlank()) settlementNote.trim()
@@ -631,6 +663,7 @@ internal class SettlementLedgerManager(
         }
 
         val roundOffTxId = insertRoundOffEntry(
+            syncId = if (cashTxId == null && command != null) command.syncId else UuidV7.generate(),
             displayName = displayName,
             dateEpochDay = dateEpochDay,
             isIncoming = isIncoming,
@@ -711,6 +744,7 @@ internal class SettlementLedgerManager(
         accountId: Long?,
         dateEpochDay: Long = LocalDate.now().toEpochDay(),
         settlementNote: String = "",
+        command: SettlementCommand? = null,
     ): SettlementRoundOffResult = database.withTransaction {
         require(actualAmountPaise >= 0L) { "Settlement amount cannot be negative" }
         val owed = database.owed().getById(owedId) ?: error("Owed record not found")
@@ -722,7 +756,7 @@ internal class SettlementLedgerManager(
 
         if (actualAmountPaise == originalPending) {
             val chosenAccountId = requireNotNull(accountId) { "Choose an account for payment" }
-            val txId = settleOwed(owedId, actualAmountPaise, chosenAccountId, dateEpochDay, settlementNote)
+            val txId = settleOwed(owedId, actualAmountPaise, chosenAccountId, dateEpochDay, settlementNote, command)
             return@withTransaction SettlementRoundOffResult(
                 cashTransactionId = txId,
                 roundOffTransactionId = null,
@@ -739,12 +773,14 @@ internal class SettlementLedgerManager(
         }
 
         val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
+        command?.checkDirection(isIncoming)
         val displayName = owed.personName.trim().ifBlank { "Person" }
         val groupId = if (actualAmountPaise > 0L) UUID.randomUUID().toString() else null
         var cashTxId: Long? = null
 
         if (actualAmountPaise > 0L) {
             val insertedCashId = insertCashSettlementEntry(
+                syncId = command?.syncId ?: UuidV7.generate(),
                 accountId = requireNotNull(accountId),
                 dateEpochDay = dateEpochDay,
                 description = when {
@@ -772,6 +808,7 @@ internal class SettlementLedgerManager(
         }
 
         val roundOffTxId = insertRoundOffEntry(
+            syncId = if (cashTxId == null && command != null) command.syncId else UuidV7.generate(),
             displayName = displayName,
             dateEpochDay = dateEpochDay,
             isIncoming = isIncoming,
@@ -813,6 +850,7 @@ internal class SettlementLedgerManager(
     }
 
     private suspend fun insertCashSettlementEntry(
+        syncId: String,
         accountId: Long,
         dateEpochDay: Long,
         description: String,
@@ -835,6 +873,7 @@ internal class SettlementLedgerManager(
         }
         val insertedCashId = database.transactions().insert(
             TransactionEntity(
+                syncId = syncId,
                 dateEpochDay = dateEpochDay,
                 description = description,
                 amountPaise = actualAmountPaise,
@@ -858,6 +897,7 @@ internal class SettlementLedgerManager(
     }
 
     private suspend fun insertRoundOffEntry(
+        syncId: String,
         displayName: String,
         dateEpochDay: Long,
         isIncoming: Boolean,
@@ -879,6 +919,7 @@ internal class SettlementLedgerManager(
         }
         return database.transactions().insert(
             TransactionEntity(
+                syncId = syncId,
                 dateEpochDay = dateEpochDay,
                 description = roundOffDesc,
                 amountPaise = diffPaise,
@@ -984,24 +1025,18 @@ internal class SettlementLedgerManager(
         direction: OwedDirection,
         dateEpochDay: Long,
         affectedAccountBalance: Boolean,
-        accumulateIfActive: Boolean = false,
     ) {
         val activeExisting = database.settlementAllocations()
             .getByTransactionId(settlementTransactionId)
             .firstOrNull { it.deletedAt == null && it.owedId == owedId }
         if (activeExisting != null) {
-            val nextApplied = if (accumulateIfActive) activeExisting.appliedPaise + appliedPaise else appliedPaise
             database.updateSyncedSettlementAllocation(
                 activeExisting.copy(
-                    appliedPaise = nextApplied,
+                    appliedPaise = appliedPaise,
                     personName = personName,
                     direction = direction,
                     dateEpochDay = dateEpochDay,
-                    affectedAccountBalance = if (accumulateIfActive) {
-                        activeExisting.affectedAccountBalance || affectedAccountBalance
-                    } else {
-                        affectedAccountBalance
-                    },
+                    affectedAccountBalance = affectedAccountBalance,
                 )
             )
             return

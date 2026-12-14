@@ -924,14 +924,7 @@ fun SpendTrackApp(
                                 onBack = { overlay = Overlay.NONE },
                                 onUpdateOwed = viewModel::updateOwed,
                                 onDeleteOwed = viewModel::deleteOwed,
-                                onSettleOwed = { owedId, amount, accId -> viewModel.settleOwed(owedId, amount, accId) },
-                                onSettleOwedWithRoundOff = { owedId, actualAmount, accId ->
-                                    viewModel.settleOwedWithRoundOff(owedId, actualAmount, accId)
-                                },
-                                onSettlePersonNet = { personKey, amount, accId -> viewModel.settlePersonNet(personKey, amount, accId) },
-                                onSettlePersonWithRoundOff = { personKey, actualAmount, accId ->
-                                    viewModel.settlePersonWithRoundOff(personKey, actualAmount, accId)
-                                },
+                                onConfirmSettlement = viewModel::confirmSettlement,
                                 onLinkExistingTransaction = { txId, targetPersonId ->
                                     viewModel.linkTransactionToSettlement(txId, targetPersonId, excludeFromCalculations = true)
                                 },

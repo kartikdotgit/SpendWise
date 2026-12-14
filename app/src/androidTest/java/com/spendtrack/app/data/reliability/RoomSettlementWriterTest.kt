@@ -4,6 +4,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.data.local.OwedDirection.*
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.TransactionType.EXPENSE
+import com.spendtrack.app.data.repository.SettlementCommand
+import com.spendtrack.app.data.repository.SettlementReversedException
+import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.sync.SyncTables
 import com.spendtrack.app.testutil.MoneyOracle
 import com.spendtrack.app.testutil.Paise
@@ -13,11 +16,16 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class RoomSettlementWriterTest {
+    private fun receipt(owed: Long) =
+        SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = day + 1)
+
     @Test fun ir02_concurrentDistinctReceipts() = roomTest {
         val owed = dinner()
+        val first = receipt(owed)
+        val second = receipt(owed)
         var b = 0L
-        val a = race(6_000, first = { collect(owed) }) {
-            b = settleOwed(owed, 2_000, 1, day + 1)
+        val a = race(6_000, first = { confirmSettlement(first).cashTransactionId!! }) {
+            b = confirmSettlement(second).cashTransactionId!!
         }
         ledger().mark("concurrent A=$a B=$b")
         oracle.post("A", Paise.settlement(2_000))
@@ -28,21 +36,22 @@ class RoomSettlementWriterTest {
         ledger().allocations(b, owed to 2_000L)
     }
 
-    // These two deliveries have the same arguments as the distinct-confirmation test.
-    // Only the oracle has a key. FIN-01 must carry A through both calls before production
-    // can distinguish these tests. Do not intercept or deduplicate calls in the fixture.
+    // Keep the original TEST-04 method identities. FIN-01 now carries the same real key
+    // through both deliveries, with the original oracle and full-state assertions.
     @Test fun ir02_unkeyedRedeliveryAfterReopen() = roomTest {
         val owed = dinner()
-        val a = collect(owed)
+        val command = receipt(owed)
+        val a = repo.confirmSettlement(command)
         val once = db.snapshot()
         reopen(once)
         val effect = Paise.settlement(2_000)
         oracle.post("A", effect)
         val expected = oracle.snapshot
-        val retry = collect(owed)
+        val retry = repo.confirmSettlement(command)
+        assertEquals(a, retry)
         oracle.post("A", effect)
         assertEquals(expected, oracle.snapshot)
-        val after = ledger().mark("oracle A/A, unkeyed results=$a,$retry")
+        val after = ledger().mark("oracle A/A, keyed results=$a,$retry")
         checkMoney()
         assertEquals(once, after)
     }
@@ -54,13 +63,52 @@ class RoomSettlementWriterTest {
         val once = oracle.snapshot
         oracle.post("A", effect)
         assertEquals(once, oracle.snapshot)
+        val command = receipt(owed)
         var retry = 0L
-        val a = race(6_000, expectReplay = true, first = { collect(owed) }) {
-            retry = settleOwed(owed, 2_000, 1, day + 1)
+        val a = race(6_000, expectReplay = true, first = { confirmSettlement(command).cashTransactionId!! }) {
+            retry = confirmSettlement(command).cashTransactionId!!
         }
-        ledger().mark("concurrent oracle A/A, unkeyed results=$a,$retry")
+        assertEquals(a, retry)
+        ledger().mark("concurrent oracle A/A, keyed results=$a,$retry")
         checkMoney()
         ledger().allocations(a, owed to 2_000L)
+    }
+
+    @Test fun ir02_abortAfterAllocationThenRetry() = roomTest {
+        val owed = dinner()
+        val command = receipt(owed)
+        interrupt(SyncTables.SETTLEMENT_ALLOCATIONS, {
+            assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+            assertEquals(2_000L, db.scalar("SELECT appliedPaise FROM settlement_allocations WHERE owedId=$owed"))
+        }) { repo.confirmSettlement(command) }
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        oracle.post("A", Paise.settlement(2_000))
+        checkMoney()
+        ledger().allocations(id, owed to 2_000L)
+        val once = db.snapshot()
+        reopen(once)
+        assertEquals(id, repo.confirmSettlement(command).cashTransactionId)
+        assertEquals(once, db.snapshot())
+    }
+
+    @Test fun ir02_concurrentConflictingPayloadRejected() = roomTest {
+        val owed = dinner()
+        val command = receipt(owed)
+        var rejected = false
+        val id = race(6_000, secondRejected = { rejected }, first = {
+            confirmSettlement(command).cashTransactionId!!
+        }) {
+            try {
+                confirmSettlement(command.copy(amountPaise = 1_000))
+                fail("Conflicting amount accepted")
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+        }
+        assertTrue(rejected)
+        ledger().money(6_000, 2_000)
+        ledger().allocations(id, owed to 2_000L)
     }
 
     @Test fun currentCashAbort() = abort(false, SyncTables.ACCOUNTS)
@@ -154,14 +202,13 @@ class RoomSettlementWriterTest {
     @Test fun ir21_legacyUndoThenRedelivery() = redelivery(true, true)
     @Test fun ir21_legacyRedeliveryThenUndo() = redelivery(true, false)
 
-    // The oracle can express same-key delivery. Production only receives another amount,
-    // person, day and account. Compare the observable gap without claiming keyed execution.
     private fun redelivery(legacy: Boolean, undoFirst: Boolean) = roomTest {
         val l = ledger()
         l.advance(legacy, mixed = true)
         val model = MoneyOracle(Paise(bank = 110_000, due = 55_050))
         val effect = Paise.settlement(1_000)
-        val original = l.net(1_000)
+        val command = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 2)
+        val original = repo.confirmSettlement(command).cashTransactionId!!
         model.post("A", effect)
         l.mark("original A")
         l.money(111_000, 54_050)
@@ -169,16 +216,24 @@ class RoomSettlementWriterTest {
         val expected = if (undoFirst) model.post("A", effect) else model.reverse("A")
         assertEquals(110_000L, expected.bank)
         assertEquals(55_050L, expected.due)
-        // Capture both commits even when the first unkeyed call makes an extra posting.
         var replay = 0L
-        race(first.bank, first = {
-            if (undoFirst) repo.deleteTransaction(original) else replay = l.net(1_000)
+        var reversed = false
+        race(first.bank, firstReplay = !undoFirst, secondRejected = { reversed }, first = {
+            if (undoFirst) deleteTransaction(original) else replay = confirmSettlement(command).cashTransactionId!!
             original
         }) {
-            if (undoFirst) replay = settlePersonNet("ava", 1_000, 1, day + 2)
-            else deleteTransaction(original)
+            if (undoFirst) {
+                try {
+                    confirmSettlement(command)
+                    fail("Delayed replay recreated the settlement")
+                } catch (_: SettlementReversedException) {
+                    reversed = true
+                }
+            } else deleteTransaction(original)
         }
-        l.mark("unkeyed replay=$replay undoFirst=$undoFirst")
+        assertEquals(undoFirst, reversed)
+        if (!undoFirst) assertEquals(original, replay)
+        l.mark("keyed replay=$replay undoFirst=$undoFirst")
         l.money(expected.bank, expected.due)
         assertEquals(1, db.transactions().getAll().size)
         assertEquals(4, db.settlementAllocations().getAll().size)

@@ -69,7 +69,7 @@ class SettlementConfirmationTest {
 
     @Test
     fun ir02_twoEqualConfirmationsCreditBothReceipts() = runTest {
-        // A and B are separate user confirmations. settleOwed has no retry key.
+        // A and B are separate one-shot confirmations. Keyed retries run in MutationSequences.
         val expectedA = oracle.post("A", Paise.settlement(2_000))
         val expectedB = oracle.post("B", Paise.settlement(2_000))
         val first = confirm()

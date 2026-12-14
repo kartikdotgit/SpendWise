@@ -398,7 +398,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
         if (transaction.type == TransactionType.TRANSFER) {
             val destAccount = transaction.destinationAccountId?.let { database.accounts().getById(it) }
-            database.smartDeleteTransaction(transaction)
+            deleteTransactionRow(transaction)
             database.smartDeleteCardPaymentsByTransaction(transaction.id)
             if (destAccount?.isCreditCard == true) {
                 database.smartDeleteCardPaymentsMatching(
@@ -429,7 +429,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             recalculateSliceAccountInterestIfNeeded(transaction.accountId, transaction.dateEpochDay)
             recalculateSliceAccountInterestIfNeeded(transaction.destinationAccountId, transaction.dateEpochDay)
         } else {
-            database.smartDeleteTransaction(transaction)
+            deleteTransactionRow(transaction)
             database.smartDeleteCardPaymentsByTransaction(transaction.id)
             val settlementTxIds = if (reversedSettlement.hadAffectedBalanceAllocation) setOf(transaction.id) else emptySet()
             val revertAccountBalance = affectsAccountBalance(transaction, settlementTxIds)
@@ -456,6 +456,26 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 recalculateSliceAccountInterestIfNeeded(transaction.accountId, transaction.dateEpochDay)
             }
         }
+    }
+
+    private suspend fun deleteTransactionRow(tx: TransactionEntity) {
+        if (!SettlementCommand.isReceipt(tx.syncId) || tx.serverUpdatedAt != null ||
+            SyncCoordinatorProvider.get().isEnabled()
+        ) {
+            database.smartDeleteTransaction(tx)
+            return
+        }
+        // An offline hard delete would make a delayed confirmation look new. Keep only
+        // the spent identity in a local tombstone, with no personal data or pending push.
+        val now = System.currentTimeMillis()
+        database.transactions().update(
+            TransactionEntity(
+                id = tx.id, syncId = tx.syncId, updatedAt = now, deletedAt = now, syncStatus = SyncStatus.SYNCED,
+                dateEpochDay = 0, description = "", amountPaise = 0, categoryId = 0, accountId = 0,
+                affectsWalletBalance = false,
+            )
+        )
+        notifySyncMutation(SyncTables.TRANSACTIONS)
     }
 
     suspend fun updateTransaction(transaction: TransactionEntity) = database.withTransaction {
@@ -1263,6 +1283,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         database.smartDeleteOwed(owed)
     }
 
+    /** Deliver the same command again if acknowledgement is lost. */
+    internal suspend fun confirmSettlement(command: SettlementCommand) = settlementManager.confirm(command)
+
+    // One-shot calls are always new payments. Retryable callers must use confirmSettlement.
     suspend fun settleOwed(
         owedId: Long,
         amountPaise: Long,

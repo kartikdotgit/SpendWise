@@ -65,12 +65,13 @@ internal class RoomLab(private val name: String) : AutoCloseable {
         private set
     val repo get() = FinanceRepository(db)
 
-    fun open(onBegin: (() -> Unit)? = null): SpendTrackDatabase {
+    fun open(onReceiptLookup: (() -> Unit)? = null, onBegin: (() -> Unit)? = null): SpendTrackDatabase {
         val builder = Room.databaseBuilder(context, SpendTrackDatabase::class.java, name)
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-        if (onBegin != null) {
+        if (onBegin != null || onReceiptLookup != null) {
             builder.setQueryCallback({ sql, _ ->
-                if (sql.startsWith("BEGIN ")) onBegin()
+                if (sql.startsWith("BEGIN ")) onBegin?.invoke()
+                if (sql.startsWith("SELECT * FROM transactions WHERE syncId =")) onReceiptLookup?.invoke()
             }, Executor { it.run() })
         }
         return builder.build().also {
