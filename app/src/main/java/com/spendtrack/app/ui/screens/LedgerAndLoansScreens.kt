@@ -174,11 +174,17 @@ internal fun LoansOwed(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
-    val personSummaries = remember(owed, settlementAllocations) {
-        PersonalLedgerCalculator.consolidateByPerson(owed, settlementAllocations)
+    val personSummaries = remember(owed, settlementAllocations, transactions) {
+        PersonalLedgerCalculator.forDisplay(owed, settlementAllocations, transactions)
     }
     val visiblePersonSummaries = remember(personSummaries) { PersonalLedgerCalculator.filterActive(personSummaries) }
-    val (owedToMe, iOwe) = remember(personSummaries) { PersonalLedgerCalculator.calculateTotals(personSummaries) }
+    val totals = remember(personSummaries) {
+        if (personSummaries.any { it.needsReview }) null else try {
+            PersonalLedgerCalculator.calculateTotals(personSummaries)
+        } catch (_: ArithmeticException) {
+            null
+        }
+    }
     var repayingLoan by remember { mutableStateOf<LoanEntity?>(null) }
     var historyLoan by remember { mutableStateOf<LoanEntity?>(null) }
     var squaringOffSummary by remember { mutableStateOf<PersonLedgerSummary?>(null) }
@@ -232,8 +238,8 @@ internal fun LoansOwed(
         }
         item {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric("Owed to you", money(owedToMe), Modifier.weight(1f).fillMaxHeight())
-                SmallMetric("You owe", money(iOwe), Modifier.weight(1f).fillMaxHeight())
+                SmallMetric("Owed to you", totals?.first?.let { money(it) } ?: "Unavailable", Modifier.weight(1f).fillMaxHeight())
+                SmallMetric("You owe", totals?.second?.let { money(it) } ?: "Unavailable", Modifier.weight(1f).fillMaxHeight())
             }
         }
         item {
@@ -278,6 +284,7 @@ internal fun LoansOwed(
         }
         items(visiblePersonSummaries, key = { "person_${it.normalizedName}" }) { summary ->
             val statusLabel = when {
+                summary.needsReview -> "Review balance"
                 summary.canSquareOff -> "Matched · ${money(summary.pendingOwedToMePaise)} each"
                 summary.netDirection == OwedDirection.OWED_TO_ME -> "Owes you"
                 summary.netDirection == OwedDirection.I_OWE -> "You owe"
@@ -390,7 +397,7 @@ private fun PersonLedgerSummaryCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    money(summary.netAmountPaise),
+                    if (summary.needsReview) "Unavailable" else money(summary.netAmountPaise),
                     style = MaterialTheme.typography.titleLarge.tabular(),
                     fontWeight = FontWeight.Bold,
                     color = statusColor
@@ -486,7 +493,7 @@ internal fun PersonLedgerDetailScreen(
     val inlineRenderedGroupRoundOffIds = remember(summary.entries, allocationsByOwedId, txMap, groupRoundOffsByGroupId) {
         val ids = HashSet<Long>()
         summary.entries.forEach { entry ->
-            val isLinkedSettlement = entry.isSettlement || entry.linkedTransactionId != null
+            val isLinkedSettlement = !PersonalLedgerCalculator.isPrincipal(entry, txMap[entry.linkedTransactionId])
             if (isLinkedSettlement) {
                 val linkedTx = entry.linkedTransactionId?.let { txMap[it] }
                 linkedTx?.settlementGroupId?.let { groupId ->
@@ -514,6 +521,7 @@ internal fun PersonLedgerDetailScreen(
     var confirmingQuickClose by remember { mutableStateOf(false) }
 
     val netTitle = when {
+        summary.needsReview -> "Review balance"
         summary.canSquareOff -> "Ready to Square Off"
         summary.netDirection == OwedDirection.OWED_TO_ME -> "Net Owes You"
         summary.netDirection == OwedDirection.I_OWE -> "Net You Owe"
@@ -556,13 +564,15 @@ internal fun PersonLedgerDetailScreen(
                 ) {
                     Text(netTitle, style = MaterialTheme.typography.titleMedium, color = heroContent)
                     Text(
-                        money(summary.netAmountPaise),
+                        if (summary.needsReview) "Unavailable" else money(summary.netAmountPaise),
                         style = MaterialTheme.typography.headlineMedium.tabular(),
                         fontWeight = FontWeight.Bold,
                         color = heroContent
                     )
                     Text(
-                        if (summary.canSquareOff) {
+                        if (summary.needsReview) {
+                            "This balance exceeds the supported range. Review the original entries."
+                        } else if (summary.canSquareOff) {
                             "Equal pending balances (${money(summary.pendingOwedToMePaise)} each way) · ${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
                         } else {
                             "${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
@@ -619,7 +629,7 @@ internal fun PersonLedgerDetailScreen(
             )
         }
         items(summary.entries, key = { "detail_owed_${it.id}" }) { entry ->
-            val isLinkedSettlement = entry.isSettlement || entry.linkedTransactionId != null
+            val isLinkedSettlement = !PersonalLedgerCalculator.isPrincipal(entry, txMap[entry.linkedTransactionId])
             if (isLinkedSettlement) {
                 val linkedTx = entry.linkedTransactionId?.let { txMap[it] }
                 val linkedAcc = linkedTx?.let { accountMap[it.accountId] }
@@ -731,7 +741,7 @@ internal fun PersonLedgerDetailScreen(
                     }
                 }
             } else {
-                val originTx = entry.sourceTransactionId?.let { txMap[it] }
+                val originTx = txMap[entry.sourceTransactionId ?: entry.linkedTransactionId]
                 val isIncoming = entry.direction == OwedDirection.OWED_TO_ME
                 val isSettled = entry.amountPaise <= 0L
                 val badgeBg = when {
@@ -861,7 +871,7 @@ internal fun PersonLedgerDetailScreen(
                                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
                             }
-                            if (!isSettled) {
+                            if (!isSettled && !summary.needsReview) {
                                 OutlinedButton(
                                     onClick = { haptics.click(); settlingOwed = entry },
                                     shapes = ButtonDefaults.shapes(),
@@ -870,7 +880,7 @@ internal fun PersonLedgerDetailScreen(
                                     Text("Settle")
                                 }
                             }
-                            ActionIcon(Icons.Default.Edit, "Manage entry") {
+                            if (entry.linkedTransactionId == null && (originTx == null || originTx.isShared)) ActionIcon(Icons.Default.Edit, "Manage entry") {
                                 haptics.click()
                                 managingOwed = entry
                             }
@@ -1273,7 +1283,7 @@ internal fun computeSharedExpensesPeopleStats(
         }
     }
     val balanceByKey = HashMap<String, Long>()
-    PersonalLedgerCalculator.consolidateByPerson(owed).forEach { summary ->
+    PersonalLedgerCalculator.forDisplay(owed, transactions = transactions).forEach { summary ->
         if (summary.normalizedName.isNotBlank()) {
             historyKeys.add(summary.normalizedName)
             balanceByKey[summary.normalizedName] = summary.netSignedPaise

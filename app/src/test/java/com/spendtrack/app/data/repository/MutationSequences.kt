@@ -1361,4 +1361,229 @@ internal abstract class MutationSequences {
         row(5, 4_950, 4_850, I_OWE)
         inverseAgain(id)
     }
+
+    @Test fun ir21_legacyPartialDependentThenExactInverse() = partialDependent(true)
+    @Test fun ir21_currentPartialDependentThenExactInverse() = partialDependent(false)
+
+    private fun partialDependent(legacy: Boolean) = scenario {
+        val origin = advance(legacy)
+        val payment = repo.settleOwed(5, 2_000, 1, date + 2)
+        money(108_000, -2_950)
+        conserved(110_000, -4_950)
+        allocations(payment, 5L to -2_000L)
+        val carry = row(5, 4_950, 2_000, I_OWE)
+        val links = db.settlementAllocations().getAll()
+        val originIdentity = tx(origin).syncId
+        repo.updateTransaction(tx(origin).copy(description = "Reviewed payment"))
+        mark("dependent metadata edit")
+        assertEquals("Reviewed payment", tx(origin).description)
+        assertEquals(originIdentity, tx(origin).syncId)
+        assertEquals(carry, db.owed().getById(5))
+        assertEquals(links, db.settlementAllocations().getAll())
+        money(108_000, -2_950)
+        reject("partially consumed origin") { repo.deleteTransaction(origin) }
+        reject("dependent account change") { repo.updateTransaction(tx(origin).copy(accountId = 2)) }
+        reject("dependent amount change") { repo.updateTransaction(tx(origin).copy(amountPaise = 9_999)) }
+        reject("dependent unlink") { repo.unlinkTransactionFromSettlement(origin) }
+        reject("direct carry deletion") { repo.deleteOwed(carry) }
+        reject("direct carry reassignment") { repo.updateOwed(carry.copy(personName = "Bea")) }
+        repo.deleteTransaction(payment)
+        row(5, 4_950, 0, I_OWE)
+        money(110_000, -4_950)
+        repo.deleteTransaction(origin)
+        mark("unused origin inverse")
+        money(100_000, 5_050)
+        conserved(110_000, -4_950)
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertNull(db.owed().getById(5))
+        listOf(400L, 4_650L, 10_000L, 10_000L).forEachIndexed { i, amount ->
+            row(i + 1L, amount, 0, if (i == 3) I_OWE else OWED_TO_ME)
+        }
+        inverseAgain(origin)
+    }
+
+    @Test fun ir21_legacyKeyedFullAndPortableInverse() = keyedFull(true)
+    @Test fun ir21_currentKeyedFullAndPortableInverse() = keyedFull(false)
+
+    private fun keyedFull(legacy: Boolean) = scenario {
+        val origin = advance(legacy, mixed = true)
+        val command = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 55_050, 1, dateEpochDay = date + 2)
+        val payment = repo.confirmSettlement(command)
+        val receipt = payment.cashTransactionId!!
+        val links = db.settlementAllocations().getByTransactionId(receipt).associate { it.id to it.syncId }
+        val once = mark("keyed 55050")
+        assertEquals(payment, repo.confirmSettlement(command))
+        assertEquals(once, snapshot())
+        reject("new confirmation at zero") {
+            repo.confirmSettlement(SettlementCommand(command.target, OWED_TO_ME, 55_050, 1))
+        }
+        val payload = BackupRepository(db).export()
+        BackupRepository(db).restore(payload)
+        val restored = mark("v1 complete")
+        assertEquals(payment, repo.confirmSettlement(command))
+        assertEquals(restored, snapshot())
+        assertEquals(links, db.settlementAllocations().getByTransactionId(receipt).associate { it.id to it.syncId })
+        money(165_050)
+        conserved(110_000, 55_050)
+        allocations(receipt, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+        row(5, 4_950, 4_950, I_OWE)
+        row(11, 10_000, 10_000, I_OWE)
+        row(12, 70_000, 70_000)
+        reject("restored dependent origin") { repo.deleteTransaction(origin) }
+        repo.deleteTransaction(receipt)
+        reject("delayed carry redelivery") { repo.confirmSettlement(command) }
+        money(110_000, 55_050)
+        row(5, 4_950, 0, I_OWE)
+        row(11, 10_000, 0, I_OWE)
+        row(12, 70_000, 0)
+    }
+
+    @Test fun ir21_legacyReturnOnCardWithNewExcess() = scenario {
+        val origin = advance(true, outgoing = true)
+        val payment = repo.addTransaction(entry(6_000, INCOME).copy(accountId = 2, dateEpochDay = date + 2))
+        money(90_000, 4_950, 4_000)
+        repo.linkTransactionToSettlement(payment, db.people().getByNormalizedName("ava")!!.id)
+        val excess = db.owed().getBySourceTransactionId(payment).single()
+        mark("second advance to card")
+        money(90_000, -1_050, 4_000)
+        Paise(cardDebt = -6_000, due = subtractExact(due(), 4_950)).checkPosting()
+        row(5, 4_950, 4_950)
+        row(excess.id, 1_050, 0, I_OWE)
+        allocations(payment, 5L to 4_950L)
+        reject("advance consumed by new excess") { repo.deleteTransaction(origin) }
+        val refund = net(1_050)
+        allocations(refund, excess.id to -1_050L)
+        money(88_950, 0, 4_000)
+        reject("nested dependency") { repo.deleteTransaction(payment) }
+        repo.deleteTransaction(refund)
+        repo.deleteTransaction(payment)
+        mark("reversed nested excess")
+        money(90_000, 4_950)
+        row(5, 4_950, 0)
+        assertNull(db.owed().getById(excess.id))
+        repo.deleteTransaction(origin)
+        money(100_000, -5_050)
+        conserved(90_000, 4_950)
+    }
+
+    @Test fun ir21_historicalDeductionIsNotPrincipalAfterV1() = scenario {
+        add(1, 1_000)
+        val paid = repo.addTransaction(entry(400, INCOME))
+        db.owed().insert(OwedEntity(id = 2, personName = "Ava", amountPaise = 400, direction = OWED_TO_ME,
+            originalAmountPaise = 400, linkedTransactionId = paid, isSettlement = true))
+        val payload = BackupRepository(db).export()
+        BackupRepository(db).restore(payload)
+        val view = PersonalLedgerCalculator.consolidateByPerson(db.owed().getAll(),
+            db.settlementAllocations().getAll(), db.transactions().getAll()).single()
+        assertEquals(600L, view.netSignedPaise)
+        assertEquals(400L, view.settledLinkedOwedToMePaise)
+        reject("cannot collect a deduction") { repo.settleOwed(2, 1, 1) }
+        val receipt = net(600)
+        allocations(receipt, 1L to 600L)
+        row(1, 1_000, 600)
+        row(2, 400, 0)
+        assertEquals(11_000L, cash())
+        reject("deduction already offsets remainder") { net(1) }
+    }
+
+    @Test fun ir21_ambiguousLegacyEvidenceRejectsAllCashPaths() = scenario {
+        val origin = advance(true, mixed = true)
+        val original = tx(origin)
+        val carry = row(5, 4_950, 0, I_OWE)
+        db.transactions().update(original.copy(amountPaise = 10_001))
+        reject("unmatched excess") { net(55_050) }
+        reject("single unmatched excess") { repo.settleOwed(5, 1, 1) }
+        reject("grouped unmatched excess") { repo.settlePersonWithRoundOff("ava", 55_000, 1) }
+        reject("ambiguous origin inverse") { repo.deleteTransaction(origin) }
+        db.transactions().update(original)
+        db.owed().update(carry.copy(direction = OWED_TO_ME))
+        reject("conflicting direction") { net(1) }
+        db.owed().update(carry.copy(linkedTransactionId = null))
+        reject("missing payment") { net(1) }
+        db.owed().update(carry.copy(amountPaise = 4_900, repaidAmountPaise = 50))
+        reject("unexplained prior repayment") { net(1) }
+        reject("missing dependency") { repo.deleteTransaction(origin) }
+        money(110_000, 55_100)
+    }
+
+    @Test fun ir21_legacyAndCurrentHistoryAcrossOriginAndFollowUp() = scenario {
+        val origin = advance(false)
+        val receipt = net(4_950)
+        allocations(receipt, 5L to -4_950L)
+        for (legacy in listOf(false, true)) {
+            if (legacy) restoreLegacy(5L to origin)
+            val history = NetWorthCalculator.calculate(db.accounts().getAll(), db.transactions().getAll(),
+                emptyList(), emptyList(), db.owed().getAll(), java.time.YearMonth.of(2026, 12),
+                todayDate = LocalDate.of(2026, 12, 5), settlementAllocations = db.settlementAllocations().getAll())
+            // On 5 Nov the manual seed is open. Both the 6 Nov advance and 7 Nov return lie in the future.
+            assertEquals(95_050L, history.previousNetWorthPaise)
+            assertEquals(95_050L, history.netWorthPaise)
+            assertEquals(0L, history.netWorthDeltaPaise)
+        }
+    }
+
+    @Test fun ir21_checkedCardEditAndReversalBoundaries() = scenario {
+        advance(true, outgoing = true)
+        val account = db.accounts().getById(2)!!
+        db.accounts().update(account.copy(balancePaise = Long.MIN_VALUE))
+        reject("card credit below minimum") { repo.settleOwed(5, 1, 2) }
+        db.accounts().update(account.copy(balancePaise = Long.MIN_VALUE + 1))
+        val receipt = repo.settleOwed(5, 1, 2)
+        row(5, 4_950, 1)
+        allocations(receipt, 5L to 1L)
+        reject("card edit overflow") { repo.updateTransaction(tx(receipt).copy(amountPaise = 2)) }
+        db.accounts().update(account.copy(balancePaise = Long.MAX_VALUE))
+        reject("card inverse overflow") { repo.deleteTransaction(receipt) }
+        money(90_000, 4_949, Long.MAX_VALUE)
+    }
+
+    @Test fun ir21_missingCarryCannotAuthorizeAnIncompleteInverse() = scenario {
+        val origin = advance(false)
+        db.owed().delete(row(5, 4_950, 0, I_OWE))
+        reject("no residual to reverse") { repo.deleteTransaction(origin) }
+        reject("cannot unlink with missing excess") { repo.unlinkTransactionFromSettlement(origin) }
+        money(110_000)
+        allocations(origin, 1L to 400L, 2L to 4_650L, 3L to 10_000L, 4L to -10_000L)
+    }
+
+    @Test fun ir21_legacyMixedSettlementRollbackThenRetry() = scenario {
+        advance(true, mixed = true)
+        val before = snapshot()
+        val command = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 55_050, 1, dateEpochDay = date + 2)
+        var count = 0
+        SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+            override fun onLocalMutation(table: String) {
+                if (table == SyncTables.SETTLEMENT_ALLOCATIONS && ++count == 3) error("Abort after third allocation")
+            }
+        })
+        try {
+            val failure = runCatching { repo.confirmSettlement(command) }.exceptionOrNull()
+            assertEquals("Abort after third allocation", failure?.message)
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+        assertEquals(before, snapshot())
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+        money(110_000, 55_050)
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        mark("three targets retried")
+        allocations(id, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+        money(165_050)
+        conserved(110_000, 55_050)
+    }
+
+    @Test fun ir21_aggregateOverflowLeavesInspectableRowsAndNoOffer() = scenario {
+        add(1, Long.MAX_VALUE)
+        add(2, 1)
+        val rows = db.owed().getAll()
+        val view = PersonalLedgerCalculator.forDisplay(rows).single()
+        assertTrue(view.needsReview)
+        assertNull(view.netDirection)
+        assertEquals(rows, view.entries)
+        assertFalse(view.canSquareOff)
+        val before = snapshot()
+        val failure = runCatching { net(1) }.exceptionOrNull()
+        assertTrue(failure is ArithmeticException)
+        assertEquals(before, snapshot())
+    }
 }

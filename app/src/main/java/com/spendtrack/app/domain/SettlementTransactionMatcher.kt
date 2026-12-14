@@ -243,7 +243,7 @@ object SettlementTransactionMatcher {
         if (owedEntries.isEmpty() || people.isEmpty()) return emptyList()
 
         val peopleByNormalizedName = people.associateBy { it.normalizedName }
-        val activeSummaries = PersonalLedgerCalculator.consolidateByPerson(owedEntries)
+        val activeSummaries = PersonalLedgerCalculator.forDisplay(owedEntries)
             .filter { it.netDirection == requiredDirection && it.netAmountPaise > 0L }
 
         return activeSummaries

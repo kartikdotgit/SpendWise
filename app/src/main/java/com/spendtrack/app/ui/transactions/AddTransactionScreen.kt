@@ -356,7 +356,7 @@ fun AddTransactionScreen(
     }
     val activeLinkedSummary = remember(activeLinkedPerson, baseOwedEntries) {
         activeLinkedPerson?.let { person ->
-            PersonalLedgerCalculator.consolidateByPerson(baseOwedEntries)
+            PersonalLedgerCalculator.forDisplay(baseOwedEntries)
                 .firstOrNull { it.normalizedName == person.normalizedName }
         }
     }

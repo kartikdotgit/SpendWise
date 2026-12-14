@@ -124,4 +124,61 @@ class RoomSettlementUiTest {
         assertEquals(first, l.tx(ids.first()))
         assertNull(db.transactions().getById(ids.last()))
     }
+
+    @Test fun ir21_legacyNetSheetConfirmsOnceAndRestores() = roomTest {
+        val l = ledger()
+        l.advance(legacy = true, mixed = true)
+        val person = db.people().getByNormalizedName("ava")!!
+        val entries = mutableStateOf(db.owed().getAll())
+        val links = mutableStateOf(db.settlementAllocations().getAll())
+        val payments = mutableStateOf(db.transactions().getAll())
+        val accounts = db.accounts().getAll().sortedBy { it.id }
+        val commands = mutableListOf<SettlementCommand>()
+        suspend fun refresh() {
+            entries.value = db.owed().getAll()
+            links.value = db.settlementAllocations().getAll()
+            payments.value = db.transactions().getAll()
+        }
+        compose.setContent {
+            PersonLedgerDetailScreen(
+                summary = PersonalLedgerCalculator.consolidateByPerson(entries.value, links.value, payments.value).single(),
+                personId = person.id, owedEntries = entries.value,
+                settlementAllocations = links.value, transactions = payments.value,
+                accounts = accounts, bottomContentPadding = 0.dp, onBack = {},
+                onUpdateOwed = {}, onDeleteOwed = {}, onLinkExistingTransaction = { _, _ -> },
+                onUnlinkSettlement = {}, onSquareOffPerson = {}, onNavigateToOriginalTransaction = {},
+                onConfirmSettlement = { command ->
+                    commands += command
+                    runBlocking(Dispatchers.IO) {
+                        repo.confirmSettlement(command)
+                        refresh()
+                    }
+                },
+            )
+        }
+        val settle = hasText("Settle Up (", substring = true)
+        compose.onNode(settle).performScrollTo().performClick()
+        compose.onNodeWithText("Receive settlement from Ava").assertExists()
+        compose.onNodeWithText("Confirm (", substring = true).performScrollTo().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        val command = commands.single()
+        assertEquals(SettlementTarget.Person("ava"), command.target)
+        assertEquals(55_050L, command.amountPaise)
+        assertFalse(command.roundOff)
+        compose.onNodeWithText("All Settled").assertExists()
+        compose.onAllNodes(settle).assertCountEquals(0)
+        val once = l.mark("Compose net 55050")
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        assertEquals(once, db.snapshot())
+        l.money(165_050)
+        l.allocations(id, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+        repo.deleteTransaction(id)
+        refresh()
+        compose.waitForIdle()
+        compose.onNodeWithText("Net Owes You").assertExists()
+        compose.onNode(settle).assertExists()
+        l.mark("Compose restored legacy carry")
+        l.money(110_000, 55_050)
+    }
 }

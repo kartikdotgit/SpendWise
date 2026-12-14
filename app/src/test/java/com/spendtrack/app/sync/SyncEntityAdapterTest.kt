@@ -210,4 +210,38 @@ class SyncEntityAdapterTest {
             )
         }
     }
+
+    @Test fun ir21_remapsPartlyConsumedLegacyAndCurrentOriginsByUuid() {
+        val local = SyncIdMapper(FakeSpendTrackDatabase().syncQueries()).apply {
+            register(SyncTables.TRANSACTIONS, 1, "origin")
+            register(SyncTables.TRANSACTIONS, 2, "follow")
+            register(SyncTables.OWED, 5, "carry")
+        }
+        val peer = SyncIdMapper(FakeSpendTrackDatabase().syncQueries()).apply {
+            register(SyncTables.TRANSACTIONS, 32, "origin")
+            register(SyncTables.TRANSACTIONS, 68, "follow")
+            register(SyncTables.OWED, 101, "carry")
+        }
+        val missing = SyncIdMapper(FakeSpendTrackDatabase().syncQueries())
+        for (legacy in listOf(true, false)) {
+            val row = OwedEntity(id = 5, personName = "Ava", amountPaise = 2_950, originalAmountPaise = 4_950,
+                repaidAmountPaise = 2_000, direction = OwedDirection.I_OWE, syncId = "carry",
+                isSettlement = legacy, linkedTransactionId = if (legacy) 1L else null,
+                sourceTransactionId = if (legacy) null else 1L, syncStatus = SyncStatus.SYNCED)
+            val dto = (SyncEntityMapper.owedToDto(row, userId, local) as MappedPushRow.Ready).dto as OwedRemoteDto
+            assertNull(SyncEntityMapper.owedFromRemote(dto, missing))
+            assertEquals(row.copy(id = 101, linkedTransactionId = if (legacy) 32L else null,
+                sourceTransactionId = if (legacy) null else 32L), SyncEntityMapper.owedFromRemote(dto, peer, 101))
+        }
+        for (cash in listOf(true, false)) {
+            val link = SettlementAllocationEntity(id = 6, settlementTransactionId = 2, owedId = 5,
+                appliedPaise = 2_000, personName = "Ava", direction = OwedDirection.I_OWE, dateEpochDay = 20_800,
+                affectedAccountBalance = cash, syncStatus = SyncStatus.SYNCED)
+            val dto = (SyncEntityMapper.settlementAllocationToDto(link, userId, local) as MappedPushRow.Ready)
+                .dto as SettlementAllocationRemoteDto
+            assertNull(SyncEntityMapper.settlementAllocationFromRemote(dto, missing))
+            assertEquals(link.copy(id = 9, settlementTransactionId = 68, owedId = 101),
+                SyncEntityMapper.settlementAllocationFromRemote(dto, peer, 9))
+        }
+    }
 }

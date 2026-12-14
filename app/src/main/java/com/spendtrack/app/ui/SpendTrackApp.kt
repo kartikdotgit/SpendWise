@@ -903,8 +903,8 @@ fun SpendTrackApp(
                         onDelete = viewModel::deletePerson
                     )
                     Overlay.PERSON_LEDGER_DETAIL -> {
-                        val personSummary = remember(owed, settlementAllocations, selectedLedgerPersonKey) {
-                            PersonalLedgerCalculator.consolidateByPerson(owed, settlementAllocations)
+                        val personSummary = remember(owed, settlementAllocations, transactions, selectedLedgerPersonKey) {
+                            PersonalLedgerCalculator.forDisplay(owed, settlementAllocations, transactions)
                                 .firstOrNull { it.normalizedName == selectedLedgerPersonKey }
                         }
                         val personEntity = remember(people, selectedLedgerPersonKey) {

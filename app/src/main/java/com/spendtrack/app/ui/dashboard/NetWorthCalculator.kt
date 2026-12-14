@@ -172,7 +172,7 @@ object NetWorthCalculator {
         }
         val activeFdPrincipalPaise = activeFds.sumOf { it.principalPaise }
 
-        val livePersonSummaries = PersonalLedgerCalculator.consolidateByPerson(owed)
+        val livePersonSummaries = PersonalLedgerCalculator.forDisplay(owed, settlementAllocations, transactions)
         val personSummaries = if (snapshotCutoffEpoch == null) {
             livePersonSummaries
         } else {
@@ -317,6 +317,20 @@ object NetWorthCalculator {
         return adjustedLoans to (adjustedLoans.sumOf { it.currentOutstandingPaise } + unattributedRepaid)
     }
 
+    // Reverse creation at the origin date, including a fully consumed legacy carry.
+    // Subsequent repayments are reversed independently by their allocation dates.
+    private fun carryOrigin(
+        entry: OwedEntity, txMap: Map<Long, TransactionEntity>, allocatedTxIds: Set<Long>,
+    ): Long? {
+        val id = entry.linkedTransactionId ?: entry.sourceTransactionId ?: return null
+        val origin = txMap[id]
+        if (!PersonalLedgerCalculator.isPrincipal(entry, origin)) return null
+        if (id in allocatedTxIds) return id
+        return id.takeIf { origin != null && !origin.isShared && origin.amountPaise == entry.originalAmountPaise &&
+            ((origin.type == TransactionType.INCOME && entry.direction == OwedDirection.I_OWE) ||
+                (origin.type == TransactionType.EXPENSE && entry.direction == OwedDirection.OWED_TO_ME)) }
+    }
+
     private fun reconstructNetOwedAtCutoff(
         liveNetOwedPaise: Long,
         transactions: List<TransactionEntity>,
@@ -340,8 +354,8 @@ object NetWorthCalculator {
             }
         }
         val carryOverOwedCreatedAfterCutoff = owed.sumOf { entry ->
-            val srcId = entry.sourceTransactionId
-            if (entry.isSettlement || entry.linkedTransactionId != null || srcId == null || srcId !in allocatedTxIds) {
+            val srcId = carryOrigin(entry, txMap, allocatedTxIds)
+            if (srcId == null) {
                 0L
             } else {
                 val effectiveEpoch = txMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
@@ -370,7 +384,8 @@ object NetWorthCalculator {
         }
         val legacyLinkedSettlementsAfterCutoff = owed.sumOf { entry ->
             val linkedTxId = entry.linkedTransactionId
-            if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) {
+            if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds ||
+                PersonalLedgerCalculator.isPrincipal(entry, txMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) {
                 0L
             } else when (entry.direction) {
                 OwedDirection.OWED_TO_ME -> entry.amountPaise
@@ -414,8 +429,7 @@ object NetWorthCalculator {
             }
         }
         for (entry in owed) {
-            val srcId = entry.sourceTransactionId
-            if (entry.isSettlement || entry.linkedTransactionId != null || srcId == null || srcId !in allocatedTxIds) continue
+            val srcId = carryOrigin(entry, txMap, allocatedTxIds) ?: continue
             val effectiveEpoch = txMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
             if (effectiveEpoch <= cutoffEpoch) continue
             val createdPaise = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise + entry.repaidAmountPaise
@@ -429,7 +443,8 @@ object NetWorthCalculator {
         }
         for (entry in owed) {
             val linkedTxId = entry.linkedTransactionId
-            if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) continue
+            if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds ||
+                PersonalLedgerCalculator.isPrincipal(entry, txMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) continue
             val settledDelta = if (entry.direction == OwedDirection.OWED_TO_ME) entry.amountPaise else -entry.amountPaise
             addDelta(entry.personName, settledDelta)
         }

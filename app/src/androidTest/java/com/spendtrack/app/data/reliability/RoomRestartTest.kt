@@ -90,6 +90,39 @@ class RoomRestartTest {
             if (boundary.startsWith("carry-")) {
                 val legacy = boundary.startsWith("carry-legacy-")
                 val ledger = ledger()
+                val reversed = boundary.endsWith("-reversed")
+                if (reversed || boundary.endsWith("-commit")) {
+                    val command = SettlementCommand(SettlementTarget.Person("ava"), OwedDirection.OWED_TO_ME,
+                        55_050, 1, dateEpochDay = day + 2, nonce = UUID.fromString(token))
+                    if (!resume) {
+                        ledger.advance(legacy, mixed = true)
+                        val receipt = repo.confirmSettlement(command).cashTransactionId!!
+                        if (reversed) repo.deleteTransaction(receipt)
+                        barrier(token, phase, db.snapshot())
+                    }
+                    val before = db.snapshot()
+                    assertNotEquals(args.getString("test03pid")!!.toInt(), Process.myPid())
+                    assertEquals(args.getString("test03digest"), before.digest())
+                    if (reversed) {
+                        try {
+                            repo.confirmSettlement(command)
+                            fail("Recreated a reversed carry settlement")
+                        } catch (_: SettlementReversedException) {
+                            ledger.money(110_000, 55_050)
+                            ledger.row(5, 4_950, 0, OwedDirection.I_OWE)
+                            assertEquals(4, db.settlementAllocations().getAll().size)
+                        }
+                    } else {
+                        val prior = db.syncQueries().getTransactionBySyncId(command.syncId)!!
+                        assertEquals(prior.id, repo.confirmSettlement(command).cashTransactionId)
+                        ledger.money(165_050)
+                        ledger.allocations(prior.id, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+                        ledger.row(5, 4_950, 4_950, OwedDirection.I_OWE)
+                    }
+                    assertEquals(before, ledger.mark("carry replay $boundary"))
+                    report("verified $token ${Process.myPid()} ${before.digest()}")
+                    return@roomTest
+                }
                 if (resume) {
                     assertNotEquals(args.getString("test03pid")!!.toInt(), Process.myPid())
                     assertEquals(args.getString("test03digest"), db.snapshot().digest())

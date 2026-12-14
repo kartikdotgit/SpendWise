@@ -16,6 +16,7 @@ def main():
         "receipt-interrupt", "receipt-commit", "receipt-reversed",
         "interrupt", "commit", "carry-current-cash", "carry-current-allocation",
         "carry-legacy-cash", "carry-legacy-allocation",
+        "carry-current-commit", "carry-current-reversed", "carry-legacy-commit", "carry-legacy-reversed",
     ])
     args = parser.parse_args()
     token = str(uuid.uuid4())

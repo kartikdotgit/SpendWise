@@ -238,4 +238,65 @@ class RoomSettlementWriterTest {
         assertEquals(1, db.transactions().getAll().size)
         assertEquals(4, db.settlementAllocations().getAll().size)
     }
+
+    @Test fun ir21_legacyConcurrentCommandReplay() = roomTest {
+        val l = ledger()
+        l.advance(true, mixed = true)
+        val command = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 55_050, 1, dateEpochDay = day + 2)
+        var b = 0L
+        val a = race(165_050, expectReplay = true, first = { confirmSettlement(command).cashTransactionId!! }) {
+            b = confirmSettlement(command).cashTransactionId!!
+        }
+        assertEquals(a, b)
+        l.mark("legacy keyed race")
+        l.money(165_050)
+        l.allocations(a, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+        assertEquals(2, db.transactions().getAll().size)
+    }
+
+    @Test fun ir21_legacyOriginDeleteQueuedDuringConsumption() = queuedOriginChange(true)
+    @Test fun ir21_currentOriginEditQueuedDuringConsumption() = queuedOriginChange(false)
+
+    private fun queuedOriginChange(legacy: Boolean) = roomTest {
+        val l = ledger()
+        val origin = l.advance(legacy)
+        val original = l.tx(origin)
+        var refused = false
+        val payment = race(108_000, secondRejected = { refused }, first = {
+            settlePersonNet("ava", 2_000, 1, day + 2)
+        }) {
+            try {
+                if (legacy) deleteTransaction(origin) else updateTransaction(original.copy(amountPaise = 9_000))
+            } catch (failure: IllegalArgumentException) {
+                assertTrue(failure.message.orEmpty().contains("dependent settlements"))
+                refused = true
+            }
+        }
+        assertTrue(refused)
+        l.mark("dependent committed before origin change")
+        assertEquals(original, l.tx(origin))
+        l.money(108_000, -2_950)
+        l.row(5, 4_950, 2_000, I_OWE)
+        l.allocations(payment, 5L to -2_000L)
+    }
+
+    @Test fun ir21_legacyOriginInverseRollsBackAndRetries() = roomTest {
+        val l = ledger()
+        val origin = l.advance(true)
+        interrupt(SyncTables.ACCOUNTS, {
+            assertEquals(100_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+            assertEquals(0L, db.scalar("SELECT count(*) FROM owed WHERE id=5"))
+            assertEquals(0L, db.scalar("SELECT count(*) FROM settlement_allocations"))
+        }, verifyRollback = {
+            l.money(110_000, -4_950)
+            l.row(5, 4_950, 0, I_OWE)
+            l.allocations(origin, 1L to 400L, 2L to 4_650L, 3L to 10_000L, 4L to -10_000L)
+        }) { repo.deleteTransaction(origin) }
+        repo.deleteTransaction(origin)
+        l.mark("origin inverse retry")
+        l.money(100_000, 5_050)
+        l.conserved(110_000, -4_950)
+        assertNull(db.owed().getById(5))
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+    }
 }

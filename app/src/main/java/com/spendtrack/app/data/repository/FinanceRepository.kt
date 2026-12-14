@@ -447,7 +447,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                     transaction.type == TransactionType.EXPENSE -> -transaction.amountPaise
                     else -> transaction.amountPaise
                 }
-                database.updateSyncedAccount(account.copy(balancePaise = account.balancePaise - delta))
+                val balance = if (links.personName != null) Math.subtractExact(account.balancePaise, delta)
+                    else account.balancePaise - delta
+                database.updateSyncedAccount(account.copy(balancePaise = balance))
             }
             if (transaction.isLoanRepayment) {
                 transaction.originalExpenseId?.let { database.loans().getById(it) }?.let { loan ->
@@ -502,7 +504,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             transaction.copy(
                 isExcludedFromCalculations = previous.isExcludedFromCalculations,
                 keepInAccountBalance = previous.keepInAccountBalance
-            )
+            ),
+            linkingSettlement = true,
         )
         settlementManager.linkTransactionToSettlementInternal(
             transactionId = transaction.id,
@@ -511,13 +514,13 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         )
     }
 
-    private suspend fun updateTransactionInternal(transaction: TransactionEntity) {
+    private suspend fun updateTransactionInternal(transaction: TransactionEntity, linkingSettlement: Boolean = false) {
         val previous = database.transactions().getById(transaction.id) ?: return
         val links = settlementManager.settlementLinks(previous)
         val existingAllocations = links.allocations
-        val legacyLinkedOwed = links.legacy
         val linkedPersonName = links.personName
-        val isLinkedSettlement = existingAllocations.isNotEmpty() || legacyLinkedOwed != null
+        val isLinkedSettlement = linkedPersonName != null
+        settlementManager.checkOriginChange(previous, links, transaction)
         if (!previous.isSettlementRoundoff && !previous.settlementGroupId.isNullOrBlank()) {
             val amountOrAccountChanged = transaction.amountPaise != previous.amountPaise ||
                 transaction.type != previous.type ||
@@ -654,7 +657,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
         // Collect all balance adjustments by account ID, then apply them at the end.
         val adjustments = mutableMapOf<Long, Long>()
-        fun adjust(accountId: Long, delta: Long) { adjustments[accountId] = (adjustments[accountId] ?: 0L) + delta }
+        fun adjust(accountId: Long, delta: Long) {
+            val prior = adjustments[accountId] ?: 0L
+            adjustments[accountId] = if (isLinkedSettlement || linkingSettlement) Math.addExact(prior, delta) else prior + delta
+        }
         val updatedAffectsBalance = if (isLinkedSettlement) wasInBalanceBefore else updated.walletEffect(null).requireKnown()
 
         // Helper: balance delta for a non-transfer transaction on a given account.
@@ -714,7 +720,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         for ((accountId, delta) in adjustments) {
             if (delta != 0L) {
                 val acct = database.accounts().getById(accountId) ?: continue
-                database.updateSyncedAccount(acct.copy(balancePaise = acct.balancePaise + delta))
+                val balance = if (isLinkedSettlement || linkingSettlement) Math.addExact(acct.balancePaise, delta) else acct.balancePaise + delta
+                database.updateSyncedAccount(acct.copy(balancePaise = balance))
             }
         }
 
@@ -773,13 +780,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 database.smartDeleteCardPaymentsByTransaction(previous.id)
             }
         }
-        if (previous.isShared || updated.isShared) {
+        if ((previous.isShared || updated.isShared) && links.originRows.isEmpty()) {
             reconcileSharedRecovery(previous.id, updated)
         }
-        if (!previous.isSettlementRoundoff &&
-            isLinkedSettlement &&
-            linkedPersonName != null
-        ) {
+        if (!previous.isSettlementRoundoff && linkedPersonName != null) {
             if (previous.amountPaise != updated.amountPaise) {
                 settlementManager.reverseSettlementAllocationsForTransaction(previous, links)
                 val direction = if (updated.type == TransactionType.INCOME) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
@@ -798,13 +802,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                         alloc.copy(dateEpochDay = updated.dateEpochDay)
                     )
                 }
-                if (legacyLinkedOwed != null) {
-                    database.updateSyncedOwed(
-                        legacyLinkedOwed.copy(dateEpochDay = updated.dateEpochDay)
-                    )
-                }
-                for (carryOver in settlementManager.getSettlementCarryOverRows(previous.id, previous, existingAllocations)) {
-                    database.updateSyncedOwed(carryOver.copy(dateEpochDay = updated.dateEpochDay))
+                for (row in links.originRows) {
+                    database.updateSyncedOwed(row.copy(dateEpochDay = updated.dateEpochDay))
                 }
             }
         }
@@ -1262,6 +1261,8 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     }
     suspend fun updateOwed(owed: OwedEntity) = database.withTransaction {
         val previous = database.owed().getById(owed.id) ?: error("Owed entry not found")
+        settlementManager.requireEditableObligation(previous)
+        settlementManager.requireEditableObligation(owed)
         require(owed.personName.isNotBlank()) { "Person name cannot be blank" }
         require(owed.amountPaise >= 0L && owed.originalAmountPaise >= 0L && owed.repaidAmountPaise >= 0L) {
             "Owed amounts cannot be negative"
@@ -1277,8 +1278,10 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         )
     }
     suspend fun deleteOwed(owed: OwedEntity) = database.withTransaction {
-        settlementManager.removeAllocationsForOwed(owed.id)
-        database.smartDeleteOwed(owed)
+        val current = database.owed().getById(owed.id) ?: return@withTransaction
+        settlementManager.requireEditableObligation(current)
+        settlementManager.removeAllocationsForOwed(current.id)
+        database.smartDeleteOwed(current)
     }
 
     /** Deliver the same command again if acknowledgement is lost. */
