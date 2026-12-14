@@ -366,5 +366,46 @@ class SpendingChartsAndFiltersTest {
         assertEquals(DonutHitResult.Slice(categoryId = 1L, index = 0), hitTestDonutRing(330f, 200f, 200f, 200f, 100f, 160f, arcs))
         // 11:55 position (slightly left of top: dx=-5, dy=-130 -> angle ~ 357.8 deg) -> falls in second slice [348..360)
         assertEquals(DonutHitResult.Slice(categoryId = 2L, index = 1), hitTestDonutRing(195f, 70f, 200f, 200f, 100f, 160f, arcs))
+
+        // Slightly inside dominant neighbor boundary (344 deg -> 4 deg outside Tiny's 12 deg arc, within 5 deg slop) -> captures Tiny
+        val rad344 = Math.toRadians(344.0 - 90.0)
+        val slopTapX = 200f + 130f * kotlin.math.cos(rad344).toFloat()
+        val slopTapY = 200f + 130f * kotlin.math.sin(rad344).toFloat()
+        assertEquals(DonutHitResult.Slice(categoryId = 2L, index = 1), hitTestDonutRing(slopTapX, slopTapY, 200f, 200f, 100f, 160f, arcs))
+
+        // Far inside dominant slice (240 deg) -> resolves reliably to dominant slice
+        val rad240 = Math.toRadians(240.0 - 90.0)
+        val dominantTapX = 200f + 130f * kotlin.math.cos(rad240).toFloat()
+        val dominantTapY = 200f + 130f * kotlin.math.sin(rad240).toFloat()
+        assertEquals(DonutHitResult.Slice(categoryId = 1L, index = 0), hitTestDonutRing(dominantTapX, dominantTapY, 200f, 200f, 100f, 160f, arcs))
+    }
+
+    @Test
+    fun hitTestDonutRing_adjacentTinySlices_resolveDeterministicallyAndCenterResets() {
+        val arcs = listOf(
+            DonutSliceArc(CategorySplitItem(1L, "Rent", 9500L, 95f, "95%", 1, 0), startDeg = 0f, sweepDeg = 340f),
+            DonutSliceArc(CategorySplitItem(2L, "Books", 250L, 2.5f, "2.5%", 1, 1), startDeg = 340f, sweepDeg = 10f),
+            DonutSliceArc(CategorySplitItem(3L, "Fees", 250L, 2.5f, "2.5%", 1, 2), startDeg = 350f, sweepDeg = 10f),
+        )
+        fun tapAt(angleDeg: Double, radius: Float = 130f): DonutHitResult {
+            val rad = Math.toRadians(angleDeg - 90.0)
+            return hitTestDonutRing(
+                tapX = 200f + radius * kotlin.math.cos(rad).toFloat(),
+                tapY = 200f + radius * kotlin.math.sin(rad).toFloat(),
+                centerX = 200f,
+                centerY = 200f,
+                innerRadiusPx = 100f,
+                outerRadiusPx = 160f,
+                arcs = arcs,
+            )
+        }
+
+        // Direct hit inside each adjacent tiny slice stays unambiguous
+        assertEquals(DonutHitResult.Slice(2L, 1), tapAt(344.0))
+        assertEquals(DonutHitResult.Slice(3L, 2), tapAt(356.0))
+        // Tapping just outside Rent->Books boundary within slop (336 deg = 4 deg before 340) captures Books
+        assertEquals(DonutHitResult.Slice(2L, 1), tapAt(336.0))
+        // Tapping center always resets regardless of tiny slices
+        assertEquals(DonutHitResult.CenterWell, tapAt(344.0, radius = 40f))
     }
 }
