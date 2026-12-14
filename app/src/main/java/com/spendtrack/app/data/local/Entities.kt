@@ -121,8 +121,60 @@ data class TransactionEntity(
 
 enum class TransactionType { EXPENSE, INCOME, TRANSFER }
 
+/** Null allocation evidence means no active allocation. It is distinct from an explicit negative. */
+internal enum class WalletEffect {
+    CASH, NON_CASH, AMBIGUOUS;
+
+    fun requireKnown(): Boolean {
+        check(this != AMBIGUOUS) {
+            "Cannot verify whether this settlement affected the wallet. Review the original payment and its links before changing it."
+        }
+        return this == CASH
+    }
+}
+
+private fun WalletEffect?.including(row: SettlementAllocationEntity): WalletEffect {
+    val effect = if (row.affectedAccountBalance) WalletEffect.CASH else WalletEffect.NON_CASH
+    return if (this == null || this == effect) effect else WalletEffect.AMBIGUOUS
+}
+
+/** For the active rows returned by getByTransactionId. */
+internal fun List<SettlementAllocationEntity>.allocationEffect(): WalletEffect? {
+    var effect: WalletEffect? = null
+    for (row in this) {
+        if (row.deletedAt == null) effect = effect.including(row)
+    }
+    return effect
+}
+
+internal fun List<SettlementAllocationEntity>.allocationEffectsByTransaction(): Map<Long, WalletEffect> {
+    val effects = HashMap<Long, WalletEffect>()
+    for (row in this) {
+        if (row.deletedAt != null) continue
+        val id = row.settlementTransactionId
+        effects[id] = effects[id].including(row)
+    }
+    return effects
+}
+
+internal fun TransactionEntity.walletEffect(
+    allocation: WalletEffect?,
+    legacyLinked: Boolean = false,
+): WalletEffect = when {
+    allocation == WalletEffect.AMBIGUOUS -> WalletEffect.AMBIGUOUS
+    !affectsWalletBalance || isSettlementRoundoff ->
+        if (allocation == WalletEffect.CASH || keepInAccountBalance) WalletEffect.AMBIGUOUS else WalletEffect.NON_CASH
+    allocation == WalletEffect.NON_CASH && keepInAccountBalance -> WalletEffect.AMBIGUOUS
+    allocation != null -> allocation
+    isExcludedFromCalculations && !isLoanRepayment && !keepInAccountBalance &&
+        (originalExpenseId != null || legacyLinked) -> WalletEffect.AMBIGUOUS
+    affectsAccountBalance(this) -> WalletEffect.CASH
+    else -> WalletEffect.NON_CASH
+}
+
 /**
- * Shared predicate determining whether [tx] affects its account's stored balance.
+ * Legacy predicate for callers with positive IDs only. When allocations or a linked obligation
+ * are available use [walletEffect] to distinguish negative evidence and unresolved legacy links.
  * Non-cash settlement round-offs (`!affectsWalletBalance || isSettlementRoundoff`) never modify wallet balances.
  * Otherwise includes non-excluded entries, loan repayments, kept-balance settlements ([TransactionEntity.keepInAccountBalance]),
  * FIFO settlement links whose ID appears in [settlementTxIds], and shared-expense recoveries (`originalExpenseId != null`).

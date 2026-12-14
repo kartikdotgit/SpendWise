@@ -644,6 +644,51 @@ class SyncEngineTest {
     }
 
     @Test
+    fun ir03_localWinningWalletWaitsForAllocationEvidence() = runTest {
+        val account = db.accounts().insert(TestFixtures.account(name = "Bank", balancePaise = 4_000,
+            syncId = "bank", syncStatus = SyncStatus.PENDING_UPDATE, updatedAt = 9_000, serverUpdatedAt = 100))
+        val source = db.transactions().insert(TestFixtures.tx(accountId = account, amountPaise = 6_000,
+            syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100).copy(syncId = "source"))
+        val transport = FakeSyncRemoteTransport().apply {
+            seedRemote(SyncTables.ACCOUNTS, AccountRemoteDto(syncId = "bank", userId = "u1", name = "Bank",
+                balancePaise = 10_000, updatedAt = 1_000, serverUpdatedAt = 200))
+            seedRemote(SyncTables.OWED, OwedRemoteDto(syncId = "owed", userId = "u1", personName = "Ava",
+                amountPaise = 0, originalAmountPaise = 1_750, repaidAmountPaise = 1_750, direction = "OWED_TO_ME",
+                sourceTransactionSyncId = "source", updatedAt = 300, serverUpdatedAt = 300))
+            for ((index, cash) in listOf(false, true).withIndex()) {
+                val amount = if (cash) 750L else 1_000L
+                val stamp = 300L + index
+                seedRemote(SyncTables.TRANSACTIONS, TransactionRemoteDto(syncId = "tx-$index", userId = "u1",
+                    accountSyncId = "bank", dateEpochDay = 20_800, description = "Receipt", type = "INCOME",
+                    amountPaise = amount, originalExpenseSyncId = "source", isExcludedFromReports = true,
+                    updatedAt = stamp, serverUpdatedAt = stamp))
+                seedRemote(SyncTables.SETTLEMENT_ALLOCATIONS, SettlementAllocationRemoteDto(
+                    syncId = "link-$index", userId = "u1", settlementTransactionSyncId = "tx-$index",
+                    owedSyncId = "owed", appliedPaise = amount, personName = "Ava", direction = "OWED_TO_ME",
+                    dateEpochDay = 20_800, affectedAccountBalance = cash, updatedAt = stamp, serverUpdatedAt = stamp))
+            }
+        }
+        val engine = SyncEngine(db, transport, TestSyncEnvironment(userId = "u1"), clock = { 10_000L })
+        repeat(2) {
+            assertTrue(engine.syncNow() is SyncOutcome.Success)
+            assertEquals(4_750L, db.accounts().getById(account)!!.balancePaise)
+            assertEquals(4_750L, (transport.remoteTables[SyncTables.ACCOUNTS]!!["bank"] as AccountRemoteDto).balancePaise)
+        }
+        val repo = FinanceRepository(db)
+        for ((index, cash) in listOf(false, true).withIndex()) {
+            val tx = db.syncQueries().getTransactionBySyncId("tx-$index")!!
+            assertEquals(source, tx.originalExpenseId)
+            val link = db.settlementAllocations().getByTransactionId(tx.id).single()
+            assertEquals("link-$index", link.syncId)
+            assertEquals(cash, link.affectedAccountBalance)
+            repo.deleteTransaction(tx.id)
+            assertEquals(if (cash) 4_000L else 4_750L, db.accounts().getById(account)!!.balancePaise)
+            assertEquals(if (cash) 1_750L else 1_000L, db.owed().getById(link.owedId)!!.amountPaise)
+            assertEquals(if (cash) 0L else 750L, db.owed().getById(link.owedId)!!.repaidAmountPaise)
+        }
+    }
+
+    @Test
     fun localWinningAccount_reconcilesRemoteFixedDepositAndSettlementAllocationAndPushesUpdatedBalance() = runTest {
         val cats = TestFixtures.seedStandardCategories(db, syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 100L)
         val incCat = cats.getValue("default_income_transfer")

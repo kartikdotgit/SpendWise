@@ -14,7 +14,9 @@ import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.data.local.affectsAccountBalance
+import com.spendtrack.app.data.local.WalletEffect
+import com.spendtrack.app.data.local.allocationEffectsByTransaction
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.domain.SettlementTransactionMatcher
 import java.time.LocalDate
@@ -138,9 +140,7 @@ object DataHealthAuditor {
         val txMap = transactions.associateBy { it.id }
         val scheduleIds = recurringTransactions.mapTo(HashSet()) { it.id }
         val allSettlementTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
-        val settlementTxIds = settlementAllocations
-            .filter { it.affectedAccountBalance }
-            .mapTo(HashSet()) { it.settlementTransactionId }
+        val settlementEffects = settlementAllocations.allocationEffectsByTransaction()
 
         // Check 2: Daily interest continuity across DAILY accounts
         val interestIssues = mutableListOf<InterestContinuityAuditItem>()
@@ -157,7 +157,7 @@ object DataHealthAuditor {
             val preview = FinanceRepository.buildDailyInterestBackfillPreview(
                 account = account,
                 allTransactions = transactions,
-                settlementTxIds = settlementTxIds,
+                settlementEffects = settlementEffects,
                 today = today,
             )
             if (preview.missingDays.isNotEmpty() || preview.dateShiftedRows.isNotEmpty()) {
@@ -304,7 +304,7 @@ object DataHealthAuditor {
                 // Non-cash round-off entries intentionally use accountId = 0L / affectsWalletBalance = false
                 // and must never affect account balance audits or trigger missing-account checks.
                 if (!tx.affectsWalletBalance || tx.isSettlementRoundoff) continue
-                if (!affectsAccountBalance(tx, settlementTxIds)) continue
+                if (tx.walletEffect(settlementEffects[tx.id]) != WalletEffect.CASH) continue
 
                 when (tx.type) {
                     TransactionType.INCOME -> if (tx.accountId == acc.id) {

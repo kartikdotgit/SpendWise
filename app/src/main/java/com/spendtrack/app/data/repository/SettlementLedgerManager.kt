@@ -10,7 +10,8 @@ import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.data.local.affectsAccountBalance
+import com.spendtrack.app.data.local.allocationEffect
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.sync.*
 import com.spendtrack.app.domain.EligibleSettlementTransaction
 import com.spendtrack.app.domain.PersonalLedgerCalculator
@@ -21,10 +22,18 @@ import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 
-internal data class ReversedSettlementSummary(
-    val hadAnyLink: Boolean,
-    val hadAffectedBalanceAllocation: Boolean,
-    val restoredSourceTransactionIds: Set<Long>,
+internal data class SettlementLinks(
+    val allocations: List<SettlementAllocationEntity>,
+    val legacy: OwedEntity?,
+    val affectedWallet: Boolean,
+) {
+    val personName get() = allocations.firstOrNull()?.personName ?: legacy?.personName
+}
+
+// Make the effect self-contained when report visibility changes or allocation evidence goes away.
+internal fun TransactionEntity.withWalletEffect(cash: Boolean) = copy(
+    affectsWalletBalance = cash,
+    keepInAccountBalance = cash && isExcludedFromCalculations,
 )
 
 internal sealed class LegacySettlementTarget {
@@ -1198,72 +1207,70 @@ internal class SettlementLedgerManager(
         }
     }
 
-    internal suspend fun reverseSettlementAllocationsForTransaction(transactionId: Long): ReversedSettlementSummary {
-        val allocations = database.settlementAllocations().getByTransactionId(transactionId)
-        val legacyLinked = database.owed().getByLinkedTransactionId(transactionId)
-        val tx = database.transactions().getById(transactionId)
-        val carryOverRows = getSettlementCarryOverRows(transactionId, tx, allocations)
-        if (allocations.isEmpty() && legacyLinked == null && carryOverRows.isEmpty()) {
-            return reverseLegacyUnallocatedSettlement(tx, allocations)
-        }
-        val restoredSources = hashSetOf<Long>()
-        var affectedBalance = false
-        for (alloc in allocations) {
-            if (alloc.affectedAccountBalance) affectedBalance = true
-            database.owed().getById(alloc.owedId)?.let { owed ->
-                restoreOwedRepayment(owed, alloc.appliedPaise, restoredSources)
+    internal suspend fun settlementLinks(tx: TransactionEntity): SettlementLinks {
+        val allocations = database.settlementAllocations().getByTransactionId(tx.id)
+        val linked = database.owed().getAllByLinkedTransactionId(tx.id)
+        check(linked.size <= 1) { "Multiple settlement links prevent a safe wallet reversal." }
+        val cash = tx.walletEffect(allocations.allocationEffect(), linked.isNotEmpty()).requireKnown()
+        if (cash && (allocations.isNotEmpty() || linked.isNotEmpty() || tx.keepInAccountBalance)) {
+            check(database.accounts().getById(tx.accountId) != null) {
+                "The original settlement wallet is unavailable. Review the payment before changing it."
             }
         }
-        if (allocations.isNotEmpty()) {
-            database.smartDeleteSettlementAllocationsByTransaction(transactionId)
-        }
-        if (legacyLinked != null) {
-            if (tx != null && (tx.keepInAccountBalance || (!tx.isSettlementRoundoff && tx.affectsWalletBalance))) {
-                affectedBalance = true
-            }
-            database.smartDeleteOwedByLinkedTransaction(transactionId)
-        }
-        for (carryOver in carryOverRows) {
-            val downstreamAllocs = database.settlementAllocations().getByOwedId(carryOver.id)
-            if (downstreamAllocs.isNotEmpty()) {
-                database.smartDeleteSettlementAllocationsByOwed(carryOver.id)
-                for (downAlloc in downstreamAllocs) {
-                    if (downAlloc.affectedAccountBalance) {
-                        val downTx = database.transactions().getById(downAlloc.settlementTransactionId)
-                        val remainingAllocs = database.settlementAllocations().getByTransactionId(downAlloc.settlementTransactionId)
-                        if (downTx != null && downTx.isExcludedFromCalculations && !downTx.keepInAccountBalance && remainingAllocs.isEmpty()) {
-                            database.updateSyncedTransaction(downTx.copy(keepInAccountBalance = true))
-                        }
-                    }
-                }
-            }
-            database.smartDeleteOwed(carryOver)
-        }
-        if (carryOverRows.isNotEmpty() && tx != null && (tx.keepInAccountBalance || (!tx.isSettlementRoundoff && tx.affectsWalletBalance))) {
-            affectedBalance = true
-        }
-        return ReversedSettlementSummary(
-            hadAnyLink = true,
-            hadAffectedBalanceAllocation = affectedBalance,
-            restoredSourceTransactionIds = restoredSources,
-        )
+        return SettlementLinks(allocations, linked.singleOrNull(), cash)
     }
 
-    private suspend fun reverseLegacyUnallocatedSettlement(
-        tx: TransactionEntity?,
-        allocations: List<SettlementAllocationEntity>,
-    ): ReversedSettlementSummary {
-        val targetTx = tx ?: return ReversedSettlementSummary(false, false, emptySet())
+    // A split or an IOU can also be removed from the other end of the relationship.
+    internal suspend fun removeAllocationsForOwed(owedId: Long) {
+        val removed = database.settlementAllocations().getByOwedId(owedId)
+        for (id in removed.map { it.settlementTransactionId }.distinct()) {
+            val tx = database.transactions().getById(id) ?: continue
+            val links = settlementLinks(tx)
+            val preserved = tx.withWalletEffect(links.affectedWallet)
+            if (preserved != tx) database.updateSyncedTransaction(preserved)
+        }
+        removed.forEach { database.smartDeleteSettlementAllocation(it) }
+    }
+
+    internal suspend fun reverseSettlementAllocationsForTransaction(
+        tx: TransactionEntity,
+        links: SettlementLinks,
+    ): Boolean {
+        val transactionId = tx.id
+        val carryOverRows = getSettlementCarryOverRows(transactionId, tx, links.allocations)
+        if (links.allocations.isEmpty() && links.legacy == null && carryOverRows.isEmpty()) {
+            return reverseLegacyUnallocatedSettlement(tx)
+        }
+        for (alloc in links.allocations) {
+            val owed = database.owed().getById(alloc.owedId)
+            check(owed != null && owed.direction == alloc.direction && alloc.appliedPaise in 1..owed.repaidAmountPaise) {
+                "Cannot verify the allocation for this wallet payment. Review the original settlement."
+            }
+            restoreOwedRepayment(owed, alloc.appliedPaise)
+            database.smartDeleteSettlementAllocation(alloc)
+        }
+        links.legacy?.let { database.smartDeleteOwed(it) }
+        for (carryOver in carryOverRows) {
+            removeAllocationsForOwed(carryOver.id)
+            database.smartDeleteOwed(carryOver)
+        }
+        return true
+    }
+
+    private suspend fun reverseLegacyUnallocatedSettlement(targetTx: TransactionEntity): Boolean {
+        if (!targetTx.isExcludedFromCalculations || targetTx.isLoanRepayment ||
+            targetTx.isSettlementRoundoff || !targetTx.affectsWalletBalance || SettlementCommand.isReceipt(targetTx.syncId)
+        ) return false
         val allOwed = database.owed().observeAll().first()
         val people = database.people().observeAll().first()
         val fallback = LegacySettlementFallbackResolver.resolve(
             tx = targetTx,
-            allocationsForTx = allocations,
+            allocationsForTx = emptyList(),
             linkedOwedForTx = null,
             owed = allOwed,
             people = people,
             normalizePersonName = normalizePersonName,
-        ) ?: return ReversedSettlementSummary(false, false, emptySet())
+        ) ?: return false
 
         val candidateRows = when (fallback) {
             is LegacySettlementTarget.SourceExpenseTarget -> allOwed.filter {
@@ -1278,33 +1285,27 @@ internal class SettlementLedgerManager(
             }
         }.sortedByDescending { it.id }
 
-        val restoredSources = hashSetOf<Long>()
+        // Matching text identifies candidates, never a cash movement. Do not consume a
+        // repayment belonging to a different, allocated receipt.
+        check(targetTx.keepInAccountBalance) {
+            "Cannot verify the wallet effect of this legacy payment from its description."
+        }
         var remainingToRestore = targetTx.amountPaise
-        var reversedAny = false
         for (owed in candidateRows) {
-            if (remainingToRestore <= 0L) break
-            val restorePaise = minOf(owed.repaidAmountPaise, remainingToRestore)
+            if (remainingToRestore == 0L) break
+            val allocated = database.settlementAllocations().getByOwedId(owed.id)
+                .fold(0L) { total, row -> Math.addExact(total, row.appliedPaise) }
+            val restorePaise = minOf(owed.repaidAmountPaise - allocated, remainingToRestore)
             if (restorePaise <= 0L) continue
-            restoreOwedRepayment(owed, restorePaise, restoredSources)
+            restoreOwedRepayment(owed, restorePaise)
             remainingToRestore -= restorePaise
-            reversedAny = true
         }
-        if (!reversedAny) {
-            return ReversedSettlementSummary(false, false, emptySet())
-        }
-        return ReversedSettlementSummary(
-            hadAnyLink = true,
-            hadAffectedBalanceAllocation = targetTx.keepInAccountBalance || reversedAny,
-            restoredSourceTransactionIds = restoredSources,
-        )
+        if (remainingToRestore == targetTx.amountPaise && targetTx.originalExpenseId == null) return false
+        check(remainingToRestore == 0L) { "Cannot verify the full repayment for this wallet settlement." }
+        return true
     }
 
-    private suspend fun restoreOwedRepayment(
-        owed: OwedEntity,
-        restorePaise: Long,
-        restoredSources: MutableSet<Long>,
-    ) {
-        owed.sourceTransactionId?.let { restoredSources += it }
+    private suspend fun restoreOwedRepayment(owed: OwedEntity, restorePaise: Long) {
         val nextRepaid = (owed.repaidAmountPaise - restorePaise).coerceAtLeast(0L)
         val orig = if (owed.originalAmountPaise > 0L) owed.originalAmountPaise
         else (owed.amountPaise + owed.repaidAmountPaise)
@@ -1439,23 +1440,21 @@ internal class SettlementLedgerManager(
         val person = database.people().getById(personId)
             ?: throw IllegalArgumentException("Person not found")
 
-        val existingAllocations = database.settlementAllocations().getByTransactionId(transactionId)
-        val existingLink = database.owed().getByLinkedTransactionId(transactionId)
-        val existingLinkedPerson = existingAllocations.firstOrNull()?.personName ?: existingLink?.personName
+        val links = settlementLinks(tx)
+        val linkedTx = tx.copy(
+            isExcludedFromCalculations = excludeFromCalculations,
+            recordAsIncome = if (tx.type == TransactionType.INCOME) false else tx.recordAsIncome,
+        ).withWalletEffect(links.affectedWallet)
+        val existingLinkedPerson = links.personName
         if (existingLinkedPerson != null) {
-            if (normalizePersonName(existingLinkedPerson) == person.normalizedName) {
-                if (tx.isExcludedFromCalculations != excludeFromCalculations || tx.keepInAccountBalance) {
-                database.updateSyncedTransaction(
-                        tx.copy(
-                            isExcludedFromCalculations = excludeFromCalculations,
-                            keepInAccountBalance = false,
-                            recordAsIncome = if (tx.type == TransactionType.INCOME) false else tx.recordAsIncome,
-                        )
-                    )
-                }
-                return existingAllocations.firstOrNull()?.id ?: existingLink?.id ?: tx.id
+            require(normalizePersonName(existingLinkedPerson) == person.normalizedName) {
+                "Transaction is already linked to $existingLinkedPerson"
             }
-            throw IllegalArgumentException("Transaction is already linked to $existingLinkedPerson")
+            if (linkedTx != tx) database.updateSyncedTransaction(linkedTx)
+            return links.allocations.firstOrNull()?.id ?: links.legacy!!.id
+        }
+        require(tx.originalExpenseId == null && !tx.isSettlementRoundoff) {
+            "Review the original wallet settlement before linking this transaction."
         }
 
         val allOwed = database.owed().observeAll().first()
@@ -1475,49 +1474,25 @@ internal class SettlementLedgerManager(
             }
         }
 
-        val wasAlreadyAppliedToBalance = affectsAccountBalance(tx)
-        val singleSourceExpenseId = allocateSettlementFifo(
+        val source = allocateSettlementFifo(
             tx = tx,
             personName = person.name,
             targetDirection = summary.netDirection,
-            affectedAccountBalance = wasAlreadyAppliedToBalance,
+            affectedAccountBalance = links.affectedWallet,
         )
-
-        val updatedRecordAsIncome = if (tx.type == TransactionType.INCOME) false else tx.recordAsIncome
-        val resolvedOriginalExpenseId = tx.originalExpenseId ?: singleSourceExpenseId
-        if (tx.isExcludedFromCalculations != excludeFromCalculations ||
-            tx.keepInAccountBalance ||
-            tx.recordAsIncome != updatedRecordAsIncome ||
-            tx.originalExpenseId != resolvedOriginalExpenseId
-        ) {
-                database.updateSyncedTransaction(
-                tx.copy(
-                    isExcludedFromCalculations = excludeFromCalculations,
-                    keepInAccountBalance = false,
-                    recordAsIncome = updatedRecordAsIncome,
-                    originalExpenseId = resolvedOriginalExpenseId,
-                )
-            )
-        }
+        val updated = linkedTx.copy(originalExpenseId = source)
+        if (updated != tx) database.updateSyncedTransaction(updated)
         return database.settlementAllocations().getByTransactionId(tx.id).firstOrNull()?.id
             ?: database.owed().getByLinkedTransactionId(tx.id)?.id
             ?: tx.id
     }
 
     suspend fun unlinkTransactionFromSettlement(transactionId: Long): Boolean = database.withTransaction {
-        val reversed = reverseSettlementAllocationsForTransaction(transactionId)
-        if (!reversed.hadAnyLink) return@withTransaction false
-        val tx = database.transactions().getById(transactionId)
-        if (tx != null && tx.isExcludedFromCalculations && reversed.hadAffectedBalanceAllocation) {
-            database.updateSyncedTransaction(
-                tx.copy(
-                    keepInAccountBalance = true,
-                    originalExpenseId = if (tx.originalExpenseId in reversed.restoredSourceTransactionIds) null else tx.originalExpenseId,
-                )
-            )
-        } else if (tx != null && tx.originalExpenseId in reversed.restoredSourceTransactionIds) {
-            database.updateSyncedTransaction(tx.copy(originalExpenseId = null))
-        }
+        val tx = database.transactions().getById(transactionId) ?: return@withTransaction false
+        val links = settlementLinks(tx)
+        if (!reverseSettlementAllocationsForTransaction(tx, links)) return@withTransaction false
+        val detached = tx.copy(originalExpenseId = null).withWalletEffect(links.affectedWallet)
+        if (detached != tx) database.updateSyncedTransaction(detached)
         true
     }
 

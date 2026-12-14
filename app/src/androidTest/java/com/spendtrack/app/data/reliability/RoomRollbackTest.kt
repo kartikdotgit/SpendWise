@@ -54,6 +54,41 @@ class RoomRollbackTest {
         }) { collect(owed) }
     }
 
+    @Test fun ir03_excludedLinkRollbackAndRetryAcrossReopen() = roomTest {
+        val owed = dinner()
+        val id = repo.addTransaction(expense(1_000).copy(
+            categoryId = 0, type = com.spendtrack.app.data.local.TransactionType.INCOME,
+            isExcludedFromCalculations = true, dateEpochDay = day + 1))
+        val original = db.transactions().getById(id)!!
+        val person = db.people().getByNormalizedName("ava")!!.id
+        interrupt(SyncTables.TRANSACTIONS, {
+            assertEquals(4_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+            assertEquals(3_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+            assertEquals(0L, db.scalar("SELECT affectedAccountBalance FROM settlement_allocations"))
+            assertEquals(0L, db.scalar("SELECT affectsWalletBalance FROM transactions WHERE id=$id"))
+        }) { repo.linkTransactionToSettlement(id, person) }
+        assertEquals(original, db.transactions().getById(id))
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        val link = repo.linkTransactionToSettlement(id, person)
+        oracle.post("non-cash", Paise.settlement(0, 1_000))
+        checkMoney()
+        val linked = db.snapshot()
+        reopen(linked)
+        assertEquals(link, repo.linkTransactionToSettlement(id, person))
+        assertEquals(linked, db.snapshot())
+        assertEquals(original.syncId, db.transactions().getById(id)!!.syncId)
+        ledger().allocations(id, owed to 1_000L, wallet = false)
+        interrupt(SyncTables.SETTLEMENT_ALLOCATIONS, {
+            assertEquals(0L, db.scalar("SELECT count(*) FROM settlement_allocations"))
+            assertEquals(4_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+        }) { repo.deleteTransaction(id) }
+        repo.deleteTransaction(id)
+        oracle.reverse("non-cash")
+        checkMoney()
+        reopen(db.snapshot())
+        ledger().inverseAgain(id)
+    }
+
     @Test fun reversalStopsAfterDeletingReceiptBeforeWalletInverse() = roomTest {
         val owed = dinner()
         val id = collect(owed)

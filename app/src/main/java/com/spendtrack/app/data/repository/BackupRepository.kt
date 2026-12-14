@@ -104,6 +104,10 @@ class BackupRepository(
             parseEnumStrict<OwedDirection>(o.getString("direction"), "owed.direction")
         }
         array("settlementAllocations").objects { o ->
+            // Every v1 writer with allocations included this flag. Never default lost evidence to cash.
+            require(o.opt("affectedAccountBalance") is Boolean) {
+                "Cannot verify the wallet effect of a settlement in this backup."
+            }
             parseEnumStrict<OwedDirection>(o.getString("direction"), "settlementAllocations.direction")
         }
         array("fixedDeposits").objects { o ->
@@ -430,7 +434,7 @@ class BackupRepository(
                         personName = o.optString("personName", ""),
                         direction = direction,
                         dateEpochDay = o.getLong("dateEpochDay"),
-                        affectedAccountBalance = o.optBoolean("affectedAccountBalance", true),
+                        affectedAccountBalance = o.getBoolean("affectedAccountBalance"),
                         syncId = o.uniqueSyncId(seenAllocationSyncIds),
                     )
                 }.filterNotNull()

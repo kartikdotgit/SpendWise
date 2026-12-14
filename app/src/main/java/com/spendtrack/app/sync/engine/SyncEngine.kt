@@ -797,7 +797,6 @@ class SyncEngine(
                                         val effects = txSignedBalanceEffects(
                                             tx = inserted.copy(id = newId),
                                             accountsById = activeAccountsById,
-                                            dtoHasNonLoanOriginalExpense = !dto.isLoanRepayment && dto.originalExpenseSyncId != null,
                                         )
                                         for ((accId, delta) in effects) {
                                             if (accId in localWinningAccountIds && delta != 0L) {
@@ -820,20 +819,17 @@ class SyncEngine(
                                         parsed
                                     }
                                     if (localWinningAccountIds.isNotEmpty()) {
-                                        val hasAffectedAlloc = database.settlementAllocations()
-                                            .getByTransactionId(existing.id)
-                                            .any { it.affectedAccountBalance }
-                                        val allocSet = if (hasAffectedAlloc) setOf(existing.id) else emptySet()
+                                        val allocation = database.settlementAllocations()
+                                            .getByTransactionId(existing.id).allocationEffect()
                                         val oldEffects = txSignedBalanceEffects(
                                             tx = existing,
                                             accountsById = activeAccountsById,
-                                            settlementTxIds = allocSet,
+                                            allocation = allocation,
                                         )
                                         val newEffects = txSignedBalanceEffects(
                                             tx = nextTx,
                                             accountsById = activeAccountsById,
-                                            dtoHasNonLoanOriginalExpense = !dto.isLoanRepayment && dto.originalExpenseSyncId != null,
-                                            settlementTxIds = allocSet,
+                                            allocation = allocation,
                                         )
                                         for (accId in oldEffects.keys + newEffects.keys) {
                                             if (accId in localWinningAccountIds) {
@@ -943,22 +939,22 @@ class SyncEngine(
 
             SyncTables.SETTLEMENT_ALLOCATIONS -> {
                 val localRows = syncQueries.getSettlementAllocationBySyncIds(pageSyncIds).associateBy { it.syncId }
-                val hadAffectedAllocBefore = HashMap<Long, Boolean>()
+                val effectsBefore = HashMap<Long, WalletEffect?>()
                 if (localWinningAccountIds.isNotEmpty()) {
                     for (raw in page) {
                         val dto = raw as SettlementAllocationRemoteDto
                         mapper.resolveLocalId(SyncTables.TRANSACTIONS, dto.settlementTransactionSyncId)?.let { txId ->
-                            if (txId !in hadAffectedAllocBefore) {
-                                hadAffectedAllocBefore[txId] = database.settlementAllocations()
+                            if (txId !in effectsBefore) {
+                                effectsBefore[txId] = database.settlementAllocations()
                                     .getByTransactionId(txId)
-                                    .any { it.affectedAccountBalance }
+                                    .allocationEffect()
                             }
                         }
                         localRows[dto.syncId]?.settlementTransactionId?.let { existingTxId ->
-                            if (existingTxId !in hadAffectedAllocBefore) {
-                                hadAffectedAllocBefore[existingTxId] = database.settlementAllocations()
+                            if (existingTxId !in effectsBefore) {
+                                effectsBefore[existingTxId] = database.settlementAllocations()
                                     .getByTransactionId(existingTxId)
-                                    .any { it.affectedAccountBalance }
+                                    .allocationEffect()
                             }
                         }
                     }
@@ -1003,24 +999,24 @@ class SyncEngine(
                         dto,
                     )
                 }
-                if (localWinningAccountIds.isNotEmpty() && hadAffectedAllocBefore.isNotEmpty()) {
+                if (localWinningAccountIds.isNotEmpty() && effectsBefore.isNotEmpty()) {
                     val activeAccountsById = syncQueries.getActiveAccounts().associateByTo(HashMap()) { it.id }
                     val winningAccountDeltas = HashMap<Long, Long>()
-                    for ((txId, hadBefore) in hadAffectedAllocBefore) {
-                        val hasAfter = database.settlementAllocations()
+                    for ((txId, before) in effectsBefore) {
+                        val after = database.settlementAllocations()
                             .getByTransactionId(txId)
-                            .any { it.affectedAccountBalance }
-                        if (hadBefore == hasAfter) continue
+                            .allocationEffect()
+                        if (before == after) continue
                         val tx = database.transactions().getById(txId) ?: continue
                         val oldEffects = txSignedBalanceEffects(
                             tx = tx,
                             accountsById = activeAccountsById,
-                            settlementTxIds = if (hadBefore) setOf(txId) else emptySet(),
+                            allocation = before,
                         )
                         val newEffects = txSignedBalanceEffects(
                             tx = tx,
                             accountsById = activeAccountsById,
-                            settlementTxIds = if (hasAfter) setOf(txId) else emptySet(),
+                            allocation = after,
                         )
                         for (accId in oldEffects.keys + newEffects.keys) {
                             if (accId in localWinningAccountIds) {
@@ -1773,17 +1769,13 @@ class SyncEngine(
     private fun txSignedBalanceEffects(
         tx: TransactionEntity,
         accountsById: Map<Long, AccountEntity>,
-        dtoHasNonLoanOriginalExpense: Boolean = false,
-        settlementTxIds: Set<Long> = emptySet(),
+        allocation: WalletEffect? = null,
     ): Map<Long, Long> {
-        if (tx.deletedAt != null || !tx.affectsWalletBalance || tx.isSettlementRoundoff) return emptyMap()
-        val affects = !tx.isExcludedFromCalculations ||
-            tx.isLoanRepayment ||
-            tx.keepInAccountBalance ||
-            tx.id in settlementTxIds ||
-            (tx.originalExpenseId != null && !tx.isLoanRepayment) ||
-            dtoHasNonLoanOriginalExpense
-        if (!affects) return emptyMap()
+        if (tx.deletedAt != null) return emptyMap()
+        // Transactions can arrive before allocations. A source UUID alone cannot post cash.
+        val effect = tx.walletEffect(allocation)
+        if (allocation != null) effect.requireKnown()
+        if (effect != WalletEffect.CASH) return emptyMap()
 
         val result = LinkedHashMap<Long, Long>(2)
         fun add(accountId: Long?, delta: Long) {

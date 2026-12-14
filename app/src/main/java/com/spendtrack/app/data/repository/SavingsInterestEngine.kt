@@ -12,7 +12,9 @@ import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.data.local.affectsAccountBalance
+import com.spendtrack.app.data.local.WalletEffect
+import com.spendtrack.app.data.local.allocationEffectsByTransaction
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.sync.*
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
@@ -142,11 +144,11 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
     ): InterestBackfillPreview {
         val account = database.accounts().getById(accountId) ?: error("Account not found")
         val allTransactions = database.transactions().observeAll().first()
-        val settlementTxIds = loadAffectingSettlementTxIds(database)
+        val settlementEffects = loadSettlementEffects(database)
         return buildDailyInterestBackfillPreview(
             account = account,
             allTransactions = allTransactions,
-            settlementTxIds = settlementTxIds,
+            settlementEffects = settlementEffects,
             explicitFromEpochDay = fromEpochDay,
             today = today,
         )
@@ -217,7 +219,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
         }
         val initialCatId = database.categories().observeAll().first()
             .firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }?.id
-        val settlementTxIds = loadAffectingSettlementTxIds(database)
+        val settlementEffects = loadSettlementEffects(database)
         val (postedCount, _) = processAccountDueInterest(
             database = database,
             account = normalizedAccount,
@@ -225,7 +227,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             initialCategoryId = initialCatId,
             today = today,
             explicitScanStartDate = scanStartDate,
-            additionalSettlementTxIds = settlementTxIds,
+            additionalSettlementEffects = settlementEffects,
         )
         val updated = database.accounts().getById(accountId) ?: normalizedAccount
         return InterestBackfillResult(
@@ -241,7 +243,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
         var categoryId = database.categories().observeAll().first()
             .firstOrNull { it.isIncomeCategory && it.name.equals("Interest", ignoreCase = true) }?.id
         var postedCount = 0
-        val settlementTxIds = loadAffectingSettlementTxIds(database)
+        val settlementEffects = loadSettlementEffects(database)
 
         database.accounts().observeAll().first().forEach { account ->
             val (addedCount, resolvedCatId) = processAccountDueInterest(
@@ -250,7 +252,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 allTransactions = allTransactions,
                 initialCategoryId = categoryId,
                 today = today,
-                additionalSettlementTxIds = settlementTxIds,
+                additionalSettlementEffects = settlementEffects,
             )
             postedCount += addedCount
             if (resolvedCatId != null) categoryId = resolvedCatId
@@ -276,20 +278,17 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
         internal fun interestExternalHash(accountSyncId: String, accrualEpochDay: Long): String =
             "interest:$accountSyncId:$accrualEpochDay"
 
-        private suspend fun loadAffectingSettlementTxIds(database: SpendTrackDatabase): HashSet<Long> =
-            database.settlementAllocations()
-                .getAll()
-                .filter { it.affectedAccountBalance }
-                .mapTo(HashSet()) { it.settlementTransactionId }
+        private suspend fun loadSettlementEffects(database: SpendTrackDatabase) =
+            database.settlementAllocations().getAll().allocationEffectsByTransaction()
 
         private fun buildDailyInterestAccountTransactions(
             account: AccountEntity,
             allTransactions: List<TransactionEntity>,
-            settlementTxIds: Set<Long>,
+            settlementEffects: Map<Long, WalletEffect>,
         ): List<TransactionEntity> = allTransactions.asSequence()
             .filter { tx ->
                 val touchesAccount = tx.accountId == account.id || tx.destinationAccountId == account.id
-                touchesAccount && affectsAccountBalance(tx, settlementTxIds)
+                touchesAccount && tx.walletEffect(settlementEffects[tx.id]) == WalletEffect.CASH
             }
             .map { transaction ->
                 if (transaction.type == TransactionType.TRANSFER && transaction.accountId != account.id) {
@@ -329,7 +328,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
         internal fun buildDailyInterestBackfillPreview(
             account: AccountEntity,
             allTransactions: List<TransactionEntity>,
-            settlementTxIds: Set<Long> = emptySet(),
+            settlementEffects: Map<Long, WalletEffect> = emptyMap(),
             explicitFromEpochDay: Long? = null,
             today: LocalDate = LocalDate.now(),
         ): InterestBackfillPreview {
@@ -379,7 +378,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
                 val fix = shifted.firstOrNull { it.transactionId == tx.id }
                 if (fix != null) tx.copy(dateEpochDay = fix.expectedPostingDate.toEpochDay()) else tx
             }
-            val accountTransactions = buildDailyInterestAccountTransactions(account, simulatedTransactions, settlementTxIds)
+            val accountTransactions = buildDailyInterestAccountTransactions(account, simulatedTransactions, settlementEffects)
             val dailyBalances = SavingsInterestCalculator.reconstructDailyBalances(
                 currentBalancePaise = account.balancePaise,
                 todayEpochDay = today.toEpochDay(),
@@ -528,7 +527,7 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
             initialCategoryId: Long?,
             today: LocalDate,
             explicitScanStartDate: LocalDate? = null,
-            additionalSettlementTxIds: Set<Long>? = null,
+            additionalSettlementEffects: Map<Long, WalletEffect>? = null,
         ): Pair<Int, Long?> {
             val isSliceAccount = SavingsInterestCalculator.isSliceSfbAccount(account)
             if (account.isCreditCard) return 0 to initialCategoryId
@@ -572,11 +571,11 @@ internal class SavingsInterestEngine(private val database: SpendTrackDatabase) {
 
             if (nextDay.isAfter(through)) return 0 to initialCategoryId
 
-            val settlementTxIds = additionalSettlementTxIds ?: loadAffectingSettlementTxIds(database)
+            val settlementEffects = additionalSettlementEffects ?: loadSettlementEffects(database)
             val accountTransactions = buildDailyInterestAccountTransactions(
                 account = account,
                 allTransactions = allTransactions,
-                settlementTxIds = settlementTxIds,
+                settlementEffects = settlementEffects,
             )
 
             val firstPeriodStartEpoch = SavingsInterestPeriods.containing(nextDay, frequency).start.toEpochDay()

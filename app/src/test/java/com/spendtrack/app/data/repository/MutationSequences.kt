@@ -4,7 +4,11 @@ import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.local.OwedDirection.*
 import com.spendtrack.app.data.local.TransactionType.*
 import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.sync.NoOpSyncCoordinator
+import com.spendtrack.app.sync.SyncCoordinator
+import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncStatus
+import com.spendtrack.app.sync.SyncTables
 import com.spendtrack.app.testutil.MoneyOracle
 import com.spendtrack.app.testutil.Paise
 import com.spendtrack.app.ui.dashboard.NetWorthCalculator
@@ -585,6 +589,288 @@ internal abstract class MutationSequences {
         assertEquals(1_500L, link.appliedPaise)
         money(4_000, 4_000)
         assertNull(tx(id).originalExpenseId)
+    }
+
+    private suspend fun MutationLedger.cutoffBank() = NetWorthCalculator.reconstructHistoricalAccounts(
+        db.accounts().getAll(), db.transactions().getAll(), date, db.settlementAllocations().getAll()
+    ).single { it.id == 1L }.balancePaise
+
+    @Test fun ir03_preFixExcludedLinkSurvivesRestoreEditReplayAndDelete() = scenario {
+        val owed = dinner()
+        val person = db.people().getByNormalizedName("ava")!!.id
+        val id = repo.addTransaction(entry(1_000, INCOME).copy(isExcludedFromCalculations = true, dateEpochDay = date + 1))
+        val identity = tx(id).syncId
+        val link = repo.linkTransactionToSettlement(id, person)
+        // Exact old representation: default wallet bit and a source, but an explicit false allocation.
+        db.transactions().update(tx(id).copy(affectsWalletBalance = true, keepInAccountBalance = false))
+        val allocation = db.settlementAllocations().getByTransactionId(id).single()
+        assertEquals(link, allocation.id)
+        BackupRepository(db).apply { restore(export()) }
+        mark("pre-fix non-wallet v1")
+        assertEquals(identity, tx(id).syncId)
+        assertTrue(tx(id).affectsWalletBalance)
+        assertEquals(row(owed, 4_000, 1_000).sourceTransactionId, tx(id).originalExpenseId)
+        assertEquals(allocation.syncId, db.settlementAllocations().getByTransactionId(id).single().syncId)
+        allocations(id, owed to 1_000L, wallet = false)
+        assertEquals(4_000L, cutoffBank())
+        val oracle = MoneyOracle(Paise(bank = 4_000, due = 4_000))
+        val linked = oracle.post("excluded", Paise.settlement(0, 1_000))
+        money(linked.bank, linked.due)
+        repo.updateTransaction(tx(id).copy(amountPaise = 1_500, isExcludedFromCalculations = false))
+        val edited = oracle.edit("excluded", Paise.settlement(0, 1_500))
+        money(edited.bank, edited.due)
+        conserved(4_000, 3_000, 500)
+        row(owed, 4_000, 1_500)
+        allocations(id, owed to 1_500L, wallet = false)
+        assertEquals(identity, tx(id).syncId)
+        assertFalse(tx(id).affectsWalletBalance)
+        assertEquals(4_000L, cutoffBank())
+        val after = mark("edited non-wallet")
+        repo.linkTransactionToSettlement(id, person, excludeFromCalculations = false)
+        assertEquals(after, snapshot())
+        repo.deleteTransaction(id)
+        val undone = oracle.reverse("excluded")
+        money(undone.bank, undone.due)
+        conserved(4_000, 2_500, -1_500)
+        row(owed, 4_000, 0)
+        allocations(id)
+        assertNull(db.transactions().getById(id))
+        inverseAgain(id)
+    }
+
+    @Test fun ir03_nonWalletAcrossSourcesUnlinkRelinkAndDelete() = scenario {
+        val owed = dinner()
+        val other = add(9, 2_000)
+        val person = db.people().getByNormalizedName("ava")!!.id
+        val id = repo.addTransaction(entry(4_500, INCOME).copy(affectsWalletBalance = false, dateEpochDay = date + 1))
+        val identity = tx(id).syncId
+        repo.updateTransactionAndLinkSettlement(tx(id).copy(isExcludedFromCalculations = true), person)
+        money(4_000, 1_500)
+        conserved(4_000, 6_000, 4_500)
+        allocations(id, owed to 4_000L, other to 500L, wallet = false)
+        row(owed, 4_000, 4_000)
+        row(other, 2_000, 500)
+        assertEquals(4_000L, cutoffBank())
+        assertTrue(repo.unlinkTransactionFromSettlement(id))
+        val unlinked = mark("non-wallet unlink")
+        assertFalse(repo.unlinkTransactionFromSettlement(id))
+        assertEquals(unlinked, snapshot())
+        money(4_000, 6_000)
+        conserved(4_000, 1_500, -4_500)
+        row(owed, 4_000, 0)
+        row(other, 2_000, 0)
+        allocations(id)
+        assertFalse(tx(id).affectsWalletBalance)
+        assertFalse(tx(id).keepInAccountBalance)
+        assertNull(tx(id).originalExpenseId)
+        repo.linkTransactionToSettlement(id, person, excludeFromCalculations = false)
+        allocations(id, owed to 4_000L, other to 500L, wallet = false)
+        assertEquals(identity, tx(id).syncId)
+        money(4_000, 1_500)
+        repo.deleteTransaction(id)
+        money(4_000, 6_000)
+        inverseAgain(id)
+    }
+
+    @Test fun ir03_cashLinkEditMovesOnlyTheOriginalEffectToCard() = scenario {
+        val owed = dinner()
+        val id = repo.addTransaction(entry(1_000, INCOME).copy(dateEpochDay = date + 1))
+        val identity = tx(id).syncId
+        money(5_000, 4_000)
+        val person = db.people().getByNormalizedName("ava")!!.id
+        val link = repo.linkTransactionToSettlement(id, person)
+        val linked = mark("cash link")
+        assertEquals(link, repo.linkTransactionToSettlement(id, person))
+        assertEquals(linked, snapshot())
+        money(5_000, 3_000)
+        conserved(4_000, 4_000)
+        repo.updateTransaction(tx(id).copy(accountId = 2, amountPaise = 1_500))
+        money(4_000, 2_500, card = 8_500)
+        Paise(bank = cash() - 5_000, cardDebt = 8_500 - 10_000L, due = due() - 3_000).checkPosting()
+        assertEquals(identity, tx(id).syncId)
+        allocations(id, owed to 1_500L)
+        row(owed, 4_000, 1_500)
+        val history = NetWorthCalculator.reconstructHistoricalAccounts(db.accounts().getAll(),
+            db.transactions().getAll(), date, db.settlementAllocations().getAll())
+        assertEquals(mapOf(1L to 4_000L, 2L to 10_000L), history.associate { it.id to it.balancePaise })
+        assertTrue(repo.unlinkTransactionFromSettlement(id))
+        money(4_000, 4_000, card = 8_500)
+        row(owed, 4_000, 0)
+        allocations(id)
+        assertTrue(tx(id).keepInAccountBalance)
+        repo.deleteTransaction(id)
+        money(4_000, 4_000)
+        inverseAgain(id)
+    }
+
+    private suspend fun MutationLedger.refuseAmbiguous(id: Long) {
+        val person = db.people().getByNormalizedName("ava")!!.id
+        suspend fun refused(action: suspend () -> Unit) {
+            val before = snapshot()
+            val failure = runCatching { action() }.exceptionOrNull()
+            assertEquals("Rejected mutation must leave every row unchanged", before, snapshot())
+            assertTrue(failure.toString(), failure is IllegalStateException &&
+                failure.message.orEmpty().contains("wallet", ignoreCase = true))
+        }
+        refused { repo.updateTransaction(tx(id).copy(amountPaise = 900)) }
+        refused { repo.linkTransactionToSettlement(id, person) }
+        refused { repo.updateTransactionAndLinkSettlement(tx(id).copy(description = "Edited"), person) }
+        refused { repo.unlinkTransactionFromSettlement(id) }
+        refused { repo.deleteTransaction(id) }
+    }
+
+    @Test fun ir03_failedCashEditRollsBackWalletAndAllocationThenRetries() = scenario {
+        val owed = dinner()
+        val id = collect(owed, 1_000)
+        val edited = tx(id).copy(amountPaise = 1_500)
+        val before = snapshot()
+        val writes = mutableListOf<String>()
+        SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+            override fun onLocalMutation(table: String) {
+                writes += table
+                if (writes.count { it == SyncTables.SETTLEMENT_ALLOCATIONS } == 2) {
+                    error("Injected after replacement allocation")
+                }
+            }
+        })
+        try {
+            val failure = runCatching { repo.updateTransaction(edited) }.exceptionOrNull()
+            assertEquals("Injected after replacement allocation", failure?.message)
+            assertTrue(SyncTables.ACCOUNTS in writes && SyncTables.TRANSACTIONS in writes)
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+        assertEquals(before, snapshot())
+        money(5_000, 3_000)
+        row(owed, 4_000, 1_000)
+        allocations(id, owed to 1_000L)
+        repo.updateTransaction(edited)
+        mark("cash edit retry")
+        assertEquals(edited.syncId, tx(id).syncId)
+        money(5_500, 2_500)
+        conserved(5_000, 3_000)
+        row(owed, 4_000, 1_500)
+        allocations(id, owed to 1_500L)
+        repo.deleteTransaction(id)
+        money(4_000, 4_000)
+        inverseAgain(id)
+    }
+
+    @Test fun ir03_mixedAllocationFlagsRejectEveryInverse() = scenario {
+        val owed = dinner()
+        add(9, 2_000)
+        val id = repo.addTransaction(entry(4_500, INCOME))
+        repo.linkTransactionToSettlement(id, db.people().getByNormalizedName("ava")!!.id)
+        val other = db.settlementAllocations().getByTransactionId(id).single { it.owedId == 9L }
+        db.settlementAllocations().update(other.copy(affectedAccountBalance = false))
+        db.transactions().update(tx(id).copy(keepInAccountBalance = false))
+        refuseAmbiguous(id)
+        money(8_500, 1_500)
+        row(owed, 4_000, 4_000)
+        row(9, 2_000, 500)
+    }
+
+    @Test fun ir03_walletVetoConflictingWithPaidAllocationIsAmbiguous() = scenario {
+        val owed = dinner()
+        val id = collect(owed, 1_000)
+        db.transactions().update(tx(id).copy(affectsWalletBalance = false, keepInAccountBalance = false))
+        refuseAmbiguous(id)
+        money(5_000, 3_000)
+        allocations(id, owed to 1_000L)
+    }
+
+    @Test fun ir03_sourceAndMatchingDescriptionAloneDoNotProveCash() = scenario {
+        val owed = dinner()
+        val source = row(owed, 4_000, 0).sourceTransactionId
+        val id = db.transactions().insert(entry(1_000, INCOME).copy(originalExpenseId = source,
+            description = "Settlement from Ava", isExcludedFromCalculations = true))
+        refuseAmbiguous(id)
+        reject("ambiguous receipt on shared source") { repo.deleteTransaction(source!!) }
+        money(4_000, 4_000)
+        row(owed, 4_000, 0)
+    }
+
+    @Test fun ir03_legacyLinkedOwedAloneDoesNotProveCash() = scenario {
+        dinner()
+        val id = db.transactions().insert(entry(1_000, INCOME).copy(isExcludedFromCalculations = true))
+        db.owed().insert(OwedEntity(personName = "Ava", amountPaise = 0, originalAmountPaise = 1_000,
+            repaidAmountPaise = 1_000, direction = OWED_TO_ME, linkedTransactionId = id, isSettlement = true))
+        refuseAmbiguous(id)
+        money(4_000, 4_000)
+    }
+
+    @Test fun ir03_v1MissingAllocationFlagCannotDefaultToCash() = scenario {
+        val owed = dinner()
+        val id = repo.addTransaction(entry(1_000, INCOME).copy(isExcludedFromCalculations = true))
+        repo.linkTransactionToSettlement(id, db.people().getByNormalizedName("ava")!!.id)
+        val backup = BackupRepository(db)
+        val payload = JSONObject(backup.export())
+        val link = payload.getJSONArray("settlementAllocations").getJSONObject(0)
+        assertEquals(false, link.remove("affectedAccountBalance"))
+        reject("lost wallet flag") { backup.restore(payload.toString()) }
+        money(4_000, 3_000)
+        allocations(id, owed to 1_000L, wallet = false)
+    }
+
+    @Test fun ir03_oldNonCashAllocationSurvivesSourceDeletion() = scenario {
+        val owed = dinner()
+        val source = row(owed, 4_000, 0).sourceTransactionId!!
+        val id = repo.addTransaction(entry(1_000, INCOME).copy(isExcludedFromCalculations = true))
+        repo.linkTransactionToSettlement(id, db.people().getByNormalizedName("ava")!!.id)
+        db.transactions().update(tx(id).copy(affectsWalletBalance = true))
+        val identity = tx(id).syncId
+        allocations(id, owed to 1_000L, wallet = false)
+        repo.deleteTransaction(source)
+        mark("source detached")
+        money(10_000)
+        assertNull(db.owed().getById(owed))
+        allocations(id)
+        assertEquals(identity, tx(id).syncId)
+        assertNull(tx(id).originalExpenseId)
+        assertFalse(tx(id).affectsWalletBalance)
+        assertFalse(tx(id).keepInAccountBalance)
+        repo.deleteTransaction(id)
+        money(10_000)
+        inverseAgain(id)
+    }
+
+    @Test fun ir03_oldNonCashDoesNotAlterInterestOrAuditHistory() = scenario {
+        val owed = dinner()
+        val account = db.accounts().getById(1)!!
+        db.accounts().update(account.copy(balancePaise = 1_004_000, interestRateBps = 500,
+            interestCreditFrequency = InterestCreditFrequency.DAILY.name))
+        val id = repo.addTransaction(entry(1_000, INCOME).copy(isExcludedFromCalculations = true, dateEpochDay = date + 1))
+        repo.linkTransactionToSettlement(id, db.people().getByNormalizedName("ava")!!.id)
+        db.transactions().update(tx(id).copy(affectsWalletBalance = true))
+        val before = mark("interest cutoff")
+        val today = LocalDate.ofEpochDay(date + 2)
+        val preview = repo.previewMissingDailyInterest(1, date, today)
+        assertEquals(1_004_000L, preview.missingDays.first().eodBalancePaise)
+        assertEquals(-6_000L, repo.auditDataHealth(today).balanceAudits.single { it.account.id == 1L }.ledgerNetPaise)
+        assertEquals(before, snapshot())
+        allocations(id, owed to 1_000L, wallet = false)
+        money(1_004_000, 3_000)
+    }
+
+    @Test fun ir03_provenLegacyRecoveryReversesOnce() = scenario {
+        val owed = dinner()
+        val original = row(owed, 4_000, 0)
+        db.owed().update(original.copy(amountPaise = 3_000, repaidAmountPaise = 1_000))
+        db.accounts().update(db.accounts().getById(1)!!.copy(balancePaise = 5_000))
+        val id = db.transactions().insert(entry(1_000, INCOME).copy(originalExpenseId = original.sourceTransactionId,
+            description = "Settlement from Ava", isExcludedFromCalculations = true,
+            keepInAccountBalance = true, dateEpochDay = date + 1))
+        BackupRepository(db).apply { restore(export()) }
+        mark("legacy kept recovery")
+        money(5_000, 3_000)
+        allocations(id)
+        assertEquals(4_000L, cutoffBank())
+        repo.deleteTransaction(id)
+        money(4_000, 4_000)
+        conserved(5_000, 3_000)
+        row(owed, 4_000, 0)
+        assertNull(db.transactions().getById(id))
+        inverseAgain(id)
     }
 
     @Test fun ir18_explicitUnlinkThenReplayAndRelink() = scenario {

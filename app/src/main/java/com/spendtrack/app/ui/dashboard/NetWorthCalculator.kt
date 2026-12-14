@@ -10,7 +10,9 @@ import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
-import com.spendtrack.app.data.local.affectsAccountBalance
+import com.spendtrack.app.data.local.WalletEffect
+import com.spendtrack.app.data.local.allocationEffectsByTransaction
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.PersonalLedgerCalculator
@@ -78,11 +80,9 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
         fixedDeposits: List<FixedDepositEntity> = emptyList(),
     ): List<AccountEntity> {
-        val settlementTxIds = settlementAllocations
-            .filter { it.affectedAccountBalance }
-            .mapTo(HashSet()) { it.settlementTransactionId }
+        val effects = settlementAllocations.allocationEffectsByTransaction()
         val postComparisonTxns = transactions.filter {
-            it.dateEpochDay > compareCutoffEpoch && affectsAccountBalance(it, settlementTxIds)
+            it.dateEpochDay > compareCutoffEpoch && it.walletEffect(effects[it.id]) == WalletEffect.CASH
         }
         val hasPostComparisonFds = fixedDeposits.any {
             (!it.isExisting && it.startDateEpochDay > compareCutoffEpoch) ||
