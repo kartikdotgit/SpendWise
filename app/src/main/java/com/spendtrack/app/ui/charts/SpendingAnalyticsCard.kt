@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,13 +33,17 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -117,9 +122,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
@@ -132,7 +136,6 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import java.time.LocalDate
-import kotlin.math.sqrt
 
 @Composable
 private fun PeriodStepperButton(
@@ -304,8 +307,6 @@ fun SpendingAnalyticsCard(
     var selectedCategoryId by remember(
         modeName,
         splitSideName,
-        expensePeriodName,
-        expenseOffset,
         categoryPeriodName,
         categoryOffset,
     ) {
@@ -404,9 +405,24 @@ fun SpendingAnalyticsCard(
         border = cardBorder,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = if (mode == SpendingChartMode.CATEGORIES) {
+                Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
+            } else {
+                Modifier.padding(20.dp)
+            },
+            verticalArrangement = Arrangement.spacedBy(if (mode == SpendingChartMode.CATEGORIES) 12.dp else 14.dp),
         ) {
+            // Reserve space for both full mode labels before showing their decorative icons.
+            val modeMeasurer = rememberTextMeasurer()
+            val modeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+            val modeDensity = LocalDensity.current
+            val modeLabelWidth = remember(modeMeasurer, modeStyle, modeDensity) {
+                with(modeDensity) {
+                    SpendingChartMode.entries.maxOf {
+                        modeMeasurer.measure(it.label, style = modeStyle, softWrap = false).size.width
+                    }.toDp()
+                }
+            }
             // 1. Primary Mode Switcher (Expenses | Categories) - M3 Expressive Connected Button Group
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -437,27 +453,35 @@ fun SpendingAnalyticsCard(
                             checkedContainerColor = pillCheckedBg,
                             checkedContentColor = pillCheckedText,
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                         interactionSource = interactionSource,
                     ) {
-                        Icon(
-                            imageVector = if (entry == SpendingChartMode.EXPENSES) {
-                                Icons.AutoMirrored.Outlined.ShowChart
-                            } else {
-                                Icons.Outlined.DonutLarge
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(ToggleButtonDefaults.IconSize),
-                        )
-                        Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                        Text(
-                            text = entry.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        BoxWithConstraints {
+                            val showIcon = maxWidth >= modeLabelWidth + ToggleButtonDefaults.IconSize +
+                                ToggleButtonDefaults.IconSpacing
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (showIcon) {
+                                    Icon(
+                                        imageVector = if (entry == SpendingChartMode.EXPENSES) {
+                                            Icons.AutoMirrored.Outlined.ShowChart
+                                        } else {
+                                            Icons.Outlined.DonutLarge
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(ToggleButtonDefaults.IconSize),
+                                    )
+                                    Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+                                }
+                                Text(
+                                    text = entry.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    autoSize = TextAutoSize.StepBased(5.sp, 14.sp, 0.5.sp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -480,15 +504,18 @@ fun SpendingAnalyticsCard(
                             .weight(1f)
                             .padding(end = 8.dp),
                     ) { titleText ->
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val range = titleText.contains(" – ") || titleText.contains(" to ")
+                        key(modeDensity) {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium.copy(lineHeight = 1.25.em),
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                maxLines = if (range) 2 else 1,
+                                softWrap = range,
+                                autoSize = TextAutoSize.StepBased(5.sp, 16.sp, 0.5.sp),
+                            )
+                        }
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
@@ -671,7 +698,6 @@ fun SpendingAnalyticsCard(
                                     if (splitSide != newSide) {
                                         haptics.selection()
                                         splitSideName = newSide.name
-                                        selectedCategoryId = null
                                     }
                                 },
                                 splits = categoryModeSplits,
@@ -742,7 +768,7 @@ fun SpendingAnalyticsCard(
                             checkedContainerColor = pillCheckedBg,
                             checkedContentColor = pillCheckedText,
                         ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 6.dp),
                         interactionSource = interactionSource,
                     ) {
                         Text(
@@ -751,7 +777,7 @@ fun SpendingAnalyticsCard(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
                         )
                     }
                 }
@@ -826,188 +852,11 @@ private fun updateSquircleSectorPath(path: Path, geom: SquircleSectorGeometry) {
     }
 }
 
-private data class ChordSafeDonutCenterMetrics(
-    val safeRadiusDp: Dp,
-    val topMaxWidthDp: Dp,
-    val amountMaxWidthDp: Dp,
-    val bottomMaxWidthDp: Dp,
-    val topFontSize: TextUnit,
-    val amountFontSize: TextUnit,
-    val bottomFontSize: TextUnit,
-    val verticalSpacingDp: Dp,
+private val DonutAmountStyle = TabularStyle.copy(
+    fontWeight = FontWeight.Bold,
+    letterSpacing = (-0.25).sp,
+    lineHeight = 1.15.em,
 )
-
-private fun chordWidthAtOffsetPx(radiusPx: Float, yOffsetPx: Float): Float {
-    val clampedY = yOffsetPx.coerceIn(0f, (radiusPx * 0.98f).coerceAtLeast(0f))
-    val inside = (radiusPx * radiusPx) - (clampedY * clampedY)
-    return if (inside <= 0f) 0f else 2f * sqrt(inside)
-}
-
-@Composable
-private fun rememberChordSafeDonutCenterMetrics(
-    safeCircleRadiusPx: Float,
-    topLabelText: String,
-    isDefaultTopLabel: Boolean,
-    amountText: String,
-    bottomPillText: String,
-): ChordSafeDonutCenterMetrics {
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
-    val fontScale = density.fontScale
-
-    return remember(
-        safeCircleRadiusPx,
-        topLabelText,
-        isDefaultTopLabel,
-        amountText,
-        bottomPillText,
-        density,
-        fontScale,
-    ) {
-        val labelBaseStyle = TextStyle(
-            fontWeight = if (isDefaultTopLabel) FontWeight.Medium else FontWeight.SemiBold,
-            letterSpacing = 0.2.sp,
-        )
-        val amountBaseStyle = TabularStyle.copy(
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.25).sp,
-        )
-        val pillBaseStyle = TabularStyle.copy(
-            fontWeight = if (isDefaultTopLabel) FontWeight.Medium else FontWeight.SemiBold,
-            letterSpacing = 0.1.sp,
-        )
-
-        val maxGroupHeightPx = (safeCircleRadiusPx * 1.48f).coerceAtLeast(48f)
-        val spacingDp = if (fontScale > 1.2f) 3.dp else 4.dp
-        val spacingPx = with(density) { spacingDp.toPx() }
-        val pillChromePadHPx = with(density) { 18.dp.toPx() }
-        val pillChromePadVPx = with(density) { 6.dp.toPx() }
-        val dotReservePx = if (isDefaultTopLabel) 0f else with(density) { 13.dp.toPx() }
-
-        fun fitsSpFloor(dpFloor: Float): TextUnit = with(density) { dpFloor.dp.toSp() }
-
-        val minAmountSize = minOf(11f, fitsSpFloor(10.5f).value).sp
-        val amountCandidates = listOf(20f, 18.5f, 17f, 15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 11f)
-            .map { it.sp }
-            .filter { it.value >= minAmountSize.value } + listOf(minAmountSize)
-
-        var chosenAmountSize = amountCandidates.last()
-        var chosenAmountHeightPx = with(density) { 16.dp.toPx() }
-        var amountMaxWidthPx = safeCircleRadiusPx * 1.6f
-
-        for (candidate in amountCandidates.distinct()) {
-            val result = textMeasurer.measure(
-                text = amountText,
-                style = amountBaseStyle.copy(fontSize = candidate),
-                maxLines = 1,
-                softWrap = false,
-            )
-            val estHalfH = result.size.height / 2f
-            val availableAtBand = chordWidthAtOffsetPx(safeCircleRadiusPx, maxOf(estHalfH, safeCircleRadiusPx * 0.18f)) * 0.93f
-            if (result.size.width <= availableAtBand) {
-                chosenAmountSize = candidate
-                chosenAmountHeightPx = result.size.height.toFloat()
-                amountMaxWidthPx = availableAtBand
-                break
-            }
-            if (candidate == amountCandidates.last()) {
-                chosenAmountSize = candidate
-                chosenAmountHeightPx = result.size.height.toFloat()
-                amountMaxWidthPx = availableAtBand
-            }
-        }
-
-        // If extreme font scale caused even min sp floor to overflow chord, fit to physical dp bounds.
-        if (textMeasurer.measure(
-                text = amountText,
-                style = amountBaseStyle.copy(fontSize = chosenAmountSize),
-                maxLines = 1,
-                softWrap = false,
-            ).size.width > amountMaxWidthPx
-        ) {
-            var fittedDp = 11f
-            while (fittedDp >= 7.5f) {
-                val candidate = fitsSpFloor(fittedDp)
-                val measured = textMeasurer.measure(
-                    text = amountText,
-                    style = amountBaseStyle.copy(fontSize = candidate),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                chosenAmountSize = candidate
-                chosenAmountHeightPx = measured.size.height.toFloat()
-                if (measured.size.width <= amountMaxWidthPx) break
-                fittedDp -= 0.5f
-            }
-        }
-
-        val remainingHeightEachPx = ((maxGroupHeightPx - chosenAmountHeightPx - spacingPx * 2f) / 2f).coerceAtLeast(14f)
-        val topCenterBandOffsetPx = (chosenAmountHeightPx / 2f) + spacingPx + (remainingHeightEachPx * 0.85f)
-        val outerChordPx = chordWidthAtOffsetPx(safeCircleRadiusPx, topCenterBandOffsetPx) * 0.90f
-
-        val topMinSp = minOf(9.5f, fitsSpFloor(9.5f).value).sp
-        val topCandidates = listOf(11.5f, 11f, 10.5f, 10f).map { it.sp }.filter { it.value >= topMinSp.value } + listOf(topMinSp)
-        var chosenTopSize = topCandidates.last()
-        if (isDefaultTopLabel) {
-            for (candidate in topCandidates.distinct()) {
-                val measured = textMeasurer.measure(
-                    text = topLabelText,
-                    style = labelBaseStyle.copy(fontSize = candidate),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                if (measured.size.width + dotReservePx <= outerChordPx && measured.size.height <= remainingHeightEachPx) {
-                    chosenTopSize = candidate
-                    break
-                }
-            }
-        } else {
-            // Selected category name may ellipsize if too long, keep legible size fitting vertical headroom.
-            for (candidate in topCandidates.distinct()) {
-                val measured = textMeasurer.measure(
-                    text = topLabelText,
-                    style = labelBaseStyle.copy(fontSize = candidate),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                if (measured.size.height <= remainingHeightEachPx) {
-                    chosenTopSize = candidate
-                    break
-                }
-            }
-        }
-
-        val pillCandidates = listOf(11f, 10.5f, 10f, 9.5f).map { it.sp }.filter { it.value >= topMinSp.value } + listOf(topMinSp)
-        var chosenBottomSize = pillCandidates.last()
-        for (candidate in pillCandidates.distinct()) {
-            val measured = textMeasurer.measure(
-                text = bottomPillText,
-                style = pillBaseStyle.copy(fontSize = candidate),
-                maxLines = 1,
-                softWrap = false,
-            )
-            if (measured.size.width + pillChromePadHPx <= outerChordPx &&
-                measured.size.height + pillChromePadVPx <= remainingHeightEachPx + 4f
-            ) {
-                chosenBottomSize = candidate
-                break
-            }
-        }
-
-        with(density) {
-            ChordSafeDonutCenterMetrics(
-                safeRadiusDp = safeCircleRadiusPx.toDp(),
-                topMaxWidthDp = outerChordPx.coerceAtLeast(48f).toDp(),
-                amountMaxWidthDp = amountMaxWidthPx.coerceAtLeast(56f).toDp(),
-                bottomMaxWidthDp = outerChordPx.coerceAtLeast(48f).toDp(),
-                topFontSize = chosenTopSize,
-                amountFontSize = chosenAmountSize,
-                bottomFontSize = chosenBottomSize,
-                verticalSpacingDp = spacingDp,
-            )
-        }
-    }
-}
 
 @Composable
 private fun CompactFlowChips(
@@ -1031,10 +880,9 @@ private fun CompactFlowChips(
     )
 
     Layout(
-        modifier = Modifier
-            .semantics { role = Role.Tab },
+        modifier = Modifier.selectableGroup(),
         content = {
-            // Child 0: Compact 33dp visible track background
+            // Child 0: Compact 34dp visible track background
             Box(
                 modifier = Modifier
                     .testTag("FlowChipTrack")
@@ -1043,7 +891,7 @@ private fun CompactFlowChips(
                     .border(0.75.dp, trackBorderColor, CircleShape),
             )
 
-            // Children 1..2: 48dp accessible non-overlapping touch targets around compact 27dp visual pills
+            // Children 1..2: 48dp accessible non-overlapping touch targets around compact 32dp visual pills
             options.forEach { (side, chipLabel) ->
                 val isSelected = splitSide == side
                 val chipBg by animateColorAsState(
@@ -1091,7 +939,6 @@ private fun CompactFlowChips(
                         .semantics {
                             role = Role.Tab
                             selected = isSelected
-                            contentDescription = chipLabel
                         }
                         .clickable(
                             interactionSource = interactionSource,
@@ -1103,7 +950,7 @@ private fun CompactFlowChips(
                     Box(
                         modifier = Modifier
                             .testTag("FlowChipVisual_${side.name}")
-                            .height(27.dp)
+                            .height(32.dp)
                             .clip(CircleShape)
                             .background(chipBg)
                             .padding(horizontal = 11.dp),
@@ -1111,8 +958,9 @@ private fun CompactFlowChips(
                     ) {
                         Text(
                             text = chipLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            style = MaterialTheme.typography.labelMedium.copy(lineHeight = 1.2.em),
+                            autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
+                            fontWeight = FontWeight.SemiBold,
                             color = chipFg,
                             maxLines = 1,
                             softWrap = false,
@@ -1122,12 +970,14 @@ private fun CompactFlowChips(
             }
         },
     ) { measurables, constraints ->
-        val slot0 = measurables[1].measure(constraints.copy(minWidth = 0, minHeight = 0))
-        val slot1 = measurables[2].measure(constraints.copy(minWidth = 0, minHeight = 0))
-
-        val endPadPx = 3.dp.roundToPx()
+        val endPadPx = 2.dp.roundToPx()
         val gapPx = 2.dp.roundToPx()
-        val trackHeightPx = 33.dp.roundToPx()
+        val trackHeightPx = 34.dp.roundToPx()
+        // Reserve room for both targets before measuring either label at increased font scales.
+        val slotMaxWidth = ((constraints.maxWidth - 2 * endPadPx - gapPx) / 2).coerceAtLeast(48.dp.roundToPx())
+        val slotConstraints = constraints.copy(minWidth = 0, minHeight = 0, maxWidth = slotMaxWidth)
+        val slot0 = measurables[1].measure(slotConstraints)
+        val slot1 = measurables[2].measure(slotConstraints)
         val trackWidthPx = endPadPx * 2 + slot0.width + gapPx + slot1.width
         val trackPlaceable = measurables[0].measure(Constraints.fixed(trackWidthPx, trackHeightPx))
 
@@ -1160,13 +1010,11 @@ private fun ResponsiveCategoryBreakdownHeader(
         color = colors.onSurfaceVariant,
     )
 
-    val singleLineTitleWidthPx = remember(title, titleStyle, textMeasurer, density, density.fontScale) {
-        textMeasurer.measure(
-            text = title,
-            style = titleStyle,
-            maxLines = 1,
-            softWrap = false,
-        ).size.width
+    val metaWidthPx = remember(title, subtitle, titleStyle, subtitleStyle, textMeasurer, density) {
+        maxOf(
+            textMeasurer.measure(title, style = titleStyle, softWrap = false, maxLines = 1).size.width,
+            textMeasurer.measure(subtitle, style = subtitleStyle, softWrap = false, maxLines = 1).size.width,
+        )
     }
 
     Layout(
@@ -1179,12 +1027,11 @@ private fun ResponsiveCategoryBreakdownHeader(
                 Text(
                     text = title,
                     style = titleStyle,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
                     text = subtitle,
                     style = subtitleStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             CompactFlowChips(
@@ -1199,7 +1046,7 @@ private fun ResponsiveCategoryBreakdownHeader(
         val minGapPx = 10.dp.roundToPx()
         val stackedGapPx = 2.dp.roundToPx()
         val availableMetaWidth = constraints.maxWidth - minGapPx - togglePlaceable.width
-        val fitsHorizontally = singleLineTitleWidthPx <= availableMetaWidth && availableMetaWidth > 0
+        val fitsHorizontally = metaWidthPx <= availableMetaWidth
 
         if (fitsHorizontally) {
             val metaPlaceable = measurables[0].measure(
@@ -1275,12 +1122,28 @@ private fun CategoryBreakdownDonutSection(
         ) {
             val fontScale = density.fontScale
             val preferredCanvasDp = if (fontScale > 1.15f && maxWidth >= 252.dp) 244.dp else 222.dp
-            val canvasSizeDp = minOf(maxWidth, preferredCanvasDp).coerceAtLeast(180.dp)
-            val ringThicknessDp = 21.dp
+            val amountStyle = MaterialTheme.typography.titleMedium.merge(DonutAmountStyle)
+            val measurer = rememberTextMeasurer()
+            val safetyMarginDp = 10.dp
+            val wellClearance = 7.dp
+            val preferredThickness = 21.dp
+            // Budget for the total (the widest amount) so selection never resizes the ring.
+            val minimumDiameter = remember(totalAmountPaise, amountStyle, measurer, density) {
+                with(density) {
+                    val width = measurer.measure(
+                        formatIndianMoney(totalAmountPaise),
+                        style = amountStyle.copy(fontSize = 12.dp.toSp()),
+                        softWrap = false,
+                    ).size.width.toDp()
+                    width / 0.9f + (safetyMarginDp + preferredThickness + wellClearance) * 2
+                }
+            }
+            val canvasSizeDp = minOf(maxWidth, maxOf(preferredCanvasDp, minimumDiameter))
+            val ringThicknessDp = (preferredThickness - (minimumDiameter - canvasSizeDp) / 2)
+                .coerceIn(14.dp, preferredThickness)
             val radialGapDp = 2.5.dp
             val cornerRadiusDp = 5.dp
             val activeScale = 1.035f
-            val safetyMarginDp = 10.dp
 
             val canvasSizePx = with(density) { canvasSizeDp.toPx() }
             val thicknessPx = with(density) { ringThicknessDp.toPx() }
@@ -1288,7 +1151,7 @@ private fun CategoryBreakdownDonutSection(
             val safetyMarginPx = with(density) { safetyMarginDp.toPx() }
             val baseOuterRadiusPx = (canvasSizePx / 2f) - safetyMarginPx
             val baseInnerRadiusPx = (baseOuterRadiusPx - thicknessPx).coerceAtLeast(1f)
-            val safeCircleRadiusPx = (baseInnerRadiusPx - with(density) { 7.dp.toPx() }).coerceAtLeast(24f)
+            val safeRadius = (canvasSizeDp / 2 - safetyMarginDp - ringThicknessDp - wellClearance).coerceAtLeast(1.dp)
 
             val isEmptyState = splits.isEmpty() || totalAmountPaise <= 0L
             val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx) {
@@ -1319,11 +1182,7 @@ private fun CategoryBreakdownDonutSection(
                 !reducedMotion && ChartAnimationState.shouldAnimate("SpendingDonutChart")
             }
             val sweepAnimatable = remember(reducedMotion) { Animatable(if (shouldAnimate) 0f else 1f) }
-            val donutKey = remember(splitSide, scopeLabel, totalAmountPaise, splits) {
-                val sliceSignature = splits.joinToString(",") { "${it.categoryId}:${it.amountPaise}" }
-                "$splitSide-$scopeLabel-$totalAmountPaise-$sliceSignature"
-            }
-            LaunchedEffect(donutKey, isEmptyState) {
+            LaunchedEffect(sweepAnimatable, isEmptyState) {
                 if (!isEmptyState && shouldAnimate && sweepAnimatable.value < 1f) {
                     sweepAnimatable.animateTo(
                         targetValue = 1f,
@@ -1365,7 +1224,7 @@ private fun CategoryBreakdownDonutSection(
                 }
             }
 
-            var showCategoryPickerMenu by remember { mutableStateOf(false) }
+            var showCategoryPickerMenu by remember(splitSide, scopeLabel, isEmptyState) { mutableStateOf(false) }
 
             val currentArcs by rememberUpdatedState(arcs)
             val currentSplits by rememberUpdatedState(splits)
@@ -1392,10 +1251,7 @@ private fun CategoryBreakdownDonutSection(
                 if (splits.isEmpty()) {
                     "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, no categories recorded"
                 } else {
-                    val itemsSummary = splits.joinToString("; ") {
-                        "${it.name} ${formatIndianMoney(it.amountPaise)} (${it.percentageFormatted})"
-                    }
-                    "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, ${splits.size} categories: $itemsSummary"
+                    "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, ${splits.size} categories"
                 }
             }
             val donutA11yState = if (selectedItem != null) {
@@ -1412,7 +1268,6 @@ private fun CategoryBreakdownDonutSection(
                     modifier = Modifier
                         .size(canvasSizeDp)
                         .testTag("CategoryDonutChart")
-                        .focusable()
                         .onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type == KeyEventType.KeyDown && currentSplits.isNotEmpty()) {
                                 when (keyEvent.key) {
@@ -1434,8 +1289,10 @@ private fun CategoryBreakdownDonutSection(
                                 false
                             }
                         }
+                        .focusable()
                         .semantics {
                             contentDescription = donutA11ySummary
+                            liveRegion = LiveRegionMode.Polite
                             stateDescription = donutA11yState
                             if (currentSplits.isNotEmpty()) {
                                 onLongClick(label = "Browse all categories") {
@@ -1469,7 +1326,7 @@ private fun CategoryBreakdownDonutSection(
                                 customActions = actions
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(ringThicknessDp) {
                             detectTapGestures(
                                 onTap = { tapOffset ->
                                     val activeArcs = currentArcs
@@ -1610,11 +1467,7 @@ private fun CategoryBreakdownDonutSection(
                     },
                     contentAlignment = Alignment.Center,
                     label = "DonutCenterMorph",
-                    modifier = Modifier
-                        .testTag("DonutCenterReadout")
-                        .semantics {
-                            liveRegion = LiveRegionMode.Polite
-                        },
+                    modifier = Modifier.testTag("DonutCenterReadout"),
                 ) { state ->
                     val item = state.selectedItem
                     val itemColor = state.selectedColor
@@ -1626,105 +1479,99 @@ private fun CategoryBreakdownDonutSection(
                     }
                     val bottomPillStr = item?.percentageFormatted ?: state.compactScopeLabel
 
-                    val metrics = rememberChordSafeDonutCenterMetrics(
-                        safeCircleRadiusPx = safeCircleRadiusPx,
-                        topLabelText = topLabelStr,
-                        isDefaultTopLabel = item == null,
-                        amountText = displayAmountStr,
-                        bottomPillText = bottomPillStr,
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .size(metrics.safeRadiusDp * 2f)
-                            .clip(CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(metrics.verticalSpacingDp),
+                    // With radius r, the centred group is at most 1.26r high. At |y| <=
+                    // 0.63r the chord is > 1.55r. Even with asymmetric label and badge
+                    // heights, the amount stays at |y| <= 0.40r, with a chord > 1.83r.
+                    // Let Text fit its actual typeface, spacing and line height in each band.
+                    val outerBand = Modifier.widthIn(max = safeRadius * 1.52f)
+                        .heightIn(max = safeRadius * 0.34f)
+                    val labelStyle = MaterialTheme.typography.labelSmall.copy(lineHeight = 1.15.em)
+                    val labelFloor = with(density) { minOf(9f, 9.dp.toSp().value).sp }
+                    val amountFloor = with(density) { minOf(9.5f, 9.5.dp.toSp().value).sp }
+                    // Refit all three lines when a resize and font change coincide.
+                    key(safeRadius, density) {
+                        Box(
+                            modifier = Modifier.size(safeRadius * 2f),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            if (item != null) {
-                                Row(
-                                    modifier = Modifier.widthIn(max = metrics.topMaxWidthDp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    if (itemColor != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(itemColor),
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(minOf(4.dp, safeRadius * 0.06f)),
+                            ) {
+                                if (item != null) {
+                                    Row(
+                                        modifier = outerBand,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        if (itemColor != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(itemColor),
+                                            )
+                                        }
+                                        Text(
+                                            text = item.name,
+                                            modifier = Modifier.width(IntrinsicSize.Max),
+                                            style = labelStyle,
+                                            fontSize = with(density) { minOf(11.5f, (safeRadius * 0.25f).toSp().value).sp },
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                } else {
                                     Text(
-                                        text = item.name,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = metrics.topFontSize,
-                                        ),
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = topLabelStr,
+                                        style = labelStyle,
+                                        autoSize = TextAutoSize.StepBased(labelFloor, 11.5.sp, 0.5.sp),
+                                        fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = false,
+                                        textAlign = TextAlign.Center,
+                                        modifier = outerBand,
                                     )
                                 }
-                            } else {
+
                                 Text(
-                                    text = topLabelStr,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = metrics.topFontSize,
-                                    ),
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = displayAmountStr,
+                                    style = amountStyle,
+                                    autoSize = TextAutoSize.StepBased(amountFloor, 20.sp, 0.25.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     softWrap = false,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.widthIn(max = metrics.topMaxWidthDp),
+                                    modifier = Modifier.widthIn(max = safeRadius * 1.8f)
+                                        .heightIn(max = safeRadius * 0.46f),
                                 )
-                            }
 
-                            Text(
-                                text = displayAmountStr,
-                                style = MaterialTheme.typography.titleMedium.merge(TabularStyle).copy(
-                                    fontSize = metrics.amountFontSize,
-                                ),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.widthIn(max = metrics.amountMaxWidthDp),
-                            )
-
-                            val badgeBg = if (item != null) {
-                                (itemColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.18f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            }
-                            val badgeFg = if (item != null) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = badgeBg,
-                                modifier = Modifier.widthIn(max = metrics.bottomMaxWidthDp),
-                            ) {
-                                Text(
-                                    text = bottomPillStr,
-                                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle).copy(
-                                        fontSize = metrics.bottomFontSize,
-                                        letterSpacing = 0.1.sp,
-                                    ),
-                                    fontWeight = if (item != null) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = badgeFg,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                )
+                                val badgeBg = if (item != null) {
+                                    (itemColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                }
+                                val badgeFg = if (item != null) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                // A passive badge must not intercept taps intended for the centre well.
+                                Box(outerBand.background(badgeBg, CircleShape)) {
+                                    Text(
+                                        text = bottomPillStr,
+                                        style = labelStyle.merge(TabularStyle).copy(letterSpacing = 0.1.sp),
+                                        autoSize = TextAutoSize.StepBased(labelFloor, 11.sp, 0.5.sp),
+                                        fontWeight = if (item != null) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = badgeFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1756,24 +1603,15 @@ private fun CategoryBreakdownDonutSection(
                         val isSelected = selectedCategoryId == split.categoryId
                         DropdownMenuItem(
                             text = {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
+                                Column(Modifier.padding(vertical = 6.dp)) {
                                     Text(
                                         text = split.name,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         text = "${formatIndianMoney(split.amountPaise)} · ${split.percentageFormatted}",
                                         style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false,
                                     )
                                 }
                             },

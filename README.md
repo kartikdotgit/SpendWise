@@ -57,7 +57,7 @@ Scrolling down reveals your **Trailing 7 Days Spending** curve, your **Top Budge
 
 The **Spending** tab combines visual analytics with fast transaction search so you never have to dig for a receipt.
 
-- **Interactive Analytics:** Switch between the **Expenses** trend chart and the **Categories** donut breakdown across **Week**, **Month**, or **Year** windows, or step backward and forward through previous periods.
+- **Interactive Analytics:** Switch between the **Expenses** trend chart and the **Categories** donut breakdown across **Week**, **Month**, or **Year** windows, or step backward and forward through previous periods. In **Categories**, choose **Expense** or **Income** and tap a slice to inspect its amount and percentage. Long-press the donut to browse every category.
 - **Instant Search & Multi-Filters:** Filter your feed by keyword, category, payment account, date preset (Today, Yesterday, This Week, This Month, Last Month, or a custom range), amount range, or transaction type (**All**, **Income**, **Expense**).
 - **Smooth Browsing:** Transactions load week by week with quick **Load More** / **Load All** controls so long histories stay fast.
 

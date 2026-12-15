@@ -4,38 +4,57 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
 import com.spendtrack.app.ui.theme.SpendTrackTheme
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.LocalDate
 
 @RunWith(AndroidJUnit4::class)
 class CategoryBreakdownDonutUiTest {
     @get:Rule
     val compose = createComposeRule()
+
+    private fun assertFits(text: String) {
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val line = layouts.single()
+        assertEquals(1, line.lineCount)
+        assertFalse("$text clipped at ${line.size} vs ${line.multiParagraph.width} by ${line.multiParagraph.height}", line.hasVisualOverflow)
+        assertFalse("$text ellipsized", line.isLineEllipsized(0))
+    }
 
     private fun sampleCategories(): List<CategoryEntity> = listOf(
         CategoryEntity(id = 1L, name = "Salary", isIncomeCategory = true),
@@ -75,8 +94,14 @@ class CategoryBreakdownDonutUiTest {
         compose.onNodeWithText("Expenses ·", substring = true).assertDoesNotExist()
 
         // Verify Expense / Income compact chips render completely & track stays 32-34dp inside >=48dp touch targets
-        compose.onNodeWithText("Expense").assertIsDisplayed()
-        compose.onNodeWithText("Income").assertIsDisplayed()
+        assertFits("Expense")
+        assertFits("Income")
+        assertFits("Category Breakdown")
+        for (side in listOf("EXPENSES", "INCOME")) {
+            val pill = compose.onNodeWithTag("FlowChipVisual_$side", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue("Visible pill height", pill.bottom - pill.top in 31.5.dp..34.5.dp)
+        }
 
         val trackBounds = compose.onNodeWithTag("FlowChipTrack").getUnclippedBoundsInRoot()
         val trackHeight = trackBounds.bottom - trackBounds.top
@@ -130,11 +155,13 @@ class CategoryBreakdownDonutUiTest {
                 description = "Large Expense",
             ),
         )
+        val largeFont = mutableStateOf(false)
         compose.setContent {
             val baseDensity = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.35f)) {
+            val fontScale = if (largeFont.value) 2f else 1.35f
+            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale)) {
                 SpendTrackTheme(darkTheme = false, dynamicColor = false) {
-                    Box(modifier = Modifier.width(300.dp).padding(12.dp)) {
+                    Box(modifier = Modifier.width(if (largeFont.value) 256.dp else 300.dp).padding(12.dp)) {
                         SpendingAnalyticsCard(
                             transactions = largeTx,
                             categories = sampleCategories(),
@@ -151,9 +178,90 @@ class CategoryBreakdownDonutUiTest {
         assertTrue("Expected stacked 2-row fallback on narrow + 1.35x font", trackBounds.top >= metaBounds.bottom - 10.dp)
 
         // Complete 15-character Indian amount must stay single-line inside donut hole
-        val amountNode = compose.onNodeWithText("₹1,23,45,678.90").assertIsDisplayed()
-        val layoutResults = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        amountNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layoutResults) }
-        assertEquals(1, layoutResults.first().lineCount)
+        assertFits("₹1,23,45,678.90")
+        assertFits("Total Expense")
+        assertFits("Expense")
+        assertFits("Income")
+
+        // Resizing the same composition must not reuse the wider amount layout.
+        compose.onNodeWithText("Month").performClick()
+        compose.runOnIdle { largeFont.value = true }
+        listOf("₹1,23,45,678.90", "Total Expense", "Expense", "Income", "Expenses", "Categories",
+            "Week", "Month", "Year").forEach(::assertFits)
+    }
+
+    @Test
+    fun sliceAndCentreTaps_periodChanges_andRemovedData_resetTheReadout() {
+        val rows = mutableStateOf(sampleTransactions())
+        val categories = sampleCategories()
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(dynamicColor = false) {
+                    SpendingAnalyticsCard(rows.value, categories)
+                }
+            }
+        }
+        compose.onNodeWithText("Categories").performClick()
+        val donut = compose.onNodeWithTag("CategoryDonutChart")
+        fun tapRent() = donut.performTouchInput { click(Offset(width * 0.90f, centerY)) }
+        fun total() = assertFits("Total Expense")
+        tapRent()
+        assertFits("₹3,200.00")
+        assertFits("98.6%")
+        tapRent()
+        total()
+        tapRent()
+        donut.performTouchInput { click(center) }
+        total()
+        tapRent()
+        compose.onNodeWithText("98.6%").performTouchInput { click(center) }
+        total()
+        for (period in listOf("Month", "Year", "Week")) {
+            tapRent()
+            assertFits("Rent")
+            compose.onNodeWithText(period).performClick()
+            total()
+        }
+        tapRent()
+        compose.onNodeWithContentDescription("Previous").performClick()
+        total()
+        assertFits("₹0.00")
+        compose.onNodeWithContentDescription("Next").performClick()
+        total()
+        tapRent()
+        compose.runOnIdle { rows.value = rows.value.filterNot { it.categoryId == 3L } }
+        total()
+        assertFits("₹46.50")
+        compose.runOnIdle { rows.value = sampleTransactions() }
+        total()
+        assertFits("₹3,246.50")
+    }
+
+    @Test
+    fun adjacentTinySlices_fullNamesAndLastCategoryRemainReachable() {
+        val longName = "Public transport and other travel expenses during the holidays"
+        val categories = (1L..16L).map {
+            CategoryEntity(id = it, name = if (it == 16L) longName else "Category " + it.toString().padStart(2, '0'))
+        }
+        val template = sampleTransactions().first { it.type == TransactionType.EXPENSE }
+        val rows = categories.map {
+            template.copy(id = it.id, categoryId = it.id, amountPaise = if (it.id == 1L) 999985L else 1L)
+        }
+        compose.setContent {
+            SpendTrackTheme(darkTheme = true, dynamicColor = true) {
+                SpendingAnalyticsCard(rows, categories)
+            }
+        }
+        compose.onNodeWithText("Categories").performClick()
+        assertFits("₹10,000.00")
+        val donut = compose.onNodeWithTag("CategoryDonutChart")
+        donut.performTouchInput { longClick(center) }
+        compose.onNodeWithText(longName).performScrollTo().performClick()
+        assertFits("₹0.01")
+        assertFits("<0.1%")
+        assertTrue(donut.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains(longName))
+        val next = donut.fetchSemanticsNode().config[SemanticsActions.CustomActions].first { it.label == "Next category" }
+        compose.runOnUiThread { next.action() }
+        assertFits("₹9,999.85")
     }
 }

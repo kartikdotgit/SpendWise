@@ -408,4 +408,38 @@ class SpendingChartsAndFiltersTest {
         // Tapping center always resets regardless of tiny slices
         assertEquals(DonutHitResult.CenterWell, tapAt(344.0, radius = 40f))
     }
+
+    @Test
+    fun donutInspection_keepsExactSharesAndReachesEveryCategoryAcrossTheSeam() {
+        val day = LocalDate.of(2026, 12, 14)
+        val categories = (1L..40L).map { CategoryEntity(id = it, name = "Category $it") }
+        val transactions = categories.map {
+            TestFixtures.tx(
+                id = it.id, categoryId = it.id, type = TransactionType.EXPENSE,
+                amountPaise = if (it.id == 1L) 999_961L else 1L,
+                dateEpochDay = day.toEpochDay(),
+            )
+        }
+        val chart = SpendingChartsCalculator.computeCategoryDonutData(
+            transactions, categories, SpendingChartPeriod.MONTH, 0, day, Locale.US,
+        )
+        assertEquals(1_000_000L, chart.expenseTotalPaise)
+        assertEquals(40, chart.expenseSplits.size)
+        val arcs = computeSquircleDonutArcs(chart.expenseSplits, innerRadiusPx = 80f, gapPx = 2.5f)
+        assertEquals(40, arcs.size)
+        fun hit(deg: Float): DonutHitResult {
+            val angle = Math.toRadians(deg.toDouble() - 90)
+            return hitTestDonutRing(
+                90f * kotlin.math.cos(angle).toFloat(), 90f * kotlin.math.sin(angle).toFloat(),
+                0f, 0f, 80f, 101f, arcs,
+            )
+        }
+        arcs.forEachIndexed { i, arc ->
+            assertEquals(DonutHitResult.Slice(arc.item.categoryId, i), hit(arc.midAngleDeg))
+            assertEquals(if (i == 0) "100.0%" else "<0.1%", arc.item.percentageFormatted)
+            assertEquals(if (i == 0) 999_961L else 1L, arc.item.amountPaise)
+        }
+        assertEquals(DonutHitResult.Slice(arcs.last().item.categoryId, 39), hit(359.9f))
+        assertEquals(DonutHitResult.Slice(1L, 0), hit(0.1f))
+    }
 }

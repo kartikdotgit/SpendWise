@@ -173,7 +173,7 @@ A complete list of all features implemented in the SpendWise app. Each feature i
 ---
 
 ### 29. Monthly Spending by Category (Canvas Donut Chart)
-- **Description**: Custom Canvas-rendered donut chart showing proportional category expenses for the month, centered total spend, and clear color legend.
+- **Description**: The donut shows total expenses or income for the selected period. Tap a slice to see its category, amount and percentage, or long-press to browse all categories.
 - **Example**: Donut chart showing ₹35,000 total spend divided into Rent (45%), Food (25%), Transport (15%), and Shopping (15%).
 
 ---
