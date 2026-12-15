@@ -314,7 +314,18 @@ class RoomRollbackTest {
         val reader = open()
         val allowCommit = AtomicBoolean(false)
         val violations = CopyOnWriteArrayList<String>()
-        val initialReady = CountDownLatch(5)
+        val dbAccountEmissions = CopyOnWriteArrayList<Long>()
+        val dbOwedEmissions = CopyOnWriteArrayList<Long>()
+        val dbAllocationEmissions = CopyOnWriteArrayList<Int>()
+        val dbTxnEmissions = CopyOnWriteArrayList<Int>()
+        val dbPendingEmissions = CopyOnWriteArrayList<Int>()
+        val readerAccountEmissions = CopyOnWriteArrayList<Long>()
+        val readerOwedEmissions = CopyOnWriteArrayList<Long>()
+        val readerAllocationEmissions = CopyOnWriteArrayList<Int>()
+        val readerTxnEmissions = CopyOnWriteArrayList<Int>()
+        val readerPendingEmissions = CopyOnWriteArrayList<Int>()
+        val dbInitialReady = CountDownLatch(5)
+        val readerInitialReady = CountDownLatch(5)
         val committedReady = CountDownLatch(5)
         val pushed = CopyOnWriteArrayList<Pair<String, Int>>()
         val transport = object : SyncRemoteTransport {
@@ -335,14 +346,17 @@ class RoomRollbackTest {
 
         try {
             coroutineScope {
-                val collectors = listOf(
+                // Establish writer-DB Flow observers and await trigger initialization before opening reader observers
+                // so two independent Room instances never contend on BEGIN IMMEDIATE trigger setup simultaneously.
+                val dbCollectors = listOf(
                     launch(Dispatchers.IO) {
                         var seeded = false
                         var done = false
                         db.accounts().observeAll().collect { rows ->
                             val bank = rows.first { it.id == 1L }.balancePaise
-                            if (!allowCommit.get() && bank != 4_000L) violations += "accounts=$bank"
-                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            dbAccountEmissions += bank
+                            if (!allowCommit.get() && bank != 4_000L) violations += "db.accounts=$bank"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
                             if (!done && allowCommit.get() && bank == 6_000L) { done = true; committedReady.countDown() }
                         }
                     },
@@ -351,8 +365,9 @@ class RoomRollbackTest {
                         var done = false
                         db.owed().observeAll().collect { rows ->
                             val left = rows.single { it.id == owed }.amountPaise
-                            if (!allowCommit.get() && left != 4_000L) violations += "owed=$left"
-                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            dbOwedEmissions += left
+                            if (!allowCommit.get() && left != 4_000L) violations += "db.owed=$left"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
                             if (!done && allowCommit.get() && left == 2_000L) { done = true; committedReady.countDown() }
                         }
                     },
@@ -360,8 +375,9 @@ class RoomRollbackTest {
                         var seeded = false
                         var done = false
                         db.settlementAllocations().observeAll().collect { rows ->
-                            if (!allowCommit.get() && rows.isNotEmpty()) violations += "allocs=${rows.size}"
-                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            dbAllocationEmissions += rows.size
+                            if (!allowCommit.get() && rows.isNotEmpty()) violations += "db.allocs=${rows.size}"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
                             if (!done && allowCommit.get() && rows.size == 1) { done = true; committedReady.countDown() }
                         }
                     },
@@ -369,8 +385,9 @@ class RoomRollbackTest {
                         var seeded = false
                         var done = false
                         db.transactions().observeAll().collect { rows ->
-                            if (!allowCommit.get() && rows.size != 1) violations += "txns=${rows.size}"
-                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            dbTxnEmissions += rows.size
+                            if (!allowCommit.get() && rows.size != 1) violations += "db.txns=${rows.size}"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
                             if (!done && allowCommit.get() && rows.size == 2) { done = true; committedReady.countDown() }
                         }
                     },
@@ -378,14 +395,75 @@ class RoomRollbackTest {
                         var seeded = false
                         var done = false
                         db.syncQueries().observePendingCount().collect { count ->
-                            if (!allowCommit.get() && count != 0) violations += "pending=$count"
-                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            dbPendingEmissions += count
+                            if (!allowCommit.get() && count != 0) violations += "db.pending=$count"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
                             if (!done && allowCommit.get() && count == 4) { done = true; committedReady.countDown() }
                         }
                     },
                 )
+                var readerCollectors: List<kotlinx.coroutines.Job> = emptyList()
                 try {
-                    check(initialReady.await(15, TimeUnit.SECONDS)) { "Initial observer emissions timed out" }
+                    check(dbInitialReady.await(15, TimeUnit.SECONDS)) { "Initial db observer emissions timed out" }
+                    assertEquals(listOf(4_000L), dbAccountEmissions.toList())
+                    assertEquals(listOf(4_000L), dbOwedEmissions.toList())
+                    assertEquals(listOf(0), dbAllocationEmissions.toList())
+                    assertEquals(listOf(1), dbTxnEmissions.toList())
+                    assertEquals(listOf(0), dbPendingEmissions.toList())
+
+                    // Establish reader-DB Flow observers and keep them active so reader Flow reads at the mid-tx
+                    // barrier reuse already-synced invalidation triggers instead of calling syncTriggers() (BEGIN IMMEDIATE).
+                    readerCollectors = listOf(
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.accounts().observeAll().collect { rows ->
+                                val bank = rows.first { it.id == 1L }.balancePaise
+                                readerAccountEmissions += bank
+                                if (!allowCommit.get() && bank != 4_000L) violations += "reader.accounts=$bank"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.owed().observeAll().collect { rows ->
+                                val left = rows.single { it.id == owed }.amountPaise
+                                readerOwedEmissions += left
+                                if (!allowCommit.get() && left != 4_000L) violations += "reader.owed=$left"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.settlementAllocations().observeAll().collect { rows ->
+                                readerAllocationEmissions += rows.size
+                                if (!allowCommit.get() && rows.isNotEmpty()) violations += "reader.allocs=${rows.size}"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.transactions().observeAll().collect { rows ->
+                                readerTxnEmissions += rows.size
+                                if (!allowCommit.get() && rows.size != 1) violations += "reader.txns=${rows.size}"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.syncQueries().observePendingCount().collect { count ->
+                                readerPendingEmissions += count
+                                if (!allowCommit.get() && count != 0) violations += "reader.pending=$count"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                    )
+                    check(readerInitialReady.await(15, TimeUnit.SECONDS)) { "Initial reader observer emissions timed out" }
+                    assertEquals(listOf(4_000L), readerAccountEmissions.toList())
+                    assertEquals(listOf(4_000L), readerOwedEmissions.toList())
+                    assertEquals(listOf(0), readerAllocationEmissions.toList())
+                    assertEquals(listOf(1), readerTxnEmissions.toList())
+                    assertEquals(listOf(0), readerPendingEmissions.toList())
+
                     val reachedOwed = CountDownLatch(1)
                     val releaseAbort = CountDownLatch(1)
                     onWrite { table ->
@@ -416,6 +494,7 @@ class RoomRollbackTest {
                     assertTrue(reader.syncQueries().getDirtyAccounts().isEmpty())
                     assertTrue(reader.syncQueries().getDirtyOwed().isEmpty())
                     assertTrue(reader.syncQueries().getDirtySettlementAllocations().isEmpty())
+                    assertNull(reader.syncQueries().getTransactionBySyncId(command.syncId))
                     assertEquals(0, reader.syncQueries().observePendingCount().first())
                     assertTrue("Observer saw uncommitted state: $violations", violations.isEmpty())
 
@@ -424,6 +503,15 @@ class RoomRollbackTest {
                     SyncCoordinatorProvider.reset()
 
                     assertEquals(before, reader.snapshot())
+                    assertEquals(before, db.snapshot())
+                    checkMoney()
+                    assertTrue(db.settlementAllocations().getAll().isEmpty())
+                    assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+                    assertTrue(dbAccountEmissions.all { it == 4_000L })
+                    assertTrue(dbOwedEmissions.all { it == 4_000L })
+                    assertTrue(dbAllocationEmissions.all { it == 0 })
+                    assertTrue(dbTxnEmissions.all { it == 1 })
+                    assertTrue(dbPendingEmissions.all { it == 0 })
                     assertTrue("Observer saw uncommitted state on rollback: $violations", violations.isEmpty())
                     val rollbackSync = SyncEngine(reader, transport, env).syncNow()
                     assertTrue(rollbackSync is SyncOutcome.Success)
@@ -434,11 +522,26 @@ class RoomRollbackTest {
                     oracle.post("A", Paise.settlement(2_000))
                     checkMoney()
                     ledger().allocations(id, owed to 2_000L)
+                    val committed = db.snapshot()
+                    assertEquals(id, repo.confirmSettlement(command).cashTransactionId)
+                    assertEquals(committed, db.snapshot())
                     check(committedReady.await(15, TimeUnit.SECONDS)) { "Committed observer emissions timed out" }
+                    assertEquals(6_000L, dbAccountEmissions.last())
+                    assertEquals(2_000L, dbOwedEmissions.last())
+                    assertEquals(1, dbAllocationEmissions.last())
+                    assertEquals(2, dbTxnEmissions.last())
+                    assertEquals(4, dbPendingEmissions.last())
+                    assertEquals(committed, reader.snapshot())
+                    assertEquals(6_000L, reader.accounts().observeAll().first().first { it.id == 1L }.balancePaise)
+                    assertEquals(2_000L, reader.owed().observeAll().first().single { it.id == owed }.amountPaise)
+                    assertEquals(1, reader.settlementAllocations().observeAll().first().size)
+                    assertEquals(2, reader.transactions().observeAll().first().size)
+                    assertEquals(4, reader.syncQueries().observePendingCount().first())
                     assertTrue("Unexpected observer violations: $violations", violations.isEmpty())
 
                     val commitSync = SyncEngine(reader, transport, env).syncNow()
                     assertTrue(commitSync is SyncOutcome.Success)
+                    assertEquals(4, pushed.size)
                     assertEquals(
                         mapOf(
                             SyncTables.ACCOUNTS to 1,
@@ -448,8 +551,10 @@ class RoomRollbackTest {
                         ),
                         pushed.toMap(),
                     )
+                    assertEquals(0, reader.syncQueries().observePendingCount().first())
                 } finally {
-                    collectors.forEach { it.cancel() }
+                    readerCollectors.forEach { it.cancel() }
+                    dbCollectors.forEach { it.cancel() }
                 }
             }
         } finally {
