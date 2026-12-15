@@ -85,9 +85,11 @@ fun ExpressiveScreenHeader(
     subtitleMaxLines: Int = 1,
     onBack: (() -> Unit)? = null,
     backContentDescription: String = "Back",
+    enforceMinTouchTargets: Boolean = false,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val backButtonSize = if (enforceMinTouchTargets) 48.dp else 44.dp
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -107,7 +109,7 @@ fun ExpressiveScreenHeader(
                 ),
                 interactionSource = interactionSource,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(backButtonSize)
                     .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleIcon)
             ) {
                 Icon(
