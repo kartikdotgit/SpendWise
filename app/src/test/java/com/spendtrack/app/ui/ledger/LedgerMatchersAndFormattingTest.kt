@@ -5,10 +5,13 @@ import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.SplitDetails
 import com.spendtrack.app.data.local.SplitMethod
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.dashboard.NetWorthCalculator
+import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
 import com.spendtrack.app.ui.screens.computeSharedExpensesPeopleStats
 import com.spendtrack.app.testutil.TestFixtures
 import com.spendtrack.app.domain.PersonalLedgerCalculator
@@ -30,6 +33,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.Locale
 
 class LedgerMatchersAndFormattingTest {
@@ -301,5 +305,87 @@ class LedgerMatchersAndFormattingTest {
         assertTrue("rohan sharma" in stats.historyPeopleKeys)
         assertTrue("ananya verma" in stats.historyPeopleKeys)
         assertTrue("meera nair" in stats.historyPeopleKeys)
+    }
+
+    @Test
+    fun ir04_displayAndHistoricalReconstructionPreferOwedIdentityOverStaleAllocationName() {
+        val day1 = LocalDate.of(2026, 10, 25).toEpochDay()
+        val day2 = LocalDate.of(2026, 11, 6).toEpochDay()
+        val people = listOf(
+            PersonEntity(id = 1L, name = "Bea", normalizedName = "bea"),
+            PersonEntity(id = 2L, name = "Ava", normalizedName = "ava"),
+        )
+        val accounts = listOf(TestFixtures.account(id = 1L, balancePaise = 5_000L))
+        val dinnerTx = TestFixtures.tx(
+            id = 1L, accountId = 1L, type = TransactionType.EXPENSE, dateEpochDay = day1,
+            amountPaise = 6_000L, isShared = true, mySharePaise = 2_000L, sharedWith = "Bea",
+        )
+        val receiptTx = TestFixtures.tx(
+            id = 2L, accountId = 1L, type = TransactionType.INCOME, dateEpochDay = day2,
+            amountPaise = 1_000L, isExcludedFromCalculations = true, originalExpenseId = 1L, keepInAccountBalance = true,
+        )
+        val beaOwed = OwedEntity(
+            id = 10L, personName = "Bea", amountPaise = 3_000L, originalAmountPaise = 4_000L,
+            repaidAmountPaise = 1_000L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 1L, dateEpochDay = day1,
+        )
+        val newAvaOwed = OwedEntity(
+            id = 11L, personName = "Ava", amountPaise = 2_000L, originalAmountPaise = 2_000L,
+            repaidAmountPaise = 0L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = day2,
+        )
+        // Stale pre-FIN-03 allocation text ("Ava") pointing to Bea's owedId=10
+        val staleAlloc = SettlementAllocationEntity(
+            id = 20L, settlementTransactionId = 2L, owedId = 10L, appliedPaise = 1_000L,
+            personName = "Ava", direction = OwedDirection.OWED_TO_ME, dateEpochDay = day2, affectedAccountBalance = true,
+        )
+
+        val resolved = resolveLinkedSettlementPersonByTxId(
+            owed = listOf(beaOwed, newAvaOwed),
+            settlementAllocations = listOf(staleAlloc),
+            transactions = listOf(dinnerTx, receiptTx),
+            people = people,
+        )
+        assertEquals("Bea", resolved[2L])
+
+        // Oct 31 cutoff precedes the Nov 6 settlement receipt, so rolling back staleAlloc must restore Bea (+1,000) not Ava.
+        val octCutoffBreakdown = NetWorthCalculator.calculate(
+            accounts = accounts,
+            transactions = listOf(dinnerTx, receiptTx),
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = listOf(beaOwed, newAvaOwed),
+            selectedMonth = YearMonth.of(2026, 10),
+            todayDate = LocalDate.of(2026, 12, 5),
+            settlementAllocations = listOf(staleAlloc),
+        )
+        assertEquals(4_000L, octCutoffBreakdown.cashTotalPaise)
+        assertEquals(4_000L, octCutoffBreakdown.owedToMePeople.first { it.normalizedName == "bea" }.netAmountPaise)
+        assertEquals(2_000L, octCutoffBreakdown.owedToMePeople.first { it.normalizedName == "ava" }.netAmountPaise)
+        assertEquals(6_000L, octCutoffBreakdown.owedToMeTotalPaise)
+        assertEquals(10_000L, octCutoffBreakdown.netWorthPaise)
+
+        val decLiveBreakdown = NetWorthCalculator.calculate(
+            accounts = accounts,
+            transactions = listOf(dinnerTx, receiptTx),
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = listOf(beaOwed, newAvaOwed),
+            selectedMonth = YearMonth.of(2026, 12),
+            todayDate = LocalDate.of(2026, 12, 5),
+            settlementAllocations = listOf(staleAlloc),
+        )
+        assertEquals(5_000L, decLiveBreakdown.cashTotalPaise)
+        assertEquals(3_000L, decLiveBreakdown.owedToMePeople.first { it.normalizedName == "bea" }.netAmountPaise)
+        assertEquals(2_000L, decLiveBreakdown.owedToMePeople.first { it.normalizedName == "ava" }.netAmountPaise)
+        assertEquals(5_000L, decLiveBreakdown.owedToMeTotalPaise)
+        assertEquals(10_000L, decLiveBreakdown.netWorthPaise)
+        assertEquals(10_000L, decLiveBreakdown.previousNetWorthPaise)
+
+        val consolidated = PersonalLedgerCalculator.consolidateByPerson(
+            entries = listOf(beaOwed, newAvaOwed),
+            allocations = listOf(staleAlloc),
+            transactions = listOf(dinnerTx, receiptTx),
+        )
+        assertEquals(3_000L, consolidated.first { it.normalizedName == "bea" }.netSignedPaise)
+        assertEquals(2_000L, consolidated.first { it.normalizedName == "ava" }.netSignedPaise)
     }
 }

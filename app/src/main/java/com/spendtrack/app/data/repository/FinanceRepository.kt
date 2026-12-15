@@ -25,6 +25,7 @@ import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.sync.*
 import com.spendtrack.app.domain.EligibleSettlementTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.util.Locale
 
@@ -124,11 +125,68 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         }
     }
 
+    private fun cleanPersonDisplayName(name: String) = name.trim().replace(Regex("\\s+"), " ")
+
+    private fun sharedTransactionPersonKeys(tx: TransactionEntity): Set<String> {
+        val keys = LinkedHashSet<String>()
+        val split = SharedExpenseHelper.deserialize(tx.splitDetails)
+        if (split != null) {
+            listOf(split.payer).plus(split.participants).plus(split.shares.keys).forEach { raw ->
+                val key = normalizePersonName(raw)
+                if (key.isNotBlank() && key != "you" && key != "me") keys += key
+            }
+        }
+        tx.sharedWith.split(",").forEach { raw ->
+            val key = normalizePersonName(raw)
+            if (key.isNotBlank() && key != "you" && key != "me") keys += key
+        }
+        return keys
+    }
+
+    private fun recurringSchedulePersonKeys(schedule: RecurringTransactionEntity): Set<String> =
+        schedule.sharedWith.split(",").mapNotNullTo(LinkedHashSet()) { raw ->
+            normalizePersonName(raw).takeIf { it.isNotBlank() && it != "you" && it != "me" }
+        }
+
     suspend fun renamePerson(personId: Long, name: String) = database.withTransaction {
         val person = database.people().getById(personId) ?: error("Person not found")
-        val clean = name.trim().replace(Regex("\\s+"), " ")
+        val clean = cleanPersonDisplayName(name)
         require(clean.isNotBlank()) { "Person name cannot be blank" }
         val key = normalizePersonName(clean)
+        require(key != "you" && key != "me") { "Person name cannot be 'You' or 'Me'" }
+        val oldKeys = setOf(person.normalizedName, normalizePersonName(person.name))
+            .filter { it.isNotBlank() }
+            .toSet()
+        val isSameIdentityKey = key in oldKeys
+
+        val allPeople = database.people().observeAll().first()
+        require(
+            allPeople.none {
+                it.id != personId && (it.normalizedName == key || normalizePersonName(it.name) == key)
+            }
+        ) { "A person with this name already exists" }
+        require(
+            allPeople.none {
+                it.id != personId && (it.normalizedName in oldKeys || normalizePersonName(it.name) in oldKeys)
+            }
+        ) { "Ambiguous duplicate person record for ${person.name}" }
+
+        val allOwed = database.owed().getAll()
+        val allAllocations = database.settlementAllocations().getAll()
+        val sharedTxs = database.transactions().getSharedTransactions()
+        val sharedSchedules = database.recurringTransactions().getSharedSchedules().filter { it.isShared }
+
+        if (!isSameIdentityKey) {
+            val targetHasRecords =
+                allOwed.any { normalizePersonName(it.personName) == key } ||
+                    allAllocations.any { normalizePersonName(it.personName) == key } ||
+                    sharedTxs.any { key in sharedTransactionPersonKeys(it) } ||
+                    sharedSchedules.any { key in recurringSchedulePersonKeys(it) }
+            require(!targetHasRecords) {
+                "Cannot rename ${person.name} to $clean because financial records already exist for $clean"
+            }
+        }
+
         val existingAny = database.syncQueries().getPersonByNormalizedNameIncludingDeleted(key)
         if (existingAny != null && existingAny.id != personId) {
             require(existingAny.deletedAt != null) { "A person with this name already exists" }
@@ -136,38 +194,132 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
                 database.people().delete(existingAny)
             }
         }
-        if (clean == person.name) return@withTransaction
-        database.transactions().getSharedTransactions().forEach { tx ->
+
+        val targetOwedRows = allOwed.filter { normalizePersonName(it.personName) in oldKeys }
+        val targetOwedIds = targetOwedRows.mapTo(HashSet()) { it.id }
+        val targetAllocations = allAllocations.filter { it.owedId in targetOwedIds }
+
+        for (alloc in allAllocations) {
+            val inTargetOwed = alloc.owedId in targetOwedIds
+            val matchesOldName = normalizePersonName(alloc.personName) in oldKeys
+            if (inTargetOwed && !matchesOldName) {
+                throw IllegalStateException(
+                    "Cannot rename ${person.name}: linked settlement allocation #${alloc.id} belongs to '${alloc.personName}'"
+                )
+            }
+            if (!inTargetOwed && matchesOldName) {
+                throw IllegalStateException(
+                    "Cannot rename ${person.name}: settlement allocation #${alloc.id} references an inconsistent obligation"
+                )
+            }
+        }
+
+        val touchedSettlementTxIds = targetAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        for (alloc in allAllocations) {
+            if (alloc.settlementTransactionId in touchedSettlementTxIds) {
+                require(alloc.owedId in targetOwedIds) {
+                    "Cannot rename ${person.name}: settlement transaction #${alloc.settlementTransactionId} mixes counterparties"
+                }
+            }
+        }
+        for (owedRow in allOwed) {
+            if (owedRow.linkedTransactionId in touchedSettlementTxIds && owedRow.id !in targetOwedIds) {
+                throw IllegalStateException(
+                    "Cannot rename ${person.name}: linked obligation #${owedRow.id} has a conflicting counterparty"
+                )
+            }
+        }
+
+        val txUpdates = sharedTxs.mapNotNull { tx ->
             val split = SharedExpenseHelper.deserialize(tx.splitDetails)
-            val updatedSplit = split?.let {
-                it.copy(
-                    payer = it.payer.replacePersonName(person.name, clean),
-                    participants = it.participants.map { n -> n.replacePersonName(person.name, clean) },
-                    shares = it.shares.entries.associate { entry -> entry.key.replacePersonName(person.name, clean) to entry.value }
+            if (split != null && split.shares.keys.count { normalizePersonName(it) in oldKeys } > 1) {
+                throw IllegalStateException(
+                    "Cannot rename ${person.name}: transaction #${tx.id} has duplicate share entries"
                 )
             }
-            val updatedSharedWith = tx.sharedWith.split(",").joinToString(", ") { it.trim().replacePersonName(person.name, clean) }
+            val splitMatchesOld = split != null && (
+                normalizePersonName(split.payer) in oldKeys ||
+                    split.participants.any { normalizePersonName(it) in oldKeys } ||
+                    split.shares.keys.any { normalizePersonName(it) in oldKeys }
+                )
+            val updatedSplit = if (splitMatchesOld) {
+                split.copy(
+                    payer = split.payer.replacePersonKeys(oldKeys, clean),
+                    participants = split.participants.map { n -> n.replacePersonKeys(oldKeys, clean) },
+                    shares = split.shares.entries.associate { entry ->
+                        entry.key.replacePersonKeys(oldKeys, clean) to entry.value
+                    }
+                )
+            } else {
+                null
+            }
+            val rawSharedTokens = tx.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            val sharedWithMatchesOld = rawSharedTokens.any { normalizePersonName(it) in oldKeys }
+            val updatedSharedWith = if (sharedWithMatchesOld) {
+                rawSharedTokens.joinToString(", ") { it.replacePersonKeys(oldKeys, clean) }
+            } else {
+                tx.sharedWith
+            }
             if ((updatedSplit != null && updatedSplit != split) || updatedSharedWith != tx.sharedWith) {
-                database.updateSyncedTransaction(
-                    tx.copy(
-                        splitDetails = if (updatedSplit != null) SharedExpenseHelper.serialize(updatedSplit) else tx.splitDetails,
-                        sharedWith = updatedSharedWith
-                    )
+                tx to tx.copy(
+                    splitDetails = if (updatedSplit != null) SharedExpenseHelper.serialize(updatedSplit) else tx.splitDetails,
+                    sharedWith = updatedSharedWith,
                 )
+            } else {
+                null
             }
         }
-        database.owed().getByCompactPersonName(person.normalizedName.replace(" ", ""))
-            .filter { normalizePersonName(it.personName) == person.normalizedName }
-            .forEach { database.updateSyncedOwed(it.copy(personName = clean)) }
-        database.recurringTransactions().getSharedSchedules().filter { it.isShared }.forEach { schedule ->
-            val names = schedule.sharedWith.split(",").map { it.trim().replacePersonName(person.name, clean) }
-            if (names.joinToString(", ") != schedule.sharedWith) database.updateSyncedRecurringTransaction(schedule.copy(sharedWith = names.joinToString(", ")))
+        val owedUpdates = targetOwedRows.filter { it.personName != clean }
+        val allocationUpdates = targetAllocations.filter { it.personName != clean }
+        val scheduleUpdates = sharedSchedules.mapNotNull { schedule ->
+            val tokens = schedule.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            if (tokens.none { normalizePersonName(it) in oldKeys }) {
+                null
+            } else {
+                val updatedNames = tokens.joinToString(", ") { it.replacePersonKeys(oldKeys, clean) }
+                if (updatedNames != schedule.sharedWith) {
+                    schedule to schedule.copy(sharedWith = updatedNames)
+                } else {
+                    null
+                }
+            }
         }
-        database.updateSyncedPerson(person.copy(name = clean, normalizedName = key))
+        val personNeedsUpdate = person.name != clean || person.normalizedName != key
+
+        if (txUpdates.isEmpty() && owedUpdates.isEmpty() && allocationUpdates.isEmpty() &&
+            scheduleUpdates.isEmpty() && !personNeedsUpdate
+        ) {
+            return@withTransaction
+        }
+
+        val maxUpdatedAt = maxOf(
+            person.updatedAt,
+            txUpdates.maxOfOrNull { it.first.updatedAt } ?: 0L,
+            owedUpdates.maxOfOrNull { it.updatedAt } ?: 0L,
+            allocationUpdates.maxOfOrNull { it.updatedAt } ?: 0L,
+            scheduleUpdates.maxOfOrNull { it.first.updatedAt } ?: 0L,
+        )
+        val mutationTime = maxOf(System.currentTimeMillis(), maxUpdatedAt + 1L)
+
+        txUpdates.forEach { (_, updatedTx) ->
+            database.updateSyncedTransaction(updatedTx, now = mutationTime)
+        }
+        owedUpdates.forEach { owedRow ->
+            database.updateSyncedOwed(owedRow.copy(personName = clean), now = mutationTime)
+        }
+        allocationUpdates.forEach { alloc ->
+            database.updateSyncedSettlementAllocation(alloc.copy(personName = clean), now = mutationTime)
+        }
+        scheduleUpdates.forEach { (_, updatedSchedule) ->
+            database.updateSyncedRecurringTransaction(updatedSchedule, now = mutationTime)
+        }
+        if (personNeedsUpdate) {
+            database.updateSyncedPerson(person.copy(name = clean, normalizedName = key), now = mutationTime)
+        }
     }
 
-    private fun String.replacePersonName(old: String, new: String) =
-        if (normalizePersonName(this) == normalizePersonName(old)) new else this
+    private fun String.replacePersonKeys(oldKeys: Set<String>, new: String) =
+        if (normalizePersonName(this) in oldKeys) new else this
 
     suspend fun setPersonActive(personId: Long, active: Boolean) = database.people().getById(personId)?.let {
         database.updateSyncedPerson(it.copy(isActive = active))
@@ -175,18 +327,17 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
 
     suspend fun deletePerson(personId: Long) = database.withTransaction {
         val person = database.people().getById(personId) ?: return@withTransaction
-        val compactName = person.normalizedName.replace(" ", "")
-        val owed = database.owed().getByCompactPersonName(compactName)
-            .any { normalizePersonName(it.personName) == person.normalizedName }
-        val shared = database.transactions().getSharedTransactions().any { tx ->
-            val split = SharedExpenseHelper.deserialize(tx.splitDetails)
-            listOfNotNull(split?.payer).plus(split?.participants.orEmpty()).plus(split?.shares?.keys.orEmpty())
-                .any { normalizePersonName(it) == person.normalizedName } ||
-                tx.sharedWith.split(",").any { normalizePersonName(it) == person.normalizedName }
-        }
+        val personKeys = setOf(person.normalizedName, normalizePersonName(person.name))
+            .filter { it.isNotBlank() }
+            .toSet()
+        val owed = database.owed().getAll().any { normalizePersonName(it.personName) in personKeys }
+        val allocations = database.settlementAllocations().getAll()
+            .any { normalizePersonName(it.personName) in personKeys }
+        val shared = database.transactions().getSharedTransactions()
+            .any { tx -> sharedTransactionPersonKeys(tx).any { it in personKeys } }
         val recurring = database.recurringTransactions().getSharedSchedules()
-            .any { it.sharedWith.split(",").any { n -> normalizePersonName(n) == person.normalizedName } }
-        require(!owed && !shared && !recurring) { "Person has historical records and cannot be deleted" }
+            .any { schedule -> recurringSchedulePersonKeys(schedule).any { it in personKeys } }
+        require(!owed && !allocations && !shared && !recurring) { "Person has historical records and cannot be deleted" }
         database.smartDeletePerson(person)
     }
 
@@ -517,6 +668,9 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
     private suspend fun updateTransactionInternal(transaction: TransactionEntity, linkingSettlement: Boolean = false) {
         val previous = database.transactions().getById(transaction.id) ?: return
         val links = settlementManager.settlementLinks(previous)
+        check(!links.hasUnverifiedAllocationTarget) {
+            "Cannot verify the allocation for this wallet payment. Review the original settlement."
+        }
         val existingAllocations = links.allocations
         val linkedPersonName = links.personName
         val isLinkedSettlement = linkedPersonName != null
@@ -557,6 +711,14 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
             deletedAt = previous.deletedAt,
         )
         val wasInBalanceBefore = links.affectedWallet
+        if ((previous.isShared || candidateTx.isShared) &&
+            transaction.updatedAt < previous.updatedAt &&
+            sharedTransactionPersonKeys(candidateTx) != sharedTransactionPersonKeys(previous)
+        ) {
+            throw IllegalStateException(
+                "This shared expense changed since the editor opened. Refresh before saving."
+            )
+        }
         val updated = when {
             previous.isSettlementRoundoff -> validatedTx
             previous.isLoanRepayment -> {
@@ -835,7 +997,7 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         for (target in targets) {
             val matchIndex = existingRemaining.indexOfFirst {
                 it.direction == target.direction &&
-                    it.personName.trim().equals(target.personName.trim(), ignoreCase = true)
+                    normalizePersonName(it.personName) == normalizePersonName(target.personName)
             }
             if (matchIndex >= 0) {
                 val existing = existingRemaining.removeAt(matchIndex)
@@ -1263,12 +1425,25 @@ class FinanceRepository(private val database: SpendTrackDatabase) {
         val previous = database.owed().getById(owed.id) ?: error("Owed entry not found")
         settlementManager.requireEditableObligation(previous)
         settlementManager.requireEditableObligation(owed)
-        require(owed.personName.isNotBlank()) { "Person name cannot be blank" }
+        val cleanPersonName = cleanPersonDisplayName(owed.personName)
+        require(cleanPersonName.isNotBlank()) { "Person name cannot be blank" }
+        val nextKey = normalizePersonName(cleanPersonName)
+        require(nextKey != "you" && nextKey != "me") { "Person name cannot be 'You' or 'Me'" }
         require(owed.amountPaise >= 0L && owed.originalAmountPaise >= 0L && owed.repaidAmountPaise >= 0L) {
             "Owed amounts cannot be negative"
         }
+        val prevKey = normalizePersonName(previous.personName)
+        if (nextKey != prevKey || cleanPersonName != previous.personName) {
+            val hasAllocations = previous.repaidAmountPaise > 0L ||
+                database.settlementAllocations().getByOwedId(previous.id).isNotEmpty()
+            require(!hasAllocations && previous.sourceTransactionId == null) {
+                "Use Rename person to update counterparty names on shared or settled obligations"
+            }
+            ensurePerson(cleanPersonName)
+        }
         database.updateSyncedOwed(
             owed.copy(
+                personName = cleanPersonName,
                 syncId = previous.syncId,
                 syncStatus = previous.syncStatus,
                 updatedAt = previous.updatedAt,

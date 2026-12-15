@@ -542,8 +542,12 @@ class SyncEngine(
                         ?: if (dto.deletedAt == null) {
                             val sameName = syncQueries.getPersonByNormalizedNameIncludingDeleted(dto.normalizedName)
                                 ?: syncQueries.getPersonByNormalizedNameIncludingDeleted(normalizePersonKey(dto.normalizedName))
-                            // A deletion for another sync ID must still be sent to that ID.
-                            sameName?.takeIf { it.deletedAt == null || it.syncStatus == SyncStatus.SYNCED }
+                            // A deletion for another sync ID must still be sent to that ID, and a
+                            // local row whose own syncId appears in this pull page must stay distinct.
+                            sameName?.takeIf {
+                                (it.deletedAt == null || it.syncStatus == SyncStatus.SYNCED) &&
+                                    it.syncId !in pageSyncIds
+                            }
                         } else {
                             null
                         }

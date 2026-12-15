@@ -17,6 +17,8 @@ import java.lang.Math.addExact
 import java.lang.Math.negateExact
 import java.lang.Math.subtractExact
 import java.time.LocalDate
+import java.time.YearMonth
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -911,6 +913,447 @@ internal abstract class MutationSequences {
         allocations(receipt, owed to 1_500L, name = "Bea")
         row(owed, 4_000, 1_500, name = "Bea")
         assertEquals(person, db.people().getByNormalizedName("bea")!!.id)
+    }
+
+    @Test fun ir04_originalScenarioOracleConservationAndExactReversal() = scenario {
+        val model = MoneyOracle(Paise(bank = 10_000, cardDebt = 10_000))
+        val owed = dinner()
+        model.post("dinner", Paise.sharedExpense(6_000, 2_000, 4_000))
+        val receipt = collect(owed, 1_000)
+        model.post("receipt", Paise.settlement(1_000))
+
+        val person = db.people().getByNormalizedName("ava")!!
+        val owedBefore = db.owed().getById(owed)!!
+        val allocBefore = db.settlementAllocations().getByTransactionId(receipt).single()
+        val receiptBefore = tx(receipt)
+        val sourceTxBefore = tx(owedBefore.sourceTransactionId!!)
+
+        repo.renamePerson(person.id, "Bea")
+        val renamed = mark("oracle rename Ava->Bea")
+        assertEquals(model.snapshot.totals.bank, cash())
+        assertEquals(model.snapshot.totals.due, due())
+        assertEquals(person.id, db.people().getByNormalizedName("bea")!!.id)
+        assertEquals(person.syncId, db.people().getByNormalizedName("bea")!!.syncId)
+        assertNull(db.people().getByNormalizedName("ava"))
+        assertEquals(owedBefore.syncId, db.owed().getById(owed)!!.syncId)
+        assertEquals(allocBefore.syncId, db.settlementAllocations().getByTransactionId(receipt).single().syncId)
+        assertEquals(receiptBefore.syncId, tx(receipt).syncId)
+        assertEquals(sourceTxBefore.syncId, tx(sourceTxBefore.id).syncId)
+        assertEquals("Bea", tx(sourceTxBefore.id).sharedWith)
+
+        val expectedEdited = model.edit("receipt", Paise.settlement(1_500))
+        repo.updateTransaction(tx(receipt).copy(amountPaise = 1_500))
+        mark("oracle edited 1000->1500")
+        money(expectedEdited.bank, expectedEdited.due)
+        assertEquals(5_500L, cash())
+        assertEquals(2_500L, due())
+        assertEquals(receiptBefore.syncId, tx(receipt).syncId)
+        assertEquals(listOf("Bea" to 2_500L), db.owed().getAll().map { it.personName to it.amountPaise })
+        allocations(receipt, owed to 1_500L, name = "Bea")
+        row(owed, 4_000, 1_500, name = "Bea")
+        conserved(10_000 - 6_000, 4_000)
+
+        val expectedReversed = model.reverse("receipt")
+        repo.deleteTransaction(receipt)
+        mark("oracle reversed after rename")
+        money(expectedReversed.bank, expectedReversed.due)
+        assertEquals(4_000L, cash())
+        assertEquals(4_000L, due())
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        row(owed, 4_000, 0, name = "Bea")
+        inverseAgain(receipt)
+    }
+
+    @Test fun ir04_renameWithMultipleOpenPartialFullLinkedAndSchedules() = scenario {
+        val model = MoneyOracle(Paise(bank = 10_000, cardDebt = 10_000))
+        val catId = db.categories().getAll().single { it.externalKey == "default_expense_food_dining" }.id
+        val o1 = dinner() // 4,000 OWED_TO_ME
+        model.post("dinner1", Paise.sharedExpense(6_000, 2_000, 4_000))
+        val split2 = SharedExpenseHelper.serialize(
+            SplitDetails("You", SplitMethod.CUSTOM, listOf("You", "Ava"), mapOf("You" to 1_000L, "Ava" to 2_000L))
+        )
+        val s2 = repo.addTransaction(
+            entry(3_000).copy(
+                categoryId = catId, isShared = true, mySharePaise = 1_000,
+                sharedWith = "Ava", splitDetails = split2, dateEpochDay = date + 1,
+            )
+        )
+        model.post("dinner2", Paise.sharedExpense(3_000, 1_000, 2_000))
+        val o2 = db.owed().getBySourceTransactionId(s2).single().id
+        val o3 = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 1_500, originalAmountPaise = 1_500,
+                direction = OWED_TO_ME, dateEpochDay = date + 2,
+            )
+        )
+        val scheduleId = repo.addRecurringTransaction(
+            RecurringTransactionEntity(
+                description = "Shared WiFi", amountPaise = 1_000, categoryId = catId, accountId = 1,
+                startDateEpochDay = date + 10, nextOccurrenceEpochDay = date + 10,
+                isShared = true, mySharePaise = 500, sharedWith = "Ava",
+            ),
+            todayEpochDay = date,
+        )
+
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+        // Fully settle o1 (4,000), link an existing receipt to o2 (1,000), partially settle o3 (500)
+        val fullReceipt = repo.settleOwed(o1, 4_000, 1, date + 3)
+        val existingIncome = repo.addTransaction(
+            entry(1_000, INCOME).copy(dateEpochDay = date + 3, description = "UPI Ava")
+        )
+        repo.linkTransactionToSettlement(existingIncome, avaId)
+        val partialReceipt = repo.settleOwed(o3, 500, 1, date + 3)
+
+        // Add opposing I_OWE (500) and settle net 1,000 spanning o4 (-500), o2 (1,000), o3 (500)
+        val o4 = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 500, originalAmountPaise = 500,
+                direction = I_OWE, dateEpochDay = date + 2,
+            )
+        )
+        val manualModel = MoneyOracle(Paise(bank = model.snapshot.totals.bank, cardDebt = 10_000, due = 7_000))
+        manualModel.post("full", Paise.settlement(4_000))
+        manualModel.post("linked", Paise.settlement(1_000))
+        manualModel.post("partial", Paise.settlement(500))
+        val multiReceipt = repo.settlePersonNet("ava", 1_000, 1, date + 4)
+        manualModel.post("multi", Paise.settlement(1_000))
+
+        val beforeRenameBank = cash()
+        repo.renamePerson(avaId, "Bea")
+        mark("rename across full, partial, multi, linked, recurring")
+        assertEquals(beforeRenameBank, cash())
+        assertEquals(manualModel.snapshot.totals.due, due())
+        row(o1, 4_000, 4_000, name = "Bea")
+        row(o2, 2_000, 2_000, name = "Bea")
+        row(o3, 1_500, 1_000, name = "Bea")
+        row(o4, 500, 500, I_OWE, name = "Bea")
+        allocations(fullReceipt, o1 to 4_000L, name = "Bea")
+        allocations(existingIncome, o2 to 1_000L, name = "Bea")
+        allocations(partialReceipt, o3 to 500L, name = "Bea")
+        allocations(multiReceipt, o4 to -500L, o2 to 1_000L, o3 to 500L, name = "Bea")
+        assertEquals("Bea", db.recurringTransactions().getById(scheduleId)!!.sharedWith)
+        val s2Split = SharedExpenseHelper.deserialize(tx(s2).splitDetails)!!
+        assertEquals(listOf("You", "Bea"), s2Split.participants)
+        assertEquals(mapOf("You" to 1_000L, "Bea" to 2_000L), s2Split.shares)
+
+        // Edit fully settled receipt down (4,000 -> 3,500), reverse multi, edit linked existing receipt (1,000 -> 1,500)
+        repo.updateTransaction(tx(fullReceipt).copy(amountPaise = 3_500))
+        manualModel.edit("full", Paise.settlement(3_500))
+        repo.deleteTransaction(multiReceipt)
+        manualModel.reverse("multi")
+        repo.updateTransaction(tx(existingIncome).copy(amountPaise = 1_500))
+        manualModel.edit("linked", Paise.settlement(1_500))
+        mark("post-rename edits across full/linked/multi")
+
+        money(manualModel.snapshot.totals.bank, manualModel.snapshot.totals.due)
+        row(o1, 4_000, 4_000, name = "Bea")
+        row(o2, 2_000, 1_500, name = "Bea")
+        row(o3, 1_500, 500, name = "Bea")
+        row(o4, 500, 500, I_OWE, name = "Bea")
+        allocations(existingIncome, o4 to -500L, o1 to 500L, o2 to 1_500L, name = "Bea")
+
+        // Collect exact net remainder under Bea (o2: 500 + o3: 1,000 = 1,500)
+        val netClose = repo.settlePersonNet("bea", 1_500, 1, date + 5)
+        manualModel.post("netClose", Paise.settlement(1_500))
+        money(manualModel.snapshot.totals.bank, 0)
+        allocations(netClose, o2 to 500L, o3 to 1_000L, name = "Bea")
+        assertTrue(db.owed().getAll().all { it.personName == "Bea" && it.amountPaise == 0L })
+    }
+
+    @Test fun ir04_renameWithExcludedNonCashAndGroupedRoundOffSettlements() = scenario {
+        val o1 = dinner()
+        val o2 = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 3_000, originalAmountPaise = 3_000,
+                direction = OWED_TO_ME, dateEpochDay = date + 1,
+            )
+        )
+        val nonCashId = repo.addTransaction(
+            entry(1_000, INCOME).copy(
+                dateEpochDay = date + 1, isExcludedFromCalculations = true,
+                affectsWalletBalance = false, description = "Gift offset",
+            )
+        )
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+        repo.linkTransactionToSettlement(nonCashId, avaId, excludeFromCalculations = true)
+        val grouped = repo.settleOwedWithRoundOff(o2, 2_400, 1, date + 2)
+        val cashId = grouped.cashTransactionId!!
+        val roundOffId = grouped.roundOffTransactionId!!
+        money(6_400, 3_000)
+
+        repo.renamePerson(avaId, "Bea")
+        mark("rename with non-cash and grouped round-off")
+        money(6_400, 3_000)
+        allocations(nonCashId, o1 to 1_000L, wallet = false, name = "Bea")
+        allocations(cashId, o2 to 2_400L, wallet = true, name = "Bea")
+        allocations(roundOffId, o2 to 600L, wallet = false, name = "Bea")
+
+        // Delete non-cash receipt -> zero bank change, Bea o1 restored to 4,000
+        repo.deleteTransaction(nonCashId)
+        money(6_400, 4_000)
+        row(o1, 4_000, 0, name = "Bea")
+
+        // Atomic group delete -> reverses 2,400 cash and 600 round-off, Bea o2 restored to 3,000
+        repo.deleteTransaction(cashId, deleteLinkedSettlementGroup = true)
+        money(4_000, 7_000)
+        row(o2, 3_000, 0, name = "Bea")
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+    }
+
+    @Test fun ir04_renameWithCurrentCarryAndReplay() = carryAfterRename(legacy = false)
+    @Test fun ir04_renameWithLegacyCarryAndReplay() = carryAfterRename(legacy = true)
+
+    private fun carryAfterRename(legacy: Boolean) = scenario {
+        val origin = advance(legacy, mixed = true)
+        val preCommand = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 1_000, 1, dateEpochDay = date + 2)
+        val preReceipt = repo.confirmSettlement(preCommand).cashTransactionId!!
+        money(111_000, 54_050)
+
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+        repo.renamePerson(avaId, "Bea")
+        mark("rename carry legacy=$legacy")
+        money(111_000, 54_050)
+        row(5, 4_950, 4_950, I_OWE, name = "Bea")
+        row(11, 10_000, 10_000, I_OWE, name = "Bea")
+        row(12, 70_000, 15_950, OWED_TO_ME, name = "Bea")
+        allocations(origin, 1L to 400L, 2L to 4_650L, 3L to 10_000L, 4L to -10_000L, name = "Bea")
+        allocations(preReceipt, 5L to -4_950L, 11L to -10_000L, 12L to 15_950L, name = "Bea")
+
+        // Replaying the pre-rename keyed command returns the exact prior receipt with zero extra cash
+        assertEquals(preReceipt, repo.confirmSettlement(preCommand).cashTransactionId)
+        money(111_000, 54_050)
+
+        // Dependent origin change remains blocked under Bea; editing preReceipt works under Bea
+        reject("dependent origin under Bea") { repo.deleteTransaction(origin) }
+        repo.updateTransaction(tx(preReceipt).copy(amountPaise = 55_050))
+        money(165_050, 0)
+        allocations(preReceipt, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L, name = "Bea")
+
+        // Reverse preReceipt and verify delayed replay of pre-rename command rejects
+        repo.deleteTransaction(preReceipt)
+        reject("delayed replay after rename and reversal") { repo.confirmSettlement(preCommand) }
+        money(110_000, 55_050)
+        row(5, 4_950, 0, I_OWE, name = "Bea")
+        row(11, 10_000, 0, I_OWE, name = "Bea")
+        row(12, 70_000, 0, OWED_TO_ME, name = "Bea")
+
+        // Re-settle via Bea command, reverse, then reverse unused origin under Bea
+        val beaCommand = SettlementCommand(SettlementTarget.Person("bea"), OWED_TO_ME, 55_050, 1, dateEpochDay = date + 3)
+        val beaReceipt = repo.confirmSettlement(beaCommand).cashTransactionId!!
+        assertEquals(beaReceipt, repo.confirmSettlement(beaCommand).cashTransactionId)
+        money(165_050, 0)
+        repo.deleteTransaction(beaReceipt)
+        reject("delayed replay of Bea command") { repo.confirmSettlement(beaCommand) }
+        repo.deleteTransaction(origin)
+        money(100_000, 65_050)
+        assertNull(db.owed().getById(5))
+    }
+
+    @Test fun ir04_caseOnlyWhitespaceSequentialReuseAndPortableRestore() = scenario {
+        val owed = dinner()
+        val receipt = collect(owed, 1_000)
+        val personId = db.people().getByNormalizedName("ava")!!.id
+        val personSync = db.people().getById(personId)!!.syncId
+
+        // Case-only renames + whitespace normalization
+        repo.renamePerson(personId, "ava")
+        assertEquals("ava", db.people().getById(personId)!!.name)
+        assertEquals("ava", db.owed().getById(owed)!!.personName)
+        assertEquals("ava", db.settlementAllocations().getByTransactionId(receipt).single().personName)
+
+        repo.renamePerson(personId, "  AVA   Maria  ")
+        assertEquals("AVA Maria", db.people().getById(personId)!!.name)
+        assertEquals("ava maria", db.people().getById(personId)!!.normalizedName)
+        assertEquals("AVA Maria", db.owed().getById(owed)!!.personName)
+        assertEquals("AVA Maria", db.settlementAllocations().getByTransactionId(receipt).single().personName)
+
+        // Sequential renames to Bea then Cara
+        repo.renamePerson(personId, "Bea")
+        repo.renamePerson(personId, "Cara")
+        assertEquals(personSync, db.people().getById(personId)!!.syncId)
+        row(owed, 4_000, 1_000, name = "Cara")
+        allocations(receipt, owed to 1_000L, name = "Cara")
+
+        // Reuse the old name "Ava" for a genuinely separate person
+        val newAvaId = repo.createPerson("Ava")
+        assertNotEquals(personId, newAvaId)
+        assertNotEquals(personSync, db.people().getById(newAvaId)!!.syncId)
+        // New Ava with equal opposing manual entries can square off without Cara's allocations interfering
+        val newAvaMin = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 500, originalAmountPaise = 500,
+                direction = I_OWE, dateEpochDay = date + 2,
+            )
+        )
+        val newAvaPlus = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 500, originalAmountPaise = 500,
+                direction = OWED_TO_ME, dateEpochDay = date + 2,
+            )
+        )
+        assertEquals(2, repo.squareOffPersonBalances("ava"))
+        row(newAvaMin, 500, 500, I_OWE, name = "Ava")
+        row(newAvaPlus, 500, 500, OWED_TO_ME, name = "Ava")
+        row(owed, 4_000, 1_000, name = "Cara")
+
+        val newAvaOwed = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 2_000, originalAmountPaise = 2_000,
+                direction = OWED_TO_ME, dateEpochDay = date + 2,
+            )
+        )
+
+        // Editing Cara's receipt never touches new Ava
+        repo.updateTransaction(tx(receipt).copy(amountPaise = 1_500))
+        money(5_500, 4_500) // Cara 2,500 + new Ava 2,000
+        row(owed, 4_000, 1_500, name = "Cara")
+        row(newAvaOwed, 2_000, 0, name = "Ava")
+        allocations(receipt, owed to 1_500L, name = "Cara")
+
+        // Portable v1 export/restore preserves both Cara and new Ava and post-restore edits
+        val exported = BackupRepository(db).export()
+        BackupRepository(db).restore(exported)
+        mark("v1 restore Cara and new Ava")
+        val caraAfter = db.people().getByNormalizedName("cara")!!
+        val avaAfter = db.people().getByNormalizedName("ava")!!
+        assertNotEquals(caraAfter.id, avaAfter.id)
+        row(owed, 4_000, 1_500, name = "Cara")
+        row(newAvaOwed, 2_000, 0, name = "Ava")
+        allocations(receipt, owed to 1_500L, name = "Cara")
+
+        repo.deleteTransaction(receipt)
+        money(4_000, 6_000) // Cara 4,000 + new Ava 2,000
+        row(owed, 4_000, 0, name = "Cara")
+        row(newAvaOwed, 2_000, 0, name = "Ava")
+    }
+
+    @Test fun ir04_collisionDivergenceAndStaleCommandRejection() = scenario {
+        val owed = dinner()
+        val receipt = collect(owed, 1_000)
+        val sourceTx = tx(db.owed().getById(owed)!!.sourceTransactionId!!)
+        val preRenameOwed = db.owed().getById(owed)!!
+        val preRenameCommand = SettlementCommand(SettlementTarget.Person("ava"), OWED_TO_ME, 3_000, 1, dateEpochDay = date + 2)
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+
+        // Collision with existing active PersonEntity
+        repo.createPerson("Bea")
+        reject("existing person Bea") { repo.renamePerson(avaId, "Bea") }
+        reject("existing person bea case") { repo.renamePerson(avaId, "  bea  ") }
+        reject("reserved You") { repo.renamePerson(avaId, "You") }
+        reject("reserved Me") { repo.renamePerson(avaId, "me") }
+
+        // Collision with OwedEntity lacking PersonEntity
+        db.owed().insert(
+            OwedEntity(
+                personName = "Cara", amountPaise = 0, originalAmountPaise = 100,
+                repaidAmountPaise = 100, direction = OWED_TO_ME,
+            )
+        )
+        reject("existing settled owed without PersonEntity") { repo.renamePerson(avaId, "Cara") }
+
+        // Collision with shared recurring schedule lacking PersonEntity
+        val catId = db.categories().getAll().single { it.externalKey == "default_expense_food_dining" }.id
+        repo.addRecurringTransaction(
+            RecurringTransactionEntity(
+                description = "Club", amountPaise = 500, categoryId = catId, accountId = 1,
+                startDateEpochDay = date, nextOccurrenceEpochDay = date + 30,
+                isShared = true, mySharePaise = 250, sharedWith = "Dev",
+            ),
+            todayEpochDay = date,
+        )
+        reject("existing recurring schedule without PersonEntity") { repo.renamePerson(avaId, "Dev") }
+
+        // Valid rename to unused "Elena"
+        repo.renamePerson(avaId, "Elena")
+        mark("renamed to Elena")
+
+        // Stale pre-rename commands/editors fail cleanly without mutating financial records
+        reject("stale person settlement command") { repo.confirmSettlement(preRenameCommand) }
+        reject("stale OwedManageDialog update") {
+            repo.updateOwed(preRenameOwed.copy(note = "Stale note"))
+        }
+        reject("stale shared expense editor") {
+            repo.updateTransaction(sourceTx.copy(description = "Stale dinner"))
+        }
+
+        // Direct updateOwed cannot silently reassign counterparty on partially settled obligation
+        val liveElenaOwed = db.owed().getById(owed)!!
+        reject("direct updateOwed counterparty change") {
+            repo.updateOwed(liveElenaOwed.copy(personName = "Bea"))
+        }
+
+        // Pre-existing corrupted historical divergence (stale alloc text "Ava" vs owed "Elena" while new Ava exists)
+        val alloc = db.settlementAllocations().getByTransactionId(receipt).single()
+        db.settlementAllocations().update(alloc.copy(personName = "Ava"))
+        val newAvaId = repo.createPerson("Ava")
+        val newAvaOwed = db.owed().insert(
+            OwedEntity(
+                personName = "Ava", amountPaise = 2_000, originalAmountPaise = 2_000,
+                direction = OWED_TO_ME, dateEpochDay = date + 2,
+            )
+        )
+        // Rename rejects pre-existing corrupted divergence without silently rewriting historical allocations
+        reject("divergent historical allocation") { repo.renamePerson(avaId, "Farah") }
+        reject("divergent historical allocation on reused name") { repo.renamePerson(newAvaId, "Gina") }
+
+        // Future edit on receipt STILL resolves Elena via owedId and never touches new Ava!
+        repo.updateTransaction(tx(receipt).copy(amountPaise = 1_500))
+        money(5_500, 4_500)
+        row(owed, 4_000, 1_500, name = "Elena")
+        row(newAvaOwed, 2_000, 0, name = "Ava")
+        allocations(receipt, owed to 1_500L, name = "Elena")
+    }
+
+    @Test fun ir04_injectedRenameFailuresRestoreCompleteSnapshotAndRetry() = scenario {
+        val catId = db.categories().getAll().single { it.externalKey == "default_expense_food_dining" }.id
+        val owed = dinner()
+        val receipt = collect(owed, 1_000)
+        val schedId = repo.addRecurringTransaction(
+            RecurringTransactionEntity(
+                description = "Shared", amountPaise = 500, categoryId = catId, accountId = 1,
+                startDateEpochDay = date, nextOccurrenceEpochDay = date + 30,
+                isShared = true, mySharePaise = 250, sharedWith = "Ava",
+            ),
+            todayEpochDay = date,
+        )
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+        val before = mark("before rename failure injection")
+
+        for (faultTable in listOf(
+            SyncTables.TRANSACTIONS,
+            SyncTables.OWED,
+            SyncTables.SETTLEMENT_ALLOCATIONS,
+            SyncTables.RECURRING_TRANSACTIONS,
+            SyncTables.PEOPLE,
+        )) {
+            SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+                override fun onLocalMutation(table: String) {
+                    if (table == faultTable) {
+                        if (faultTable == SyncTables.PEOPLE) throw CancellationException("Cancel rename at $table")
+                        error("Abort rename at $table")
+                    }
+                }
+            })
+            try {
+                val err = runCatching { repo.renamePerson(avaId, "Bea") }.exceptionOrNull()
+                assertNotNull("Missing abort for $faultTable", err)
+            } finally {
+                SyncCoordinatorProvider.reset()
+            }
+            assertEquals("Snapshot mutated on $faultTable rollback", before, snapshot())
+            row(owed, 4_000, 1_000, name = "Ava")
+            allocations(receipt, owed to 1_000L, name = "Ava")
+            assertEquals("Ava", db.recurringTransactions().getById(schedId)!!.sharedWith)
+        }
+
+        repo.renamePerson(avaId, "Bea")
+        mark("retried rename after injected failures")
+        row(owed, 4_000, 1_000, name = "Bea")
+        allocations(receipt, owed to 1_000L, name = "Bea")
+        assertEquals("Bea", db.recurringTransactions().getById(schedId)!!.sharedWith)
+        repo.updateTransaction(tx(receipt).copy(amountPaise = 1_500))
+        money(5_500, 2_500)
+        row(owed, 4_000, 1_500, name = "Bea")
     }
 
     @Test fun ir05_changePayerAfterReceipt() = unsafeShare {

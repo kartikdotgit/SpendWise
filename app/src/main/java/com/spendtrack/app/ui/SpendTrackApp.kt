@@ -676,8 +676,9 @@ fun SpendTrackApp(
                             }
                         }
                         if (transaction != null) {
-                            val linkedSettlement = remember(owed, transaction.id) {
+                            val linkedSettlement = remember(owed, transaction.id, transaction.isShared) {
                                 owed.firstOrNull { it.linkedTransactionId == transaction.id }
+                                    ?: if (!transaction.isShared) owed.firstOrNull { it.sourceTransactionId == transaction.id } else null
                             }
                             val linkedAllocations = remember(settlementAllocations, transaction.id) {
                                 settlementAllocations.filter { it.settlementTransactionId == transaction.id }
@@ -2089,11 +2090,14 @@ internal fun resolveLinkedSettlementPersonByTxId(
 ): Map<Long, String> = buildMap {
     val activeAllocations = settlementAllocations.filter { it.deletedAt == null }
     val activeOwed = owed.filter { it.deletedAt == null }
+    val activeOwedById = activeOwed.associateBy { it.id }
     val activePeople = people.filter { it.deletedAt == null }
 
     activeAllocations.forEach { alloc ->
-        if (alloc.personName.isNotBlank()) {
-            putIfAbsent(alloc.settlementTransactionId, alloc.personName)
+        val resolvedName = activeOwedById[alloc.owedId]?.personName?.takeIf { it.isNotBlank() }
+            ?: alloc.personName
+        if (resolvedName.isNotBlank()) {
+            putIfAbsent(alloc.settlementTransactionId, resolvedName)
         }
     }
     activeOwed.forEach { entry ->

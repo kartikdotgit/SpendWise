@@ -27,9 +27,12 @@ internal data class SettlementLinks(
     val legacy: OwedEntity?,
     val affectedWallet: Boolean,
     val carries: List<OwedEntity>,
+    val allocatedOwedById: Map<Long, OwedEntity> = emptyMap(),
+    val personName: String? = null,
 ) {
     val originRows = carries + listOfNotNull(legacy)
-    val personName get() = allocations.firstOrNull()?.personName ?: originRows.singleOrNull()?.personName
+    val isLinked get() = allocations.isNotEmpty() || originRows.isNotEmpty()
+    val hasUnverifiedAllocationTarget get() = allocations.any { it.owedId !in allocatedOwedById }
 }
 
 // Make the effect self-contained when report visibility changes or allocation evidence goes away.
@@ -700,11 +703,17 @@ internal class SettlementLedgerManager(
 
     suspend fun squareOffPersonBalances(normalizedPersonName: String): Int = database.withTransaction {
         val targetKey = normalizePersonName(normalizedPersonName)
-        val allPersonEntries = database.owed().observeAll().first().filter {
+        val allOwed = database.owed().observeAll().first()
+        val owedById = allOwed.associateBy { it.id }
+        val allPersonEntries = allOwed.filter {
             normalizePersonName(it.personName) == targetKey
         }
+        val personOwedIds = allPersonEntries.mapTo(HashSet()) { it.id }
         val hasLinkedSettlements = allPersonEntries.any { it.isSettlement || it.linkedTransactionId != null } ||
-            database.settlementAllocations().getAll().any { normalizePersonName(it.personName) == targetKey }
+            database.settlementAllocations().getAll().any { alloc ->
+                alloc.owedId in personOwedIds ||
+                    normalizePersonName(owedById[alloc.owedId]?.personName ?: alloc.personName) == targetKey
+            }
         require(!hasLinkedSettlements) {
             "Square off is unavailable when linked settlements exist for this person"
         }
@@ -730,13 +739,16 @@ internal class SettlementLedgerManager(
     private suspend fun getSettlementCarryOverRows(
         tx: TransactionEntity,
         allocations: List<SettlementAllocationEntity>,
+        allocatedOwedById: Map<Long, OwedEntity> = emptyMap(),
     ): List<OwedEntity> {
         val plainOwed = database.owed().getBySourceTransactionId(tx.id)
         require(plainOwed.none { it.isSettlement || it.linkedTransactionId != null }) { UNVERIFIED }
         if (tx.type != TransactionType.EXPENSE || !tx.isShared) return plainOwed
 
         // Shared expenses also own split IOUs, which take their date from the expense.
-        val allocatedPersonKeys = allocations.mapTo(HashSet()) { normalizePersonName(it.personName) }
+        val allocatedPersonKeys = allocations.mapTo(HashSet()) { alloc ->
+            normalizePersonName(allocatedOwedById[alloc.owedId]?.personName ?: alloc.personName)
+        }
         return plainOwed.filter {
             it.dateEpochDay != null &&
                 it.direction == OwedDirection.OWED_TO_ME &&
@@ -781,7 +793,7 @@ internal class SettlementLedgerManager(
         for (allocation in links.allocations) {
             val target = requireNotNull(database.owed().getById(allocation.owedId)) { UNVERIFIED }
             require(target.id != row.id && targets.add(target.id) && target.direction == allocation.direction &&
-                normalizePersonName(target.personName) == key && normalizePersonName(allocation.personName) == key &&
+                normalizePersonName(target.personName) == key &&
                 allocation.appliedPaise in 1..target.repaidAmountPaise) { UNVERIFIED }
             checkedOriginal(target)
             val backed = database.settlementAllocations().getByOwedId(target.id)
@@ -797,7 +809,7 @@ internal class SettlementLedgerManager(
         for (allocation in dependents) {
             val id = allocation.settlementTransactionId
             require(id != tx.id && payments.add(id) && allocation.direction == row.direction &&
-                normalizePersonName(allocation.personName) == key && allocation.appliedPaise > 0L &&
+                allocation.appliedPaise > 0L &&
                 database.transactions().getById(id) != null) { UNVERIFIED }
             consumed = Math.addExact(consumed, allocation.appliedPaise)
         }
@@ -843,16 +855,48 @@ internal class SettlementLedgerManager(
 
     internal suspend fun settlementLinks(tx: TransactionEntity): SettlementLinks {
         val allocations = database.settlementAllocations().getByTransactionId(tx.id)
+        val allocatedOwedById = HashMap<Long, OwedEntity>(allocations.size)
+        for (alloc in allocations) {
+            if (alloc.owedId !in allocatedOwedById) {
+                database.owed().getById(alloc.owedId)?.let { allocatedOwedById[alloc.owedId] = it }
+            }
+        }
         val linked = database.owed().getAllByLinkedTransactionId(tx.id)
         check(linked.size <= 1) { "Multiple settlement links prevent a safe wallet reversal." }
-        val carries = getSettlementCarryOverRows(tx, allocations)
+        val carries = getSettlementCarryOverRows(tx, allocations, allocatedOwedById)
         val cash = tx.walletEffect(allocations.allocationEffect(), linked.isNotEmpty() || carries.isNotEmpty()).requireKnown()
         if (cash && (allocations.isNotEmpty() || linked.isNotEmpty() || carries.isNotEmpty() || tx.keepInAccountBalance)) {
             check(database.accounts().getById(tx.accountId) != null) {
                 "The original settlement wallet is unavailable. Review the payment before changing it."
             }
         }
-        return SettlementLinks(allocations, linked.singleOrNull(), cash, carries)
+        val resolvedPersonName = if (allocations.any { it.owedId !in allocatedOwedById }) {
+            null
+        } else {
+            val authoritativeNames = (allocations.mapNotNull { allocatedOwedById[it.owedId]?.personName } +
+                (carries + listOfNotNull(linked.singleOrNull())).map { it.personName })
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            if (authoritativeNames.isEmpty()) {
+                null
+            } else {
+                val distinctKeys = authoritativeNames.map(normalizePersonName).distinct()
+                check(distinctKeys.size == 1) {
+                    "Cannot resolve a single counterparty for this settlement. Review the linked obligations."
+                }
+                val key = distinctKeys.single()
+                database.people().getByNormalizedName(key)?.name?.trim()?.takeIf { it.isNotBlank() }
+                    ?: authoritativeNames.first()
+            }
+        }
+        return SettlementLinks(
+            allocations = allocations,
+            legacy = linked.singleOrNull(),
+            affectedWallet = cash,
+            carries = carries,
+            allocatedOwedById = allocatedOwedById,
+            personName = resolvedPersonName,
+        )
     }
 
     // A split or an IOU can also be removed from the other end of the relationship.
@@ -1026,6 +1070,9 @@ internal class SettlementLedgerManager(
             ?: throw IllegalArgumentException("Person not found")
 
         val links = settlementLinks(tx)
+        check(!links.hasUnverifiedAllocationTarget) {
+            "Cannot verify the allocation for this wallet payment. Review the original settlement."
+        }
         val linkedTx = tx.copy(
             isExcludedFromCalculations = excludeFromCalculations,
             recordAsIncome = if (tx.type == TransactionType.INCOME) false else tx.recordAsIncome,

@@ -436,10 +436,12 @@ object NetWorthCalculator {
             val createdDelta = if (entry.direction == OwedDirection.OWED_TO_ME) createdPaise else -createdPaise
             addDelta(entry.personName, -createdDelta)
         }
+        val owedById = owed.associateBy { it.id }
         for (alloc in settlementAllocations) {
             if (alloc.dateEpochDay <= cutoffEpoch) continue
             val settledDelta = if (alloc.direction == OwedDirection.OWED_TO_ME) alloc.appliedPaise else -alloc.appliedPaise
-            addDelta(alloc.personName, settledDelta)
+            val counterpartyName = owedById[alloc.owedId]?.personName?.takeIf { it.isNotBlank() } ?: alloc.personName
+            addDelta(counterpartyName, settledDelta)
         }
         for (entry in owed) {
             val linkedTxId = entry.linkedTransactionId

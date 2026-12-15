@@ -97,8 +97,10 @@ fun AddTransactionScreen(
     var originalPreviewExpanded by rememberSaveable(draftId) { mutableStateOf(false) }
 
     // Multi-participant split state comes from the central people directory.
-    val initialSplit = remember(initial?.id) { initial?.splitDetails?.let { SharedExpenseHelper.deserialize(it) } }
-    val availableMembers = remember(initial?.id, owedParticipants) {
+    val initialSplit = remember(initial?.id, initial?.splitDetails) {
+        initial?.splitDetails?.let { SharedExpenseHelper.deserialize(it) }
+    }
+    val availableMembers = remember(initial?.id, initial?.splitDetails, initial?.sharedWith, owedParticipants) {
         val list = mutableStateListOf<String>()
         list.add("You")
         owedParticipants.forEach { name ->
@@ -129,21 +131,27 @@ fun AddTransactionScreen(
             restore = { it.toSet() }
         )
     }
-    var selectedParticipants by rememberSaveable(initial?.id, draftId, stateSaver = participantSetSaver) {
+    fun initialParticipantSet(split: SplitDetails?, tx: TransactionEntity?, members: List<String>): Set<String> {
         val set = mutableSetOf<String>()
-        if (initialSplit != null && initialSplit.participants.isNotEmpty()) {
-            set.addAll(initialSplit.participants)
-        } else if (initial?.sharedWith?.isNotBlank() == true) {
+        if (split != null && split.participants.isNotEmpty()) {
+            set.addAll(split.participants)
+        } else if (tx?.sharedWith?.isNotBlank() == true) {
             set.add("You")
-            set.addAll(initial.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() })
+            set.addAll(tx.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() })
         } else {
             set.add("You")
-            val firstOther = availableMembers.firstOrNull { !it.equals("You", ignoreCase = true) && !it.equals("Me", ignoreCase = true) }
+            val firstOther = members.firstOrNull { !it.equals("You", ignoreCase = true) && !it.equals("Me", ignoreCase = true) }
             if (firstOther != null) {
                 set.add(firstOther)
             }
         }
-        mutableStateOf(set.toSet())
+        return set.toSet()
+    }
+    var selectedParticipants by rememberSaveable(initial?.id, draftId, stateSaver = participantSetSaver) {
+        mutableStateOf(initialParticipantSet(initialSplit, initial, availableMembers))
+    }
+    var lastSyncedParticipants by rememberSaveable(initial?.id, draftId, stateSaver = participantSetSaver) {
+        mutableStateOf(initialParticipantSet(initialSplit, initial, availableMembers))
     }
     var splitMethod by rememberSaveable(initial?.id, draftId) { mutableStateOf(initialSplit?.splitMethod ?: SplitMethod.EQUAL) }
     val customSharesSaver = remember {
@@ -164,6 +172,31 @@ fun AddTransactionScreen(
             }
         }
         map
+    }
+    LaunchedEffect(initial?.id, initial?.splitDetails, initial?.sharedWith) {
+        if (initial == null || draftId != null) return@LaunchedEffect
+        val latestParticipants = initialParticipantSet(initialSplit, initial, availableMembers)
+        if (latestParticipants != lastSyncedParticipants) {
+            if (selectedParticipants == lastSyncedParticipants) {
+                selectedParticipants = latestParticipants
+            } else {
+                val removed = (lastSyncedParticipants - latestParticipants).singleOrNull()
+                val added = (latestParticipants - lastSyncedParticipants).singleOrNull()
+                if (removed != null && added != null && removed in selectedParticipants) {
+                    selectedParticipants = (selectedParticipants - removed) + added
+                    customShares.remove(removed)?.let { shareText ->
+                        customShares[added] = shareText
+                    }
+                }
+            }
+            if (initialSplit != null && initialSplit.shares.isNotEmpty() && selectedParticipants == latestParticipants) {
+                customShares.clear()
+                initialSplit.shares.forEach { (name, pa) ->
+                    customShares[name] = "%.2f".format(Locale.US, pa / 100.0)
+                }
+            }
+            lastSyncedParticipants = latestParticipants
+        }
     }
     var showCreateParticipantDialog by rememberSaveable { mutableStateOf(false) }
     var newParticipantName by rememberSaveable { mutableStateOf("") }
@@ -250,8 +283,20 @@ fun AddTransactionScreen(
     }
     var fromMenuExpanded by remember { mutableStateOf(false) }; var toMenuExpanded by remember { mutableStateOf(false) }
 
-    val dbLinkedPerson = remember(linkedSettlement, linkedSettlementAllocations, people) {
-        val personName = linkedSettlementAllocations.firstOrNull()?.personName ?: linkedSettlement?.personName
+    val dbLinkedPerson = remember(linkedSettlement, linkedSettlementAllocations, owedEntries, people, initial?.id, initial?.isShared) {
+        val owedById = owedEntries.associateBy { it.id }
+        val resolvedFromOwed = linkedSettlementAllocations.mapNotNull { alloc ->
+            owedById[alloc.owedId]?.personName?.takeIf { it.isNotBlank() }
+        }
+        val carryOwedName = if (linkedSettlement == null && initial != null && !initial.isShared) {
+            owedEntries.firstOrNull { it.sourceTransactionId == initial.id }?.personName
+        } else {
+            null
+        }
+        val personName = resolvedFromOwed.firstOrNull()
+            ?: linkedSettlement?.personName
+            ?: carryOwedName
+            ?: linkedSettlementAllocations.firstOrNull()?.personName
         personName?.let { name ->
             val key = PersonalLedgerCalculator.normalizePersonKey(name)
             people.firstOrNull { it.normalizedName == key }

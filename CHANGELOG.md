@@ -5,6 +5,13 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.6] - 2026-12-15
+
+### Fixed
+- Renaming a person in Personal Ledger now atomically propagates across linked settlement allocations alongside people, obligations, shared transaction splits, and shared recurring schedules while keeping wallet balances, obligation principals, repaid totals, and settlement identities intact.
+- Live settlement linking, receipt editing, transaction editor display, Personal Ledger consolidation, and historical Net Worth reconstruction resolve linked obligation identities (`owedId`) before copied allocation display names, and open transaction editors sync participant lists on external renames while guarding against stale shared-expense overwrites.
+- Ambiguous renames that collide with existing counterparty records across people, obligations, allocations, or shared expenses/schedules—or that encounter pre-existing divergent historical allocations—are explicitly rejected without merging counterparties or silently rewriting historical records.
+
 ## [3.0.5] - 2026-12-15
 
 ### Fixed

@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -828,5 +829,191 @@ class SyncEngineTest {
         assertEquals("occ-replacement", db.syncQueries().getRecurringOccurrenceByScheduleAndDay(schedId, 20_801L)?.syncId)
         assertNotNull(transport.remoteTables.getValue(SyncTables.PEOPLE)["person-pending-delete"]?.deletedAt)
         assertNotNull(transport.remoteTables.getValue(SyncTables.RECURRING_OCCURRENCES)["occ-pending-delete"]?.deletedAt)
+    }
+
+    @Test
+    fun ir04_renameAndOldNameReuseConvergeAcrossReplicasAndRepeatedPulls() = runTest {
+        SyncCoordinatorProvider.set(RecordingSyncCoordinator(enabled = true))
+        val deviceA = db
+        val deviceB = FakeSpendTrackDatabase()
+        val transport = FakeSyncRemoteTransport()
+        val envA = TestSyncEnvironment(userId = "u1")
+        val envB = TestSyncEnvironment(userId = "u1")
+        var tick = 1_000L
+        val clock = { tick += 100L; tick }
+
+        val catsA = TestFixtures.seedStandardCategories(deviceA, syncStatus = SyncStatus.PENDING_CREATE)
+        val foodIdA = catsA.getValue("default_expense_food_dining").id
+        val bankIdA = deviceA.accounts().insert(TestFixtures.account(name = "Bank", balancePaise = 10_000L))
+        val repoA = FinanceRepository(deviceA)
+        val repoB = FinanceRepository(deviceB)
+
+        val day = LocalDate.of(2026, 11, 5).toEpochDay()
+        val dinnerIdA = repoA.addTransaction(
+            TestFixtures.tx(
+                accountId = bankIdA, categoryId = foodIdA, dateEpochDay = day,
+                description = "Dinner", amountPaise = 6_000L,
+                isShared = true, mySharePaise = 2_000L, sharedWith = "Ava",
+            ),
+        )
+        val owedIdA = deviceA.owed().getBySourceTransactionId(dinnerIdA).single().id
+        val receiptIdA = repoA.settleOwed(owedIdA, 1_000L, bankIdA, day + 1)
+        val schedIdA = repoA.addRecurringTransaction(
+            RecurringTransactionEntity(
+                description = "Club", amountPaise = 500L, categoryId = foodIdA, accountId = bankIdA,
+                startDateEpochDay = day + 5, nextOccurrenceEpochDay = day + 5,
+                isShared = true, mySharePaise = 250L, sharedWith = "Ava",
+            ),
+            todayEpochDay = day,
+        )
+
+        val engineA = SyncEngine(deviceA, transport, envA, clock = clock)
+        val engineB = SyncEngine(deviceB, transport, envB, clock = clock)
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+        assertTrue(engineB.syncNow() is SyncOutcome.Success)
+
+        val avaSyncId = deviceA.people().getByNormalizedName("ava")!!.syncId
+        val owedSyncId = deviceA.owed().getById(owedIdA)!!.syncId
+        val allocSyncId = deviceA.settlementAllocations().getByTransactionId(receiptIdA).single().syncId
+        val receiptSyncId = deviceA.transactions().getById(receiptIdA)!!.syncId
+        val schedSyncId = deviceA.recurringTransactions().getById(schedIdA)!!.syncId
+
+        // On A: rename Ava -> Bea, then reuse "Ava" for a brand-new person with a separate 2,000 obligation
+        val avaIdA = deviceA.people().getByNormalizedName("ava")!!.id
+        repoA.renamePerson(avaIdA, "Bea")
+        val newAvaIdA = repoA.createPerson("Ava")
+        assertNotEquals(avaIdA, newAvaIdA)
+        val newAvaSyncId = deviceA.people().getById(newAvaIdA)!!.syncId
+        assertNotEquals(avaSyncId, newAvaSyncId)
+        val newAvaOwedIdA = repoA.addOwed(
+            OwedEntity(
+                personName = "Ava", amountPaise = 2_000L, originalAmountPaise = 2_000L,
+                direction = OwedDirection.OWED_TO_ME, dateEpochDay = day + 2,
+            ),
+        )
+        assertTrue(newAvaOwedIdA > 0L)
+
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+        // Repeated pulls on B must preserve exact identities and converge without merging Bea and new Ava
+        repeat(2) {
+            assertTrue(engineB.syncNow() is SyncOutcome.Success)
+        }
+
+        val beaB = deviceB.people().getByNormalizedName("bea")!!
+        val newAvaB = deviceB.people().getByNormalizedName("ava")!!
+        assertEquals(avaSyncId, beaB.syncId)
+        assertEquals(newAvaSyncId, newAvaB.syncId)
+        assertEquals("Bea", beaB.name)
+        assertEquals("Ava", newAvaB.name)
+        val owedB = deviceB.syncQueries().getOwedBySyncId(owedSyncId)!!
+        assertEquals("Bea", owedB.personName)
+        assertEquals(3_000L, owedB.amountPaise)
+        val allocB = deviceB.syncQueries().getSettlementAllocationBySyncId(allocSyncId)!!
+        assertEquals("Bea", allocB.personName)
+        assertEquals(owedB.id, allocB.owedId)
+        assertEquals("Bea", deviceB.syncQueries().getRecurringTransactionBySyncId(schedSyncId)!!.sharedWith)
+
+        // Edit Bea's receipt on B from 1,000 -> 1,500 and sync back to A
+        val receiptB = deviceB.syncQueries().getTransactionBySyncId(receiptSyncId)!!
+        repoB.updateTransaction(receiptB.copy(amountPaise = 1_500L))
+        assertTrue(engineB.syncNow() is SyncOutcome.Success)
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+
+        for (replica in listOf(deviceA, deviceB)) {
+            assertEquals(5_500L, replica.accounts().getAll().single().balancePaise)
+            val beaOwed = replica.syncQueries().getOwedBySyncId(owedSyncId)!!
+            assertEquals("Bea", beaOwed.personName)
+            assertEquals(2_500L, beaOwed.amountPaise)
+            assertEquals(1_500L, beaOwed.repaidAmountPaise)
+            val replicaAlloc = replica.settlementAllocations().getByTransactionId(
+                replica.syncQueries().getTransactionBySyncId(receiptSyncId)!!.id
+            ).single()
+            assertEquals("Bea", replicaAlloc.personName)
+            assertEquals(1_500L, replicaAlloc.appliedPaise)
+            assertEquals(beaOwed.id, replicaAlloc.owedId)
+            val separateAvaOwed = replica.owed().getAll().single { it.personName == "Ava" }
+            assertEquals(2_000L, separateAvaOwed.amountPaise)
+            assertEquals(0L, separateAvaOwed.repaidAmountPaise)
+        }
+    }
+
+    @Test
+    fun ir04_crossPageRenameAndOldNameReusePreservesDistinctIdentitiesAcrossInterruptionAndReplay() = runTest {
+        SyncCoordinatorProvider.set(RecordingSyncCoordinator(enabled = true))
+        val deviceA = db
+        val deviceB = FakeSpendTrackDatabase()
+        val transport = FakeSyncRemoteTransport(enforcePartialUniqueIndexes = true)
+        val envA = TestSyncEnvironment(userId = "u1")
+        val envB = TestSyncEnvironment(userId = "u1")
+        var tick = 1_000L
+        val clock = { tick += 100L; tick }
+
+        val repoA = FinanceRepository(deviceA)
+        val avaIdA = repoA.createPerson("Ava")
+        val engineA = SyncEngine(deviceA, transport, envA, clock = clock)
+        val engineB = SyncEngine(deviceB, transport, envB, clock = clock)
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+        assertTrue(engineB.syncNow() is SyncOutcome.Success)
+
+        val avaSyncId = deviceA.people().getById(avaIdA)!!.syncId
+        val initialBPersonId = deviceB.people().getByNormalizedName("ava")!!.id
+        assertEquals(avaSyncId, deviceB.people().getById(initialBPersonId)!!.syncId)
+
+        // Step 1 on A: rename Ava -> Bea and push.
+        repoA.renamePerson(avaIdA, "Bea")
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+
+        // Step 2 on A: reuse old name "Ava" for a brand-new person and push (arrives on Page 1).
+        val newAvaIdA = repoA.createPerson("Ava")
+        val newAvaSyncId = deviceA.people().getById(newAvaIdA)!!.syncId
+        assertNotEquals(avaSyncId, newAvaSyncId)
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+
+        // Step 3: add 500 filler people so newAvaSyncId sits on Page 1 and a later update to avaSyncId sits on Page 2 (reversed arrival order across pages).
+        for (i in 1..500) {
+            repoA.createPerson("Filler $i")
+        }
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+        repoA.renamePerson(avaIdA, "Bea M")
+        assertTrue(engineA.syncNow() is SyncOutcome.Success)
+
+        // Interrupt B's PEOPLE pull between Page 1 (which contains newAvaSyncId="Ava" without avaSyncId) and Page 2 (which contains avaSyncId="Bea M").
+        var peoplePullCount = 0
+        transport.onPullPageHook = { table ->
+            if (table == SyncTables.PEOPLE) {
+                peoplePullCount++
+                if (peoplePullCount == 2) {
+                    throw IllegalStateException("Simulated interruption between PEOPLE pages")
+                }
+            }
+        }
+        val interrupted = engineB.syncNow()
+        assertTrue("Expected RetryableFailure on page-2 interruption, got $interrupted", interrupted is SyncOutcome.RetryableFailure)
+        transport.onPullPageHook = null
+
+        val persistedCursorAfterPage1 = deviceB.syncMetadata().getByTable(SyncTables.PEOPLE)?.lastServerUpdatedAt ?: 0L
+        assertTrue("Cursor must advance past 0 after Page 1 commit", persistedCursorAfterPage1 > 0L)
+
+        // Even mid-sync between Page 1 and Page 2, local avaSyncId must not be overwritten or stolen by newAvaSyncId!
+        val midSyncOldAvaRow = deviceB.syncQueries().getPersonBySyncId(avaSyncId)
+        val midSyncNewAvaRow = deviceB.syncQueries().getPersonBySyncId(newAvaSyncId)
+        assertNotNull("Original person syncId=$avaSyncId must survive Page 1 containing reused name 'Ava'", midSyncOldAvaRow)
+        assertNotNull("Reused-name person syncId=$newAvaSyncId must be inserted distinctly on Page 1", midSyncNewAvaRow)
+        assertEquals(initialBPersonId, midSyncOldAvaRow!!.id)
+        assertNotEquals(midSyncOldAvaRow.id, midSyncNewAvaRow!!.id)
+
+        // Resume from persisted cursor and also replay from cursor=0 to verify page replay idempotency.
+        assertTrue(engineB.syncNow() is SyncOutcome.Success)
+        deviceB.syncMetadata().upsert(
+            SyncMetadataEntity(tableName = SyncTables.PEOPLE, lastServerUpdatedAt = 0L, lastSyncedAtEpochMs = clock())
+        )
+        assertTrue(engineB.syncNow() is SyncOutcome.Success)
+
+        val finalBeaB = deviceB.syncQueries().getPersonBySyncId(avaSyncId)!!
+        val finalNewAvaB = deviceB.syncQueries().getPersonBySyncId(newAvaSyncId)!!
+        assertEquals(initialBPersonId, finalBeaB.id)
+        assertEquals("Bea M", finalBeaB.name)
+        assertEquals("Ava", finalNewAvaB.name)
+        assertNotEquals(finalBeaB.id, finalNewAvaB.id)
     }
 }

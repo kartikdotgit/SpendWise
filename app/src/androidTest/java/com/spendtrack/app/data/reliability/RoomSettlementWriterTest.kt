@@ -4,12 +4,20 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.data.local.OwedDirection.*
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.TransactionType.EXPENSE
+import com.spendtrack.app.data.repository.FinanceRepository
 import com.spendtrack.app.data.repository.SettlementCommand
 import com.spendtrack.app.data.repository.SettlementReversedException
 import com.spendtrack.app.data.repository.SettlementTarget
+import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncTables
 import com.spendtrack.app.testutil.MoneyOracle
 import com.spendtrack.app.testutil.Paise
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -298,5 +306,122 @@ class RoomSettlementWriterTest {
         l.conserved(110_000, -4_950)
         assertNull(db.owed().getById(5))
         assertTrue(db.settlementAllocations().getAll().isEmpty())
+    }
+
+    @Test fun ir04_concurrentRenameAndStaleSettlementRejectsCleanly() = roomTest {
+        val l = ledger()
+        val owed = dinner()
+        val personId = db.people().getByNormalizedName("ava")!!.id
+        var rejected = false
+        raceRename(personId, "Bea", secondRejected = { rejected }) {
+            try {
+                confirmSettlement(SettlementCommand(SettlementTarget.Person("Ava"), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1))
+                fail("Stale pre-rename settlement target should be rejected")
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+        }
+        assertTrue(rejected)
+        l.mark("concurrent rename rejects stale pre-rename settlement")
+        checkMoney()
+        assertEquals("Bea", db.people().getById(personId)!!.name)
+        assertEquals("Bea", db.owed().getById(owed)!!.personName)
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertEquals(1, db.transactions().getAll().size)
+    }
+
+    @Test fun ir04_concurrentSettlementThenRenameUpdatesNewAllocation() = roomTest {
+        val l = ledger()
+        val owed = dinner()
+        val personId = db.people().getByNormalizedName("ava")!!.id
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1)
+        val receiptId = race(bankAfterFirst = 5_000, first = { confirmSettlement(command).cashTransactionId!! }) {
+            renamePerson(personId, "Bea")
+        }
+        oracle.post("receipt", Paise.settlement(1_000))
+        l.mark("concurrent settlement then rename")
+        checkMoney()
+        l.allocations(receiptId, owed to 1_000L)
+        assertEquals("Bea", db.people().getById(personId)!!.name)
+        assertEquals("Bea", db.owed().getById(owed)!!.personName)
+        assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
+        assertEquals("Bea", db.transactions().getById(1L)!!.sharedWith)
+    }
+
+    @Test fun ir04_concurrentRenameThenReceiptEditResolvesBea() = roomTest {
+        val l = ledger()
+        val owed = dinner()
+        val receiptId = repo.confirmSettlement(
+            SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1)
+        ).cashTransactionId!!
+        oracle.post("receipt", Paise.settlement(1_000))
+        val personId = db.people().getByNormalizedName("ava")!!.id
+        val staleReceiptTx = l.tx(receiptId)
+        raceRename(personId, "Bea") {
+            updateTransaction(staleReceiptTx.copy(amountPaise = 1_500L))
+        }
+        oracle.post("edit", Paise.settlement(500))
+        l.mark("concurrent rename then stale receipt edit")
+        checkMoney()
+        l.allocations(receiptId, owed to 1_500L)
+        assertEquals(2_500L, db.owed().getById(owed)!!.amountPaise)
+        assertEquals("Bea", db.owed().getById(owed)!!.personName)
+        assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
+        assertNull(db.people().observeAll().first().firstOrNull { it.normalizedName == "ava" })
+    }
+
+    private suspend fun RoomLab.raceRename(
+        targetPersonId: Long,
+        newName: String,
+        secondRejected: () -> Boolean = { false },
+        second: suspend FinanceRepository.() -> Unit,
+    ) = coroutineScope {
+        val paused = CountDownLatch(1)
+        val attempted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val peer = open { if (paused.count == 0L) attempted.countDown() }
+        val reader = open()
+        val before = reader.snapshot()
+        var firstPost: Snapshot? = null
+        var secondPost: Snapshot? = null
+        try {
+            onWrite { table ->
+                if (db.openHelper.writableDatabase.inTransaction()) {
+                    if (table == SyncTables.OWED && paused.count != 0L) {
+                        assertNotEquals(before, db.snapshot())
+                        paused.countDown()
+                        check(release.await(15, TimeUnit.SECONDS)) { "Rename writer not released" }
+                    }
+                    firstPost = db.snapshot()
+                } else {
+                    check(peer.openHelper.writableDatabase.inTransaction())
+                    assertEquals(requireNotNull(firstPost), reader.snapshot())
+                    secondPost = peer.snapshot()
+                }
+            }
+            val a = async(Dispatchers.IO) { repo.renamePerson(targetPersonId, newName) }
+            check(paused.await(15, TimeUnit.SECONDS)) { "Rename did not reach OWED barrier" }
+            val b = async(Dispatchers.IO) { FinanceRepository(peer).second() }
+            check(attempted.await(15, TimeUnit.SECONDS)) { "Second writer did not attempt BEGIN" }
+            assertFalse(b.isCompleted)
+            assertEquals(before, reader.snapshot())
+            release.countDown()
+            a.await()
+            b.await()
+            val committed = requireNotNull(firstPost)
+            val final = if (secondRejected()) {
+                assertNull(secondPost)
+                committed
+            } else {
+                requireNotNull(secondPost)
+            }
+            assertEquals(final, reader.snapshot())
+            reopen(final)
+        } finally {
+            release.countDown()
+            SyncCoordinatorProvider.reset()
+            reader.close()
+            peer.close()
+        }
     }
 }

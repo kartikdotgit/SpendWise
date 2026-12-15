@@ -13,7 +13,12 @@ import com.spendtrack.app.testutil.MoneyOracle
 import com.spendtrack.app.testutil.Paise
 import com.spendtrack.app.testutil.TestFixtures
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -273,5 +278,91 @@ class SettlementConfirmationTest {
         assertEquals(SyncStatus.PENDING_UPDATE, db.accounts().getById(1)!!.syncStatus)
         assertEquals(SyncStatus.PENDING_UPDATE, db.owed().getById(owedId)!!.syncStatus)
         assertEquals(committedId, repo.confirmSettlement(command).cashTransactionId)
+    }
+
+    @Test
+    fun ir04_concurrentRenameAndPreRenameSettlementAreSerializedWithoutSplitIdentity() = runTest {
+        val firstReceipt = repo.settleOwed(owedId, 1_000, 1, receiptDay)
+        oracle.post("A", Paise.settlement(1_000))
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+
+        val renameEntered = CountDownLatch(1)
+        val allowRenameCommit = CountDownLatch(1)
+        SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+            override fun onLocalMutation(table: String) {
+                if (table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                    renameEntered.countDown()
+                    check(allowRenameCommit.await(5, TimeUnit.SECONDS))
+                }
+            }
+        })
+        try {
+            coroutineScope {
+                val renameJob = async(Dispatchers.IO) { repo.renamePerson(avaId, "Bea") }
+                check(renameEntered.await(5, TimeUnit.SECONDS))
+                val staleCommand = SettlementCommand(
+                    SettlementTarget.Person("ava"),
+                    OwedDirection.OWED_TO_ME,
+                    1_000,
+                    1,
+                    dateEpochDay = receiptDay + 1,
+                )
+                allowRenameCommit.countDown()
+                renameJob.await()
+                val staleFailure = runCatching { repo.confirmSettlement(staleCommand) }.exceptionOrNull()
+                assertTrue(staleFailure is IllegalArgumentException)
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+
+        val expectedAfterEdit = oracle.edit("A", Paise.settlement(1_500))
+        repo.updateTransaction(db.transactions().getById(firstReceipt)!!.copy(amountPaise = 1_500))
+        assertEquals(expectedAfterEdit.bank, bank())
+        assertEquals(expectedAfterEdit.due, db.owed().getById(owedId)!!.amountPaise)
+        assertEquals("Bea", db.owed().getById(owedId)!!.personName)
+        assertEquals("Bea", db.settlementAllocations().getByTransactionId(firstReceipt).single().personName)
+    }
+
+    @Test
+    fun ir04_stalePersonSettlementCommandAfterOldNameReuseMustNotSettleNewPerson() = runTest {
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+        val staleCommand = SettlementCommand(
+            SettlementTarget.Person("ava"),
+            OwedDirection.OWED_TO_ME,
+            1_000L,
+            1L,
+            dateEpochDay = receiptDay,
+        )
+
+        repo.renamePerson(avaId, "Bea")
+        val newAvaId = repo.createPerson("Ava")
+        assertNotEquals(avaId, newAvaId)
+        val newAvaOwedId = repo.addOwed(
+            com.spendtrack.app.data.local.OwedEntity(
+                personName = "Ava",
+                amountPaise = 2_000L,
+                originalAmountPaise = 2_000L,
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = receiptDay,
+            ),
+        )
+
+        val outcome = runCatching { repo.confirmSettlement(staleCommand) }
+        val newAvaOwedAfter = db.owed().getById(newAvaOwedId)!!
+        assertEquals(
+            "Stale pre-rename SettlementCommand(Person(\"ava\")) must not settle newly created Ava's separate obligation (result=$outcome)",
+            2_000L,
+            newAvaOwedAfter.amountPaise,
+        )
+        assertEquals(0L, newAvaOwedAfter.repaidAmountPaise)
+        if (outcome.isSuccess) {
+            assertEquals(3_000L, db.owed().getById(owedId)!!.amountPaise)
+            assertEquals(5_000L, bank())
+        } else {
+            assertEquals(4_000L, db.owed().getById(owedId)!!.amountPaise)
+            assertEquals(4_000L, bank())
+            assertTrue(db.settlementAllocations().getAll().isEmpty())
+        }
     }
 }

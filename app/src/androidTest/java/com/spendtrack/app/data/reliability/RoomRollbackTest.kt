@@ -563,6 +563,293 @@ class RoomRollbackTest {
         }
     }
 
+    @Test fun ir04_renameAbortCancellationAndObserverIsolation() = roomTest {
+        val owed = dinner()
+        val receiptId = repo.confirmSettlement(
+            SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1)
+        ).cashTransactionId!!
+        oracle.post("receipt", Paise.settlement(1_000))
+        checkMoney()
+        markGraphSynced(5_000L)
+        val personId = db.people().getByNormalizedName("ava")!!.id
+        val before = db.snapshot()
+        val reader = open()
+
+        val allowCommit = AtomicBoolean(false)
+        val violations = CopyOnWriteArrayList<String>()
+        val dbPeopleEmissions = CopyOnWriteArrayList<String>()
+        val dbOwedEmissions = CopyOnWriteArrayList<String>()
+        val dbAllocationEmissions = CopyOnWriteArrayList<String>()
+        val dbTxnEmissions = CopyOnWriteArrayList<String>()
+        val dbPendingEmissions = CopyOnWriteArrayList<Int>()
+        val readerPeopleEmissions = CopyOnWriteArrayList<String>()
+        val readerOwedEmissions = CopyOnWriteArrayList<String>()
+        val readerAllocationEmissions = CopyOnWriteArrayList<String>()
+        val readerTxnEmissions = CopyOnWriteArrayList<String>()
+        val readerPendingEmissions = CopyOnWriteArrayList<Int>()
+        val dbInitialReady = CountDownLatch(5)
+        val readerInitialReady = CountDownLatch(5)
+        val committedReady = CountDownLatch(5)
+        val pushed = CopyOnWriteArrayList<Pair<String, Int>>()
+        val transport = object : SyncRemoteTransport {
+            override suspend fun pullPage(table: String, afterServerUpdatedAt: Long, afterSyncId: String?, limit: Int) =
+                emptyList<SyncRemoteDto>()
+            override suspend fun upsertBatch(table: String, rows: List<SyncRemoteDto>): List<UpsertAck> {
+                pushed += table to rows.size
+                return rows.map { UpsertAck(it.syncId, 6_000L) }
+            }
+            override suspend fun refreshSession(): Boolean = true
+        }
+        val env = object : SyncEnvironment {
+            override fun isCloudSyncEnabled(): Boolean = true
+            override fun isSupabaseConfigured(): Boolean = true
+            override fun getLastSyncedUserId(): String = "user-1"
+            override suspend fun getActiveUserId(): String = "user-1"
+        }
+
+        try {
+            coroutineScope {
+                val dbCollectors = listOf(
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.people().observeAll().collect { rows ->
+                            val name = rows.single { it.id == personId }.name
+                            dbPeopleEmissions += name
+                            if (!allowCommit.get() && name != "Ava") violations += "db.people=$name"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
+                            if (!done && allowCommit.get() && name == "Bea") { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.owed().observeAll().collect { rows ->
+                            val name = rows.single { it.id == owed }.personName
+                            dbOwedEmissions += name
+                            if (!allowCommit.get() && name != "Ava") violations += "db.owed=$name"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
+                            if (!done && allowCommit.get() && name == "Bea") { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.settlementAllocations().observeAll().collect { rows ->
+                            val name = rows.single().personName
+                            dbAllocationEmissions += name
+                            if (!allowCommit.get() && name != "Ava") violations += "db.alloc=$name"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
+                            if (!done && allowCommit.get() && name == "Bea") { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.transactions().observeAll().collect { rows ->
+                            val shared = rows.first { it.id == 1L }.sharedWith.orEmpty()
+                            dbTxnEmissions += shared
+                            if (!allowCommit.get() && shared != "Ava") violations += "db.tx=$shared"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
+                            if (!done && allowCommit.get() && shared == "Bea") { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.syncQueries().observePendingCount().collect { count ->
+                            dbPendingEmissions += count
+                            if (!allowCommit.get() && count != 0) violations += "db.pending=$count"
+                            if (!seeded) { seeded = true; dbInitialReady.countDown() }
+                            if (!done && allowCommit.get() && count == 4) { done = true; committedReady.countDown() }
+                        }
+                    },
+                )
+                var readerCollectors: List<kotlinx.coroutines.Job> = emptyList()
+                try {
+                    check(dbInitialReady.await(15, TimeUnit.SECONDS)) { "Initial db observer emissions timed out" }
+                    assertEquals(listOf("Ava"), dbPeopleEmissions.toList())
+                    assertEquals(listOf("Ava"), dbOwedEmissions.toList())
+                    assertEquals(listOf("Ava"), dbAllocationEmissions.toList())
+                    assertEquals(listOf("Ava"), dbTxnEmissions.toList())
+                    assertEquals(listOf(0), dbPendingEmissions.toList())
+
+                    readerCollectors = listOf(
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.people().observeAll().collect { rows ->
+                                val name = rows.single { it.id == personId }.name
+                                readerPeopleEmissions += name
+                                if (!allowCommit.get() && name != "Ava") violations += "reader.people=$name"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.owed().observeAll().collect { rows ->
+                                val name = rows.single { it.id == owed }.personName
+                                readerOwedEmissions += name
+                                if (!allowCommit.get() && name != "Ava") violations += "reader.owed=$name"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.settlementAllocations().observeAll().collect { rows ->
+                                val name = rows.single().personName
+                                readerAllocationEmissions += name
+                                if (!allowCommit.get() && name != "Ava") violations += "reader.alloc=$name"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.transactions().observeAll().collect { rows ->
+                                val shared = rows.first { it.id == 1L }.sharedWith.orEmpty()
+                                readerTxnEmissions += shared
+                                if (!allowCommit.get() && shared != "Ava") violations += "reader.tx=$shared"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                        launch(Dispatchers.IO) {
+                            var seeded = false
+                            reader.syncQueries().observePendingCount().collect { count ->
+                                readerPendingEmissions += count
+                                if (!allowCommit.get() && count != 0) violations += "reader.pending=$count"
+                                if (!seeded) { seeded = true; readerInitialReady.countDown() }
+                            }
+                        },
+                    )
+                    check(readerInitialReady.await(15, TimeUnit.SECONDS)) { "Initial reader observer emissions timed out" }
+                    assertEquals(listOf("Ava"), readerPeopleEmissions.toList())
+                    assertEquals(listOf("Ava"), readerOwedEmissions.toList())
+                    assertEquals(listOf("Ava"), readerAllocationEmissions.toList())
+                    assertEquals(listOf("Ava"), readerTxnEmissions.toList())
+                    assertEquals(listOf(0), readerPendingEmissions.toList())
+
+                    val abortActive = AtomicBoolean(true)
+                    val cancelActive = AtomicBoolean(false)
+                    val reachedAllocations = CountDownLatch(1)
+                    val releaseAbort = CountDownLatch(1)
+                    onWrite { table ->
+                        if (abortActive.get() && table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                            check(db.openHelper.writableDatabase.inTransaction())
+                            assertEquals("Bea", db.textScalar("SELECT sharedWith FROM transactions WHERE id=1"))
+                            assertEquals("Bea", db.textScalar("SELECT personName FROM owed WHERE id=$owed"))
+                            assertEquals("Bea", db.textScalar("SELECT personName FROM settlement_allocations WHERE owedId=$owed"))
+                            reachedAllocations.countDown()
+                            check(releaseAbort.await(15, TimeUnit.SECONDS)) { "Rename abort barrier timed out" }
+                            throw Abort()
+                        }
+                        if (cancelActive.get() && table == SyncTables.PEOPLE) {
+                            check(db.openHelper.writableDatabase.inTransaction())
+                            assertEquals("Bea", db.textScalar("SELECT name FROM people WHERE id=$personId"))
+                            assertEquals(before, reader.snapshot())
+                            throw CancellationException("TEST03 direct rename cancel after people")
+                        }
+                    }
+                    val aborted = async(Dispatchers.IO) {
+                        try {
+                            repo.renamePerson(personId, "Bea")
+                            fail("Expected abort at SETTLEMENT_ALLOCATIONS boundary")
+                        } catch (_: Abort) {
+                        }
+                    }
+                    check(reachedAllocations.await(15, TimeUnit.SECONDS)) { "Did not reach SETTLEMENT_ALLOCATIONS boundary" }
+                    assertEquals(before, reader.snapshot())
+                    assertEquals("Ava", reader.people().observeAll().first().single { it.id == personId }.name)
+                    assertEquals("Ava", reader.owed().observeAll().first().single { it.id == owed }.personName)
+                    assertEquals("Ava", reader.settlementAllocations().observeAll().first().single().personName)
+                    assertEquals("Ava", reader.transactions().observeAll().first().first { it.id == 1L }.sharedWith)
+                    assertTrue(reader.syncQueries().getDirtyPeople().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtyOwed().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtySettlementAllocations().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtyTransactions().isEmpty())
+                    assertEquals(0, reader.syncQueries().observePendingCount().first())
+                    assertTrue("Observer saw uncommitted rename state: $violations", violations.isEmpty())
+
+                    releaseAbort.countDown()
+                    aborted.await()
+                    abortActive.set(false)
+                    SyncCoordinatorProvider.reset()
+
+                    assertEquals(before, reader.snapshot())
+                    assertEquals(before, db.snapshot())
+                    assertTrue(dbPeopleEmissions.all { it == "Ava" })
+                    assertTrue(dbOwedEmissions.all { it == "Ava" })
+                    assertTrue(dbAllocationEmissions.all { it == "Ava" })
+                    assertTrue(dbTxnEmissions.all { it == "Ava" })
+                    assertTrue(dbPendingEmissions.all { it == 0 })
+                    assertTrue("Observer saw uncommitted state after rename abort: $violations", violations.isEmpty())
+                    assertTrue(SyncEngine(reader, transport, env).syncNow() is SyncOutcome.Success)
+                    assertTrue("Sync published uncommitted rename rows after abort: $pushed", pushed.isEmpty())
+
+                    cancelActive.set(true)
+                    onWrite { table ->
+                        if (cancelActive.get() && table == SyncTables.PEOPLE) {
+                            check(db.openHelper.writableDatabase.inTransaction())
+                            assertEquals("Bea", db.textScalar("SELECT name FROM people WHERE id=$personId"))
+                            assertEquals(before, reader.snapshot())
+                            throw CancellationException("TEST03 direct rename cancel after people")
+                        }
+                    }
+                    try {
+                        repo.renamePerson(personId, "Bea")
+                        fail("Expected CancellationException at PEOPLE boundary")
+                    } catch (_: CancellationException) {
+                    }
+                    cancelActive.set(false)
+                    SyncCoordinatorProvider.reset()
+
+                    assertEquals(before, reader.snapshot())
+                    assertEquals(before, db.snapshot())
+                    assertTrue("Observer saw uncommitted state after rename cancel: $violations", violations.isEmpty())
+                    assertTrue(SyncEngine(reader, transport, env).syncNow() is SyncOutcome.Success)
+                    assertTrue("Sync published uncommitted rename rows after cancel: $pushed", pushed.isEmpty())
+
+                    allowCommit.set(true)
+                    repo.renamePerson(personId, "Bea")
+                    val committed = db.snapshot()
+                    check(committedReady.await(15, TimeUnit.SECONDS)) { "Committed rename observer emissions timed out" }
+                    assertEquals("Bea", dbPeopleEmissions.last())
+                    assertEquals("Bea", dbOwedEmissions.last())
+                    assertEquals("Bea", dbAllocationEmissions.last())
+                    assertEquals("Bea", dbTxnEmissions.last())
+                    assertEquals(4, dbPendingEmissions.last())
+                    assertEquals(committed, reader.snapshot())
+                    assertTrue("Unexpected observer violations on rename commit: $violations", violations.isEmpty())
+
+                    val syncOutcome = SyncEngine(reader, transport, env).syncNow()
+                    assertTrue(syncOutcome is SyncOutcome.Success)
+                    assertEquals(
+                        mapOf(
+                            SyncTables.TRANSACTIONS to 1,
+                            SyncTables.OWED to 1,
+                            SyncTables.SETTLEMENT_ALLOCATIONS to 1,
+                            SyncTables.PEOPLE to 1,
+                        ),
+                        pushed.toMap(),
+                    )
+                    assertEquals(0, reader.syncQueries().observePendingCount().first())
+                } finally {
+                    readerCollectors.forEach { it.cancel() }
+                    dbCollectors.forEach { it.cancel() }
+                }
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+            reader.close()
+        }
+
+        reopen(db.snapshot())
+        repo.updateTransaction(db.transactions().getById(receiptId)!!.copy(amountPaise = 1_500L))
+        oracle.post("editReceipt", Paise.settlement(500))
+        checkMoney()
+        ledger().allocations(receiptId, owed to 1_500L)
+        assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
+        reopen(db.snapshot())
+    }
+
     private suspend fun RoomLab.markGraphSynced(serverTs: Long) = db.withTransaction {
         db.accounts().getAll().forEach {
             db.accounts().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
@@ -575,6 +862,9 @@ class RoomRollbackTest {
         }
         db.owed().getAll().forEach {
             db.owed().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
+        }
+        db.settlementAllocations().getAll().forEach {
+            db.settlementAllocations().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
         }
         db.people().observeAll().first().forEach {
             db.people().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))

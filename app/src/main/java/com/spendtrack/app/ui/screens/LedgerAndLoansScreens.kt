@@ -1471,13 +1471,15 @@ internal fun SharedExpensesPeopleScreen(
             text = {
                 if (isRename) {
                     val normalizedRename = PersonalLedgerCalculator.normalizePersonKey(renameName)
+                    val reserved = normalizedRename == "you" || normalizedRename == "me"
                     val duplicate = people.any {
                         it.id != dialogPerson.id &&
                             PersonalLedgerCalculator.normalizePersonKey(it.name) == normalizedRename
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = renameName, onValueChange = { renameName = it }, label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-                        if (duplicate) Text("A person with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        if (reserved) Text("Choose a name other than You or Me.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        else if (duplicate) Text("A person with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 } else Text("This person has no historical shared expenses or Ledger records and will be removed.")
             },
@@ -1488,10 +1490,14 @@ internal fun SharedExpensesPeopleScreen(
                         else if (!isRename) onDelete(dialogPerson.id)
                         editing = null; deleting = null
                     },
-                    enabled = !isRename || (renameName.isNotBlank() && people.none {
-                        it.id != dialogPerson.id &&
-                            PersonalLedgerCalculator.normalizePersonKey(it.name) == PersonalLedgerCalculator.normalizePersonKey(renameName)
-                    }),
+                    enabled = !isRename || (
+                        renameName.isNotBlank() &&
+                            PersonalLedgerCalculator.normalizePersonKey(renameName).let { it != "you" && it != "me" } &&
+                            people.none {
+                                it.id != dialogPerson.id &&
+                                    PersonalLedgerCalculator.normalizePersonKey(it.name) == PersonalLedgerCalculator.normalizePersonKey(renameName)
+                            }
+                        ),
                     shapes = ButtonDefaults.shapes()
                 ) { Text(if (isRename) "Save" else "Delete") }
             },

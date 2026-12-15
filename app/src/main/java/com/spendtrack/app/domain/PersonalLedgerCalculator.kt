@@ -82,9 +82,13 @@ object PersonalLedgerCalculator {
         if (entries.isEmpty()) return emptyList()
         val linkedIds = entries.mapNotNullTo(HashSet()) { it.linkedTransactionId }
         val origins = if (linkedIds.isEmpty()) emptyMap() else transactions.filter { it.id in linkedIds && it.deletedAt == null }.associateBy { it.id }
-        val allocatedPeopleKeys = allocations.filter { it.deletedAt == null }.mapTo(HashSet()) { normalizePersonKey(it.personName) }
+        val activeEntries = entries.filter { it.deletedAt == null }
+        val owedKeysById = activeEntries.associate { it.id to normalizePersonKey(it.personName) }
+        val allocatedPeopleKeys = allocations.filter { it.deletedAt == null }.mapTo(HashSet()) {
+            owedKeysById[it.owedId] ?: normalizePersonKey(it.personName)
+        }
 
-        return entries.filter { it.deletedAt == null }
+        return activeEntries
             .groupBy { normalizePersonKey(it.personName) }
             .map { (normalizedKey, groupEntries) ->
                 val displayName = groupEntries
