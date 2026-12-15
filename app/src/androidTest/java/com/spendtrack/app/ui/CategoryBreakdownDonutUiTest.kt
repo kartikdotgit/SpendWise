@@ -2,7 +2,7 @@ package com.spendtrack.app.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -77,7 +77,7 @@ class CategoryBreakdownDonutUiTest {
     fun compactCategoryBreakdown_hidesList_keepsCompactChips_andSupportsSelection() {
         compose.setContent {
             SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
-                Box(modifier = Modifier.width(372.dp).padding(16.dp)) {
+                Box(modifier = Modifier.requiredWidth(372.dp).padding(16.dp)) {
                     SpendingAnalyticsCard(
                         transactions = sampleTransactions(),
                         categories = sampleCategories(),
@@ -161,7 +161,7 @@ class CategoryBreakdownDonutUiTest {
             val fontScale = if (largeFont.value) 2f else 1.35f
             CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale)) {
                 SpendTrackTheme(darkTheme = false, dynamicColor = false) {
-                    Box(modifier = Modifier.width(if (largeFont.value) 256.dp else 300.dp).padding(12.dp)) {
+                    Box(modifier = Modifier.requiredWidth(if (largeFont.value) 256.dp else 300.dp).padding(12.dp)) {
                         SpendingAnalyticsCard(
                             transactions = largeTx,
                             categories = sampleCategories(),
@@ -263,5 +263,54 @@ class CategoryBreakdownDonutUiTest {
         val next = donut.fetchSemanticsNode().config[SemanticsActions.CustomActions].first { it.label == "Next category" }
         compose.runOnUiThread { next.action() }
         assertFits("₹9,999.85")
+    }
+
+    @Test
+    fun narrow360dpViewport_triggersTwoRowFallback_andPreservesCompactChips() {
+        compose.setContent {
+            SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
+                Box(modifier = Modifier.requiredWidth(360.dp).padding(16.dp)) {
+                    SpendingAnalyticsCard(
+                        transactions = sampleTransactions(),
+                        categories = sampleCategories(),
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Categories").performClick()
+
+        val metaBounds = compose.onNodeWithTag("BreakdownHeaderMeta").getUnclippedBoundsInRoot()
+        val trackBounds = compose.onNodeWithTag("FlowChipTrack").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected stacked 2-row fallback at 360dp viewport, got meta=$metaBounds track=$trackBounds",
+            trackBounds.top >= metaBounds.bottom,
+        )
+
+        assertFits("Category Breakdown")
+        assertFits("Expense")
+        assertFits("Income")
+        assertFits("Total Expense")
+        assertFits("₹3,246.50")
+
+        for (side in listOf("EXPENSES", "INCOME")) {
+            val pill = compose.onNodeWithTag("FlowChipVisual_$side", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue("Visible pill height", pill.bottom - pill.top in 31.5.dp..34.5.dp)
+        }
+        val trackHeight = trackBounds.bottom - trackBounds.top
+        assertTrue("Expected compact track 32..34dp, got $trackHeight", trackHeight in 32.dp..34.5.dp)
+
+        compose.onNodeWithTag("FlowChip_EXPENSES").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        compose.onNodeWithTag("FlowChip_INCOME").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        val expBounds = compose.onNodeWithTag("FlowChip_EXPENSES").getUnclippedBoundsInRoot()
+        val incBounds = compose.onNodeWithTag("FlowChip_INCOME").getUnclippedBoundsInRoot()
+        assertTrue("Adjacent touch targets must not overlap", expBounds.right <= incBounds.left)
+
+        compose.onNodeWithTag("FlowChip_INCOME").performClick()
+        assertFits("Total Income")
+        assertFits("₹23,516.48")
+        compose.onNodeWithTag("FlowChip_EXPENSES").performClick()
+        assertFits("Total Expense")
     }
 }
