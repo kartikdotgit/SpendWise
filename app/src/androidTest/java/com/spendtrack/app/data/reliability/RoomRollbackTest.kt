@@ -3,10 +3,33 @@ package com.spendtrack.app.data.reliability
 import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.spendtrack.app.data.local.OwedDirection.OWED_TO_ME
 import com.spendtrack.app.data.repository.BackupRepository
+import com.spendtrack.app.data.repository.SettlementCommand
+import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.sync.SyncCoordinatorProvider
+import com.spendtrack.app.sync.SyncMetadataEntity
+import com.spendtrack.app.sync.SyncStatus
 import com.spendtrack.app.sync.SyncTables
+import com.spendtrack.app.sync.engine.SyncEngine
+import com.spendtrack.app.sync.engine.SyncEnvironment
+import com.spendtrack.app.sync.engine.SyncOrder
+import com.spendtrack.app.sync.engine.SyncOutcome
+import com.spendtrack.app.sync.remote.SyncRemoteDto
+import com.spendtrack.app.sync.remote.SyncRemoteTransport
+import com.spendtrack.app.sync.remote.UpsertAck
 import com.spendtrack.app.testutil.Paise
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -126,7 +149,341 @@ class RoomRollbackTest {
         reopen(before)
         checkMoney()
     }
+
+    @Test fun settlementStopsAfterWalletMutationThenRetries() = roomTest {
+        val owed = dinner()
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = day + 1)
+        interrupt(SyncTables.ACCOUNTS, {
+            assertEquals(2L, db.scalar("SELECT count(*) FROM transactions"))
+            assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+            assertEquals(0L, db.scalar("SELECT count(*) FROM settlement_allocations"))
+            assertEquals(4_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+        }) { repo.confirmSettlement(command) }
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        oracle.post("A", Paise.settlement(2_000))
+        checkMoney()
+        ledger().allocations(id, owed to 2_000L)
+        val committed = db.snapshot()
+        reopen(committed)
+        assertEquals(id, repo.confirmSettlement(command).cashTransactionId)
+        assertEquals(committed, db.snapshot())
+    }
+
+    @Test fun settlementStopsAfterObligationAndRestoresSyncStateAndCommitsOnRetry() = roomTest {
+        val owed = dinner()
+        markGraphSynced(5_000L)
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = day + 1)
+        interrupt(SyncTables.OWED, {
+            assertEquals(2L, db.scalar("SELECT count(*) FROM transactions"))
+            assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+            assertEquals("PENDING_UPDATE", db.textScalar("SELECT syncStatus FROM accounts WHERE id=1"))
+            assertEquals(2_000L, db.scalar("SELECT appliedPaise FROM settlement_allocations WHERE owedId=$owed"))
+            assertEquals("PENDING_CREATE", db.textScalar("SELECT syncStatus FROM settlement_allocations WHERE owedId=$owed"))
+            assertEquals(2_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+            assertEquals(2_000L, db.scalar("SELECT repaidAmountPaise FROM owed WHERE id=$owed"))
+            assertEquals("PENDING_UPDATE", db.textScalar("SELECT syncStatus FROM owed WHERE id=$owed"))
+        }) { repo.confirmSettlement(command) }
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+        assertEquals(SyncStatus.SYNCED, db.accounts().getById(1)!!.syncStatus)
+        assertEquals(SyncStatus.SYNCED, db.owed().getById(owed)!!.syncStatus)
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        oracle.post("A", Paise.settlement(2_000))
+        checkMoney()
+        assertEquals(SyncStatus.PENDING_UPDATE, db.accounts().getById(1)!!.syncStatus)
+        assertEquals(SyncStatus.PENDING_UPDATE, db.owed().getById(owed)!!.syncStatus)
+        assertEquals(SyncStatus.PENDING_CREATE, db.settlementAllocations().getByTransactionId(id).single().syncStatus)
+        ledger().allocations(id, owed to 2_000L)
+        val committed = db.snapshot()
+        reopen(committed)
+        assertEquals(id, repo.confirmSettlement(command).cashTransactionId)
+        assertEquals(committed, db.snapshot())
+    }
+
+    @Test fun settlementWithSyncMetadataWriteAbortsAndRestoresCompleteSnapshot() = roomTest {
+        val owed = dinner()
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = day + 1)
+        val before = db.snapshot()
+        val reader = open()
+        try {
+            try {
+                db.withTransaction<Unit> {
+                    val result = repo.confirmSettlement(command)
+                    assertNotNull(result.cashTransactionId)
+                    db.syncMetadata().upsert(SyncMetadataEntity(SyncTables.OWED, 9_999L, 8_888L))
+                    assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+                    assertEquals(2_000L, db.scalar("SELECT appliedPaise FROM settlement_allocations WHERE owedId=$owed"))
+                    assertEquals(2_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+                    assertEquals(9_999L, db.syncMetadata().getByTable(SyncTables.OWED)?.lastServerUpdatedAt)
+                    assertEquals(before, reader.snapshot())
+                    throw Abort()
+                }
+                fail("Transaction swallowed abort after sync_metadata write")
+            } catch (_: Abort) {
+                assertEquals(before, reader.snapshot())
+            }
+        } finally {
+            reader.close()
+        }
+        reopen(before)
+        checkMoney()
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+        assertNull(db.syncMetadata().getByTable(SyncTables.OWED))
+
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        oracle.post("A", Paise.settlement(2_000))
+        checkMoney()
+        ledger().allocations(id, owed to 2_000L)
+        reopen(db.snapshot())
+    }
+
+    @Test fun settlementCancellationLeavesNoOrphanedAllocationsOrPhantomCash() = roomTest {
+        val owed = dinner()
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = day + 1)
+        val before = db.snapshot()
+        val reader = open()
+        try {
+            coroutineScope {
+                val job = async(Dispatchers.IO, start = CoroutineStart.LAZY) { repo.confirmSettlement(command) }
+                onWrite { table ->
+                    if (table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                        check(db.openHelper.writableDatabase.inTransaction())
+                        assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+                        assertEquals(2_000L, db.scalar("SELECT appliedPaise FROM settlement_allocations WHERE owedId=$owed"))
+                        assertEquals(4_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+                        assertEquals(before, reader.snapshot())
+                        job.cancel(CancellationException("TEST03 cancel after allocation"))
+                    }
+                }
+                job.start()
+                try {
+                    job.await()
+                    fail("Expected CancellationException to abort settlement")
+                } catch (_: CancellationException) {
+                    assertEquals(before, reader.snapshot())
+                }
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+            reader.close()
+        }
+        reopen(before)
+        checkMoney()
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+
+        // Also verify a direct CancellationException thrown after obligation mutation rolls back cleanly.
+        val readerAfterCancel = open()
+        try {
+            onWrite { table ->
+                if (table == SyncTables.OWED) {
+                    check(db.openHelper.writableDatabase.inTransaction())
+                    assertEquals(before, readerAfterCancel.snapshot())
+                    throw CancellationException("TEST03 direct cancel after owed")
+                }
+            }
+            try {
+                repo.confirmSettlement(command)
+                fail("Expected direct CancellationException to abort settlement")
+            } catch (_: CancellationException) {
+                assertEquals(before, readerAfterCancel.snapshot())
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+            readerAfterCancel.close()
+        }
+        reopen(before)
+        checkMoney()
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+
+        val id = repo.confirmSettlement(command).cashTransactionId!!
+        oracle.post("A", Paise.settlement(2_000))
+        checkMoney()
+        ledger().allocations(id, owed to 2_000L)
+        reopen(db.snapshot())
+    }
+
+    @Test fun observersAndSyncEngineCannotObserveUncommittedSettlementState() = roomTest {
+        val owed = dinner()
+        markGraphSynced(5_000L)
+        val before = db.snapshot()
+        val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 2_000, 1, dateEpochDay = day + 1)
+        val reader = open()
+        val allowCommit = AtomicBoolean(false)
+        val violations = CopyOnWriteArrayList<String>()
+        val initialReady = CountDownLatch(5)
+        val committedReady = CountDownLatch(5)
+        val pushed = CopyOnWriteArrayList<Pair<String, Int>>()
+        val transport = object : SyncRemoteTransport {
+            override suspend fun pullPage(table: String, afterServerUpdatedAt: Long, afterSyncId: String?, limit: Int) =
+                emptyList<SyncRemoteDto>()
+            override suspend fun upsertBatch(table: String, rows: List<SyncRemoteDto>): List<UpsertAck> {
+                pushed += table to rows.size
+                return rows.map { UpsertAck(it.syncId, 6_000L) }
+            }
+            override suspend fun refreshSession(): Boolean = true
+        }
+        val env = object : SyncEnvironment {
+            override fun isCloudSyncEnabled(): Boolean = true
+            override fun isSupabaseConfigured(): Boolean = true
+            override fun getLastSyncedUserId(): String = "user-1"
+            override suspend fun getActiveUserId(): String = "user-1"
+        }
+
+        try {
+            coroutineScope {
+                val collectors = listOf(
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.accounts().observeAll().collect { rows ->
+                            val bank = rows.first { it.id == 1L }.balancePaise
+                            if (!allowCommit.get() && bank != 4_000L) violations += "accounts=$bank"
+                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            if (!done && allowCommit.get() && bank == 6_000L) { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.owed().observeAll().collect { rows ->
+                            val left = rows.single { it.id == owed }.amountPaise
+                            if (!allowCommit.get() && left != 4_000L) violations += "owed=$left"
+                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            if (!done && allowCommit.get() && left == 2_000L) { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.settlementAllocations().observeAll().collect { rows ->
+                            if (!allowCommit.get() && rows.isNotEmpty()) violations += "allocs=${rows.size}"
+                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            if (!done && allowCommit.get() && rows.size == 1) { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.transactions().observeAll().collect { rows ->
+                            if (!allowCommit.get() && rows.size != 1) violations += "txns=${rows.size}"
+                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            if (!done && allowCommit.get() && rows.size == 2) { done = true; committedReady.countDown() }
+                        }
+                    },
+                    launch(Dispatchers.IO) {
+                        var seeded = false
+                        var done = false
+                        db.syncQueries().observePendingCount().collect { count ->
+                            if (!allowCommit.get() && count != 0) violations += "pending=$count"
+                            if (!seeded) { seeded = true; initialReady.countDown() }
+                            if (!done && allowCommit.get() && count == 4) { done = true; committedReady.countDown() }
+                        }
+                    },
+                )
+                try {
+                    check(initialReady.await(15, TimeUnit.SECONDS)) { "Initial observer emissions timed out" }
+                    val reachedOwed = CountDownLatch(1)
+                    val releaseAbort = CountDownLatch(1)
+                    onWrite { table ->
+                        if (table == SyncTables.OWED) {
+                            check(db.openHelper.writableDatabase.inTransaction())
+                            assertEquals(6_000L, db.scalar("SELECT balancePaise FROM accounts WHERE id=1"))
+                            assertEquals(2_000L, db.scalar("SELECT appliedPaise FROM settlement_allocations WHERE owedId=$owed"))
+                            assertEquals(2_000L, db.scalar("SELECT amountPaise FROM owed WHERE id=$owed"))
+                            reachedOwed.countDown()
+                            check(releaseAbort.await(15, TimeUnit.SECONDS)) { "Barrier release timed out" }
+                            throw Abort()
+                        }
+                    }
+                    val aborted = async(Dispatchers.IO) {
+                        try {
+                            repo.confirmSettlement(command)
+                            fail("Expected abort at OWED boundary")
+                        } catch (_: Abort) {
+                        }
+                    }
+                    check(reachedOwed.await(15, TimeUnit.SECONDS)) { "Did not reach OWED boundary" }
+                    assertEquals(before, reader.snapshot())
+                    assertEquals(4_000L, reader.accounts().observeAll().first().first { it.id == 1L }.balancePaise)
+                    assertEquals(4_000L, reader.owed().observeAll().first().single { it.id == owed }.amountPaise)
+                    assertTrue(reader.settlementAllocations().observeAll().first().isEmpty())
+                    assertEquals(1, reader.transactions().observeAll().first().size)
+                    assertTrue(reader.syncQueries().getDirtyTransactions().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtyAccounts().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtyOwed().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtySettlementAllocations().isEmpty())
+                    assertEquals(0, reader.syncQueries().observePendingCount().first())
+                    assertTrue("Observer saw uncommitted state: $violations", violations.isEmpty())
+
+                    releaseAbort.countDown()
+                    aborted.await()
+                    SyncCoordinatorProvider.reset()
+
+                    assertEquals(before, reader.snapshot())
+                    assertTrue("Observer saw uncommitted state on rollback: $violations", violations.isEmpty())
+                    val rollbackSync = SyncEngine(reader, transport, env).syncNow()
+                    assertTrue(rollbackSync is SyncOutcome.Success)
+                    assertTrue("Sync published uncommitted rows after rollback: $pushed", pushed.isEmpty())
+
+                    allowCommit.set(true)
+                    val id = repo.confirmSettlement(command).cashTransactionId!!
+                    oracle.post("A", Paise.settlement(2_000))
+                    checkMoney()
+                    ledger().allocations(id, owed to 2_000L)
+                    check(committedReady.await(15, TimeUnit.SECONDS)) { "Committed observer emissions timed out" }
+                    assertTrue("Unexpected observer violations: $violations", violations.isEmpty())
+
+                    val commitSync = SyncEngine(reader, transport, env).syncNow()
+                    assertTrue(commitSync is SyncOutcome.Success)
+                    assertEquals(
+                        mapOf(
+                            SyncTables.ACCOUNTS to 1,
+                            SyncTables.TRANSACTIONS to 1,
+                            SyncTables.OWED to 1,
+                            SyncTables.SETTLEMENT_ALLOCATIONS to 1,
+                        ),
+                        pushed.toMap(),
+                    )
+                } finally {
+                    collectors.forEach { it.cancel() }
+                }
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+            reader.close()
+        }
+    }
+
+    private suspend fun RoomLab.markGraphSynced(serverTs: Long) = db.withTransaction {
+        db.accounts().getAll().forEach {
+            db.accounts().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
+        }
+        db.categories().getAll().forEach {
+            db.categories().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
+        }
+        db.transactions().getAll().forEach {
+            db.transactions().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
+        }
+        db.owed().getAll().forEach {
+            db.owed().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
+        }
+        db.people().observeAll().first().forEach {
+            db.people().update(it.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = serverTs))
+        }
+        for (table in SyncOrder.TABLES) {
+            db.syncMetadata().upsert(
+                SyncMetadataEntity(tableName = table, lastServerUpdatedAt = serverTs, lastSyncedAtEpochMs = serverTs)
+            )
+        }
+    }
 }
+
+private fun com.spendtrack.app.data.local.SpendTrackDatabase.textScalar(sql: String): String =
+    openHelper.readableDatabase.query(sql).use { check(it.moveToFirst()); it.getString(0) }
 
 private class Abort : RuntimeException()
 

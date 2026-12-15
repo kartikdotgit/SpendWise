@@ -3,16 +3,21 @@ package com.spendtrack.app.data.repository
 import androidx.room.withTransaction
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.sync.NoOpSyncCoordinator
+import com.spendtrack.app.sync.SyncCoordinator
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.SyncStatus
+import com.spendtrack.app.sync.SyncTables
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.testutil.MoneyOracle
 import com.spendtrack.app.testutil.Paise
 import com.spendtrack.app.testutil.TestFixtures
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -167,5 +172,106 @@ class SettlementConfirmationTest {
             assertEquals(owed, db.owed().getAll())
             assertTrue(db.settlementAllocations().getAll().isEmpty())
         }
+    }
+
+    @Test
+    fun allocationFirstBarrierStopsBeforeObligationUpdateAndRetriesOnce() = runTest {
+        val before = db.captureSnapshot()
+        val command = SettlementCommand(SettlementTarget.Owed(owedId), OwedDirection.OWED_TO_ME, 2_000, 1, dateEpochDay = receiptDay)
+        var boundaryChecked = false
+        SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+            override fun onLocalMutation(table: String) {
+                if (table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                    assertEquals(6_000L, db.accountsList.first { it.id == 1L }.balancePaise)
+                    assertEquals(2_000L, db.allocationsList.single { it.owedId == owedId }.appliedPaise)
+                    assertEquals(4_000L, db.owedList.single { it.id == owedId }.amountPaise)
+                    boundaryChecked = true
+                    throw AbortBeforeCommit()
+                }
+            }
+        })
+        try {
+            try {
+                repo.confirmSettlement(command)
+                fail("Missing abort at allocation barrier")
+            } catch (_: AbortBeforeCommit) {
+                assertTrue(boundaryChecked)
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+        assertEquals(before, db.captureSnapshot())
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+
+        val committedId = repo.confirmSettlement(command).cashTransactionId!!
+        val expected = oracle.post("A", Paise.settlement(2_000))
+        assertEquals(expected.bank, bank())
+        assertEquals(expected.due, obligation().amountPaise)
+        assertEquals(listOf(committedId to 2_000L), db.settlementAllocations().getAll().map { it.settlementTransactionId to it.appliedPaise })
+        val settled = db.captureSnapshot()
+        assertEquals(committedId, repo.confirmSettlement(command).cashTransactionId)
+        assertEquals(settled, db.captureSnapshot())
+    }
+
+    @Test
+    fun obligationMutationFailureRestoresSyncStatusAndCancellationLeavesNoOrphans() = runTest {
+        db.withTransaction {
+            db.accounts().update(db.accounts().getById(1)!!.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 5_000L))
+            db.owed().update(db.owed().getById(owedId)!!.copy(syncStatus = SyncStatus.SYNCED, serverUpdatedAt = 5_000L))
+        }
+        val before = db.captureSnapshot()
+        val command = SettlementCommand(SettlementTarget.Owed(owedId), OwedDirection.OWED_TO_ME, 2_000, 1, dateEpochDay = receiptDay)
+        var checkedOwed = false
+        SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+            override fun onLocalMutation(table: String) {
+                if (table == SyncTables.OWED) {
+                    assertEquals(SyncStatus.PENDING_UPDATE, db.accountsList.first { it.id == 1L }.syncStatus)
+                    assertEquals(2_000L, db.owedList.single { it.id == owedId }.amountPaise)
+                    assertEquals(SyncStatus.PENDING_UPDATE, db.owedList.single { it.id == owedId }.syncStatus)
+                    checkedOwed = true
+                    throw AbortBeforeCommit()
+                }
+            }
+        })
+        try {
+            try {
+                repo.confirmSettlement(command)
+                fail("Missing abort at OWED barrier")
+            } catch (_: AbortBeforeCommit) {
+                assertTrue(checkedOwed)
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+        assertEquals(before, db.captureSnapshot())
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+
+        SyncCoordinatorProvider.set(object : SyncCoordinator by NoOpSyncCoordinator {
+            override fun onLocalMutation(table: String) {
+                if (table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                    throw CancellationException("TEST03 jvm cancel")
+                }
+            }
+        })
+        try {
+            try {
+                repo.confirmSettlement(command)
+                fail("Cancellation should abort settlement")
+            } catch (_: CancellationException) {
+            }
+        } finally {
+            SyncCoordinatorProvider.reset()
+        }
+        assertEquals(before, db.captureSnapshot())
+        assertTrue(db.settlementAllocations().getAll().isEmpty())
+        assertNull(db.syncQueries().getTransactionBySyncId(command.syncId))
+
+        val committedId = repo.confirmSettlement(command).cashTransactionId!!
+        val expected = oracle.post("A", Paise.settlement(2_000))
+        assertEquals(expected.bank, bank())
+        assertEquals(expected.due, obligation().amountPaise)
+        assertEquals(SyncStatus.PENDING_UPDATE, db.accounts().getById(1)!!.syncStatus)
+        assertEquals(SyncStatus.PENDING_UPDATE, db.owed().getById(owedId)!!.syncStatus)
+        assertEquals(committedId, repo.confirmSettlement(command).cashTransactionId)
     }
 }

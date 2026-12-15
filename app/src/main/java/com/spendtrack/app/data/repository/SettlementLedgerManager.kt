@@ -633,9 +633,10 @@ internal class SettlementLedgerManager(
     private fun OwedDirection.signed(amount: Long) = if (this == OwedDirection.OWED_TO_ME) amount else Math.negateExact(amount)
 
     private suspend fun applyPlan(plan: Plan, txId: Long, personName: String, day: Long, cash: Boolean) {
+        // Write allocation before updating the obligation so mid-plan allocation faults interrupt prior to owed mutation.
         for ((row, applied) in plan.reductions) {
-            database.updateSyncedOwed(row)
             upsertSettlementAllocation(txId, row.id, applied, personName, row.direction, day, cash)
+            database.updateSyncedOwed(row)
         }
     }
 
