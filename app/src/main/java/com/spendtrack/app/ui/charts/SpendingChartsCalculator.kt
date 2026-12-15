@@ -899,9 +899,30 @@ fun computeSquircleSectorGeometry(
     )
 }
 
+private const val TINY_SLICE_SLOP_THRESHOLD_DEG = 22f
+private const val MAX_TINY_SLICE_SLOP_DEG = 7f
+
+private fun shortestCircularDistanceDeg(aDeg: Float, bDeg: Float): Float {
+    val diff = ((aDeg - bDeg) % 360f + 360f) % 360f
+    return if (diff > 180f) 360f - diff else diff
+}
+
+private fun distanceToArcEdgeDeg(angleDeg: Float, arc: DonutSliceArc): Float {
+    val normStart = ((arc.startDeg % 360f) + 360f) % 360f
+    val rel = ((angleDeg - normStart) % 360f + 360f) % 360f
+    if (rel <= arc.sweepDeg) return 0f
+    return minOf(
+        shortestCircularDistanceDeg(angleDeg, arc.startDeg),
+        shortestCircularDistanceDeg(angleDeg, arc.endDeg),
+    )
+}
+
 /**
  * Polar coordinate hit-testing (`atan2` + radial ring bounds) returning [DonutHitResult.CenterWell]
  * inside [innerRadiusPx], [DonutHitResult.Slice] inside the ring band, or [DonutHitResult.Outside].
+ *
+ * Small visual arcs (`sweepDeg < 22°`) receive expanded angular hit-slop up to 7° so tiny slices
+ * next to dominant categories can still be tapped reliably without distorting rendered proportions.
  */
 fun hitTestDonutRing(
     tapX: Float,
@@ -922,13 +943,38 @@ fun hitTestDonutRing(
     val angleDeg = ((rawDeg % 360f) + 360f) % 360f
 
     val directIdx = arcs.indexOfFirst { angleDeg >= it.startDeg && angleDeg < it.endDeg }
+    if (directIdx >= 0 && arcs[directIdx].sweepDeg < TINY_SLICE_SLOP_THRESHOLD_DEG) {
+        return DonutHitResult.Slice(categoryId = arcs[directIdx].item.categoryId, index = directIdx)
+    }
+
+    val smallSlopHitIdx = arcs.indices
+        .filter { idx ->
+            val arc = arcs[idx]
+            if (arc.sweepDeg >= TINY_SLICE_SLOP_THRESHOLD_DEG) return@filter false
+            val slopDeg = ((TINY_SLICE_SLOP_THRESHOLD_DEG - arc.sweepDeg) * 0.5f)
+                .coerceIn(0f, MAX_TINY_SLICE_SLOP_DEG)
+            distanceToArcEdgeDeg(angleDeg, arc) <= slopDeg
+        }
+        .minWithOrNull(
+            compareBy<Int> { distanceToArcEdgeDeg(angleDeg, arcs[it]) }
+                .thenBy { shortestCircularDistanceDeg(angleDeg, arcs[it].midAngleDeg) }
+                .thenBy { it },
+        )
+    if (smallSlopHitIdx != null) {
+        return DonutHitResult.Slice(
+            categoryId = arcs[smallSlopHitIdx].item.categoryId,
+            index = smallSlopHitIdx,
+        )
+    }
+
     if (directIdx >= 0) {
         return DonutHitResult.Slice(categoryId = arcs[directIdx].item.categoryId, index = directIdx)
     }
 
-    val nearestIdx = arcs.indices.minByOrNull { idx ->
-        val diff = abs(angleDeg - arcs[idx].midAngleDeg) % 360f
-        if (diff > 180f) 360f - diff else diff
-    } ?: return DonutHitResult.Outside
+    val nearestIdx = arcs.indices.minWithOrNull(
+        compareBy<Int> { distanceToArcEdgeDeg(angleDeg, arcs[it]) }
+            .thenBy { shortestCircularDistanceDeg(angleDeg, arcs[it].midAngleDeg) }
+            .thenBy { it },
+    ) ?: return DonutHitResult.Outside
     return DonutHitResult.Slice(categoryId = arcs[nearestIdx].item.categoryId, index = nearestIdx)
 }

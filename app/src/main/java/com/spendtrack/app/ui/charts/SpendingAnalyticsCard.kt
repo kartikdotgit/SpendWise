@@ -1,7 +1,6 @@
 package com.spendtrack.app.ui.charts
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -15,55 +14,62 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DonutLarge
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.FilledTonalToggleButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,38 +84,57 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
-import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import java.time.LocalDate
 
 @Composable
@@ -278,16 +303,15 @@ fun SpendingAnalyticsCard(
     var categoryPeriodName by rememberSaveable { mutableStateOf(SpendingChartPeriod.WEEK.name) }
     var categoryOffset by rememberSaveable(categoryPeriodName) { mutableIntStateOf(0) }
     var selectedExpenseIndex by remember(expensePeriodName, expenseOffset) { mutableStateOf<Int?>(null) }
+    var splitSideName by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
     var selectedCategoryId by remember(
         modeName,
-        expensePeriodName,
-        expenseOffset,
+        splitSideName,
         categoryPeriodName,
         categoryOffset,
     ) {
         mutableStateOf<Long?>(null)
     }
-    var splitSideName by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
     var includeRoundOffs by rememberSaveable { mutableStateOf(true) }
     val hasRoundOffs = remember(transactions) { transactions.any { it.isSettlementRoundoff } }
     val effectiveIncludeRoundOffs = if (hasRoundOffs) includeRoundOffs else true
@@ -381,9 +405,24 @@ fun SpendingAnalyticsCard(
         border = cardBorder,
     ) {
         Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = if (mode == SpendingChartMode.CATEGORIES) {
+                Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
+            } else {
+                Modifier.padding(20.dp)
+            },
+            verticalArrangement = Arrangement.spacedBy(if (mode == SpendingChartMode.CATEGORIES) 12.dp else 14.dp),
         ) {
+            // Reserve space for both full mode labels before showing their decorative icons.
+            val modeMeasurer = rememberTextMeasurer()
+            val modeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+            val modeDensity = LocalDensity.current
+            val modeLabelWidth = remember(modeMeasurer, modeStyle, modeDensity) {
+                with(modeDensity) {
+                    SpendingChartMode.entries.maxOf {
+                        modeMeasurer.measure(it.label, style = modeStyle, softWrap = false).size.width
+                    }.toDp()
+                }
+            }
             // 1. Primary Mode Switcher (Expenses | Categories) - M3 Expressive Connected Button Group
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -414,27 +453,35 @@ fun SpendingAnalyticsCard(
                             checkedContainerColor = pillCheckedBg,
                             checkedContentColor = pillCheckedText,
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                         interactionSource = interactionSource,
                     ) {
-                        Icon(
-                            imageVector = if (entry == SpendingChartMode.EXPENSES) {
-                                Icons.AutoMirrored.Outlined.ShowChart
-                            } else {
-                                Icons.Outlined.DonutLarge
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(ToggleButtonDefaults.IconSize),
-                        )
-                        Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                        Text(
-                            text = entry.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        BoxWithConstraints {
+                            val showIcon = maxWidth >= modeLabelWidth + ToggleButtonDefaults.IconSize +
+                                ToggleButtonDefaults.IconSpacing
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (showIcon) {
+                                    Icon(
+                                        imageVector = if (entry == SpendingChartMode.EXPENSES) {
+                                            Icons.AutoMirrored.Outlined.ShowChart
+                                        } else {
+                                            Icons.Outlined.DonutLarge
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(ToggleButtonDefaults.IconSize),
+                                    )
+                                    Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+                                }
+                                Text(
+                                    text = entry.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    autoSize = TextAutoSize.StepBased(5.sp, 14.sp, 0.5.sp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -457,15 +504,18 @@ fun SpendingAnalyticsCard(
                             .weight(1f)
                             .padding(end = 8.dp),
                     ) { titleText ->
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val range = titleText.contains(" – ") || titleText.contains(" to ")
+                        key(modeDensity) {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium.copy(lineHeight = 1.25.em),
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                maxLines = if (range) 2 else 1,
+                                softWrap = range,
+                                autoSize = TextAutoSize.StepBased(5.sp, 16.sp, 0.5.sp),
+                            )
+                        }
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
@@ -644,6 +694,12 @@ fun SpendingAnalyticsCard(
                         SpendingChartMode.CATEGORIES -> {
                             CategoryBreakdownDonutSection(
                                 splitSide = splitSide,
+                                onSplitSideChange = { newSide ->
+                                    if (splitSide != newSide) {
+                                        haptics.selection()
+                                        splitSideName = newSide.name
+                                    }
+                                },
                                 splits = categoryModeSplits,
                                 totalAmountPaise = if (splitSide == CategorySplitSide.INCOME) {
                                     categoryAnalytics.incomeTotalPaise
@@ -652,12 +708,14 @@ fun SpendingAnalyticsCard(
                                 },
                                 scopeLabel = categoryAnalytics.headerTitle,
                                 compactScopeLabel = categoryAnalytics.compactPillLabel,
-                                isBucketScoped = false,
-                                onClearBucketScope = {},
                                 selectedCategoryId = selectedCategoryId,
                                 onToggleCategory = { catId ->
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedCategoryId = if (selectedCategoryId == catId) null else catId
+                                },
+                                onSelectCategory = { catId ->
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedCategoryId = catId
                                 },
                                 onClearCategory = {
                                     if (selectedCategoryId != null) {
@@ -666,7 +724,8 @@ fun SpendingAnalyticsCard(
                                     }
                                 },
                                 palette = palette,
-                                onApplyCategoryFilter = onApplyCategoryFilter,
+                                isDark = isDark,
+                                isTrueBlackOled = isTrueBlackOled,
                                 reducedMotion = reducedMotion,
                             )
                         }
@@ -709,7 +768,7 @@ fun SpendingAnalyticsCard(
                             checkedContainerColor = pillCheckedBg,
                             checkedContentColor = pillCheckedText,
                         ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 6.dp),
                         interactionSource = interactionSource,
                     ) {
                         Text(
@@ -718,39 +777,10 @@ fun SpendingAnalyticsCard(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
                         )
                     }
                 }
-            }
-
-            if (mode == SpendingChartMode.CATEGORIES) {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                )
-
-                // 5. Category Breakdown List & Bottom Expense/Income Toggle (exclusive to Categories tab)
-                CategoriesSplitSection(
-                    splitSide = splitSide,
-                    onSplitSideChange = { newSide ->
-                        if (splitSide != newSide) {
-                            haptics.selection()
-                            splitSideName = newSide.name
-                            selectedCategoryId = null
-                        }
-                    },
-                    expenseTotalPaise = categoryAnalytics.expenseTotalPaise,
-                    incomeTotalPaise = categoryAnalytics.incomeTotalPaise,
-                    scopeLabel = categoryAnalytics.headerTitle,
-                    splits = categoryModeSplits,
-                    selectedCategoryId = selectedCategoryId,
-                    onToggleCategory = { catId ->
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        selectedCategoryId = if (selectedCategoryId == catId) null else catId
-                    },
-                    palette = palette,
-                    reducedMotion = reducedMotion,
-                )
             }
         }
     }
@@ -822,137 +852,414 @@ private fun updateSquircleSectorPath(path: Path, geom: SquircleSectorGeometry) {
     }
 }
 
+private val DonutAmountStyle = TabularStyle.copy(
+    fontWeight = FontWeight.Bold,
+    letterSpacing = (-0.25).sp,
+    lineHeight = 1.15.em,
+)
+
+@Composable
+private fun CompactFlowChips(
+    splitSide: CategorySplitSide,
+    onSplitSideChange: (CategorySplitSide) -> Unit,
+    isDark: Boolean,
+    isTrueBlackOled: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semanticPositive = SpendTrackThemeTokens.semanticColors.positive
+    val trackColor = lerp(
+        colors.surfaceContainer,
+        colors.surfaceContainerHigh,
+        if (isDark) 0.88f else 0.72f,
+    )
+    val trackBorderColor = colors.outlineVariant.copy(alpha = if (isTrueBlackOled) 0.28f else 0.16f)
+
+    val options = listOf(
+        CategorySplitSide.EXPENSES to "Expense",
+        CategorySplitSide.INCOME to "Income",
+    )
+
+    Layout(
+        modifier = Modifier.selectableGroup(),
+        content = {
+            // Child 0: Compact 34dp visible track background
+            Box(
+                modifier = Modifier
+                    .testTag("FlowChipTrack")
+                    .clip(CircleShape)
+                    .background(trackColor)
+                    .border(0.75.dp, trackBorderColor, CircleShape),
+            )
+
+            // Children 1..2: 48dp accessible non-overlapping touch targets around compact 32dp visual pills
+            options.forEach { (side, chipLabel) ->
+                val isSelected = splitSide == side
+                val chipBg by animateColorAsState(
+                    targetValue = when {
+                        !isSelected -> Color.Transparent
+                        side == CategorySplitSide.EXPENSES -> if (isDark) {
+                            lerp(colors.surfaceContainerHigh, colors.errorContainer, 0.48f)
+                        } else {
+                            lerp(colors.surfaceContainerHigh, colors.errorContainer, 0.65f)
+                        }
+                        else -> if (isDark) {
+                            lerp(colors.surfaceContainerHigh, semanticPositive, 0.22f)
+                        } else {
+                            lerp(colors.surfaceContainerHigh, semanticPositive, 0.14f)
+                        }
+                    },
+                    animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                    label = "CompactFlowChipBg_${side.name}",
+                )
+                val chipFg by animateColorAsState(
+                    targetValue = when {
+                        !isSelected -> colors.onSurfaceVariant
+                        side == CategorySplitSide.EXPENSES -> if (isDark) {
+                            colors.onErrorContainer
+                        } else {
+                            lerp(colors.error, colors.onErrorContainer, 0.58f)
+                        }
+                        else -> if (isDark) {
+                            lerp(colors.onSurface, semanticPositive, 0.78f)
+                        } else {
+                            semanticPositive
+                        }
+                    },
+                    animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                    label = "CompactFlowChipFg_${side.name}",
+                )
+                val interactionSource = remember { MutableInteractionSource() }
+
+                Box(
+                    modifier = Modifier
+                        .testTag("FlowChip_${side.name}")
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .semantics {
+                            role = Role.Tab
+                            selected = isSelected
+                        }
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true),
+                            onClick = { onSplitSideChange(side) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .testTag("FlowChipVisual_${side.name}")
+                            .height(32.dp)
+                            .clip(CircleShape)
+                            .background(chipBg)
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = chipLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(lineHeight = 1.2.em),
+                            autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = chipFg,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val endPadPx = 2.dp.roundToPx()
+        val gapPx = 2.dp.roundToPx()
+        val trackHeightPx = 34.dp.roundToPx()
+        // Reserve room for both targets before measuring either label at increased font scales.
+        val slotMaxWidth = ((constraints.maxWidth - 2 * endPadPx - gapPx) / 2).coerceAtLeast(48.dp.roundToPx())
+        val slotConstraints = constraints.copy(minWidth = 0, minHeight = 0, maxWidth = slotMaxWidth)
+        val slot0 = measurables[1].measure(slotConstraints)
+        val slot1 = measurables[2].measure(slotConstraints)
+        val trackWidthPx = endPadPx * 2 + slot0.width + gapPx + slot1.width
+        val trackPlaceable = measurables[0].measure(Constraints.fixed(trackWidthPx, trackHeightPx))
+
+        val layoutHeight = maxOf(trackHeightPx, slot0.height, slot1.height)
+        layout(trackWidthPx, layoutHeight) {
+            trackPlaceable.placeRelative(0, (layoutHeight - trackHeightPx) / 2)
+            slot0.placeRelative(endPadPx, (layoutHeight - slot0.height) / 2)
+            slot1.placeRelative(endPadPx + slot0.width + gapPx, (layoutHeight - slot1.height) / 2)
+        }
+    }
+}
+
+@Composable
+private fun ResponsiveCategoryBreakdownHeader(
+    title: String,
+    subtitle: String,
+    splitSide: CategorySplitSide,
+    onSplitSideChange: (CategorySplitSide) -> Unit,
+    isDark: Boolean,
+    isTrueBlackOled: Boolean,
+) {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val colors = MaterialTheme.colorScheme
+    val titleStyle = MaterialTheme.typography.titleSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        color = colors.onSurface,
+    )
+    val subtitleStyle = MaterialTheme.typography.labelSmall.copy(
+        color = colors.onSurfaceVariant,
+    )
+
+    val metaWidthPx = remember(title, subtitle, titleStyle, subtitleStyle, textMeasurer, density) {
+        maxOf(
+            textMeasurer.measure(title, style = titleStyle, softWrap = false, maxLines = 1).size.width,
+            textMeasurer.measure(subtitle, style = subtitleStyle, softWrap = false, maxLines = 1).size.width,
+        )
+    }
+
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Column(
+                modifier = Modifier.testTag("BreakdownHeaderMeta"),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = titleStyle,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = subtitle,
+                    style = subtitleStyle,
+                )
+            }
+            CompactFlowChips(
+                splitSide = splitSide,
+                onSplitSideChange = onSplitSideChange,
+                isDark = isDark,
+                isTrueBlackOled = isTrueBlackOled,
+            )
+        },
+    ) { measurables, constraints ->
+        val togglePlaceable = measurables[1].measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val minGapPx = 10.dp.roundToPx()
+        val stackedGapPx = 2.dp.roundToPx()
+        val availableMetaWidth = constraints.maxWidth - minGapPx - togglePlaceable.width
+        val fitsHorizontally = metaWidthPx <= availableMetaWidth
+
+        if (fitsHorizontally) {
+            val metaPlaceable = measurables[0].measure(
+                constraints.copy(
+                    minWidth = availableMetaWidth,
+                    maxWidth = availableMetaWidth,
+                    minHeight = 0,
+                ),
+            )
+            val layoutHeight = maxOf(metaPlaceable.height, togglePlaceable.height)
+            layout(constraints.maxWidth, layoutHeight) {
+                metaPlaceable.placeRelative(0, (layoutHeight - metaPlaceable.height) / 2)
+                togglePlaceable.placeRelative(
+                    constraints.maxWidth - togglePlaceable.width,
+                    (layoutHeight - togglePlaceable.height) / 2,
+                )
+            }
+        } else {
+            val metaPlaceable = measurables[0].measure(
+                constraints.copy(
+                    minWidth = 0,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = 0,
+                ),
+            )
+            val layoutHeight = metaPlaceable.height + stackedGapPx + togglePlaceable.height
+            layout(constraints.maxWidth, layoutHeight) {
+                metaPlaceable.placeRelative(0, 0)
+                togglePlaceable.placeRelative(0, metaPlaceable.height + stackedGapPx)
+            }
+        }
+    }
+}
+
 @Composable
 private fun CategoryBreakdownDonutSection(
     splitSide: CategorySplitSide,
+    onSplitSideChange: (CategorySplitSide) -> Unit,
     splits: List<CategorySplitItem>,
     totalAmountPaise: Long,
     scopeLabel: String,
     compactScopeLabel: String = scopeLabel,
-    isBucketScoped: Boolean,
-    onClearBucketScope: () -> Unit,
     selectedCategoryId: Long?,
     onToggleCategory: (Long) -> Unit,
+    onSelectCategory: (Long) -> Unit,
     onClearCategory: () -> Unit,
     palette: List<Color>,
-    onApplyCategoryFilter: ((Long) -> Unit)?,
+    isDark: Boolean,
+    isTrueBlackOled: Boolean,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
 ) {
     val density = LocalDensity.current
-    val canvasSizeDp = 232.dp
-    val ringThicknessDp = 24.dp
-    val radialGapDp = 2.5.dp
-    val cornerRadiusDp = 5.dp
-    val activeScale = 1.035f
-    val safetyMarginDp = 12.dp
-
-    val canvasSizePx = with(density) { canvasSizeDp.toPx() }
-    val thicknessPx = with(density) { ringThicknessDp.toPx() }
-    val gapPx = with(density) { radialGapDp.toPx() }
-    val safetyMarginPx = with(density) { safetyMarginDp.toPx() }
-    val baseOuterRadiusPx = (canvasSizePx / 2f) - safetyMarginPx
-    val baseInnerRadiusPx = (baseOuterRadiusPx - thicknessPx).coerceAtLeast(1f)
-
-    val isEmptyState = splits.isEmpty() || totalAmountPaise <= 0L
-    val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx) {
-        if (isEmptyState) emptyList()
-        else computeSquircleDonutArcs(
-            splits = splits,
-            innerRadiusPx = baseInnerRadiusPx,
-            gapPx = gapPx,
-        )
-    }
+    val haptics = rememberSpendTrackHaptics()
 
     val selectedItem = selectedCategoryId?.let { id -> splits.find { it.categoryId == id } }
     val selectedColor = selectedItem?.let { resolveCategoryColor(it.colorIndex, it.colorHex, palette) }
-    val dominantSliceColor = arcs.firstOrNull()?.let { resolveCategoryColor(it.item.colorIndex, it.item.colorHex, palette) }
 
-    val wellTopColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val wellBottomColor = MaterialTheme.colorScheme.surfaceContainerLowest
-    val wellBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
-    val ambientTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.22f)
-    val emptyTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.52f)
-    val animatedHaloTint by animateColorAsState(
-        targetValue = selectedColor ?: dominantSliceColor ?: MaterialTheme.colorScheme.primary,
-        animationSpec = tween(
-            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
-            easing = SpendTrackMotion.EaseOut,
-        ),
-        label = "DonutAmbientHaloTint",
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ResponsiveCategoryBreakdownHeader(
+            title = "Category Breakdown",
+            subtitle = scopeLabel,
+            splitSide = splitSide,
+            onSplitSideChange = onSplitSideChange,
+            isDark = isDark,
+            isTrueBlackOled = isTrueBlackOled,
+        )
 
-    val shouldAnimate = remember(reducedMotion) {
-        !reducedMotion && ChartAnimationState.shouldAnimate("SpendingDonutChart")
-    }
-    val sweepAnimatable = remember(reducedMotion) { Animatable(if (shouldAnimate) 0f else 1f) }
-    val donutKey = remember(splitSide, scopeLabel, totalAmountPaise, splits) {
-        val sliceSignature = splits.joinToString(",") { "${it.categoryId}:${it.amountPaise}" }
-        "$splitSide-$scopeLabel-$totalAmountPaise-$sliceSignature"
-    }
-    LaunchedEffect(donutKey, isEmptyState) {
-        if (!isEmptyState && shouldAnimate && sweepAnimatable.value < 1f) {
-            sweepAnimatable.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = SpendTrackMotion.DurationChart + 40,
-                    easing = SpendTrackMotion.EaseOut,
-                ),
-            )
-        }
-    }
-    val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val fontScale = density.fontScale
+            val preferredCanvasDp = if (fontScale > 1.15f && maxWidth >= 252.dp) 244.dp else 222.dp
+            val amountStyle = MaterialTheme.typography.titleMedium.merge(DonutAmountStyle)
+            val measurer = rememberTextMeasurer()
+            val safetyMarginDp = 10.dp
+            val wellClearance = 7.dp
+            val preferredThickness = 21.dp
+            // Budget for the total (the widest amount) so selection never resizes the ring.
+            val minimumDiameter = remember(totalAmountPaise, amountStyle, measurer, density) {
+                with(density) {
+                    val width = measurer.measure(
+                        formatIndianMoney(totalAmountPaise),
+                        style = amountStyle.copy(fontSize = 12.dp.toSp()),
+                        softWrap = false,
+                    ).size.width.toDp()
+                    width / 0.9f + (safetyMarginDp + preferredThickness + wellClearance) * 2
+                }
+            }
+            val canvasSizeDp = minOf(maxWidth, maxOf(preferredCanvasDp, minimumDiameter))
+            val ringThicknessDp = (preferredThickness - (minimumDiameter - canvasSizeDp) / 2)
+                .coerceIn(14.dp, preferredThickness)
+            val radialGapDp = 2.5.dp
+            val cornerRadiusDp = 5.dp
+            val activeScale = 1.035f
 
-    val orderedArcs = remember(arcs, selectedCategoryId) {
-        arcs.sortedBy { if (it.item.categoryId == selectedCategoryId) 1 else 0 }
-    }
-    val sectorPaths = remember(arcs) { arcs.associate { it.item.categoryId to Path() } }
-    val sliceVisuals = orderedArcs.map { arc ->
-        key(arc.item.categoryId) {
-            val isSelected = selectedCategoryId == arc.item.categoryId
-            val isDimmed = selectedCategoryId != null && !isSelected
-            val animatedScale by animateFloatAsState(
-                targetValue = if (isSelected) activeScale else 1f,
-                animationSpec = if (reducedMotion) snap() else spring(
-                    dampingRatio = 0.85f,
-                    stiffness = 550f,
-                ),
-                label = "DonutSliceScale_${arc.item.categoryId}",
-            )
-            val animatedAlpha by animateFloatAsState(
-                targetValue = if (isDimmed) 0.38f else 1f,
+            val canvasSizePx = with(density) { canvasSizeDp.toPx() }
+            val thicknessPx = with(density) { ringThicknessDp.toPx() }
+            val gapPx = with(density) { radialGapDp.toPx() }
+            val safetyMarginPx = with(density) { safetyMarginDp.toPx() }
+            val baseOuterRadiusPx = (canvasSizePx / 2f) - safetyMarginPx
+            val baseInnerRadiusPx = (baseOuterRadiusPx - thicknessPx).coerceAtLeast(1f)
+            val safeRadius = (canvasSizeDp / 2 - safetyMarginDp - ringThicknessDp - wellClearance).coerceAtLeast(1.dp)
+
+            val isEmptyState = splits.isEmpty() || totalAmountPaise <= 0L
+            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx) {
+                if (isEmptyState) emptyList()
+                else computeSquircleDonutArcs(
+                    splits = splits,
+                    innerRadiusPx = baseInnerRadiusPx,
+                    gapPx = gapPx,
+                )
+            }
+
+            val dominantSliceColor = arcs.firstOrNull()?.let { resolveCategoryColor(it.item.colorIndex, it.item.colorHex, palette) }
+            val wellTopColor = MaterialTheme.colorScheme.surfaceContainerLow
+            val wellBottomColor = MaterialTheme.colorScheme.surfaceContainerLowest
+            val wellBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+            val ambientTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.22f)
+            val emptyTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.52f)
+            val animatedHaloTint by animateColorAsState(
+                targetValue = selectedColor ?: dominantSliceColor ?: MaterialTheme.colorScheme.primary,
                 animationSpec = tween(
                     durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
                     easing = SpendTrackMotion.EaseOut,
                 ),
-                label = "DonutSliceAlpha_${arc.item.categoryId}",
+                label = "DonutAmbientHaloTint",
             )
-            val baseColor = resolveCategoryColor(arc.item.colorIndex, arc.item.colorHex, palette)
-            Triple(arc, animatedScale, animatedAlpha to baseColor)
-        }
-    }
 
-    val currentArcs by rememberUpdatedState(arcs)
-    val currentOnToggleCategory by rememberUpdatedState(onToggleCategory)
-    val currentOnClearCategory by rememberUpdatedState(onClearCategory)
+            val shouldAnimate = remember(reducedMotion) {
+                !reducedMotion && ChartAnimationState.shouldAnimate("SpendingDonutChart")
+            }
+            val sweepAnimatable = remember(reducedMotion) { Animatable(if (shouldAnimate) 0f else 1f) }
+            LaunchedEffect(sweepAnimatable, isEmptyState) {
+                if (!isEmptyState && shouldAnimate && sweepAnimatable.value < 1f) {
+                    sweepAnimatable.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = SpendTrackMotion.DurationChart + 40,
+                            easing = SpendTrackMotion.EaseOut,
+                        ),
+                    )
+                }
+            }
+            val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Heading & Quick Action Chips ("Category Breakdown" + Filter / All Period)
-        CategoryHeaderRow(
-            title = "Category Breakdown",
-            subtitle = "${splitSide.label} · $scopeLabel",
-            selectedCategoryId = selectedCategoryId,
-            isBucketScoped = isBucketScoped,
-            onClearBucketScope = onClearBucketScope,
-            onApplyCategoryFilter = onApplyCategoryFilter,
-            reducedMotion = reducedMotion,
-        )
+            val orderedArcs = remember(arcs, selectedCategoryId) {
+                arcs.sortedBy { if (it.item.categoryId == selectedCategoryId) 1 else 0 }
+            }
+            val sectorPaths = remember(arcs) { arcs.associate { it.item.categoryId to Path() } }
+            val sliceVisuals = orderedArcs.map { arc ->
+                key(arc.item.categoryId) {
+                    val isSelected = selectedCategoryId == arc.item.categoryId
+                    val isDimmed = selectedCategoryId != null && !isSelected
+                    val animatedScale by animateFloatAsState(
+                        targetValue = if (isSelected) activeScale else 1f,
+                        animationSpec = if (reducedMotion) snap() else spring(
+                            dampingRatio = 0.85f,
+                            stiffness = 550f,
+                        ),
+                        label = "DonutSliceScale_${arc.item.categoryId}",
+                    )
+                    val animatedAlpha by animateFloatAsState(
+                        targetValue = if (isDimmed) 0.32f else 1f,
+                        animationSpec = tween(
+                            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
+                            easing = SpendTrackMotion.EaseOut,
+                        ),
+                        label = "DonutSliceAlpha_${arc.item.categoryId}",
+                    )
+                    val baseColor = resolveCategoryColor(arc.item.colorIndex, arc.item.colorHex, palette)
+                    Triple(arc, animatedScale, animatedAlpha to baseColor)
+                }
+            }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
+            var showCategoryPickerMenu by remember(splitSide, scopeLabel, isEmptyState) { mutableStateOf(false) }
+
+            val currentArcs by rememberUpdatedState(arcs)
+            val currentSplits by rememberUpdatedState(splits)
+            val currentSelectedId by rememberUpdatedState(selectedCategoryId)
+            val currentOnToggleCategory by rememberUpdatedState(onToggleCategory)
+            val currentOnSelectCategory by rememberUpdatedState(onSelectCategory)
+            val currentOnClearCategory by rememberUpdatedState(onClearCategory)
+
+            fun stepSelection(delta: Int) {
+                val activeSplits = currentSplits
+                if (activeSplits.isEmpty()) return
+                val curIdx = currentSelectedId?.let { id -> activeSplits.indexOfFirst { it.categoryId == id } } ?: -1
+                val nextIdx = if (curIdx < 0) {
+                    if (delta >= 0) 0 else activeSplits.lastIndex
+                } else {
+                    (curIdx + delta + activeSplits.size) % activeSplits.size
+                }
+                currentOnSelectCategory(activeSplits[nextIdx].categoryId)
+            }
+
+            val defaultTopLabel = if (splitSide == CategorySplitSide.INCOME) "Total Income" else "Total Expense"
+            val donutA11ySummary = remember(defaultTopLabel, totalAmountPaise, scopeLabel, splits) {
+                val formattedTotal = formatIndianMoney(if (splits.isEmpty()) 0L else totalAmountPaise)
+                if (splits.isEmpty()) {
+                    "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, no categories recorded"
+                } else {
+                    "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, ${splits.size} categories"
+                }
+            }
+            val donutA11yState = if (selectedItem != null) {
+                "Selected ${selectedItem.name}, ${formatIndianMoney(selectedItem.amountPaise)}, ${selectedItem.percentageFormatted}"
+            } else {
+                "No category selected"
+            }
+
             Box(
                 modifier = Modifier.size(canvasSizeDp),
                 contentAlignment = Alignment.Center,
@@ -960,35 +1267,102 @@ private fun CategoryBreakdownDonutSection(
                 Box(
                     modifier = Modifier
                         .size(canvasSizeDp)
-                        .pointerInput(Unit) {
-                            detectTapGestures { tapOffset ->
-                                val activeArcs = currentArcs
-                                if (activeArcs.isEmpty()) return@detectTapGestures
-                                val cx = size.width / 2f
-                                val cy = size.height / 2f
-                                val thickness = ringThicknessDp.toPx()
-                                val margin = safetyMarginDp.toPx()
-                                val rOuter = (minOf(size.width, size.height) / 2f) - margin
-                                val rInner = (rOuter - thickness).coerceAtLeast(1f)
-                                val innerBound = (rInner - 4.dp.toPx()).coerceAtLeast(0f)
-                                val outerBound = rOuter * activeScale + 6.dp.toPx()
-
-                                when (
-                                    val hit = hitTestDonutRing(
-                                        tapX = tapOffset.x,
-                                        tapY = tapOffset.y,
-                                        centerX = cx,
-                                        centerY = cy,
-                                        innerRadiusPx = innerBound,
-                                        outerRadiusPx = outerBound,
-                                        arcs = activeArcs,
-                                    )
-                                ) {
-                                    DonutHitResult.CenterWell -> currentOnClearCategory()
-                                    is DonutHitResult.Slice -> currentOnToggleCategory(hit.categoryId)
-                                    DonutHitResult.Outside -> Unit
+                        .testTag("CategoryDonutChart")
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyDown && currentSplits.isNotEmpty()) {
+                                when (keyEvent.key) {
+                                    Key.DirectionRight, Key.DirectionDown -> {
+                                        stepSelection(1)
+                                        true
+                                    }
+                                    Key.DirectionLeft, Key.DirectionUp -> {
+                                        stepSelection(-1)
+                                        true
+                                    }
+                                    Key.Escape -> {
+                                        currentOnClearCategory()
+                                        true
+                                    }
+                                    else -> false
                                 }
+                            } else {
+                                false
                             }
+                        }
+                        .focusable()
+                        .semantics {
+                            contentDescription = donutA11ySummary
+                            liveRegion = LiveRegionMode.Polite
+                            stateDescription = donutA11yState
+                            if (currentSplits.isNotEmpty()) {
+                                onLongClick(label = "Browse all categories") {
+                                    showCategoryPickerMenu = true
+                                    true
+                                }
+                                val actions = buildList {
+                                    add(CustomAccessibilityAction("Next category") {
+                                        stepSelection(1)
+                                        true
+                                    })
+                                    add(CustomAccessibilityAction("Previous category") {
+                                        stepSelection(-1)
+                                        true
+                                    })
+                                    if (currentSelectedId != null) {
+                                        add(CustomAccessibilityAction("Clear category selection") {
+                                            currentOnClearCategory()
+                                            true
+                                        })
+                                    }
+                                    currentSplits.take(12).forEach { split ->
+                                        add(
+                                            CustomAccessibilityAction("Select ${split.name}, ${split.percentageFormatted}") {
+                                                currentOnSelectCategory(split.categoryId)
+                                                true
+                                            },
+                                        )
+                                    }
+                                }
+                                customActions = actions
+                            }
+                        }
+                        .pointerInput(ringThicknessDp) {
+                            detectTapGestures(
+                                onTap = { tapOffset ->
+                                    val activeArcs = currentArcs
+                                    if (activeArcs.isEmpty()) return@detectTapGestures
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val thickness = ringThicknessDp.toPx()
+                                    val margin = safetyMarginDp.toPx()
+                                    val rOuter = (minOf(size.width, size.height) / 2f) - margin
+                                    val rInner = (rOuter - thickness).coerceAtLeast(1f)
+                                    val innerBound = (rInner - 4.dp.toPx()).coerceAtLeast(0f)
+                                    val outerBound = rOuter * activeScale + 6.dp.toPx()
+
+                                    when (
+                                        val hit = hitTestDonutRing(
+                                            tapX = tapOffset.x,
+                                            tapY = tapOffset.y,
+                                            centerX = cx,
+                                            centerY = cy,
+                                            innerRadiusPx = innerBound,
+                                            outerRadiusPx = outerBound,
+                                            arcs = activeArcs,
+                                        )
+                                    ) {
+                                        DonutHitResult.CenterWell -> currentOnClearCategory()
+                                        is DonutHitResult.Slice -> currentOnToggleCategory(hit.categoryId)
+                                        DonutHitResult.Outside -> Unit
+                                    }
+                                },
+                                onLongPress = {
+                                    if (currentSplits.isNotEmpty()) {
+                                        haptics.click()
+                                        showCategoryPickerMenu = true
+                                    }
+                                },
+                            )
                         }
                         .drawWithCache {
                             val thickness = ringThicknessDp.toPx()
@@ -1061,7 +1435,7 @@ private fun CategoryBreakdownDonutSection(
                         },
                 )
 
-                // Bidirectional Interactive Center Readout inside the ring well
+                // Bidirectional Interactive Center Readout inside the chord-safe inscribed hole
                 val centerState = DonutCenterReadoutState(
                     selectedItem = selectedItem,
                     selectedColor = selectedColor,
@@ -1093,465 +1467,178 @@ private fun CategoryBreakdownDonutSection(
                     },
                     contentAlignment = Alignment.Center,
                     label = "DonutCenterMorph",
+                    modifier = Modifier.testTag("DonutCenterReadout"),
                 ) { state ->
                     val item = state.selectedItem
                     val itemColor = state.selectedColor
                     val displayAmountStr = formatIndianMoney(item?.amountPaise ?: state.totalAmountPaise)
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 144.dp)
-                            .padding(horizontal = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (item != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    val topLabelStr = item?.name ?: if (state.splitSide == CategorySplitSide.INCOME) {
+                        "Total Income"
+                    } else {
+                        "Total Expense"
+                    }
+                    val bottomPillStr = item?.percentageFormatted ?: state.compactScopeLabel
+
+                    // With radius r, the centred group is at most 1.26r high. At |y| <=
+                    // 0.63r the chord is > 1.55r. Even with asymmetric label and badge
+                    // heights, the amount stays at |y| <= 0.40r, with a chord > 1.83r.
+                    // Let Text fit its actual typeface, spacing and line height in each band.
+                    val outerBand = Modifier.widthIn(max = safeRadius * 1.52f)
+                        .heightIn(max = safeRadius * 0.34f)
+                    val labelStyle = MaterialTheme.typography.labelSmall.copy(lineHeight = 1.15.em)
+                    val labelFloor = with(density) { minOf(9f, 9.dp.toSp().value).sp }
+                    val amountFloor = with(density) { minOf(9.5f, 9.5.dp.toSp().value).sp }
+                    // Refit all three lines when a resize and font change coincide.
+                    key(safeRadius, density) {
+                        Box(
+                            modifier = Modifier.size(safeRadius * 2f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(minOf(4.dp, safeRadius * 0.06f)),
                             ) {
-                                if (itemColor != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(itemColor),
+                                if (item != null) {
+                                    Row(
+                                        modifier = outerBand,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        if (itemColor != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(itemColor),
+                                            )
+                                        }
+                                        Text(
+                                            text = item.name,
+                                            modifier = Modifier.width(IntrinsicSize.Max),
+                                            style = labelStyle,
+                                            fontSize = with(density) { minOf(11.5f, (safeRadius * 0.25f).toSp().value).sp },
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = topLabelStr,
+                                        style = labelStyle,
+                                        autoSize = TextAutoSize.StepBased(labelFloor, 11.5.sp, 0.5.sp),
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        textAlign = TextAlign.Center,
+                                        modifier = outerBand,
                                     )
                                 }
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "Total ${state.splitSide.label}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
 
-                        Text(
-                            text = displayAmountStr,
-                            style = (
-                                if (displayAmountStr.length > 10) {
-                                    MaterialTheme.typography.titleSmall
-                                } else {
-                                    MaterialTheme.typography.titleMedium
-                                }
-                                ).merge(TabularStyle),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            textAlign = TextAlign.Center,
-                        )
-
-                        if (item != null) {
-                            val badgeTint = itemColor ?: MaterialTheme.colorScheme.primary
-                            Surface(
-                                shape = CircleShape,
-                                color = badgeTint.copy(alpha = 0.16f),
-                            ) {
                                 Text(
-                                    text = "${item.percentageFormatted} of total",
-                                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = displayAmountStr,
+                                    style = amountStyle,
+                                    autoSize = TextAutoSize.StepBased(amountFloor, 20.sp, 0.25.sp),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.widthIn(max = safeRadius * 1.8f)
+                                        .heightIn(max = safeRadius * 0.46f),
                                 )
-                            }
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            ) {
-                                Text(
-                                    text = state.compactScopeLabel,
-                                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle).copy(
-                                        letterSpacing = 0.1.sp,
-                                    ),
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
+
+                                val badgeBg = if (item != null) {
+                                    (itemColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                }
+                                val badgeFg = if (item != null) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                // A passive badge must not intercept taps intended for the centre well.
+                                Box(outerBand.background(badgeBg, CircleShape)) {
+                                    Text(
+                                        text = bottomPillStr,
+                                        style = labelStyle.merge(TabularStyle).copy(letterSpacing = 0.1.sp),
+                                        autoSize = TextAutoSize.StepBased(labelFloor, 11.sp, 0.5.sp),
+                                        fontWeight = if (item != null) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = badgeFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
 
-@Composable
-private fun CategoryHeaderRow(
-    title: String,
-    subtitle: String,
-    selectedCategoryId: Long?,
-    isBucketScoped: Boolean,
-    onClearBucketScope: () -> Unit,
-    onApplyCategoryFilter: ((Long) -> Unit)?,
-    reducedMotion: Boolean = false,
-) {
-    val haptics = rememberSpendTrackHaptics()
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AnimatedVisibility(
-                visible = isBucketScoped,
-                enter = if (reducedMotion) {
-                    fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut))
-                } else {
-                    fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut)) +
-                        scaleIn(initialScale = 0.94f, animationSpec = tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut))
-                },
-                exit = if (reducedMotion) {
-                    fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut))
-                } else {
-                    fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut)) +
-                        scaleOut(targetScale = 0.96f, animationSpec = tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut))
-                },
-            ) {
-                val clearInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = onClearBucketScope,
-                    interactionSource = clearInteraction,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.pressScale(clearInteraction, targetScale = 0.96f),
+                // Compact accessible fallback menu on long-press for selecting adjacent tiny slices
+                DropdownMenu(
+                    expanded = showCategoryPickerMenu,
+                    onDismissRequest = { showCategoryPickerMenu = false },
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "All Period",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    if (selectedCategoryId != null) {
+                        DropdownMenuItem(
+                            text = { Text("Show Total ($defaultTopLabel)") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                showCategoryPickerMenu = false
+                                onClearCategory()
+                            },
                         )
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Clear bucket selection",
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(13.dp),
+                    }
+                    splits.forEach { split ->
+                        val splitColor = resolveCategoryColor(split.colorIndex, split.colorHex, palette)
+                        val isSelected = selectedCategoryId == split.categoryId
+                        DropdownMenuItem(
+                            text = {
+                                Column(Modifier.padding(vertical = 6.dp)) {
+                                    Text(
+                                        text = split.name,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                    Text(
+                                        text = "${formatIndianMoney(split.amountPaise)} · ${split.percentageFormatted}",
+                                        style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(splitColor),
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Selected",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                showCategoryPickerMenu = false
+                                onSelectCategory(split.categoryId)
+                            },
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun CategoriesSplitSection(
-    splitSide: CategorySplitSide,
-    onSplitSideChange: (CategorySplitSide) -> Unit,
-    expenseTotalPaise: Long,
-    incomeTotalPaise: Long,
-    scopeLabel: String,
-    splits: List<CategorySplitItem>,
-    selectedCategoryId: Long?,
-    onToggleCategory: (Long) -> Unit,
-    palette: List<Color>,
-    reducedMotion: Boolean = rememberReducedMotionEnabled(),
-) {
-    val haptics = rememberSpendTrackHaptics()
-    var showAll by rememberSaveable(splitSide) { mutableStateOf(false) }
-
-    // Ensure a category selected via the donut ring is always visible in the breakdown rows below.
-    LaunchedEffect(selectedCategoryId, splits) {
-        if (selectedCategoryId != null && !showAll && splits.size > 5) {
-            val selectedIndex = splits.indexOfFirst { it.categoryId == selectedCategoryId }
-            if (selectedIndex >= 5) {
-                showAll = true
-            }
-        }
-    }
-
-    val activeTotalPaise = if (splitSide == CategorySplitSide.INCOME) incomeTotalPaise else expenseTotalPaise
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (splits.isEmpty() || activeTotalPaise <= 0L) {
-            Text(
-                text = "No ${splitSide.label.lowercase()} recorded for $scopeLabel",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-            )
-        } else {
-            val displayedSplits = if (showAll || splits.size <= 5) splits else splits.take(5)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                displayedSplits.forEach { item ->
-                    val color = resolveCategoryColor(item.colorIndex, item.colorHex, palette)
-                    val isSelected = selectedCategoryId == item.categoryId
-                    val isDimmed = selectedCategoryId != null && !isSelected
-
-                    CategorySplitRow(
-                        item = item,
-                        color = color,
-                        totalAmountPaise = activeTotalPaise,
-                        isSelected = isSelected,
-                        isDimmed = isDimmed,
-                        reducedMotion = reducedMotion,
-                        onClick = { onToggleCategory(item.categoryId) },
-                    )
-                }
-            }
-
-            if (splits.size > 5) {
-                val expandInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = { haptics.selection(); showAll = !showAll },
-                    interactionSource = expandInteraction,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pressScale(expandInteraction, targetScale = 0.98f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (showAll) "Show fewer" else "Show all ${splits.size} categories",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = if (showAll) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Bottom toggle to switch between Expense and Income category splits
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        ) {
-            CategorySplitSide.entries.forEachIndexed { index, side ->
-                val isSelected = splitSide == side
-                val sideTotal = if (side == CategorySplitSide.EXPENSES) expenseTotalPaise else incomeTotalPaise
-                val interactionSource = remember { MutableInteractionSource() }
-                FilledTonalToggleButton(
-                    checked = isSelected,
-                    onCheckedChange = { checked ->
-                        if (checked) onSplitSideChange(side)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .pressScale(interactionSource, targetScale = 0.97f),
-                    shapes = if (index == 0) {
-                        ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    } else {
-                        ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    },
-                    colors = FilledTonalToggleButtonDefaults.colors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    interactionSource = interactionSource,
-                ) {
-                    Text(
-                        text = "${side.label} · ${SpendingChartsCalculator.formatCompactAxisMoney(sideTotal)}",
-                        style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CategorySplitRow(
-    item: CategorySplitItem,
-    color: Color,
-    totalAmountPaise: Long,
-    isSelected: Boolean,
-    isDimmed: Boolean,
-    reducedMotion: Boolean,
-    onClick: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val rowBg by animateColorAsState(
-        targetValue = if (isSelected) color.copy(alpha = 0.11f) else Color.Transparent,
-        animationSpec = tween(
-            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationFast,
-            easing = SpendTrackMotion.EaseOut,
-        ),
-        label = "CategoryRowBg_${item.categoryId}",
-    )
-    val rowAlpha by animateFloatAsState(
-        targetValue = if (isDimmed) 0.42f else 1.0f,
-        animationSpec = tween(
-            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationFast,
-            easing = SpendTrackMotion.EaseOut,
-        ),
-        label = "CategoryRowAlpha_${item.categoryId}",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isSelected) color.copy(alpha = 0.38f) else Color.Transparent,
-        animationSpec = tween(
-            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationFast,
-            easing = SpendTrackMotion.EaseOut,
-        ),
-        label = "CategoryRowBorder_${item.categoryId}",
-    )
-    val targetFraction = if (totalAmountPaise > 0L && item.amountPaise > 0L) {
-        (item.amountPaise.toDouble() / totalAmountPaise.toDouble()).toFloat().coerceIn(0.02f, 1f)
-    } else {
-        0f
-    }
-    val animatedFraction by animateFloatAsState(
-        targetValue = targetFraction,
-        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationChart, easing = SpendTrackMotion.EaseOut),
-        label = "CategoryRowProgress_${item.categoryId}",
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer { alpha = rowAlpha }
-            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
-            .clip(RoundedCornerShape(16.dp))
-            .background(rowBg)
-            .border(width = 1.5.dp, color = borderColor, shape = RoundedCornerShape(16.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(color),
-            )
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Surface(
-                shape = CircleShape,
-                color = if (isSelected) color.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-            ) {
-                Text(
-                    text = item.percentageFormatted,
-                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            Text(
-                text = formatIndianMoney(item.amountPaise),
-                style = MaterialTheme.typography.labelLarge.merge(TabularStyle),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(5.dp),
-        ) {
-            if (size.width <= 0f || size.height <= 0f) return@Canvas
-            val radius = CornerRadius(size.height / 2f, size.height / 2f)
-            drawRoundRect(
-                color = color.copy(alpha = 0.16f),
-                cornerRadius = radius,
-            )
-            val fillWidth = (size.width * animatedFraction).coerceIn(0f, size.width)
-            if (fillWidth > 0f) {
-                drawRoundRect(
-                    color = color,
-                    size = Size(fillWidth, size.height),
-                    cornerRadius = radius,
-                )
             }
         }
     }
