@@ -1,8 +1,17 @@
-# Gradle
+# Gradle & Kotlin caches / build outputs
 .gradle/
+.kotlin/
+.cxx/
 **/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.idsig
+output-metadata.json
+captures/
 
-# Local configuration and release signing secrets
+# Local configuration, signing keys, and secrets
 local.properties
 keystore.properties
 *.jks
@@ -10,6 +19,14 @@ keystore.properties
 *.p12
 *.pfx
 *.pk8
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+supabase/.temp/
+supabase/.branches/
+supabase/*.local.*
 
 # Android Studio / IntelliJ
 .idea/
@@ -17,23 +34,44 @@ keystore.properties
 *.ipr
 *.iws
 
-# Build outputs
-*.apk
-*.aab
-
-# Kotlin
-.kotlin/
-
 # OS generated files
 .DS_Store
 Thumbs.db
 
-# Generated reports
+# Generated test reports, execution logs, and coverage/heap dumps
 **/build/reports/
+**/build/test-results/
+**/test-results/
+TEST-*.xml
+*.log
+*.exec
+*.ec
+*.hprof
 
-# Test artifacts and local data
+# Personal financial backups, statements, databases, and temporary files
 *.pdf
 spendtrack-backup.json
+spendtrack-backup*.json
+spendwise-backup*.json
+spendwise_backup*.json
+spendwise-daily-*.json
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# Local production audit documentation, generated screenshots, and previews
+/docs/production-audit/
 /screenshots/
 .archify/
-/docs/
+/design-previews/
+/mockups/
+*-preview.html
+*_preview.html
