@@ -3,25 +3,18 @@ package com.spendtrack.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,14 +22,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -50,13 +44,11 @@ import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -68,22 +60,14 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -99,14 +83,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
@@ -117,41 +106,57 @@ import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.data.repository.SettlementLedgerManager
 import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
-import com.spendtrack.app.ui.ActionIcon
-import com.spendtrack.app.ui.animation.SpendTrackMotion
-import com.spendtrack.app.ui.animation.pressScale
-import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
-import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
-import com.spendtrack.app.ui.components.ExpressiveDateButton
-import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
-import com.spendtrack.app.ui.components.ExpressiveScreenHeader
-import com.spendtrack.app.ui.components.ExpressiveSectionTitle
-import com.spendtrack.app.ui.components.ExpressiveSelectionField
-import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
-import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
-import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
-import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.domain.SettlementTransactionMatcher
-import com.spendtrack.app.ui.formatDdMmmYyyy
-import com.spendtrack.app.ui.formatEpochDate
 import com.spendtrack.app.domain.formatIndianTrimmedMoney
 import com.spendtrack.app.domain.formatPaiseInput
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.domain.parsePercentBps
+import com.spendtrack.app.ui.animation.SpendTrackMotion
+import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
+import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveSectionTitle
+import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
+import com.spendtrack.app.ui.components.ExpressiveSwitch
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.SearchableOptionBottomSheet
+import com.spendtrack.app.ui.components.SearchableSheetOption
+import com.spendtrack.app.ui.components.SpendTrackHeroAmountCard
+import com.spendtrack.app.ui.components.SpendTrackTonalConnectedSelector
+import com.spendtrack.app.ui.components.SpendTrackTonalDateField
+import com.spendtrack.app.ui.components.SpendTrackTonalSelectionField
+import com.spendtrack.app.ui.components.SpendTrackTonalSwitchCard
+import com.spendtrack.app.ui.components.SpendTrackTonalTextField
+import com.spendtrack.app.ui.components.spendTrackTonalBorder
+import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatDate
+import com.spendtrack.app.ui.formatDdMmmYyyy
+import com.spendtrack.app.ui.formatEpochDate
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.ledger.LedgerBalancePillTicker
+import com.spendtrack.app.ui.ledger.LedgerCardShape
+import com.spendtrack.app.ui.ledger.LedgerExpressiveModalSheet
+import com.spendtrack.app.ui.ledger.LedgerFormScaffold
+import com.spendtrack.app.ui.ledger.LedgerHeroShape
+import com.spendtrack.app.ui.ledger.LedgerInputShape
+import com.spendtrack.app.ui.ledger.LedgerResponsiveFieldPair
+import com.spendtrack.app.ui.ledger.LoanCarouselSection
 import com.spendtrack.app.ui.ledger.LoanRepaymentHistoryCalculator
 import com.spendtrack.app.ui.ledger.LoanRepaymentRecord
+import com.spendtrack.app.ui.ledger.PersonLedgerContactCard
+import com.spendtrack.app.ui.ledger.formatLedgerAmount
+import com.spendtrack.app.ui.ledger.formatPersonLedgerStatus
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -168,8 +173,12 @@ internal fun LoansOwed(
     onOpenPersonLedger: (String) -> Unit,
     onSquareOffPerson: (String) -> Unit,
     onSettings: () -> Unit,
-    onModalVisibilityChange: (Boolean) -> Unit = {}
+    onModalVisibilityChange: (Boolean) -> Unit = {},
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
     val personSummaries = remember(owed, settlementAllocations) {
@@ -189,27 +198,34 @@ internal fun LoansOwed(
     }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("LedgerLazyColumn"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        item {
+        item(key = "ledger_header") {
             Row(
-                Modifier.fillMaxWidth().clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    coroutineScope.launch { listState.animateScrollToItem(0) }
-                },
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "Ledger",
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                }
+                Text(
+                    "Ledger",
+                    style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
                 val settingsInteraction = remember { MutableInteractionSource() }
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 FilledTonalIconButton(
@@ -221,81 +237,95 @@ internal fun LoansOwed(
                     ),
                     interactionSource = settingsInteraction,
                     modifier = Modifier
-                        .size(44.dp)
-                        .pressScale(settingsInteraction)
+                        .size(48.dp)
+                        .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
                 ) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                 }
             }
         }
-        item {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric("Owed to you", money(owedToMe), Modifier.weight(1f).fillMaxHeight())
-                SmallMetric("You owe", money(iOwe), Modifier.weight(1f).fillMaxHeight())
-            }
+        item(key = "ledger_balance_ticker") {
+            LedgerBalancePillTicker(
+                owedToMePaise = owedToMe,
+                iOwePaise = iOwe,
+                amountsHidden = amountsHidden,
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 14.dp),
+            )
         }
-        item {
+        item(key = "ledger_loans_header") {
             ExpressiveSectionTitle(
                 title = "Loans",
-                badgeText = if (loans.isNotEmpty()) "${loans.size}" else null
+                badgeText = if (loans.isNotEmpty()) "${loans.size}" else null,
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 8.dp),
             )
         }
-        if (loans.isEmpty()) item {
-            ExpressiveEmptyStateCard(
-                title = "No loans tracked yet",
-                message = "Tap + to add a loan.",
-                icon = Icons.Rounded.AccountBalance
-            )
+        if (loans.isEmpty()) {
+            item(key = "ledger_loans_empty") {
+                ExpressiveEmptyStateCard(
+                    title = "No loans tracked yet",
+                    message = "Tap + to add a loan.",
+                    icon = Icons.Rounded.AccountBalance,
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 14.dp),
+                )
+            }
+        } else {
+            item(key = "ledger_loans_carousel") {
+                LoanCarouselSection(
+                    loans = loans,
+                    amountsHidden = amountsHidden,
+                    onShowHistory = { historyLoan = it },
+                    onEditDetails = onEditLoan,
+                    onQuickRepay = { repayingLoan = it },
+                    modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
         }
-        items(loans, key = { "loan_${it.id}" }) { loan ->
-            LoanCard(
-                loan = loan,
-                onShowHistory = { historyLoan = loan },
-                onEditDetails = {
-                    haptics.click()
-                    onEditLoan(loan)
-                },
-                onQuickRepay = {
-                    haptics.click()
-                    repayingLoan = loan
-                },
-            )
-        }
-        item {
+        item(key = "ledger_personal_header") {
             ExpressiveSectionTitle(
                 title = "Personal Ledger",
-                badgeText = if (visiblePersonSummaries.isNotEmpty()) "${visiblePersonSummaries.size}" else null
+                badgeText = if (visiblePersonSummaries.isNotEmpty()) "${visiblePersonSummaries.size}" else null,
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 8.dp),
             )
         }
-        if (visiblePersonSummaries.isEmpty()) item {
-            ExpressiveEmptyStateCard(
-                title = "No Personal Ledger Entries",
-                message = "Tap + to log money owed to you or by you.",
-                icon = Icons.Outlined.People
-            )
-        }
-        items(visiblePersonSummaries, key = { "person_${it.normalizedName}" }) { summary ->
-            val statusLabel = when {
-                summary.canSquareOff -> "Matched · ${money(summary.pendingOwedToMePaise)} each"
-                summary.netDirection == OwedDirection.OWED_TO_ME -> "Owes you"
-                summary.netDirection == OwedDirection.I_OWE -> "You owe"
-                else -> "Settled"
+        if (visiblePersonSummaries.isEmpty()) {
+            item(key = "ledger_personal_empty") {
+                ExpressiveEmptyStateCard(
+                    title = "No Personal Ledger Entries",
+                    message = "Tap + to log money owed to you or by you.",
+                    icon = Icons.Outlined.People,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
             }
-            val countLabel = if (!summary.canSquareOff && summary.entries.size > 1) {
-                "$statusLabel · ${summary.entries.size} entries"
-            } else {
-                statusLabel
+        } else {
+            itemsIndexed(
+                items = visiblePersonSummaries,
+                key = { _, summary -> "person_${summary.normalizedName}" },
+            ) { index, summary ->
+                val statusLabel = formatPersonLedgerStatus(summary, amountsHidden)
+                PersonLedgerContactCard(
+                    summary = summary,
+                    statusText = statusLabel,
+                    amountsHidden = amountsHidden,
+                    index = index,
+                    totalCount = visiblePersonSummaries.size,
+                    onClick = { haptics.click(); onOpenPersonLedger(summary.normalizedName) },
+                    onSquareOffClick = if (summary.canSquareOff) {
+                        { haptics.click(); squaringOffSummary = summary }
+                    } else null,
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = if (index < visiblePersonSummaries.lastIndex) 3.dp else 0.dp)
+                        .testTag("PersonLedgerCard_${summary.normalizedName}"),
+                )
             }
-            PersonLedgerSummaryCard(
-                summary = summary,
-                statusText = countLabel,
-                onClick = { haptics.click(); onOpenPersonLedger(summary.normalizedName) },
-                onSquareOffClick = if (summary.canSquareOff) {
-                    { haptics.click(); squaringOffSummary = summary }
-                } else {
-                    null
-                }
-            )
         }
     }
     historyLoan?.let { selectedLoan ->
@@ -306,6 +336,7 @@ internal fun LoansOwed(
             loan = selectedLoan,
             repayments = repayments,
             accounts = accounts,
+            amountsHidden = amountsHidden,
             onDismiss = { historyLoan = null },
             onEditLoan = {
                 historyLoan = null
@@ -317,6 +348,7 @@ internal fun LoansOwed(
         LoanRepaySheet(
             loan = loan,
             accounts = accounts,
+            amountsHidden = amountsHidden,
             onDismiss = { repayingLoan = null },
             onRepay = { accountId, amount ->
                 haptics.confirm()
@@ -341,90 +373,6 @@ internal fun LoansOwed(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PersonLedgerSummaryCard(
-    summary: PersonLedgerSummary,
-    statusText: String,
-    onClick: () -> Unit,
-    onSquareOffClick: (() -> Unit)? = null
-) {
-    val cardInteraction = remember { MutableInteractionSource() }
-    val statusColor = when {
-        summary.canSquareOff -> MaterialTheme.colorScheme.tertiary
-        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.primary
-        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val pillContainer = when {
-        summary.canSquareOff -> MaterialTheme.colorScheme.tertiaryContainer
-        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.primaryContainer
-        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest
-    }
-    val pillContent = when {
-        summary.canSquareOff -> MaterialTheme.colorScheme.onTertiaryContainer
-        summary.netDirection == OwedDirection.OWED_TO_ME -> MaterialTheme.colorScheme.onPrimaryContainer
-        summary.netDirection == OwedDirection.I_OWE -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressScale(cardInteraction, targetScale = 0.985f)
-            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    summary.displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    money(summary.netAmountPaise),
-                    style = MaterialTheme.typography.titleLarge.tabular(),
-                    fontWeight = FontWeight.Bold,
-                    color = statusColor
-                )
-                Surface(shape = RoundedCornerShape(100), color = pillContainer) {
-                    Text(
-                        statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = pillContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-            if (onSquareOffClick != null) {
-                FilledTonalButton(
-                    onClick = onSquareOffClick,
-                    shapes = ButtonDefaults.shapes(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text("Square Off", maxLines = 1, softWrap = false)
-                }
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "View details",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
 internal fun PersonLedgerDetailScreen(
     summary: PersonLedgerSummary,
     personId: Long?,
@@ -443,8 +391,12 @@ internal fun PersonLedgerDetailScreen(
     onLinkExistingTransaction: (Long, Long) -> Unit,
     onUnlinkSettlement: (Long) -> Unit,
     onSquareOffPerson: (String) -> Unit,
-    onNavigateToOriginalTransaction: (Long) -> Unit
+    onNavigateToOriginalTransaction: (Long) -> Unit,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val txMap = remember(transactions) { transactions.associateBy { it.id } }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
@@ -534,37 +486,47 @@ internal fun PersonLedgerDetailScreen(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp)
+            .testTag("PersonLedgerDetailList"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "detail_header") {
             ExpressiveScreenHeader(
                 title = summary.displayName,
                 subtitle = "Personal Ledger",
-                onBack = onBack
+                onBack = onBack,
+                enforceMinTouchTargets = true,
             )
         }
-        item {
+        item(key = "detail_hero") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraExtraLarge,
-                colors = CardDefaults.cardColors(containerColor = heroContainer)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("PersonDetailHeroCard"),
+                shape = LedgerHeroShape,
+                colors = CardDefaults.cardColors(containerColor = heroContainer),
+                border = spendTrackTonalBorder(),
             ) {
                 Column(
-                    Modifier.fillMaxWidth().padding(20.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(netTitle, style = MaterialTheme.typography.titleMedium, color = heroContent)
                     Text(
-                        money(summary.netAmountPaise),
+                        formatLedgerAmount(summary.netAmountPaise, amountsHidden),
                         style = MaterialTheme.typography.headlineMedium.tabular(),
                         fontWeight = FontWeight.Bold,
                         color = heroContent
                     )
                     Text(
                         if (summary.canSquareOff) {
-                            "Equal pending balances (${money(summary.pendingOwedToMePaise)} each way) · ${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
+                            "Equal pending balances (${formatLedgerAmount(summary.pendingOwedToMePaise, amountsHidden)} each way) · ${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
                         } else {
                             "${summary.pendingEntryCount} pending · ${summary.settledEntryCount} settled"
                         },
@@ -575,7 +537,10 @@ internal fun PersonLedgerDetailScreen(
                         Button(
                             onClick = { haptics.click(); confirmingSquareOff = true },
                             shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
@@ -583,17 +548,24 @@ internal fun PersonLedgerDetailScreen(
                         }
                     } else if (summary.netAmountPaise > 0L) {
                         Column(
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
                                 onClick = { haptics.click(); settlingNet = true },
                                 shapes = ButtonDefaults.shapes(),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Settle Up (${money(summary.netAmountPaise)})")
+                                Text(
+                                    if (amountsHidden) "Settle Up"
+                                    else "Settle Up (${money(summary.netAmountPaise)})"
+                                )
                             }
                             if (summary.netAmountPaise in 1L..SettlementLedgerManager.QUICK_CLOSE_MAX_PAISE) {
                                 FilledTonalButton(
@@ -603,17 +575,43 @@ internal fun PersonLedgerDetailScreen(
                                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                                         contentColor = MaterialTheme.colorScheme.onSurface
                                     ),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Text("Round off & Close")
                                 }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            modifier = Modifier.padding(top = 2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "No pending balance",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     }
                 }
             }
         }
-        item {
+        item(key = "detail_records_header") {
             ExpressiveSectionTitle(
                 title = "Settlement Records",
                 badgeText = "${summary.entries.size + unattachedGroupRoundOffs.size}"
@@ -628,8 +626,9 @@ internal fun PersonLedgerDetailScreen(
                 val dateEpoch = entry.dateEpochDay ?: linkedTx?.dateEpochDay
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.extraLarge,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    shape = LedgerCardShape,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = spendTrackTonalBorder(),
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -642,7 +641,7 @@ internal fun PersonLedgerDetailScreen(
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Surface(
-                                    shape = RoundedCornerShape(100),
+                                    shape = CircleShape,
                                     color = MaterialTheme.colorScheme.secondaryContainer
                                 ) {
                                     Text(
@@ -664,7 +663,7 @@ internal fun PersonLedgerDetailScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = money(entry.amountPaise),
+                                text = formatLedgerAmount(entry.amountPaise, amountsHidden),
                                 style = MaterialTheme.typography.titleMedium.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -688,6 +687,7 @@ internal fun PersonLedgerDetailScreen(
                                 tx = pairedGroupRoundOff,
                                 dateEpochDay = pairedGroupRoundOff.dateEpochDay,
                                 appliedPaise = pairedGroupRoundOff.amountPaise,
+                                amountsHidden = amountsHidden,
                                 onViewTransaction = {
                                     haptics.click()
                                     onNavigateToOriginalTransaction(pairedGroupRoundOff.id)
@@ -707,7 +707,9 @@ internal fun PersonLedgerDetailScreen(
                                         onNavigateToOriginalTransaction(linkedTx.id)
                                     },
                                     shapes = ButtonDefaults.shapes(),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Text("View Transaction", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.width(4.dp))
@@ -721,7 +723,8 @@ internal fun PersonLedgerDetailScreen(
                                         onUnlinkSettlement(txId)
                                     },
                                     shapes = ButtonDefaults.shapes(),
-                                    modifier = if (linkedTx == null) Modifier.weight(1f) else Modifier
+                                    modifier = (if (linkedTx == null) Modifier.weight(1f) else Modifier)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -753,8 +756,9 @@ internal fun PersonLedgerDetailScreen(
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.extraLarge,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    shape = LedgerCardShape,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = spendTrackTonalBorder(),
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -766,7 +770,7 @@ internal fun PersonLedgerDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Surface(shape = RoundedCornerShape(100), color = badgeBg) {
+                                Surface(shape = CircleShape, color = badgeBg) {
                                     Text(
                                         badgeText,
                                         style = MaterialTheme.typography.labelSmall,
@@ -786,7 +790,7 @@ internal fun PersonLedgerDetailScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                money(entry.amountPaise),
+                                formatLedgerAmount(entry.amountPaise, amountsHidden),
                                 style = MaterialTheme.typography.titleMedium.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = if (isSettled) MaterialTheme.colorScheme.onSurfaceVariant else badgeFg
@@ -795,15 +799,15 @@ internal fun PersonLedgerDetailScreen(
                         if (entry.originalAmountPaise > 0L || entry.repaidAmountPaise > 0L) {
                             val orig = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise
                             Text(
-                                "Original: ${money(orig)} · Settled: ${money(entry.repaidAmountPaise)}",
+                                "Original: ${formatLedgerAmount(orig, amountsHidden)} · Settled: ${formatLedgerAmount(entry.repaidAmountPaise, amountsHidden)}",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (originTx != null) {
                             Text(
-                                "Source tx: ${originTx.description.ifBlank { "Transaction" }} · ${formatDate(originTx.dateEpochDay)} · ${money(originTx.amountPaise)}",
-                                style = MaterialTheme.typography.bodySmall,
+                                "Source tx: ${originTx.description.ifBlank { "Transaction" }} · ${formatDate(originTx.dateEpochDay)} · ${formatLedgerAmount(originTx.amountPaise, amountsHidden)}",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -824,6 +828,7 @@ internal fun PersonLedgerDetailScreen(
                                 tx = allocTx,
                                 dateEpochDay = alloc.dateEpochDay,
                                 appliedPaise = alloc.appliedPaise,
+                                amountsHidden = amountsHidden,
                                 onViewTransaction = allocTx?.let { tx ->
                                     { haptics.click(); onNavigateToOriginalTransaction(tx.id) }
                                 },
@@ -838,6 +843,7 @@ internal fun PersonLedgerDetailScreen(
                                     tx = pairedRoundOff,
                                     dateEpochDay = pairedRoundOff.dateEpochDay,
                                     appliedPaise = pairedRoundOff.amountPaise,
+                                    amountsHidden = amountsHidden,
                                     onViewTransaction = { haptics.click(); onNavigateToOriginalTransaction(pairedRoundOff.id) },
                                     onUnlink = null,
                                 )
@@ -855,7 +861,9 @@ internal fun PersonLedgerDetailScreen(
                                         onNavigateToOriginalTransaction(originTx.id)
                                     },
                                     shapes = ButtonDefaults.shapes(),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Text("View Original", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.width(4.dp))
@@ -866,14 +874,25 @@ internal fun PersonLedgerDetailScreen(
                                 OutlinedButton(
                                     onClick = { haptics.click(); settlingOwed = entry },
                                     shapes = ButtonDefaults.shapes(),
-                                    modifier = if (originTx == null) Modifier.weight(1f) else Modifier
+                                    modifier = (if (originTx == null) Modifier.weight(1f) else Modifier)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Text("Settle")
                                 }
                             }
-                            ActionIcon(Icons.Default.Edit, "Manage entry") {
-                                haptics.click()
-                                managingOwed = entry
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics.click()
+                                    managingOwed = entry
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Manage entry")
                             }
                         }
                     }
@@ -884,8 +903,9 @@ internal fun PersonLedgerDetailScreen(
             val kindLabel = if (roundOffTx.type == TransactionType.EXPENSE) "Expense" else "Income"
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                shape = LedgerCardShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = spendTrackTonalBorder(),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -898,7 +918,7 @@ internal fun PersonLedgerDetailScreen(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Surface(
-                                shape = RoundedCornerShape(100),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.tertiaryContainer
                             ) {
                                 Text(
@@ -920,7 +940,7 @@ internal fun PersonLedgerDetailScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = money(roundOffTx.amountPaise),
+                            text = formatLedgerAmount(roundOffTx.amountPaise, amountsHidden),
                             style = MaterialTheme.typography.titleMedium.tabular(),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.tertiary
@@ -937,7 +957,9 @@ internal fun PersonLedgerDetailScreen(
                             onNavigateToOriginalTransaction(roundOffTx.id)
                         },
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text("View Transaction", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.width(4.dp))
@@ -951,6 +973,7 @@ internal fun PersonLedgerDetailScreen(
     managingOwed?.let { entry ->
         OwedManageDialog(
             owed = entry,
+            amountsHidden = amountsHidden,
             onDismiss = { managingOwed = null },
             onSave = { haptics.confirm(); onUpdateOwed(it); managingOwed = null },
             onDelete = { haptics.reject(); onDeleteOwed(entry); managingOwed = null },
@@ -967,6 +990,7 @@ internal fun PersonLedgerDetailScreen(
         SettleOwedDialog(
             owed = entry,
             accounts = accounts,
+            amountsHidden = amountsHidden,
             personSummary = if (canLinkForSingleEntry) summary else null,
             transactions = transactions,
             linkedTransactionIds = linkedTransactionIds,
@@ -1001,6 +1025,7 @@ internal fun PersonLedgerDetailScreen(
             maxAmountPaise = summary.netAmountPaise,
             isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
             accounts = accounts,
+            amountsHidden = amountsHidden,
             itemKey = "net_${summary.normalizedName}",
             personSummary = summary,
             transactions = transactions,
@@ -1058,6 +1083,7 @@ private fun SettlementAllocationRecordRow(
     tx: TransactionEntity?,
     dateEpochDay: Long,
     appliedPaise: Long,
+    amountsHidden: Boolean,
     onViewTransaction: (() -> Unit)?,
     onUnlink: (() -> Unit)?,
 ) {
@@ -1073,19 +1099,19 @@ private fun SettlementAllocationRecordRow(
         MaterialTheme.colorScheme.onPrimaryContainer
     }
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(16.dp),
         color = containerColor,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (isRoundOff) {
                     Surface(
-                        shape = RoundedCornerShape(100),
+                        shape = CircleShape,
                         color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
                     ) {
                         Text(
@@ -1105,7 +1131,7 @@ private fun SettlementAllocationRecordRow(
                     )
                     val kindLabel = if (tx.type == TransactionType.EXPENSE) "Expense" else "Income"
                     Text(
-                        text = "${formatDdMmmYyyy(dateEpochDay)} · $kindLabel ${money(appliedPaise)} · Non-cash",
+                        text = "${formatDdMmmYyyy(dateEpochDay)} · $kindLabel ${formatLedgerAmount(appliedPaise, amountsHidden)} · Non-cash",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = contentColor.copy(alpha = 0.85f)
                     )
@@ -1119,7 +1145,7 @@ private fun SettlementAllocationRecordRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${formatDdMmmYyyy(dateEpochDay)} · Applied ${money(appliedPaise)}",
+                        text = "${formatDdMmmYyyy(dateEpochDay)} · Applied ${formatLedgerAmount(appliedPaise, amountsHidden)}",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = contentColor.copy(alpha = 0.85f)
                     )
@@ -1129,13 +1155,15 @@ private fun SettlementAllocationRecordRow(
                 if (onViewTransaction != null) {
                     TextButton(
                         onClick = onViewTransaction,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) { Text("View") }
                 }
                 if (onUnlink != null) {
                     TextButton(
                         onClick = onUnlink,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) { Text("Unlink") }
                 }
             }
@@ -1500,121 +1528,11 @@ internal fun SharedExpensesPeopleScreen(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun LoanCard(
-    loan: LoanEntity,
-    onShowHistory: () -> Unit,
-    onEditDetails: () -> Unit,
-    onQuickRepay: () -> Unit,
-) {
-    val haptics = rememberSpendTrackHaptics()
-    val cardInteraction = remember { MutableInteractionSource() }
-    val repaid = if (loan.originalPrincipalPaise > 0) ((loan.originalPrincipalPaise - loan.currentOutstandingPaise).toFloat() / loan.originalPrincipalPaise).coerceIn(0f, 1f) else 0f
-    val isSettled = loan.currentOutstandingPaise == 0L
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressScale(cardInteraction, targetScale = 0.985f)
-            .clickable(interactionSource = cardInteraction, indication = null) {
-                haptics.click()
-                onShowHistory()
-            },
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    loan.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(100),
-                        color = if (isSettled) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            if (isSettled) "Settled" else "${(repaid * 100).toInt()}% Paid",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
-                            color = if (isSettled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    IconButton(
-                        onClick = onEditDetails,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit Loan",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-            ExpressiveWavyProgressBar(
-                progress = repaid,
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-            )
-            Text(money(loan.currentOutstandingPaise), style = MaterialTheme.typography.titleLarge.tabular(), fontWeight = FontWeight.Bold)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "EMI ${money(loan.emiPaise)}",
-                        style = MaterialTheme.typography.bodyMedium.tabular(),
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Text(
-                        text = "Due ${formatDdMmmYyyy(loan.nextDueEpochDay)}",
-                        style = MaterialTheme.typography.bodySmall.tabular(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                if (!isSettled) {
-                    FilledTonalButton(
-                        onClick = onQuickRepay,
-                        shapes = ButtonDefaults.shapes(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Text("Repay", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
 private fun LoanHistoryDialog(
     loan: LoanEntity,
     repayments: List<LoanRepaymentRecord>,
     accounts: List<AccountEntity>,
+    amountsHidden: Boolean,
     onDismiss: () -> Unit,
     onEditLoan: () -> Unit
 ) {
@@ -1660,7 +1578,7 @@ private fun LoanHistoryDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Paid: ${money(loan.principalPaidPaise)}",
+                                "Paid: ${formatLedgerAmount(loan.principalPaidPaise, amountsHidden)}",
                                 style = MaterialTheme.typography.labelLarge.tabular(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -1672,7 +1590,7 @@ private fun LoanHistoryDialog(
                             )
                         }
                         Text(
-                            "Remaining: ${money(loan.currentOutstandingPaise)}",
+                            "Remaining: ${formatLedgerAmount(loan.currentOutstandingPaise, amountsHidden)}",
                             style = MaterialTheme.typography.bodySmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1723,7 +1641,7 @@ private fun LoanHistoryDialog(
                                     )
                                 }
                                 Text(
-                                    money(tx.amountPaise),
+                                    formatLedgerAmount(tx.amountPaise, amountsHidden),
                                     style = MaterialTheme.typography.titleSmall.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -1749,147 +1667,155 @@ private fun LoanHistoryDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LoanRepaySheet(
     loan: LoanEntity,
     accounts: List<AccountEntity>,
+    amountsHidden: Boolean,
     onDismiss: () -> Unit,
     onRepay: (Long, Long) -> Unit,
 ) {
     val haptics = rememberSpendTrackHaptics()
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-    )
     var repayment by remember(loan.id) { mutableStateOf("") }
     val paymentAccounts = remember(accounts) { accounts.filterNot { it.isCreditCard || it.isSliceAtom } }
     var selectedAccountIndex by remember(paymentAccounts) { mutableIntStateOf(0) }
     var accountMenuExpanded by remember { mutableStateOf(false) }
     val selectedAccount = paymentAccounts.getOrNull(selectedAccountIndex)
-    val repaymentPaise = (parsePaise(repayment) ?: 0L).coerceAtMost(loan.currentOutstandingPaise)
+    val parsedRepaymentPaise = parsePaise(repayment)
+    val repaymentPaise = (parsedRepaymentPaise ?: 0L).coerceAtMost(loan.currentOutstandingPaise)
+    val emiTargetPaise = loan.emiPaise.coerceAtMost(loan.currentOutstandingPaise)
+    val showUseEmi = loan.emiPaise > 0L &&
+        loan.currentOutstandingPaise > 0L &&
+        parsedRepaymentPaise != emiTargetPaise
+    val invalidAmount = repayment.isNotBlank() && (parsedRepaymentPaise == null || parsedRepaymentPaise <= 0L)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.extraExtraLarge,
+    LedgerExpressiveModalSheet(
+        title = "Record Repayment",
+        subtitle = loan.name,
+        onDismiss = onDismiss,
+        closeContentDescription = "Close repayment sheet",
+        modifier = Modifier.testTag("LoanRepaySheet"),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        SpendTrackTonalTextField(
+            value = repayment,
+            onValueChange = { repayment = it },
+            label = "Principal repayment",
+            prefixText = "₹",
+            placeholder = if (loan.emiPaise > 0L) "EMI: ${formatPaiseInput(loan.emiPaise)}" else null,
+            supportingText = if (invalidAmount) "Enter an amount greater than ₹0.00." else null,
+            isError = invalidAmount,
+            shape = LedgerInputShape,
+            trailingContent = if (showUseEmi) {
+                {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.selection()
+                            repayment = formatPaiseInput(emiTargetPaise)
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .defaultMinSize(minHeight = 40.dp),
+                    ) {
+                        Text("Use EMI", maxLines = 1, softWrap = false)
+                    }
+                }
+            } else null,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done,
+            ),
+            singleLine = true,
+        )
+
+        if (paymentAccounts.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth()) {
+                SpendTrackTonalSelectionField(
+                    label = "Pay from",
+                    value = selectedAccount?.name ?: "Select account",
+                    supportingText = selectedAccount?.let { acc ->
+                        if (amountsHidden) "Balance hidden" else "Balance: ${money(acc.balancePaise)}"
+                    },
+                    onClick = { accountMenuExpanded = true },
+                    shape = LedgerInputShape,
+                )
+                DropdownMenu(
+                    expanded = accountMenuExpanded,
+                    onDismissRequest = { accountMenuExpanded = false },
+                ) {
+                    paymentAccounts.forEachIndexed { index, acc ->
+                        val balanceText = if (amountsHidden) "₹••••" else money(acc.balancePaise)
+                        DropdownMenuItem(
+                            text = { Text("${acc.name} ($balanceText)") },
+                            onClick = {
+                                haptics.selection()
+                                selectedAccountIndex = index
+                                accountMenuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = "Add a non-credit-card account to record a repayment.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Surface(
+            shape = LedgerInputShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = spendTrackTonalBorder(),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Record Repayment",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = loan.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(onClick = { haptics.click(); onDismiss() }) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
-                }
-            }
-
-            OutlinedTextField(
-                value = repayment,
-                onValueChange = { repayment = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Principal repayment", maxLines = 1, softWrap = false) },
-                prefix = { Text("₹") },
-                placeholder = { if (loan.emiPaise > 0) Text("EMI: ${formatPaiseInput(loan.emiPaise)}") },
-                trailingIcon = if (loan.emiPaise > 0L && loan.currentOutstandingPaise > 0L && repayment.isBlank()) {
-                    {
-                        TextButton(
-                            onClick = {
-                                haptics.selection()
-                                repayment = formatPaiseInput(loan.emiPaise.coerceAtMost(loan.currentOutstandingPaise))
-                            }
-                        ) {
-                            Text("Use EMI")
-                        }
-                    }
-                } else null,
-                shape = MaterialTheme.shapes.medium,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-            )
-
-            if (paymentAccounts.isNotEmpty()) {
-                Box(Modifier.fillMaxWidth()) {
-                    ExpressiveSelectionField(
-                        label = "Pay from",
-                        value = selectedAccount?.name ?: "Select account",
-                        expanded = accountMenuExpanded,
-                        onClick = { accountMenuExpanded = true },
-                    )
-                    DropdownMenu(
-                        expanded = accountMenuExpanded,
-                        onDismissRequest = { accountMenuExpanded = false },
-                    ) {
-                        paymentAccounts.forEachIndexed { index, acc ->
-                            DropdownMenuItem(
-                                text = { Text("${acc.name} (${money(acc.balancePaise)})") },
-                                onClick = {
-                                    haptics.selection()
-                                    selectedAccountIndex = index
-                                    accountMenuExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
-            } else {
                 Text(
-                    text = "Add a non-credit-card account to record a repayment.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Outstanding: ${formatLedgerAmount(loan.currentOutstandingPaise, amountsHidden)}",
+                    style = MaterialTheme.typography.bodySmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-
-            Text(
-                text = "Outstanding: ${money(loan.currentOutstandingPaise)} · Paid: ${money(loan.principalPaidPaise)}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall.tabular(),
-            )
-
-            Button(
-                onClick = {
-                    selectedAccount?.let { acc ->
-                        if (repaymentPaise > 0L) {
-                            onRepay(acc.id, repaymentPaise)
-                        }
-                    }
-                },
-                enabled = repaymentPaise > 0L && selectedAccount != null && loan.currentOutstandingPaise > 0L,
-                shapes = ButtonDefaults.shapes(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-            ) {
                 Text(
-                    text = if (repaymentPaise > 0L) "Pay ${money(repaymentPaise)}" else "Pay",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "Paid: ${formatLedgerAmount(loan.principalPaidPaise, amountsHidden)}",
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+        }
+
+        Button(
+            onClick = {
+                selectedAccount?.let { acc ->
+                    if (repaymentPaise > 0L) {
+                        onRepay(acc.id, repaymentPaise)
+                    }
+                }
+            },
+            enabled = parsedRepaymentPaise != null && parsedRepaymentPaise > 0L && selectedAccount != null && loan.currentOutstandingPaise > 0L,
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp),
+        ) {
+            Text(
+                text = if (parsedRepaymentPaise != null && parsedRepaymentPaise > 0L) {
+                    "Pay ${money(repaymentPaise)}"
+                } else {
+                    "Pay"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -1982,127 +1908,85 @@ internal fun EditLoanScreen(
         )
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Edit Loan",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = { haptics.click(); onBack() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { haptics.click(); confirmDelete = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = "Delete loan",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                ),
+    LedgerFormScaffold(
+        title = "Edit Loan",
+        subtitle = loan.name,
+        saveButtonText = "Save Changes",
+        saveEnabled = canSaveDetails,
+        onBack = onBack,
+        onSave = {
+            haptics.confirm()
+            onSave(
+                loan.copy(
+                    name = name.trim(),
+                    originalPrincipalPaise = requireNotNull(parsedPrincipal),
+                    currentOutstandingPaise = requireNotNull(parsedPrincipal) - requireNotNull(parsedPaid),
+                    interestRateBps = requireNotNull(parsedInterestBps),
+                    emiPaise = requireNotNull(parsedEmi),
+                    nextDueEpochDay = dueEpochDay,
+                    remainingTenureMonths = parsedTenure.coerceAtLeast(0),
+                    principalPaidPaise = requireNotNull(parsedPaid),
+                    interestPaidPaise = requireNotNull(parsedInterestPaid),
+                    includeInNetWorth = includeInNetWorth,
+                )
             )
         },
-        bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                Button(
-                    onClick = {
-                        haptics.confirm()
-                        onSave(
-                            loan.copy(
-                                name = name.trim(),
-                                originalPrincipalPaise = requireNotNull(parsedPrincipal),
-                                currentOutstandingPaise = requireNotNull(parsedPrincipal) - requireNotNull(parsedPaid),
-                                interestRateBps = requireNotNull(parsedInterestBps),
-                                emiPaise = requireNotNull(parsedEmi),
-                                nextDueEpochDay = dueEpochDay,
-                                remainingTenureMonths = parsedTenure.coerceAtLeast(0),
-                                principalPaidPaise = requireNotNull(parsedPaid),
-                                interestPaidPaise = requireNotNull(parsedInterestPaid),
-                                includeInNetWorth = includeInNetWorth,
-                            )
-                        )
-                    },
-                    enabled = canSaveDetails,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .height(52.dp),
-                ) {
-                    Text(
-                        text = "Save Changes",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+        trailingHeaderContent = {
+            val deleteInteraction = remember { MutableInteractionSource() }
+            FilledTonalIconButton(
+                onClick = { haptics.click(); confirmDelete = true },
+                shapes = IconButtonDefaults.shapes(),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                interactionSource = deleteInteraction,
+                modifier = Modifier
+                    .size(48.dp)
+                    .pressScale(deleteInteraction, targetScale = SpendTrackMotion.ScaleIcon),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete loan",
+                )
             }
         },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ExpressiveSettingsSectionHeader("Details")
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Loan name", maxLines = 1, softWrap = false) },
-                shape = MaterialTheme.shapes.medium,
-                singleLine = true,
-            )
-            ExpressiveSelectionField(
-                label = "Next due date",
-                value = formatDdMmmYyyy(dueEpochDay),
-                onClick = { showDatePicker = true },
-                leadingIcon = Icons.Rounded.CalendarToday,
-                leadingTint = MaterialTheme.colorScheme.primary,
-                trailingIcon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            )
+    ) {
+        ExpressiveSettingsSectionHeader("Details")
+        SpendTrackTonalTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = "Loan name",
+            shape = LedgerInputShape,
+            singleLine = true,
+        )
+        SpendTrackTonalDateField(
+            label = "Next due date",
+            dateText = formatDdMmmYyyy(dueEpochDay),
+            onClick = { showDatePicker = true },
+            shape = LedgerInputShape,
+        )
 
-            ExpressiveSettingsSectionHeader("Balance")
-            OutlinedTextField(
-                value = principalText,
-                onValueChange = { next ->
-                    principalText = next
-                    val nextPrincipal = parsePaise(next)
-                    val currentPaid = parsePaise(paidText)
-                    if (nextPrincipal != null && currentPaid != null && nextPrincipal >= 0L && currentPaid >= 0L && nextPrincipal >= currentPaid) {
-                        outstandingText = formatPaiseInput(nextPrincipal - currentPaid)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Total principal", maxLines = 1, softWrap = false) },
-                prefix = { Text("₹") },
-                shape = MaterialTheme.shapes.medium,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
+        ExpressiveSettingsSectionHeader("Balance")
+        SpendTrackTonalTextField(
+            value = principalText,
+            onValueChange = { next ->
+                principalText = next
+                val nextPrincipal = parsePaise(next)
+                val currentPaid = parsePaise(paidText)
+                if (nextPrincipal != null && currentPaid != null && nextPrincipal >= 0L && currentPaid >= 0L && nextPrincipal >= currentPaid) {
+                    outstandingText = formatPaiseInput(nextPrincipal - currentPaid)
+                }
+            },
+            label = "Total principal",
+            prefixText = "₹",
+            shape = LedgerInputShape,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+        )
+        LedgerResponsiveFieldPair(
+            first = { fieldMod ->
+                SpendTrackTonalTextField(
                     value = paidText,
                     onValueChange = { next ->
                         paidText = next
@@ -2112,14 +1996,16 @@ internal fun EditLoanScreen(
                             outstandingText = formatPaiseInput((currentPrincipal - nextPaid).coerceAtLeast(0L))
                         }
                     },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Paid so far", maxLines = 1, softWrap = false) },
-                    prefix = { Text("₹") },
-                    shape = MaterialTheme.shapes.medium,
+                    modifier = fieldMod,
+                    label = "Paid so far",
+                    prefixText = "₹",
+                    shape = LedgerInputShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-                OutlinedTextField(
+            },
+            second = { fieldMod ->
+                SpendTrackTonalTextField(
                     value = outstandingText,
                     onValueChange = { next ->
                         outstandingText = next
@@ -2129,114 +2015,91 @@ internal fun EditLoanScreen(
                             paidText = formatPaiseInput((currentPrincipal - nextOut).coerceAtLeast(0L))
                         }
                     },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Outstanding", maxLines = 1, softWrap = false) },
-                    prefix = { Text("₹") },
-                    shape = MaterialTheme.shapes.medium,
+                    modifier = fieldMod,
+                    label = "Outstanding",
+                    prefixText = "₹",
+                    shape = LedgerInputShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-            }
+            },
+        )
 
-            ExpressiveSettingsSectionHeader("Terms")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
+        ExpressiveSettingsSectionHeader("Terms")
+        LedgerResponsiveFieldPair(
+            first = { fieldMod ->
+                SpendTrackTonalTextField(
                     value = emiText,
                     onValueChange = { emiText = it },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("EMI", maxLines = 1, softWrap = false) },
-                    prefix = { Text("₹") },
-                    shape = MaterialTheme.shapes.medium,
+                    modifier = fieldMod,
+                    label = "EMI",
+                    prefixText = "₹",
+                    shape = LedgerInputShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-                OutlinedTextField(
+            },
+            second = { fieldMod ->
+                SpendTrackTonalTextField(
                     value = tenureText,
                     onValueChange = { tenureText = it.filter(Char::isDigit) },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Tenure (mo)", maxLines = 1, softWrap = false) },
-                    shape = MaterialTheme.shapes.medium,
+                    modifier = fieldMod,
+                    label = "Tenure (mo)",
+                    shape = LedgerInputShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                 )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
+            },
+        )
+        LedgerResponsiveFieldPair(
+            first = { fieldMod ->
+                SpendTrackTonalTextField(
                     value = interestRateText,
                     onValueChange = { interestRateText = it },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Interest (%)", maxLines = 1, softWrap = false) },
-                    shape = MaterialTheme.shapes.medium,
+                    modifier = fieldMod,
+                    label = "Interest (%)",
+                    shape = LedgerInputShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-                OutlinedTextField(
+            },
+            second = { fieldMod ->
+                SpendTrackTonalTextField(
                     value = interestPaidText,
                     onValueChange = { interestPaidText = it },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Interest paid", maxLines = 1, softWrap = false) },
-                    prefix = { Text("₹") },
-                    shape = MaterialTheme.shapes.medium,
+                    modifier = fieldMod,
+                    label = "Interest paid",
+                    prefixText = "₹",
+                    shape = LedgerInputShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-            }
+            },
+        )
 
-            ExpressiveSettingsSectionHeader("Settings")
-            val switchInteraction = remember { MutableInteractionSource() }
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.large)
-                    .toggleable(
-                        value = includeInNetWorth,
-                        interactionSource = switchInteraction,
-                        indication = LocalIndication.current,
-                        role = Role.Switch,
-                        onValueChange = {
-                            haptics.selection()
-                            includeInNetWorth = it
-                        },
-                    ),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Include in net worth",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    )
-                    Switch(
-                        checked = includeInNetWorth,
-                        onCheckedChange = null,
-                    )
-                }
-            }
+        ExpressiveSettingsSectionHeader("Settings")
+        SpendTrackTonalSwitchCard(
+            title = "Include in net worth",
+            checked = includeInNetWorth,
+            onCheckedChange = { includeInNetWorth = it },
+            shape = LedgerInputShape,
+        )
+        Text(
+            text = "Updates loan details only. Existing transactions and account balances will not change.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
+        if (editValidationError != null) {
             Text(
-                text = "Updates loan details only. Existing transactions and account balances will not change.",
+                text = editValidationError,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-
-            if (editValidationError != null) {
-                Text(
-                    text = editValidationError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
         }
+        Spacer(Modifier.padding(bottom = 8.dp))
     }
 
     if (showDatePicker) {
@@ -2269,6 +2132,7 @@ internal fun EditLoanScreen(
 @Composable
 private fun OwedManageDialog(
     owed: OwedEntity,
+    amountsHidden: Boolean,
     onDismiss: () -> Unit,
     onSave: (OwedEntity) -> Unit,
     onDelete: () -> Unit,
@@ -2289,7 +2153,8 @@ private fun OwedManageDialog(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    shape = MaterialTheme.shapes.large
+                    shape = LedgerCardShape,
+                    border = spendTrackTonalBorder(),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -2301,13 +2166,13 @@ private fun OwedManageDialog(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = money(owed.amountPaise),
+                            text = formatLedgerAmount(owed.amountPaise, amountsHidden),
                             style = MaterialTheme.typography.titleLarge.tabular(),
                             fontWeight = FontWeight.Bold
                         )
                         if (owed.repaidAmountPaise > 0) {
                             Text(
-                                text = "Already repaid: ${money(owed.repaidAmountPaise)}",
+                                text = "Already repaid: ${formatLedgerAmount(owed.repaidAmountPaise, amountsHidden)}",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2315,21 +2180,19 @@ private fun OwedManageDialog(
                     }
                 }
 
-                OutlinedTextField(
+                SpendTrackTonalTextField(
                     value = person,
                     onValueChange = { person = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Person") },
-                    shape = MaterialTheme.shapes.medium,
-                    singleLine = true
+                    label = "Person",
+                    shape = LedgerInputShape,
+                    singleLine = true,
                 )
-                OutlinedTextField(
+                SpendTrackTonalTextField(
                     value = note,
                     onValueChange = { note = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Note") },
-                    shape = MaterialTheme.shapes.medium,
-                    singleLine = true
+                    label = "Note",
+                    shape = LedgerInputShape,
+                    singleLine = true,
                 )
 
                 if (owed.amountPaise > 0 && onOpenSettle != null) {
@@ -2339,7 +2202,9 @@ private fun OwedManageDialog(
                             onOpenSettle()
                         },
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -2383,6 +2248,7 @@ private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
 private fun SettleOwedDialog(
     owed: OwedEntity,
     accounts: List<AccountEntity> = emptyList(),
+    amountsHidden: Boolean = false,
     personSummary: PersonLedgerSummary? = null,
     transactions: List<TransactionEntity> = emptyList(),
     linkedTransactionIds: Set<Long> = emptySet(),
@@ -2402,6 +2268,7 @@ private fun SettleOwedDialog(
         maxAmountPaise = owed.amountPaise,
         isIncoming = isIncoming,
         accounts = accounts,
+        amountsHidden = amountsHidden,
         itemKey = "owed_${owed.id}",
         personSummary = personSummary,
         transactions = transactions,
@@ -2413,7 +2280,7 @@ private fun SettleOwedDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettleBalanceBottomSheet(
     title: String,
@@ -2421,6 +2288,7 @@ private fun SettleBalanceBottomSheet(
     maxAmountPaise: Long,
     isIncoming: Boolean,
     accounts: List<AccountEntity>,
+    amountsHidden: Boolean,
     itemKey: Any,
     personSummary: PersonLedgerSummary? = null,
     transactions: List<TransactionEntity> = emptyList(),
@@ -2432,10 +2300,7 @@ private fun SettleBalanceBottomSheet(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-    )
+    val colors = MaterialTheme.colorScheme
     val canLinkExisting = onLinkExisting != null && personSummary != null && personSummary.netDirection != null
     var activeTab by remember(itemKey) { mutableStateOf(SettleUpTab.RECORD_NEW) }
 
@@ -2449,7 +2314,9 @@ private fun SettleBalanceBottomSheet(
 
     var amountText by remember(itemKey) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
     var roundOffEnabled by remember(itemKey) { mutableStateOf(false) }
-    val enteredPaise = parsePaise(amountText) ?: 0L
+    val parsedEnteredPaise = parsePaise(amountText)
+    val enteredPaise = parsedEnteredPaise ?: 0L
+    val invalidAmount = amountText.isNotBlank() && (parsedEnteredPaise == null || parsedEnteredPaise <= 0L)
     val roundOffUi = SettlementRoundOffPolicy.computeSettleUpUiState(
         pendingPaise = maxAmountPaise,
         enteredPaise = enteredPaise,
@@ -2458,13 +2325,12 @@ private fun SettleBalanceBottomSheet(
     )
     val diffPaise = roundOffUi.diffPaise
     val differsFromPending = roundOffUi.differsFromPending
-    val isOverpayment = roundOffUi.isOverpayment
     val effectiveRoundOff = roundOffUi.effectiveToggleEnabled
     val isToggleLocked = roundOffUi.isToggleLocked
     val isSmallDiffSuggestion = roundOffUi.isSmallDiffSuggested
     val isLargeGapWarning = roundOffUi.showLargeGapWarning
     val isRoundOffExpense = roundOffUi.isRoundOffExpense
-    val canConfirmRecordNew = enteredPaise > 0L && selectedAccount != null
+    val canConfirmRecordNew = parsedEnteredPaise != null && parsedEnteredPaise > 0L && selectedAccount != null
 
     var searchQuery by remember(itemKey) { mutableStateOf("") }
     var selectedTxId by remember(itemKey) { mutableStateOf<Long?>(null) }
@@ -2495,86 +2361,71 @@ private fun SettleBalanceBottomSheet(
     }
     val personOwedBalance = personSummary?.netAmountPaise ?: maxAmountPaise
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.extraExtraLarge
+    LedgerExpressiveModalSheet(
+        title = title,
+        subtitle = subtitle,
+        onDismiss = onDismiss,
+        closeContentDescription = "Close settle up sheet",
+        modifier = Modifier.testTag("SettleBalanceBottomSheet"),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
+        if (canLinkExisting) {
+            SpendTrackTonalConnectedSelector(
+                options = listOf(SettleUpTab.RECORD_NEW, SettleUpTab.LINK_EXISTING),
+                selected = activeTab,
+                onSelect = { activeTab = it },
+                label = { tab ->
+                    when (tab) {
+                        SettleUpTab.RECORD_NEW -> "Create New Entry"
+                        SettleUpTab.LINK_EXISTING -> "Link Existing Transaction"
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            )
+        }
+
+        if (activeTab == SettleUpTab.RECORD_NEW || !canLinkExisting) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
-                }
-            }
-
-            if (canLinkExisting) {
-                ExpressiveConnectedButtonGroup(
-                    options = listOf(SettleUpTab.RECORD_NEW, SettleUpTab.LINK_EXISTING),
-                    selected = activeTab,
-                    onSelect = { activeTab = it },
-                    label = { tab ->
-                        when (tab) {
-                            SettleUpTab.RECORD_NEW -> "Create New Entry"
-                            SettleUpTab.LINK_EXISTING -> "Link Existing Transaction"
-                        }
-                    },
-                    textStyle = MaterialTheme.typography.labelMedium,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (activeTab == SettleUpTab.RECORD_NEW || !canLinkExisting) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                OutlinedTextField(
+                SpendTrackTonalTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Start),
-                    label = { Text(if (isIncoming) "Amount received (₹)" else "Amount paid (₹)") },
-                    supportingText = { Text("Exact pending balance: ${money(maxAmountPaise)}") },
-                    trailingIcon = if (enteredPaise != maxAmountPaise) {
+                    label = if (isIncoming) "Amount received" else "Amount paid",
+                    prefixText = "₹",
+                    supportingText = if (invalidAmount) {
+                        "Enter a valid amount greater than ₹0.00."
+                    } else {
+                        "Exact pending balance: ${money(maxAmountPaise)}"
+                    },
+                    isError = invalidAmount,
+                    shape = LedgerInputShape,
+                    trailingContent = if (enteredPaise != maxAmountPaise) {
                         {
-                            TextButton(
+                            FilledTonalButton(
                                 onClick = {
                                     haptics.selection()
                                     amountText = formatPaiseInput(maxAmountPaise)
                                     roundOffEnabled = false
-                                }
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .defaultMinSize(minHeight = 40.dp),
                             ) {
-                                Text("Exact")
+                                Text("Exact", maxLines = 1, softWrap = false)
                             }
                         }
                     } else null,
-                    shape = MaterialTheme.shapes.medium,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                    singleLine = true,
                 )
 
                 AnimatedVisibility(
@@ -2583,64 +2434,69 @@ private fun SettleBalanceBottomSheet(
                     exit = SpendTrackMotion.expandExit(reducedMotion),
                 ) {
                     val toggleCardBg = when {
-                        isSmallDiffSuggestion -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-                        else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        isSmallDiffSuggestion -> colors.primaryContainer.copy(alpha = 0.42f)
+                        else -> colors.surfaceContainerLow
                     }
                     val toggleBorder = if (isSmallDiffSuggestion) {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                    } else null
+                        BorderStroke(1.dp, colors.primary.copy(alpha = 0.55f))
+                    } else {
+                        spendTrackTonalBorder()
+                    }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
-                        shape = MaterialTheme.shapes.large,
+                        shape = LedgerInputShape,
                         colors = CardDefaults.cardColors(containerColor = toggleCardBg),
-                        border = toggleBorder
+                        border = toggleBorder,
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clickable(enabled = !isToggleLocked) {
                                         haptics.selection()
                                         roundOffEnabled = !roundOffEnabled
                                     },
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(
-                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     if (isToggleLocked) {
                                         Surface(
-                                            shape = RoundedCornerShape(100),
-                                            color = MaterialTheme.colorScheme.tertiaryContainer
+                                            shape = CircleShape,
+                                            color = colors.tertiaryContainer,
                                         ) {
                                             Text(
                                                 text = "Auto-enabled · Overpayment",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                color = colors.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                             )
                                         }
                                     } else if (isSmallDiffSuggestion) {
                                         Surface(
-                                            shape = RoundedCornerShape(100),
-                                            color = MaterialTheme.colorScheme.primaryContainer
+                                            shape = CircleShape,
+                                            color = colors.primaryContainer,
                                         ) {
                                             Text(
                                                 text = "Suggested · Small difference",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                color = colors.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                             )
                                         }
                                     }
@@ -2648,18 +2504,13 @@ private fun SettleBalanceBottomSheet(
                                         text = "Mark as fully settled (round off ${money(diffPaise)})",
                                         style = MaterialTheme.typography.titleSmall.tabular(),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = colors.onSurface,
                                     )
                                 }
-                                Switch(
+                                ExpressiveSwitch(
                                     checked = effectiveRoundOff,
                                     enabled = !isToggleLocked,
-                                    onCheckedChange = {
-                                        if (!isToggleLocked) {
-                                            haptics.selection()
-                                            roundOffEnabled = it
-                                        }
-                                    }
+                                    onCheckedChange = null,
                                 )
                             }
 
@@ -2667,38 +2518,38 @@ private fun SettleBalanceBottomSheet(
                                 val roundOffKind = if (isRoundOffExpense) "Expense" else "Income"
                                 val accountLabel = selectedAccount?.name ?: "Account"
                                 Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                    modifier = Modifier.fillMaxWidth()
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.surface.copy(alpha = 0.72f),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
                                         text = "Logs ${formatIndianTrimmedMoney(enteredPaise)} to $accountLabel + ${formatIndianTrimmedMoney(diffPaise)} $roundOffKind (${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}). Balance becomes ₹0.",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(10.dp)
+                                        color = colors.onSurface,
+                                        modifier = Modifier.padding(10.dp),
                                     )
                                 }
                                 if (isLargeGapWarning) {
                                     Surface(
-                                        shape = MaterialTheme.shapes.medium,
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        modifier = Modifier.fillMaxWidth()
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = colors.errorContainer,
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(10.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.WarningAmber,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                modifier = Modifier.size(18.dp)
+                                                tint = colors.onErrorContainer,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                             Text(
                                                 text = "Large difference (${money(diffPaise)}): verify you intend to write off this full balance rather than record a partial settlement.",
                                                 style = MaterialTheme.typography.bodySmall.tabular(),
-                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                                color = colors.onErrorContainer,
                                             )
                                         }
                                     }
@@ -2710,233 +2561,304 @@ private fun SettleBalanceBottomSheet(
 
                 if (eligibleAccounts.isNotEmpty()) {
                     Box(Modifier.fillMaxWidth()) {
-                        ExpressiveSelectionField(
+                        SpendTrackTonalSelectionField(
                             label = if (isIncoming) "Deposit to" else "Pay from",
                             value = selectedAccount?.name ?: "Select account",
-                            expanded = accountMenuExpanded,
-                            onClick = { accountMenuExpanded = true }
+                            supportingText = selectedAccount?.let { acc ->
+                                if (amountsHidden) "Balance hidden" else "Balance: ${money(acc.balancePaise)}"
+                            },
+                            onClick = { accountMenuExpanded = true },
+                            shape = LedgerInputShape,
                         )
                         DropdownMenu(
                             expanded = accountMenuExpanded,
-                            onDismissRequest = { accountMenuExpanded = false }
+                            onDismissRequest = { accountMenuExpanded = false },
                         ) {
                             eligibleAccounts.forEachIndexed { index, acc ->
+                                val balanceText = if (amountsHidden) "₹••••" else money(acc.balancePaise)
                                 DropdownMenuItem(
-                                    text = { Text("${acc.name} (${money(acc.balancePaise)})") },
+                                    text = { Text("${acc.name} ($balanceText)") },
                                     onClick = {
                                         haptics.selection()
                                         selectedAccountIndex = index
                                         accountMenuExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        val account = selectedAccount
-                        if (enteredPaise > 0L && account != null) {
-                            haptics.confirm()
-                            if (differsFromPending && effectiveRoundOff) {
-                                onSettleWithRoundOff(enteredPaise, account.id)
-                            } else {
-                                onSettle(enteredPaise, account.id)
-                            }
-                        }
-                    },
-                    enabled = canConfirmRecordNew,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth().height(50.dp)
-                ) {
-                    Text(
-                        if (differsFromPending && effectiveRoundOff) {
-                            "Confirm & Round off (${money(enteredPaise)})"
-                        } else {
-                            "Confirm (${money(enteredPaise)})"
-                        }
-                    )
-                }
-                }
-            } else {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search recent transactions (last 90 days)") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = if (searchQuery.isNotBlank()) {
-                        {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear search")
-                            }
-                        }
-                    } else null,
-                    shape = MaterialTheme.shapes.medium,
-                    singleLine = true
-                )
-
-                if (filteredEligibleTransactions.isEmpty()) {
-                    ExpressiveEmptyStateCard(
-                        title = "No eligible transactions",
-                        message = if (isIncoming) {
-                            "No unlinked Income transactions found in the last 90 days."
-                        } else {
-                            "No unlinked Expense transactions found in the last 90 days."
-                        },
-                        icon = Icons.Outlined.Link
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredEligibleTransactions, key = { it.transaction.id }) { candidate ->
-                            val tx = candidate.transaction
-                            val acc = accountMap[tx.accountId]
-                            val isSelected = selectedTxId == tx.id
-                            val isOver = tx.amountPaise > personOwedBalance
-                            val accDisplay = acc?.let {
-                                if (it.maskedNumber.isNotBlank()) "${it.name} - ${it.maskedNumber.takeLast(4)}" else it.name
-                            } ?: "Account"
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        haptics.selection()
-                                        selectedTxId = tx.id
                                     },
-                                shape = MaterialTheme.shapes.large,
-                                border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isSelected) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    }
                                 )
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = tx.description.ifBlank { "Transaction" },
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (candidate.isExactAmountMatch || candidate.isBestMatch) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(100),
-                                                    color = MaterialTheme.colorScheme.primaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = if (candidate.isExactAmountMatch) "Exact Match" else "Best Match",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = if (isIncoming) "+${money(tx.amountPaise)}" else "−${money(tx.amountPaise)}",
-                                            style = MaterialTheme.typography.titleSmall.tabular(),
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isIncoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Text(
-                                        text = "$accDisplay · ${formatDdMmmYyyy(tx.dateEpochDay)}",
-                                        style = MaterialTheme.typography.bodySmall.tabular(),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val preview = when {
-                                        isOver -> "Exceeds balance by ${money(tx.amountPaise - personOwedBalance)}"
-                                        tx.amountPaise == personOwedBalance -> "Fully settles balance"
-                                        else -> "Remaining after link: ${money(personOwedBalance - tx.amountPaise)}"
-                                    }
-                                    Text(
-                                        text = preview,
-                                        style = MaterialTheme.typography.labelSmall.tabular(),
-                                        color = if (isOver) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
-                                    )
-                                }
                             }
                         }
                     }
                 }
+            }
 
-                if (selectedCandidate != null && selectedCandidate.transaction.amountPaise > personOwedBalance) {
-                    val overPaise = selectedCandidate.transaction.amountPaise - personOwedBalance
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.errorContainer
-                    ) {
-                        Row(
+            Button(
+                onClick = {
+                    val account = selectedAccount
+                    if (enteredPaise > 0L && account != null) {
+                        haptics.confirm()
+                        if (differsFromPending && effectiveRoundOff) {
+                            onSettleWithRoundOff(enteredPaise, account.id)
+                        } else {
+                            onSettle(enteredPaise, account.id)
+                        }
+                    }
+                },
+                enabled = canConfirmRecordNew,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp),
+            ) {
+                Text(
+                    if (differsFromPending && effectiveRoundOff) {
+                        "Confirm & Round off (${money(enteredPaise)})"
+                    } else {
+                        "Confirm (${money(enteredPaise)})"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = colors.surfaceContainer,
+                border = spendTrackTonalBorder(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search recent transactions (last 90 days)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                            cursorBrush = SolidColor(colors.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .semantics { contentDescription = "Search recent transactions (last 90 days)" },
+                        )
+                    }
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.WarningAmber,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Warning: ${money(selectedCandidate.transaction.amountPaise)} exceeds the current owed balance of ${money(personOwedBalance)} by ${money(overPaise)}.",
-                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                 }
+            }
 
-                Button(
-                    onClick = {
-                        selectedCandidate?.let { candidate ->
-                            haptics.confirm()
-                            onLinkExisting(candidate.transaction.id)
-                        }
+            if (filteredEligibleTransactions.isEmpty()) {
+                ExpressiveEmptyStateCard(
+                    title = "No eligible transactions",
+                    message = if (isIncoming) {
+                        "No unlinked Income transactions found in the last 90 days."
+                    } else {
+                        "No unlinked Expense transactions found in the last 90 days."
                     },
-                    enabled = selectedCandidate != null,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                    icon = Icons.Outlined.Link,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        if (selectedCandidate != null) {
-                            "Link & Settle ${money(selectedCandidate.transaction.amountPaise)}"
-                        } else {
-                            "Select a transaction to link"
+                    items(filteredEligibleTransactions, key = { it.transaction.id }) { candidate ->
+                        val tx = candidate.transaction
+                        val acc = accountMap[tx.accountId]
+                        val isSelected = selectedTxId == tx.id
+                        val isOver = tx.amountPaise > personOwedBalance
+                        val accDisplay = acc?.let {
+                            if (it.maskedNumber.isNotBlank()) "${it.name} - ${it.maskedNumber.takeLast(4)}" else it.name
+                        } ?: "Account"
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(LedgerInputShape)
+                                .clickable(role = Role.Button) {
+                                    haptics.selection()
+                                    selectedTxId = tx.id
+                                },
+                            shape = LedgerInputShape,
+                            border = if (isSelected) BorderStroke(2.dp, colors.primary) else spendTrackTonalBorder(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) {
+                                    colors.primaryContainer.copy(alpha = 0.35f)
+                                } else {
+                                    colors.surfaceContainerLow
+                                }
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = tx.description.ifBlank { "Transaction" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (candidate.isExactAmountMatch || candidate.isBestMatch) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = colors.primaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = if (candidate.isExactAmountMatch) "Exact Match" else "Best Match",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isIncoming) {
+                                                "+${formatLedgerAmount(tx.amountPaise, amountsHidden)}"
+                                            } else {
+                                                "−${formatLedgerAmount(tx.amountPaise, amountsHidden)}"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall.tabular(),
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isIncoming) colors.primary else colors.onSurface,
+                                        )
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "$accDisplay · ${formatDdMmmYyyy(tx.dateEpochDay)}",
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val preview = when {
+                                    isOver -> "Exceeds balance by ${formatLedgerAmount(tx.amountPaise - personOwedBalance, amountsHidden)}"
+                                    tx.amountPaise == personOwedBalance -> "Fully settles balance"
+                                    else -> "Remaining after link: ${formatLedgerAmount(personOwedBalance - tx.amountPaise, amountsHidden)}"
+                                }
+                                Text(
+                                    text = preview,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = if (isOver) colors.error else colors.secondary,
+                                )
+                            }
                         }
-                    )
+                    }
                 }
+            }
+
+            if (selectedCandidate != null && selectedCandidate.transaction.amountPaise > personOwedBalance) {
+                val overPaise = selectedCandidate.transaction.amountPaise - personOwedBalance
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.errorContainer,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = colors.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Warning: ${money(selectedCandidate.transaction.amountPaise)} exceeds the current owed balance of ${money(personOwedBalance)} by ${money(overPaise)}.",
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = colors.onErrorContainer,
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    selectedCandidate?.let { candidate ->
+                        haptics.confirm()
+                        onLinkExisting(candidate.transaction.id)
+                    }
+                },
+                enabled = selectedCandidate != null,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp),
+            ) {
+                Text(
+                    if (selectedCandidate != null) {
+                        "Link & Settle ${money(selectedCandidate.transaction.amountPaise)}"
+                    } else {
+                        "Select a transaction to link"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -2945,22 +2867,23 @@ private fun SettleBalanceBottomSheet(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LoanOwedActionDialog(onLoan: () -> Unit, onOwed: () -> Unit, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = MaterialTheme.shapes.extraExtraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp,
-            shadowElevation = 16.dp,
-        ) {
-            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Add Entry", style = MaterialTheme.typography.headlineSmall)
-                    ActionIcon(Icons.Default.Close, "Close", onClick = onDismiss)
-                }
-                ExpressiveActionCard("Loan", "Track a loan balance & EMIs", onLoan)
-                ExpressiveActionCard("Personal Owed", "Track money shared between people", onOwed)
-            }
-        }
+    LedgerExpressiveModalSheet(
+        title = "Add Entry",
+        subtitle = "Choose what to track in your Ledger",
+        onDismiss = onDismiss,
+        closeContentDescription = "Close add entry chooser",
+        modifier = Modifier.testTag("LoanOwedChooserSheet"),
+    ) {
+        ExpressiveActionCard(
+            title = "Loan",
+            detail = "Track a loan balance & EMIs",
+            onClick = onLoan,
+        )
+        ExpressiveActionCard(
+            title = "Personal Owed",
+            detail = "Track money shared between people",
+            onClick = onOwed,
+        )
     }
 }
 
@@ -2970,43 +2893,47 @@ private fun ExpressiveActionCard(title: String, detail: String, onClick: () -> U
     val haptics = rememberSpendTrackHaptics()
     val interaction = remember { MutableInteractionSource() }
     val isLoan = title == "Loan"
+    val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 72.dp)
             .pressScale(interaction)
-            .clip(MaterialTheme.shapes.extraLarge)
-            .clickable(interactionSource = interaction, indication = null) {
+            .clip(LedgerCardShape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                 haptics.click()
                 onClick()
             },
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        tonalElevation = 2.dp,
+        shape = LedgerCardShape,
+        color = colors.surfaceContainerLow,
+        border = spendTrackTonalBorder(),
     ) {
         Row(
-            Modifier.padding(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             ExpressiveTonalIconBadge(
                 icon = if (isLoan) Icons.Rounded.AccountBalance else Icons.Outlined.People,
                 contentDescription = null,
-                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                contentColor = MaterialTheme.colorScheme.primary,
+                containerColor = if (isLoan) colors.primaryContainer else colors.secondaryContainer,
+                contentColor = if (isLoan) colors.onPrimaryContainer else colors.onSecondaryContainer,
                 polygon = if (isLoan) MaterialShapes.Cookie9Sided else MaterialShapes.Clover4Leaf,
                 size = 46.dp,
                 iconSize = 22.dp
             )
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.onSurface)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.onSurfaceVariant)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddLoanScreen(onBack: () -> Unit, onSave: (LoanEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
@@ -3019,77 +2946,174 @@ internal fun AddLoanScreen(onBack: () -> Unit, onSave: (LoanEntity) -> Unit) {
     var includeNetWorth by remember { mutableStateOf(true) }
     var dueEpochDay by remember { mutableLongStateOf(LocalDate.now().plusMonths(1).toEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
+
     val principalPaise = parsePaise(principal)
     val outstandingPaise = parsePaise(outstanding)
     val emiPaise = parsePaise(emi)
     val rateBps = parsePercentBps(interest)
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(8.dp))
-        ExpressiveScreenHeader(
-            title = "Add loan",
-            subtitle = "Track principal, EMI & payoff progress",
-            onBack = onBack
+    val addValidationError = when {
+        principal.isNotBlank() && (principalPaise == null || principalPaise <= 0L) ->
+            "Original principal must be greater than ₹0.00."
+        outstanding.isNotBlank() && (outstandingPaise == null || outstandingPaise < 0L) ->
+            "Current outstanding cannot be negative."
+        emi.isNotBlank() && (emiPaise == null || emiPaise < 0L) ->
+            "EMI cannot be negative."
+        interest.trim().startsWith("-") || (interest.isNotBlank() && rateBps == null) ->
+            "Interest rate cannot be negative."
+        else -> null
+    }
+    val canSave = name.isNotBlank() &&
+        principalPaise != null && principalPaise > 0L &&
+        outstandingPaise != null && outstandingPaise >= 0L &&
+        emiPaise != null && emiPaise >= 0L &&
+        rateBps != null && !interest.trim().startsWith("-")
+
+    LedgerFormScaffold(
+        title = "Add Loan",
+        subtitle = "Track principal, EMI & payoff progress",
+        saveButtonText = "Save Loan",
+        saveEnabled = canSave,
+        onBack = onBack,
+        onSave = {
+            haptics.confirm()
+            onSave(
+                LoanEntity(
+                    name = name.trim(),
+                    originalPrincipalPaise = requireNotNull(principalPaise),
+                    currentOutstandingPaise = requireNotNull(outstandingPaise),
+                    interestRateBps = requireNotNull(rateBps),
+                    emiPaise = requireNotNull(emiPaise),
+                    nextDueEpochDay = dueEpochDay,
+                    remainingTenureMonths = tenure.toIntOrNull() ?: 0,
+                    principalPaidPaise = (requireNotNull(principalPaise) - requireNotNull(outstandingPaise)).coerceAtLeast(0),
+                    interestPaidPaise = 0,
+                    includeInNetWorth = includeNetWorth,
+                )
+            )
+        },
+    ) {
+        ExpressiveSettingsSectionHeader("Details")
+        SpendTrackTonalTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = "Loan name",
+            shape = LedgerInputShape,
+            singleLine = true,
         )
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Loan name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-        OutlinedTextField(principal, { principal = it }, Modifier.fillMaxWidth(), label = { Text("Original principal (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-        OutlinedTextField(outstanding, { outstanding = it }, Modifier.fillMaxWidth(), label = { Text("Current outstanding (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(interest, { interest = it }, Modifier.weight(1f), label = { Text("Interest rate (%)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-            OutlinedTextField(tenure, { tenure = it }, Modifier.weight(1f), label = { Text("Tenure (mo)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-        }
-        OutlinedTextField(emi, { emi = it }, Modifier.fillMaxWidth(), label = { Text("EMI (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-        ExpressiveDateButton(
+        SpendTrackTonalDateField(
             label = "Next due date",
             dateText = formatDate(dueEpochDay),
-            onClick = { showDatePicker = true }
+            onClick = { showDatePicker = true },
+            shape = LedgerInputShape,
         )
-        Card(
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                Modifier.fillMaxWidth().clickable { haptics.selection(); includeNetWorth = !includeNetWorth }.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(includeNetWorth, { haptics.selection(); includeNetWorth = it })
-                Spacer(Modifier.width(4.dp))
-                Text("Include in net worth", style = MaterialTheme.typography.bodyLarge)
-            }
-        }
-        val saveInteraction = remember { MutableInteractionSource() }
-        Button(
-            onClick = {
-                haptics.confirm()
-                onSave(
-                    LoanEntity(
-                        name = name.trim(),
-                        originalPrincipalPaise = requireNotNull(principalPaise),
-                        currentOutstandingPaise = requireNotNull(outstandingPaise),
-                        interestRateBps = requireNotNull(rateBps),
-                        emiPaise = requireNotNull(emiPaise),
-                        nextDueEpochDay = dueEpochDay,
-                        remainingTenureMonths = tenure.toIntOrNull() ?: 0,
-                        principalPaidPaise = (requireNotNull(principalPaise) - requireNotNull(outstandingPaise)).coerceAtLeast(0),
-                        interestPaidPaise = 0,
-                        includeInNetWorth = includeNetWorth
-                    )
+
+        ExpressiveSettingsSectionHeader("Balance")
+        LedgerResponsiveFieldPair(
+            first = { fieldMod ->
+                SpendTrackTonalTextField(
+                    value = principal,
+                    onValueChange = { principal = it },
+                    modifier = fieldMod,
+                    label = "Original principal",
+                    prefixText = "₹",
+                    shape = LedgerInputShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
                 )
             },
-            enabled = name.isNotBlank() && principalPaise != null && principalPaise > 0L &&
-                outstandingPaise != null && outstandingPaise >= 0L && emiPaise != null && rateBps != null,
-            shapes = ButtonDefaults.shapes(),
-            interactionSource = saveInteraction,
-            modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(saveInteraction)
-        ) { Text("Save Loan") }
+            second = { fieldMod ->
+                SpendTrackTonalTextField(
+                    value = outstanding,
+                    onValueChange = { outstanding = it },
+                    modifier = fieldMod,
+                    label = "Current outstanding",
+                    prefixText = "₹",
+                    shape = LedgerInputShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
+            },
+        )
+
+        ExpressiveSettingsSectionHeader("Terms")
+        LedgerResponsiveFieldPair(
+            first = { fieldMod ->
+                SpendTrackTonalTextField(
+                    value = interest,
+                    onValueChange = { interest = it },
+                    modifier = fieldMod,
+                    label = "Interest rate (%)",
+                    shape = LedgerInputShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
+            },
+            second = { fieldMod ->
+                SpendTrackTonalTextField(
+                    value = tenure,
+                    onValueChange = { tenure = it.filter(Char::isDigit) },
+                    modifier = fieldMod,
+                    label = "Tenure (mo)",
+                    shape = LedgerInputShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                )
+            },
+        )
+        SpendTrackTonalTextField(
+            value = emi,
+            onValueChange = { emi = it },
+            label = "EMI",
+            prefixText = "₹",
+            shape = LedgerInputShape,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+        )
+
+        ExpressiveSettingsSectionHeader("Settings")
+        SpendTrackTonalSwitchCard(
+            title = "Include in net worth",
+            checked = includeNetWorth,
+            onCheckedChange = { includeNetWorth = it },
+            shape = LedgerInputShape,
+        )
+        if (addValidationError != null) {
+            Text(
+                text = addValidationError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        Spacer(Modifier.padding(bottom = 8.dp))
     }
+
     if (showDatePicker) {
-        val pickerState = rememberDatePickerState(initialSelectedDateMillis = LocalDate.ofEpochDay(dueEpochDay).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
-        DatePickerDialog(onDismissRequest = { showDatePicker = false }, confirmButton = { TextButton({ haptics.confirm(); pickerState.selectedDateMillis?.let { dueEpochDay = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() }; showDatePicker = false }) { Text("OK") } }, dismissButton = { TextButton({ showDatePicker = false }) { Text("Cancel") } }) { DatePicker(state = pickerState) }
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = LocalDate.ofEpochDay(dueEpochDay).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics.confirm()
+                        pickerState.selectedDateMillis?.let {
+                            dueEpochDay = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                        }
+                        showDatePicker = false
+                    }
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AddOwedScreen(people: List<PersonEntity>, onBack: () -> Unit, onSave: (OwedEntity) -> Unit) {
     val haptics = rememberSpendTrackHaptics()
@@ -3097,46 +3121,92 @@ internal fun AddOwedScreen(people: List<PersonEntity>, onBack: () -> Unit, onSav
     var amount by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var owesMe by remember { mutableStateOf(true) }
-    var personMenu by remember { mutableStateOf(false) }
-    val paise = parsePaise(amount) ?: 0L
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(8.dp))
-        ExpressiveScreenHeader(
-            title = "Add owed entry",
-            subtitle = "Track shared IOUs and settlements",
-            onBack = onBack
-        )
-        Box(Modifier.fillMaxWidth()) {
-            ExpressiveSelectionField(
-                label = "Person",
-                value = person.ifBlank { "Choose person" },
-                expanded = personMenu,
-                onClick = { personMenu = true }
+    var showPersonSheet by remember { mutableStateOf(false) }
+
+    val parsedPaise = parsePaise(amount)
+    val paise = parsedPaise ?: 0L
+    val invalidAmount = amount.isNotBlank() && (parsedPaise == null || parsedPaise <= 0L)
+    val personOptions = remember(people) {
+        people.map { SearchableSheetOption(label = it.name) }
+    }
+    val selectedPersonIndex = remember(people, person) {
+        people.indexOfFirst { it.name == person }
+    }
+    val canSave = people.any { it.name == person } && paise > 0L
+
+    LedgerFormScaffold(
+        title = "Add Owed Entry",
+        subtitle = "Track shared IOUs and settlements",
+        saveButtonText = "Save Entry",
+        saveEnabled = canSave,
+        onBack = onBack,
+        onSave = {
+            haptics.confirm()
+            onSave(
+                OwedEntity(
+                    personName = person,
+                    amountPaise = paise,
+                    direction = if (owesMe) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE,
+                    note = note.trim(),
+                )
             )
-            DropdownMenu(expanded = personMenu, onDismissRequest = { personMenu = false }) {
-                people.forEach { entry ->
-                    DropdownMenuItem(text = { Text(entry.name) }, onClick = { haptics.selection(); person = entry.name; personMenu = false })
-                }
-            }
+        },
+    ) {
+        SpendTrackHeroAmountCard(
+            value = amount,
+            onValueChange = { amount = it },
+            label = "Amount (₹)",
+            shape = LedgerInputShape,
+        )
+        if (invalidAmount) {
+            Text(
+                text = "Enter an amount greater than ₹0.00.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
-        OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Amount (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-        OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-        ExpressiveConnectedButtonGroup(
+
+        SpendTrackTonalConnectedSelector(
             options = listOf(true, false),
             selected = owesMe,
             onSelect = { owesMe = it },
             label = { if (it) "Owes you" else "You owe" },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
         )
-        if (people.isEmpty()) Text("Add a person in Settings → Shared Expenses first.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.weight(1f))
-        val saveInteraction = remember { MutableInteractionSource() }
-        Button(
-            onClick = { haptics.confirm(); onSave(OwedEntity(personName = person, amountPaise = paise, direction = if (owesMe) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE, note = note.trim())) },
-            enabled = people.any { it.name == person } && paise > 0,
-            shapes = ButtonDefaults.shapes(),
-            interactionSource = saveInteraction,
-            modifier = Modifier.fillMaxWidth().height(52.dp).pressScale(saveInteraction)
-        ) { Text("Save Entry") }
+
+        SpendTrackTonalSelectionField(
+            label = "Person",
+            value = person.ifBlank { "Choose person" },
+            supportingText = if (people.isEmpty()) "Add a person in Settings → Shared Expenses first." else null,
+            enabled = people.isNotEmpty(),
+            onClick = { showPersonSheet = true },
+            shape = LedgerInputShape,
+        )
+
+        SpendTrackTonalTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = "Note",
+            placeholder = "Dinner, groceries, split bill...",
+            shape = LedgerInputShape,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            singleLine = true,
+        )
+    }
+
+    if (showPersonSheet && people.isNotEmpty()) {
+        SearchableOptionBottomSheet(
+            title = "Select Person",
+            options = personOptions,
+            selectedIndex = selectedPersonIndex,
+            searchPlaceholder = "Search people...",
+            onSelect = { index ->
+                people.getOrNull(index)?.let { selected ->
+                    person = selected.name
+                }
+            },
+            onDismiss = { showPersonSheet = false },
+        )
     }
 }

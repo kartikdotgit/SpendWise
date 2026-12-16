@@ -67,6 +67,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -208,6 +209,8 @@ internal fun SpendTrackHeroAmountCard(
     label: String = "Amount (₹)",
     enabled: Boolean = true,
     lockedReason: String? = null,
+    shape: Shape = MaterialTheme.shapes.largeIncreased,
+    imeAction: ImeAction = ImeAction.Next,
 ) {
     var focused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -221,14 +224,14 @@ internal fun SpendTrackHeroAmountCard(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.72f)
-            .clip(MaterialTheme.shapes.largeIncreased)
+            .clip(shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = cardInteraction,
                 indication = null,
                 onClick = { focusRequester.requestFocus() },
             ),
-        shape = MaterialTheme.shapes.largeIncreased,
+        shape = shape,
         color = if (focused && enabled) colors.surfaceContainerHigh else colors.surfaceContainer,
         border = spendTrackTonalBorder(focused = focused && enabled),
     ) {
@@ -286,7 +289,7 @@ internal fun SpendTrackHeroAmountCard(
                         cursorBrush = SolidColor(colors.primary),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal,
-                            imeAction = ImeAction.Next,
+                            imeAction = imeAction,
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -320,9 +323,11 @@ internal fun SpendTrackTonalTextField(
     placeholder: String? = null,
     supportingText: String? = null,
     prefixText: String? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     isError: Boolean = false,
     singleLine: Boolean = true,
+    shape: Shape = TonalFieldShape,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
@@ -342,7 +347,7 @@ internal fun SpendTrackTonalTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(if (enabled) 1f else 0.72f),
-            shape = TonalFieldShape,
+            shape = shape,
             color = if (focused && enabled) colors.surfaceContainerHigh else colors.surfaceContainer,
             border = border,
         ) {
@@ -376,6 +381,7 @@ internal fun SpendTrackTonalTextField(
                         )
                     }
                 },
+                trailingIcon = trailingContent,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium).tabular(),
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
@@ -418,6 +424,7 @@ internal fun SpendTrackTonalSelectionField(
     badgeLabel: String = "Pick ›",
     leadingIcon: ImageVector? = null,
     enabled: Boolean = true,
+    shape: Shape = TonalFieldShape,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
@@ -428,7 +435,7 @@ internal fun SpendTrackTonalSelectionField(
             .defaultMinSize(minHeight = 56.dp)
             .alpha(if (enabled) 1f else 0.6f)
             .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
-            .clip(TonalFieldShape)
+            .clip(shape)
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
@@ -438,7 +445,7 @@ internal fun SpendTrackTonalSelectionField(
                     onClick()
                 },
             ),
-        shape = TonalFieldShape,
+        shape = shape,
         color = colors.surfaceContainer,
         border = spendTrackTonalBorder(),
     ) {
@@ -505,6 +512,7 @@ internal fun SpendTrackTonalDateField(
     dateText: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    shape: Shape = TonalFieldShape,
 ) {
     SpendTrackTonalSelectionField(
         label = label,
@@ -513,6 +521,7 @@ internal fun SpendTrackTonalDateField(
         badgeLabel = "Change",
         leadingIcon = Icons.Rounded.CalendarToday,
         modifier = modifier,
+        shape = shape,
     )
 }
 
@@ -528,6 +537,7 @@ internal fun SpendTrackTonalSwitchCard(
     modifier: Modifier = Modifier,
     description: String? = null,
     enabled: Boolean = true,
+    shape: Shape = TonalFieldShape,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -537,7 +547,7 @@ internal fun SpendTrackTonalSwitchCard(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.72f),
-        shape = TonalFieldShape,
+        shape = shape,
         color = colors.surfaceContainerLow,
         border = spendTrackTonalBorder(),
     ) {
@@ -546,7 +556,7 @@ internal fun SpendTrackTonalSwitchCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp)
-                    .clip(TonalFieldShape)
+                    .clip(shape)
                     .toggleable(
                         value = checked,
                         enabled = enabled,

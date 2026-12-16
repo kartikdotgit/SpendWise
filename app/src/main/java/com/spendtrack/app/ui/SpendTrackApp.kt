@@ -1771,7 +1771,10 @@ fun SpendTrackApp(
                     val snackbarBottomPadding = when {
                         effectiveOverlay == Overlay.NONE && isTopLevelTabRoute(route, activeNavDestinations) ->
                             floatingBottomContentPadding
-                        effectiveOverlay == Overlay.EDIT_ACCOUNT || effectiveOverlay == Overlay.EDIT_LOAN ->
+                        effectiveOverlay == Overlay.EDIT_ACCOUNT ||
+                            effectiveOverlay == Overlay.EDIT_LOAN ||
+                            effectiveOverlay == Overlay.ADD_LOAN ||
+                            effectiveOverlay == Overlay.ADD_OWED ->
                             navBarsBottom + 84.dp
                         else -> navBarsBottom + 16.dp
                     }
