@@ -272,4 +272,36 @@ class AccountsAndCardsUiTest {
             }
         }
     }
+
+    @Test
+    fun addBankWithSliceAtomToggle_emitsExpectedFlags_inLightDynamicTheme() {
+        val added = mutableListOf<Pair<String, Boolean>>()
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides false) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = true, trueBlack = false) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        AccountsScreen(
+                            accounts = UiScreenshotFixtures.accounts,
+                            defaultAccountId = 1L,
+                            onBack = {},
+                            onAdd = { name, _, _, _, _, _, _, _, isSliceAtom, _ ->
+                                added.add(name to isSliceAtom)
+                            },
+                            onEditAccount = {},
+                            onPayCard = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Add").performClick()
+        compose.onNodeWithText("Bank / Wallet").assertHeightIsAtLeast(48.dp)
+        compose.onNode(hasSetTextAction() and hasText("Account name")).performTextInput("Slice Pocket")
+        compose.onNode(hasSetTextAction() and hasText("Opening balance")).performTextInput("1500.00")
+        compose.onNodeWithText("Mark as Slice Atom").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Save").performScrollTo().assertIsEnabled().performClick()
+
+        assertEquals(listOf("Slice Pocket" to true), added)
+    }
 }

@@ -2,6 +2,7 @@ package com.spendtrack.app.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -13,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -32,6 +34,9 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -235,8 +240,81 @@ class AddEditTransactionUiTest {
                 node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                 val layout = layouts.firstOrNull()
                 assertNotNull(layout)
-                assertFalse("$label clipped at $w/$scale", layout!!.hasVisualOverflow)
+                assertFalse("$label exceeded maxLines at $w/$scale", layout!!.multiParagraph.didExceedMaxLines)
+                assertFalse("$label ellipsized at $w/$scale", layout.isLineEllipsized(0))
+                assertTrue(
+                    "$label line width ${layout.getLineRight(0)} > size ${layout.size.width} at $w/$scale",
+                    layout.getLineRight(0) <= layout.size.width + 1f,
+                )
             }
         }
+    }
+
+    @Test
+    fun draftReviewAndCompressedKeyboardHeight_keepsStickySaveDockedAndPreservesSettlementUi() {
+        val approved = mutableListOf<TransactionEntity>()
+        val draftSample = UiScreenshotFixtures.sampleExpense.copy(id = 0L, description = "UPI Transfer Vikram", amountPaise = 850_00L)
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    // Simulate reduced viewport height when soft keyboard is open
+                    Box(Modifier.requiredWidth(360.dp).requiredHeight(440.dp)) {
+                        AddTransactionScreen(
+                            accounts = UiScreenshotFixtures.accounts,
+                            categories = UiScreenshotFixtures.categories,
+                            initial = draftSample,
+                            defaultAccountId = 1L,
+                            draftId = 77L,
+                            originalNotificationTitle = "Paid ₹850.00 to Vikram",
+                            originalNotificationText = "UPI Ref 432198765432 via HDFC Bank",
+                            originalNotificationApp = "GPay",
+                            originalNotificationRef = "432198765432",
+                            people = listOf(PersonEntity(id = 1L, name = "Vikram", normalizedName = "vikram")),
+                            owedEntries = listOf(
+                                OwedEntity(
+                                    id = 5L,
+                                    personName = "Vikram",
+                                    amountPaise = 1_200_00L,
+                                    direction = OwedDirection.I_OWE,
+                                    note = "Dinner split",
+                                ),
+                            ),
+                            onSaved = { approved.add(it) },
+                            onCancel = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Review Draft").assertIsDisplayed()
+        compose.onNodeWithText("Approve & Save").assertIsDisplayed().assertIsEnabled()
+
+        // Expand Original Notification card
+        compose.onNodeWithText("Original Notification").performClick()
+        compose.onNodeWithText("Paid ₹850.00 to Vikram").assertIsDisplayed()
+
+        // Focus & type into Amount and Description while compressed viewport keeps Save CTA visible
+        val amountField = compose.onNode(hasSetTextAction() and hasContentDescription("Amount (₹)"))
+        amountField.performScrollTo().performClick()
+        amountField.assertIsFocused()
+        amountField.performTextReplacement("900.00")
+
+        val descField = compose.onNode(hasSetTextAction() and hasText("Description"))
+        descField.performScrollTo().performClick()
+        descField.assertIsFocused()
+
+        // Auto-matched settlement link shows "Linked to Vikram", supports unlink -> re-link via sheet, and keeps Approve & Save docked
+        compose.onNodeWithText("Linked to Vikram").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Unlink").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Choose person...").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Link to Person").assertIsDisplayed()
+        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Vikram")).performClick()
+        compose.onNodeWithText("Linked to Vikram").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Approve & Save").assertIsDisplayed().performClick()
+
+        assertEquals(1, approved.size)
+        assertEquals(90_000L, approved.single().amountPaise)
+        assertEquals("UPI Transfer Vikram", approved.single().description)
     }
 }
