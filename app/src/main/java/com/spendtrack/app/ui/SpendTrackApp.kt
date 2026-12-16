@@ -2253,6 +2253,7 @@ fun TransactionCard(
     linkedSettlementPersonName: String? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
     val isTransfer = transaction.type == TransactionType.TRANSFER
     val isIncome = transaction.type == TransactionType.INCOME
     val dateText = formatDate(transaction.dateEpochDay)
@@ -2298,7 +2299,7 @@ fun TransactionCard(
     val cardContainer by animateColorAsState(
         targetValue = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
-        animationSpec = tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
         label = "TxHighlightContainer"
     )
     Card(

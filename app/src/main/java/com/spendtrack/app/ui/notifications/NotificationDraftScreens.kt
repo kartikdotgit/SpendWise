@@ -856,6 +856,7 @@ fun NotificationAutoDraftSettingsScreen(
     var showRebindSettingsFallback by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
     var appList by remember { mutableStateOf<List<InstalledAllowlistedApp>>(emptyList()) }
 
     LaunchedEffect(context) {
@@ -975,7 +976,7 @@ fun NotificationAutoDraftSettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 14.dp)
-                            .animateContentSize(),
+                            .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
@@ -1080,7 +1081,11 @@ fun NotificationAutoDraftSettingsScreen(
                             )
                         }
 
-                        AnimatedVisibility(visible = hasNotificationAccess && !isListenerBound) {
+                        AnimatedVisibility(
+                            visible = hasNotificationAccess && !isListenerBound,
+                            enter = SpendTrackMotion.expandEnter(reducedMotion),
+                            exit = SpendTrackMotion.expandExit(reducedMotion),
+                        ) {
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1458,7 +1463,11 @@ fun NotificationAutoDraftSettingsScreen(
                                 TextButton(onClick = { showIslandDiagnosticDetails = !showIslandDiagnosticDetails }) {
                                     Text(if (showIslandDiagnosticDetails) "Hide details" else "Diagnostic details")
                                 }
-                                AnimatedVisibility(visible = showIslandDiagnosticDetails) {
+                                AnimatedVisibility(
+                                    visible = showIslandDiagnosticDetails,
+                                    enter = SpendTrackMotion.expandEnter(reducedMotion),
+                                    exit = SpendTrackMotion.expandExit(reducedMotion),
+                                ) {
                                     SelectionContainer {
                                         val summary = remember(diagnostic) { diagnostic.debugSummary() }
                                         Text(summary, style = MaterialTheme.typography.bodySmall)

@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -117,6 +118,7 @@ private fun CreditCardBillAlertSection(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
     val pagerState = rememberPagerState(pageCount = { pendingBills.size })
 
     Column(
@@ -190,7 +192,7 @@ private fun CreditCardBillAlertSection(
                                     haptics.selection()
                                     val nextPage = (page + 1) % pendingBills.size
                                     coroutineScope.launch {
-                                        pagerState.animateScrollToPage(nextPage)
+                                        if (reducedMotion) pagerState.scrollToPage(nextPage) else pagerState.animateScrollToPage(nextPage)
                                     }
                                 },
                                 shape = RoundedCornerShape(100),
@@ -318,10 +320,14 @@ internal fun Dashboard(
     val isReady = uiState is DashboardUiState.Ready
     Crossfade(
         targetState = isReady,
-        animationSpec = tween(
-            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationNormal,
-            easing = SpendTrackMotion.EaseOut
-        ),
+        animationSpec = if (reducedMotion) {
+            snap()
+        } else {
+            tween(
+                durationMillis = SpendTrackMotion.DurationNormal,
+                easing = SpendTrackMotion.EaseOut,
+            )
+        },
         label = "DashboardHydrationCrossfade",
         modifier = Modifier.fillMaxSize()
     ) { ready ->
@@ -408,7 +414,9 @@ private fun DashboardContent(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = LocalIndication.current
                     ) {
-                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                        coroutineScope.launch {
+                            if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                        }
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically

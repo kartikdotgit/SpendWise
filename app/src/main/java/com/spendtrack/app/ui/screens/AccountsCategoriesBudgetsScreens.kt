@@ -530,7 +530,11 @@ internal fun CategoriesScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-                    AnimatedVisibility(visible = income) {
+                    AnimatedVisibility(
+                        visible = income,
+                        enter = SpendTrackMotion.expandEnter(reducedMotion),
+                        exit = SpendTrackMotion.expandExit(reducedMotion),
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -1609,6 +1613,7 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
     var recordAsIncome by remember(category.id) { mutableStateOf(category.recordAsIncome) }
     var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
     val isSystemProtected = category.isSystemCategory
+    val reducedMotion = rememberReducedMotionEnabled()
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = MaterialTheme.shapes.extraLarge,
@@ -1629,7 +1634,11 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                     Checkbox(income, { if (!isSystemProtected) { haptics.selection(); income = it } }, enabled = !isSystemProtected)
                     Text("Income category")
                 }
-                AnimatedVisibility(visible = income) {
+                AnimatedVisibility(
+                    visible = income,
+                    enter = SpendTrackMotion.expandEnter(reducedMotion),
+                    exit = SpendTrackMotion.expandExit(reducedMotion),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier

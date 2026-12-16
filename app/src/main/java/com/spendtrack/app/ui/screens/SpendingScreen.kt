@@ -176,6 +176,7 @@ internal fun Spending(
 
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
     var showPeriodSheet by remember { mutableStateOf(false) }
     var showFiltersSheet by remember { mutableStateOf(false) }
     var showCustomDateRangeDialog by remember { mutableStateOf(false) }
@@ -404,7 +405,11 @@ internal fun Spending(
             offset += group.transactions.size
         }
         if (foundIndex >= 0) {
-            listState.animateScrollToItem(foundIndex)
+            if (reducedMotion) {
+                listState.scrollToItem(foundIndex)
+            } else {
+                listState.animateScrollToItem(foundIndex)
+            }
             delay(2600)
             onFocusedTransactionConsumed()
         }
@@ -532,7 +537,9 @@ internal fun Spending(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = LocalIndication.current
                     ) {
-                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                        coroutineScope.launch {
+                            if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                        }
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically

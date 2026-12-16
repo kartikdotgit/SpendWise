@@ -181,6 +181,7 @@ internal fun LoansOwed(
     val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
     val personSummaries = remember(owed, settlementAllocations) {
         PersonalLedgerCalculator.consolidateByPerson(owed, settlementAllocations)
     }
@@ -214,7 +215,9 @@ internal fun LoansOwed(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
-                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                        coroutineScope.launch {
+                            if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                        }
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically

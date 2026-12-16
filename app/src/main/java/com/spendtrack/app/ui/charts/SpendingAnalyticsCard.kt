@@ -1004,6 +1004,7 @@ private fun CompactFlowChips(
     isTrueBlackOled: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotionEnabled()
     val semanticPositive = SpendTrackThemeTokens.semanticColors.positive
     val trackColor = lerp(
         colors.surfaceContainer,
@@ -1046,7 +1047,7 @@ private fun CompactFlowChips(
                             lerp(colors.surfaceContainerHigh, semanticPositive, 0.14f)
                         }
                     },
-                    animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                    animationSpec = if (reducedMotion) snap() else tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
                     label = "CompactFlowChipBg_${side.name}",
                 )
                 val chipFg by animateColorAsState(
@@ -1063,7 +1064,7 @@ private fun CompactFlowChips(
                             semanticPositive
                         }
                     },
-                    animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                    animationSpec = if (reducedMotion) snap() else tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
                     label = "CompactFlowChipFg_${side.name}",
                 )
                 val interactionSource = remember { MutableInteractionSource() }

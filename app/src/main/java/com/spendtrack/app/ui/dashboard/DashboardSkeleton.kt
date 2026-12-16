@@ -221,7 +221,7 @@ fun DashboardSkeleton(
             item {
                 SectionHeaderSkeleton(titleWidth = 128.dp, hasBadge = true)
             }
-            items(3) { index ->
+            items(count = 3, key = { it }) { index ->
                 val titleWidths = listOf(132.dp, 112.dp, 146.dp)
                 val metaWidths = listOf(164.dp, 142.dp, 154.dp)
                 RecentActivityRowSkeleton(
