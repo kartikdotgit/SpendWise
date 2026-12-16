@@ -130,7 +130,7 @@ internal fun DataHealthAuditScreen(
                             ),
                             interactionSource = settingsInteraction,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
                         ) {
                             Icon(Icons.Outlined.Settings, contentDescription = "Settings")

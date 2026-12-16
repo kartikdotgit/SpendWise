@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -933,8 +935,13 @@ fun NotificationAutoDraftSettingsScreen(
         item { ExpressiveSettingsSectionHeader("Capture Status", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
             ExpressiveSettingsGroupCard {
-                ExpressiveSettingsRow(
+                com.spendtrack.app.ui.components.ExpressiveSettingsSwitchRow(
                     title = "Enable Auto-Draft",
+                    checked = autoDraftEnabled,
+                    onCheckedChange = { enabled ->
+                        autoDraftEnabled = enabled
+                        NotificationAutoDraftPreferences.setAutoDraftEnabled(context, enabled)
+                    },
                     sub = if (autoDraftEnabled) "Listening for allowlisted SMS, UPI, and bank alerts" else "Paused — incoming alerts are ignored",
                     icon = Icons.Outlined.AutoAwesome,
                     iconContainerColor = colors.primaryContainer,
@@ -943,28 +950,6 @@ fun NotificationAutoDraftSettingsScreen(
                     iconBoxSize = 40.dp,
                     iconSize = 21.dp,
                     horizontalSpacing = 14.dp,
-                    trailing = {
-                        Switch(
-                            checked = autoDraftEnabled,
-                            onCheckedChange = { enabled ->
-                                haptics.selection()
-                                autoDraftEnabled = enabled
-                                NotificationAutoDraftPreferences.setAutoDraftEnabled(context, enabled)
-                            },
-                            thumbContent = {
-                                Icon(
-                                    imageVector = if (autoDraftEnabled) Icons.Default.Check else Icons.Default.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = {
-                        haptics.selection()
-                        autoDraftEnabled = !autoDraftEnabled
-                        NotificationAutoDraftPreferences.setAutoDraftEnabled(context, autoDraftEnabled)
-                    }
                 )
                 val isDarkTheme = colors.surface.luminance() < 0.5f
                 val listenerBoundBg = if (isDarkTheme) Color(0xFF133822) else Color(0xFFDDF5E4)
@@ -983,7 +968,8 @@ fun NotificationAutoDraftSettingsScreen(
                             openNotificationListenerSettings(context)
                         },
                     shape = accessSegmentShape,
-                    color = colors.surfaceContainerLow
+                    color = colors.surfaceContainerLow,
+                    border = com.spendtrack.app.ui.components.spendTrackTonalBorder(),
                 ) {
                     Column(
                         modifier = Modifier
@@ -1186,21 +1172,18 @@ fun NotificationAutoDraftSettingsScreen(
                         }
                     }
 
-                    OutlinedTextField(
+                    com.spendtrack.app.ui.components.SpendTrackTonalTextField(
                         value = selfTransferNamesInput,
                         onValueChange = { updated ->
                             selfTransferNamesInput = updated
                             NotificationAutoDraftPreferences.setSelfTransferNamesRaw(context, updated)
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Legal Name & Optional Aliases") },
-                        placeholder = { Text("e.g. Aarav Mohan Sharma, Aarav Sharma") },
-                        supportingText = {
-                            Text("Separate multiple aliases with commas. Opposite-leg bank & UPI alerts also pair automatically.")
-                        },
-                        shape = MaterialTheme.shapes.medium,
+                        label = "Legal Name & Optional Aliases",
+                        placeholder = "e.g. Aarav Mohan Sharma, Aarav Sharma",
+                        supportingText = "Separate multiple aliases with commas. Opposite-leg bank & UPI alerts also pair automatically.",
+                        shape = RoundedCornerShape(20.dp),
                         singleLine = false,
-                        maxLines = 3
                     )
 
                     if (parsedAliases.isNotEmpty()) {
@@ -1225,8 +1208,14 @@ fun NotificationAutoDraftSettingsScreen(
         item { ExpressiveSettingsSectionHeader("Quick Actions and Tools", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
             ExpressiveSettingsGroupCard {
-                ExpressiveSettingsRow(
+                com.spendtrack.app.ui.components.ExpressiveSettingsSwitchRow(
                     title = "Quick Action Notifications",
+                    checked = quickActionsEnabled,
+                    onCheckedChange = { enabled ->
+                        quickActionsEnabled = enabled
+                        NotificationAutoDraftPreferences.setQuickActionNotificationsEnabled(context, enabled)
+                    },
+                    enabled = autoDraftEnabled,
                     sub = when {
                         !autoDraftEnabled -> "Enable Auto-Draft above to post shade actions"
                         !hasPostNotifPermission -> "Notification permission needed in Android Settings"
@@ -1240,31 +1229,6 @@ fun NotificationAutoDraftSettingsScreen(
                     iconBoxSize = 40.dp,
                     iconSize = 21.dp,
                     horizontalSpacing = 14.dp,
-                    trailing = {
-                        Switch(
-                            checked = quickActionsEnabled,
-                            enabled = autoDraftEnabled,
-                            onCheckedChange = { enabled ->
-                                haptics.selection()
-                                quickActionsEnabled = enabled
-                                NotificationAutoDraftPreferences.setQuickActionNotificationsEnabled(context, enabled)
-                            },
-                            thumbContent = {
-                                Icon(
-                                    imageVector = if (quickActionsEnabled) Icons.Default.Check else Icons.Default.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = {
-                        if (autoDraftEnabled) {
-                            haptics.selection()
-                            quickActionsEnabled = !quickActionsEnabled
-                            NotificationAutoDraftPreferences.setQuickActionNotificationsEnabled(context, quickActionsEnabled)
-                        }
-                    }
                 )
                 ExpressiveSettingsRow(
                     title = "Transaction Drafts Inbox",
@@ -1352,7 +1316,24 @@ fun NotificationAutoDraftSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .toggleable(
+                                value = islandEnabled,
+                                role = Role.Switch,
+                                onValueChange = { enabled: Boolean ->
+                                    haptics.selection()
+                                    islandEnabled = enabled
+                                    IslandNotificationPreferences.setEnabled(context, enabled)
+                                    LiveUpdateNotificationHelper.cancelActiveTest(context)
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        DraftNotificationHelper.syncUnifiedDraftQueue(context, allowReFloat = false)
+                                    }
+                                },
+                            )
+                            .padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1388,24 +1369,9 @@ fun NotificationAutoDraftSettingsScreen(
                                 )
                             }
                         }
-                        Switch(
+                        com.spendtrack.app.ui.components.ExpressiveSwitch(
                             checked = islandEnabled,
-                            onCheckedChange = { enabled ->
-                                haptics.selection()
-                                islandEnabled = enabled
-                                IslandNotificationPreferences.setEnabled(context, enabled)
-                                LiveUpdateNotificationHelper.cancelActiveTest(context)
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    DraftNotificationHelper.syncUnifiedDraftQueue(context, allowReFloat = false)
-                                }
-                            },
-                            thumbContent = {
-                                Icon(
-                                    imageVector = if (islandEnabled) Icons.Default.Check else Icons.Default.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
+                            onCheckedChange = null,
                         )
                     }
 
@@ -1640,13 +1606,17 @@ fun NotificationAutoDraftSettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        haptics.selection()
-                                        val next = !importProgressEnabled
-                                        importProgressEnabled = next
-                                        IslandNotificationPreferences.setImportProgressEnabled(context, next)
-                                    }
+                                    .toggleable(
+                                        value = importProgressEnabled,
+                                        role = Role.Switch,
+                                        onValueChange = { next: Boolean ->
+                                            haptics.selection()
+                                            importProgressEnabled = next
+                                            IslandNotificationPreferences.setImportProgressEnabled(context, next)
+                                        },
+                                    )
                                     .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -1667,13 +1637,9 @@ fun NotificationAutoDraftSettingsScreen(
                                         color = colors.onSurfaceVariant
                                     )
                                 }
-                                Switch(
+                                com.spendtrack.app.ui.components.ExpressiveSwitch(
                                     checked = importProgressEnabled,
-                                    onCheckedChange = { enabled ->
-                                        haptics.selection()
-                                        importProgressEnabled = enabled
-                                        IslandNotificationPreferences.setImportProgressEnabled(context, enabled)
-                                    }
+                                    onCheckedChange = null,
                                 )
                             }
                         }
@@ -1928,8 +1894,14 @@ fun NotificationAutoDraftSettingsScreen(
 
         item {
             ExpressiveSettingsGroupCard {
-                ExpressiveSettingsRow(
+                com.spendtrack.app.ui.components.ExpressiveSettingsSwitchRow(
                     title = "Email Notifications",
+                    checked = emailNotificationsEnabled,
+                    onCheckedChange = { enabled ->
+                        emailNotificationsEnabled = enabled
+                        NotificationAutoDraftPreferences.setEmailNotificationsEnabled(context, enabled)
+                    },
+                    enabled = autoDraftEnabled,
                     sub = when {
                         !autoDraftEnabled -> "Enable Auto-Draft above to capture email alerts"
                         emailNotificationsEnabled -> "Captures bank & UPI transaction email alerts 100% offline"
@@ -1942,35 +1914,22 @@ fun NotificationAutoDraftSettingsScreen(
                     iconBoxSize = 40.dp,
                     iconSize = 21.dp,
                     horizontalSpacing = 14.dp,
-                    trailing = {
-                        Switch(
-                            checked = emailNotificationsEnabled,
-                            enabled = autoDraftEnabled,
-                            onCheckedChange = { enabled ->
-                                haptics.selection()
-                                emailNotificationsEnabled = enabled
-                                NotificationAutoDraftPreferences.setEmailNotificationsEnabled(context, enabled)
-                            },
-                            thumbContent = {
-                                Icon(
-                                    imageVector = if (emailNotificationsEnabled) Icons.Default.Check else Icons.Default.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = {
-                        if (autoDraftEnabled) {
-                            haptics.selection()
-                            emailNotificationsEnabled = !emailNotificationsEnabled
-                            NotificationAutoDraftPreferences.setEmailNotificationsEnabled(context, emailNotificationsEnabled)
-                        }
-                    }
                 )
                 displayedEmailApps.forEachIndexed { index, item ->
-                    ExpressiveSettingsRow(
+                    com.spendtrack.app.ui.components.ExpressiveSettingsSwitchRow(
                         title = item.spec.displayName,
+                        checked = item.isEnabled,
+                        onCheckedChange = { enabled ->
+                            NotificationAutoDraftPreferences.setPackageEnabled(
+                                context,
+                                item.spec.packageName,
+                                enabled
+                            )
+                            appList = appList.map {
+                                if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = enabled) else it
+                            }
+                        },
+                        enabled = autoDraftEnabled && emailNotificationsEnabled,
                         sub = if (item.isInstalled) "Monitored email client" else "Email client · Not installed",
                         icon = Icons.Outlined.Email,
                         iconContainerColor = colors.surfaceContainerHigh,
@@ -1979,37 +1938,6 @@ fun NotificationAutoDraftSettingsScreen(
                         iconBoxSize = 40.dp,
                         iconSize = 21.dp,
                         horizontalSpacing = 14.dp,
-                        trailing = {
-                            Switch(
-                                checked = item.isEnabled,
-                                enabled = autoDraftEnabled && emailNotificationsEnabled,
-                                onCheckedChange = { enabled ->
-                                    haptics.selection()
-                                    NotificationAutoDraftPreferences.setPackageEnabled(
-                                        context,
-                                        item.spec.packageName,
-                                        enabled
-                                    )
-                                    appList = appList.map {
-                                        if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = enabled) else it
-                                    }
-                                }
-                            )
-                        },
-                        onClick = {
-                            if (autoDraftEnabled && emailNotificationsEnabled) {
-                                haptics.selection()
-                                val next = !item.isEnabled
-                                NotificationAutoDraftPreferences.setPackageEnabled(
-                                    context,
-                                    item.spec.packageName,
-                                    next
-                                )
-                                appList = appList.map {
-                                    if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = next) else it
-                                }
-                            }
-                        }
                     )
                 }
             }
@@ -2120,8 +2048,19 @@ fun NotificationAutoDraftSettingsScreen(
             item {
                 ExpressiveSettingsGroupCard {
                     displayedApps.forEachIndexed { index, item ->
-                        ExpressiveSettingsRow(
+                        com.spendtrack.app.ui.components.ExpressiveSettingsSwitchRow(
                             title = item.spec.displayName,
+                            checked = item.isEnabled,
+                            onCheckedChange = { enabled ->
+                                NotificationAutoDraftPreferences.setPackageEnabled(
+                                    context,
+                                    item.spec.packageName,
+                                    enabled
+                                )
+                                appList = appList.map {
+                                    if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = enabled) else it
+                                }
+                            },
                             sub = buildString {
                                 append(item.spec.category.label)
                                 if (item.isCustom) append(" · Custom allowlisted")
@@ -2139,34 +2078,6 @@ fun NotificationAutoDraftSettingsScreen(
                             iconBoxSize = 40.dp,
                             iconSize = 21.dp,
                             horizontalSpacing = 14.dp,
-                            trailing = {
-                                Switch(
-                                    checked = item.isEnabled,
-                                    onCheckedChange = { enabled ->
-                                        haptics.selection()
-                                        NotificationAutoDraftPreferences.setPackageEnabled(
-                                            context,
-                                            item.spec.packageName,
-                                            enabled
-                                        )
-                                        appList = appList.map {
-                                            if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = enabled) else it
-                                        }
-                                    }
-                                )
-                            },
-                            onClick = {
-                                haptics.selection()
-                                val next = !item.isEnabled
-                                NotificationAutoDraftPreferences.setPackageEnabled(
-                                    context,
-                                    item.spec.packageName,
-                                    next
-                                )
-                                appList = appList.map {
-                                    if (it.spec.packageName == item.spec.packageName) it.copy(isEnabled = next) else it
-                                }
-                            }
                         )
                     }
                 }
@@ -2259,12 +2170,13 @@ fun NotificationAutoDraftSettingsScreen(
                                     onClick = {
                                         haptics.selection()
                                         onDeleteMerchantRule(rule)
-                                    }
+                                    },
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         Icons.Default.DeleteOutline,
                                         contentDescription = "Delete learned rule",
-                                        tint = colors.onSurfaceVariant
+                                        tint = colors.error,
                                     )
                                 }
                             }

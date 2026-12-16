@@ -1,6 +1,7 @@
 package com.spendtrack.app.ui.profile
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -172,15 +174,25 @@ fun ProfileScreen(
                 subtitle = "Identity, sync & privacy",
                 onBack = onBack,
                 trailingContent = {
-                    ActionIcon(
-                        icon = Icons.Outlined.Edit,
-                        description = "Edit profile",
+                    androidx.compose.material3.FilledTonalIconButton(
                         onClick = {
                             haptics.click()
                             editNameInput = uiState.displayName
                             showEditSheet = true
                         },
-                    )
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = colors.surfaceContainerHigh,
+                            contentColor = colors.onSurface,
+                        ),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Edit profile",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 },
                 modifier = Modifier.padding(bottom = 4.dp),
             )
@@ -288,8 +300,11 @@ fun ProfileScreen(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(
-                            onClick = { viewModel.clearFeedback() },
-                            modifier = Modifier.size(32.dp),
+                            onClick = {
+                                haptics.click()
+                                viewModel.clearFeedback()
+                            },
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -321,6 +336,7 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
                 color = colors.surfaceContainerLow,
+                border = com.spendtrack.app.ui.components.spendTrackTonalBorder(),
             ) {
                 Column(
                     modifier = Modifier
@@ -585,7 +601,15 @@ fun ProfileScreen(
                                                 haptics.click()
                                                 showSignOutDialog = true
                                             },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                             shapes = ButtonDefaults.shapes(),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = colors.error,
+                                            ),
+                                            border = BorderStroke(
+                                                width = 1.dp,
+                                                color = colors.error.copy(alpha = 0.4f),
+                                            ),
                                         ) {
                                             Text("Sign Out")
                                         }
@@ -679,7 +703,8 @@ fun ProfileScreen(
             onDismissRequest = { if (!uiState.isSavingProfile) showEditSheet = false },
             sheetState = sheetState,
             containerColor = colors.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.extraExtraLarge,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle() },
         ) {
             Column(
                 modifier = Modifier
@@ -711,10 +736,22 @@ fun ProfileScreen(
                             color = colors.onSurfaceVariant,
                         )
                     }
-                    IconButton(
-                        onClick = { if (!uiState.isSavingProfile) showEditSheet = false },
+                    androidx.compose.material3.FilledTonalIconButton(
+                        onClick = {
+                            if (!uiState.isSavingProfile) {
+                                haptics.click()
+                                showEditSheet = false
+                            }
+                        },
+                        enabled = !uiState.isSavingProfile,
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = colors.surfaceContainerHighest,
+                            contentColor = colors.onSurface,
+                        ),
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -764,6 +801,13 @@ fun ProfileScreen(
             onDismissRequest = { if (!uiState.isSigningOut) showSignOutDialog = false },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = colors.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = colors.error,
+                )
+            },
             title = {
                 Text("Sign out of Cloud Sync?", style = MaterialTheme.typography.titleLarge)
             },
@@ -786,7 +830,7 @@ fun ProfileScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        haptics.click()
+                        haptics.reject()
                         viewModel.signOut()
                         showSignOutDialog = false
                     },
