@@ -68,14 +68,18 @@ fun expressiveSegmentShape(index: Int, count: Int): RoundedCornerShape = when {
 @Composable
 fun ExpressiveSettingsSectionHeader(
     text: String,
-    modifier: Modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp),
+    modifier: Modifier = Modifier,
 ) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
-        modifier = modifier
+        modifier = if (modifier == Modifier) {
+            Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp)
+        } else {
+            modifier
+        },
     )
 }
 

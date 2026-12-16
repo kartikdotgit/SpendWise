@@ -35,14 +35,13 @@ internal fun ExpressiveConfirmationDialog(
     confirmLabel: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
     dismissLabel: String = "Cancel",
     message: String? = null,
     isDestructive: Boolean = false,
     icon: ImageVector? = if (isDestructive) Icons.Outlined.WarningAmber else null,
     confirmEnabled: Boolean = true,
     isSubmitting: Boolean = false,
-    confirmModifier: Modifier = Modifier,
-    dismissModifier: Modifier = Modifier,
     bodyContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -50,6 +49,7 @@ internal fun ExpressiveConfirmationDialog(
     val controlsEnabled = !isSubmitting
 
     AlertDialog(
+        modifier = modifier,
         onDismissRequest = { if (controlsEnabled) onDismiss() },
         shape = ExpressiveDialogShape,
         containerColor = colors.surfaceContainerHigh,
@@ -101,7 +101,7 @@ internal fun ExpressiveConfirmationDialog(
                 } else {
                     ButtonDefaults.buttonColors()
                 },
-                modifier = confirmModifier.defaultMinSize(minHeight = 48.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text(confirmLabel)
             }
@@ -116,7 +116,7 @@ internal fun ExpressiveConfirmationDialog(
                 },
                 enabled = controlsEnabled,
                 shapes = ButtonDefaults.shapes(),
-                modifier = dismissModifier.defaultMinSize(minHeight = 48.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text(dismissLabel)
             }

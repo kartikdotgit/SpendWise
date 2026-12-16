@@ -612,8 +612,8 @@ internal fun PersonLedgerContactCard(
     index: Int,
     totalCount: Int,
     onClick: () -> Unit,
-    onSquareOffClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onSquareOffClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val fontScale = LocalDensity.current.fontScale

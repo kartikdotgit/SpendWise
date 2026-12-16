@@ -1642,6 +1642,8 @@ fun SpendTrackApp(
                                                                 overlay = Overlay.AUTH_SIGN_UP
                                                             },
                                                             showBackButton = false,
+                                                            navBarStyle = navBarStyle,
+                                                            navBarRoutes = navBarRoutes,
                                                         )
                                                     }
                                                 }
