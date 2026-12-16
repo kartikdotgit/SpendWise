@@ -2,6 +2,7 @@ package com.spendtrack.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -14,28 +15,34 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
@@ -52,23 +59,16 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,13 +81,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.BudgetEntity
 import com.spendtrack.app.data.local.CategoryEntity
@@ -97,6 +99,7 @@ import com.spendtrack.app.data.local.SavingsInterestCalculator
 import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.data.repository.InterestBackfillPreview
 import com.spendtrack.app.data.repository.InterestBackfillResult
 import com.spendtrack.app.ui.ActionIcon
@@ -106,9 +109,15 @@ import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveSectionTitle
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
 import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
+import com.spendtrack.app.ui.components.SpendTrackFormBottomBar
+import com.spendtrack.app.ui.components.SpendTrackTonalConnectedSelector
+import com.spendtrack.app.ui.components.SpendTrackTonalSwitchCard
+import com.spendtrack.app.ui.components.SpendTrackTonalTextField
+import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
 import com.spendtrack.app.ui.displayMonth
@@ -117,6 +126,7 @@ import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.domain.parsePercentBps
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -133,8 +143,15 @@ internal fun AccountsScreen(
     onAdd: (String, Boolean, Long, String, Long?, Int?, Int?, Long, Boolean, Long?) -> Unit,
     onEditAccount: (AccountEntity) -> Unit,
     onSettings: (() -> Unit)? = null,
+    onPayCard: ((AccountEntity) -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
+    val fontScale = LocalDensity.current.fontScale
+    val isLargeAccessibilityScale = fontScale >= 1.5f
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf("") }
@@ -145,45 +162,133 @@ internal fun AccountsScreen(
     var cycle by remember { mutableStateOf("") }
     var due by remember { mutableStateOf("") }
     var addAsSliceAtom by remember { mutableStateOf(false) }
+
+    val cashAccounts = remember(accounts) { accounts.filterNot { it.isCreditCard } }
+    val creditCards = remember(accounts) { accounts.filter { it.isCreditCard } }
+    val assetsTotalPaise = remember(cashAccounts) { cashAccounts.sumOf { it.balancePaise } }
+    val cardsTotalPaise = remember(creditCards) { creditCards.sumOf { it.balancePaise.coerceAtLeast(0L) } }
+    val subtitleText = if (amountsHidden) {
+        "Assets ₹•••• · Cards ₹••••"
+    } else {
+        "Assets ${money(assetsTotalPaise)} · Cards ${money(cardsTotalPaise)}"
+    }
+
     LazyColumn(
-        Modifier.fillMaxSize().then(if (onSettings == null) Modifier.statusBarsPadding() else Modifier).padding(horizontal = 20.dp),
+        Modifier
+            .fillMaxSize()
+            .then(if (onSettings == null) Modifier.statusBarsPadding() else Modifier)
+            .windowInsetsPadding(WindowInsets.ime)
+            .padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ExpressiveScreenHeader(
-                title = "Accounts",
-                subtitle = "${accounts.size} total accounts",
-                onBack = if (onSettings == null) onBack else null,
-                trailingContent = if (onSettings != null) {
-                    {
-                        FilledTonalIconButton(
-                            onClick = { haptics.selection(); onSettings() },
-                            shapes = IconButtonDefaults.shapes(),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        ) {
-                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ExpressiveScreenHeader(
+                    title = "Accounts",
+                    subtitle = subtitleText,
+                    subtitleMaxLines = 2,
+                    onBack = if (onSettings == null) onBack else null,
+                    enforceMinTouchTargets = true,
+                    trailingContent = {
+                        if (!isLargeAccessibilityScale) {
+                            FilledTonalButton(
+                                onClick = {
+                                    haptics.click()
+                                    adding = !adding
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (adding) Icons.Default.Close else Icons.Default.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (adding) "Close" else "Add",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
+                        if (onSettings != null) {
+                            FilledTonalIconButton(
+                                onClick = { haptics.selection(); onSettings() },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                            }
+                        }
+                    },
+                )
+                if (isLargeAccessibilityScale) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            adding = !adding
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (adding) Icons.Default.Close else Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (adding) "Close Add Account" else "Add account or card")
                     }
-                } else null
-            )
+                }
+            }
         }
         if (adding) item {
             val reducedMotion = rememberReducedMotionEnabled()
-            Card(
-                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = spendTrackTonalBorder(),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text("Add account", style = MaterialTheme.typography.titleLarge)
-                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
+                        FilledTonalIconButton(
+                            onClick = { haptics.click(); adding = false },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancel")
+                        }
                     }
-                    ExpressiveConnectedButtonGroup(
+                    SpendTrackTonalConnectedSelector(
                         options = listOf(false, true),
                         selected = card,
                         onSelect = {
@@ -191,61 +296,89 @@ internal fun AccountsScreen(
                             if (it) addAsSliceAtom = false
                         },
                         label = { if (it) "Credit Card" else "Bank / Wallet" },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        name,
-                        {
+                    SpendTrackTonalTextField(
+                        value = name,
+                        onValueChange = {
                             name = it
                             if (!it.contains("slice", ignoreCase = true)) {
                                 addAsSliceAtom = false
                             }
                         },
-                        Modifier.fillMaxWidth(),
-                        label = { Text(if (card) "Card name" else "Account name") },
-                        shape = MaterialTheme.shapes.medium,
-                        singleLine = true
+                        label = if (card) "Card name" else "Account name",
+                        singleLine = true,
                     )
-                    OutlinedTextField(opening, { opening = it }, Modifier.fillMaxWidth(), label = { Text(if (card) "Current outstanding (₹)" else "Opening balance (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    SpendTrackTonalTextField(
+                        value = opening,
+                        onValueChange = { opening = it },
+                        label = if (card) "Current outstanding" else "Opening balance",
+                        prefixText = "₹",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                    )
                     if (!card) {
-                        OutlinedTextField(
-                            lastFour,
-                            { lastFour = it.filter(Char::isDigit).take(4) },
-                            Modifier.fillMaxWidth(),
-                            label = { Text("Account last 4 digits (optional)") },
-                            placeholder = { Text("e.g. 7164") },
-                            supportingText = { Text("Used to match bank SMS alerts like XX7164") },
-                            shape = MaterialTheme.shapes.medium,
+                        SpendTrackTonalTextField(
+                            value = lastFour,
+                            onValueChange = { lastFour = it.filter(Char::isDigit).take(4) },
+                            label = "Account last 4 digits (optional)",
+                            placeholder = "e.g. 7164",
+                            supportingText = "Used to match bank SMS alerts like XX7164",
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true
+                            singleLine = true,
                         )
-                        OutlinedTextField(
-                            minBalance,
-                            { minBalance = it },
-                            Modifier.fillMaxWidth(),
-                            label = { Text("Minimum balance (AMB) (₹)") },
-                            placeholder = { Text("0") },
-                            supportingText = { Text("0 if account has no minimum balance requirement") },
-                            shape = MaterialTheme.shapes.medium,
+                        SpendTrackTonalTextField(
+                            value = minBalance,
+                            onValueChange = { minBalance = it },
+                            label = "Minimum balance (AMB)",
+                            prefixText = "₹",
+                            placeholder = "0",
+                            supportingText = "0 if account has no minimum balance requirement",
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true
+                            singleLine = true,
                         )
                         if (name.contains("slice", ignoreCase = true)) {
-                            SliceAtomToggleListItem(
+                            SpendTrackTonalSwitchCard(
+                                title = "Mark as Slice Atom",
+                                description = "Only accept incoming self-transfers from your main Slice savings account.",
                                 checked = addAsSliceAtom,
-                                onCheckedChange = {
-                                    haptics.selection()
-                                    addAsSliceAtom = it
-                                },
+                                onCheckedChange = { addAsSliceAtom = it },
                             )
                         }
                     }
                     if (card) {
-                        OutlinedTextField(lastFour, { lastFour = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(), label = { Text("Last four digits") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                        OutlinedTextField(limit, { limit = it }, Modifier.fillMaxWidth(), label = { Text("Credit limit (₹)") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                        SpendTrackTonalTextField(
+                            value = lastFour,
+                            onValueChange = { lastFour = it.filter(Char::isDigit).take(4) },
+                            label = "Last four digits",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                        )
+                        SpendTrackTonalTextField(
+                            value = limit,
+                            onValueChange = { limit = it },
+                            label = "Credit limit",
+                            prefixText = "₹",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(cycle, { cycle = it }, Modifier.weight(1f), label = { Text("Statement day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                            OutlinedTextField(due, { due = it }, Modifier.weight(1f), label = { Text("Due day") }, shape = MaterialTheme.shapes.medium, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                            SpendTrackTonalTextField(
+                                value = cycle,
+                                onValueChange = { cycle = it },
+                                modifier = Modifier.weight(1f),
+                                label = "Statement day",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                            )
+                            SpendTrackTonalTextField(
+                                value = due,
+                                onValueChange = { due = it },
+                                modifier = Modifier.weight(1f),
+                                label = "Due day",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                            )
                         }
                     }
                     val openingPaise = parsePaise(opening)
@@ -279,40 +412,63 @@ internal fun AccountsScreen(
                         },
                         enabled = name.isNotBlank() && amountsValid,
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp),
                     ) { Text("Save") }
                 }
             }
-        } else item {
-            val addInteraction = remember { MutableInteractionSource() }
-            Button(
-                onClick = { haptics.click(); adding = true },
-                shapes = ButtonDefaults.shapes(),
-                interactionSource = addInteraction,
-                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Add account or card")
+        }
+        if (accounts.isEmpty()) {
+            item {
+                ExpressiveEmptyStateCard(
+                    title = "No Accounts Yet",
+                    message = "Add a bank account, wallet, or credit card to start tracking balances.",
+                    icon = Icons.Outlined.AccountBalance,
+                )
             }
         }
-        items(accounts, key = { it.id }) { account ->
-            if (account.isCreditCard) {
-                CreditCardAccountCard(
-                    account = account,
-                    isDefault = defaultAccountId == account.id,
-                    onManage = { onEditAccount(account) }
-                )
-            } else {
+        if (cashAccounts.isNotEmpty()) {
+            item {
+                ExpressiveSectionTitle(title = "Cash & Bank")
+            }
+            items(cashAccounts, key = { it.id }) { account ->
                 val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
-                val ambText = if (account.minimumBalancePaise > 0L) "Min: ${money(account.minimumBalancePaise)}" else "Zero AMB"
+                val ambText = if (account.minimumBalancePaise > 0L) {
+                    val minStr = if (amountsHidden) "₹••••" else money(account.minimumBalancePaise)
+                    "Min: $minStr"
+                } else {
+                    "Zero AMB"
+                }
                 val kindLabel = if (account.isSliceAtom) {
                     val parentName = accounts.firstOrNull { it.id == account.parentAccountId }?.name
                     if (parentName != null) "Slice Atom · $parentName" else "Slice Atom"
-                } else "Savings"
-                val baseSubtitle = listOfNotNull(kindLabel, rateText, ambText).joinToString(" · ")
-                val subtitle = if (defaultAccountId == account.id) "Default · $baseSubtitle" else baseSubtitle
-                ManageableCard(account.name, money(account.balancePaise), subtitle) { onEditAccount(account) }
+                } else {
+                    "Savings"
+                }
+                val maskedTag = account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" }
+                val subtitle = listOfNotNull(kindLabel, maskedTag, rateText, ambText).joinToString(" · ")
+                CashBankAccountCard(
+                    name = account.name,
+                    subtitle = subtitle,
+                    balanceText = if (amountsHidden) "₹••••" else money(account.balancePaise),
+                    isDefault = defaultAccountId == account.id,
+                    onClick = { onEditAccount(account) },
+                )
+            }
+        }
+        if (creditCards.isNotEmpty()) {
+            item {
+                ExpressiveSectionTitle(title = "Credit Cards")
+            }
+            items(creditCards, key = { it.id }) { account ->
+                CreditCardAccountCard(
+                    account = account,
+                    isDefault = defaultAccountId == account.id,
+                    amountsHidden = amountsHidden,
+                    onManage = { onEditAccount(account) },
+                    onPayBill = onPayCard?.let { payCallback -> { payCallback(account) } },
+                )
             }
         }
     }
@@ -492,186 +648,399 @@ private fun ManageableCard(title: String, value: String, subtitle: String, onMan
 }
 
 @Composable
+private fun CashBankAccountCard(
+    name: String,
+    subtitle: String,
+    balanceText: String,
+    isDefault: Boolean,
+    onClick: () -> Unit,
+) {
+    val haptics = rememberSpendTrackHaptics()
+    val colors = MaterialTheme.colorScheme
+    val cardInteraction = remember { MutableInteractionSource() }
+    val stackedForLargeFont = LocalDensity.current.fontScale >= 1.5f
+    val cardShape = RoundedCornerShape(20.dp)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
+            .clip(cardShape)
+            .clickable(
+                role = Role.Button,
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = {
+                    haptics.click()
+                    onClick()
+                },
+            ),
+        shape = cardShape,
+        color = colors.surfaceContainerLow,
+        border = spendTrackTonalBorder(),
+    ) {
+        if (stackedForLargeFont) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isDefault) {
+                        DefaultAccountBadge()
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = balanceText,
+                    style = MaterialTheme.typography.titleMedium.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isDefault) {
+                            DefaultAccountBadge()
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = balanceText,
+                    style = MaterialTheme.typography.titleMedium.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DefaultAccountBadge() {
+    Surface(
+        shape = RoundedCornerShape(100),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Text(
+            text = "Default",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 private fun CreditCardAccountCard(
     account: AccountEntity,
     isDefault: Boolean,
+    amountsHidden: Boolean,
     onManage: () -> Unit,
+    onPayBill: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val colors = MaterialTheme.colorScheme
+    val semantic = SpendTrackThemeTokens.semanticColors
     val cardInteraction = remember { MutableInteractionSource() }
+    val stackedForLargeFont = LocalDensity.current.fontScale >= 1.5f
     val summary = remember(account.balancePaise, account.creditLimitPaise) {
         CreditCardUsageCalculator.calculateForCard(account)
     }
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val isDanger = summary.hasConfiguredLimit && summary.utilizationPercent > 75f
+    val isWarning = summary.hasConfiguredLimit && !isDanger && summary.isOverRecommended
     val statusColor = when {
-        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.primary
-        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.error
-        summary.isOverRecommended -> if (isDark) Color(0xFFFFB74D) else Color(0xFFB45309)
-        else -> MaterialTheme.colorScheme.primary
+        !summary.hasConfiguredLimit -> colors.primary
+        isDanger -> colors.error
+        isWarning -> semantic.warning
+        else -> colors.primary
+    }
+    val amountColor = when {
+        isDanger -> colors.error
+        isWarning -> semantic.warning
+        else -> colors.onSurface
     }
     val badgeBg = when {
-        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.surfaceContainerHighest
-        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.errorContainer
-        summary.isOverRecommended -> if (isDark) Color(0xFF4A2E00) else Color(0xFFFEF3C7)
-        else -> MaterialTheme.colorScheme.primaryContainer
+        !summary.hasConfiguredLimit -> colors.surfaceContainerHighest
+        isDanger -> colors.errorContainer
+        isWarning -> semantic.warning.copy(alpha = 0.18f)
+        else -> colors.primaryContainer
     }
     val badgeFg = when {
-        !summary.hasConfiguredLimit -> MaterialTheme.colorScheme.onSurfaceVariant
-        summary.utilizationPercent > 75f -> MaterialTheme.colorScheme.onErrorContainer
-        summary.isOverRecommended -> if (isDark) Color(0xFFFFD180) else Color(0xFF92400E)
-        else -> MaterialTheme.colorScheme.onPrimaryContainer
+        !summary.hasConfiguredLimit -> colors.onSurfaceVariant
+        isDanger -> colors.onErrorContainer
+        isWarning -> semantic.warning
+        else -> colors.onPrimaryContainer
     }
-    val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val safeZoneTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    val stopColor = MaterialTheme.colorScheme.onSurface
+    val accentBorder = when {
+        isDanger -> colors.error
+        isWarning -> semantic.warning
+        else -> null
+    }
+    val cardBg = colors.surfaceContainerLow
+    val trackColor = colors.surfaceContainerHighest
+    val safeZoneTint = colors.primary.copy(alpha = 0.14f)
+    val stopColor = colors.onSurface
+    val cardShape = RoundedCornerShape(20.dp)
 
-    Card(
+    val balanceDisplay = if (amountsHidden) "₹••••" else money(summary.usedPaise)
+    val limitDisplay = if (amountsHidden) "₹••••" else money(summary.limitPaise)
+    val recommendedStopDisplay = if (amountsHidden) "₹••••" else money(summary.recommendedLimitPaise)
+    val cardSubtitle = listOfNotNull(
+        account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" },
+        account.dueDay?.let { "Due day $it" },
+        if (summary.hasConfiguredLimit) "${summary.utilizationPercentRounded}% used of $limitDisplay" else "No limit set",
+    ).joinToString(" · ")
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(cardInteraction, targetScale = 0.985f)
-            .clickable(interactionSource = cardInteraction, indication = null) {
-                haptics.click()
-                onManage()
-            },
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = cardBg)
+            .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
+            .clip(cardShape)
+            .clickable(
+                role = Role.Button,
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = {
+                    haptics.click()
+                    onManage()
+                },
+            ),
+        shape = cardShape,
+        color = cardBg,
+        border = spendTrackTonalBorder(accentBorderColor = accentBorder),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (stackedForLargeFont) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            account.name,
+                            text = account.name,
                             style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (isDefault) {
-                            Surface(
-                                shape = RoundedCornerShape(100),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Text(
-                                    "Default",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
+                        if (isDefault) DefaultAccountBadge()
                     }
+                    Text(
+                        text = cardSubtitle,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = colors.onSurfaceVariant,
+                    )
                     Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            money(summary.usedPaise),
+                            text = balanceDisplay,
                             style = MaterialTheme.typography.titleMedium.tabular(),
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = amountColor,
                         )
-                        if (summary.hasConfiguredLimit) {
-                            Text(
-                                "used of ${money(summary.limitPaise)}",
-                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 1.dp)
-                            )
-                        } else {
-                            Text(
-                                if (account.maskedNumber.isNotBlank()) "••${account.maskedNumber} · No limit set" else "Credit card · No limit set",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 1.dp)
-                            )
+                        if (onPayBill != null && account.balancePaise > 0L) {
+                            Spacer(Modifier.height(4.dp))
+                            PayBillActionPill(onClick = onPayBill)
                         }
                     }
                 }
-                ActionIcon(Icons.Default.Edit, "Edit Account", onClick = { haptics.click(); onManage() })
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = account.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (isDefault) DefaultAccountBadge()
+                        }
+                        Text(
+                            text = cardSubtitle,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = balanceDisplay,
+                            style = MaterialTheme.typography.titleMedium.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = amountColor,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (onPayBill != null && account.balancePaise > 0L) {
+                            Spacer(Modifier.height(4.dp))
+                            PayBillActionPill(onClick = onPayBill)
+                        }
+                    }
+                }
             }
 
             if (summary.hasConfiguredLimit) {
                 Canvas(
-                    modifier = Modifier.fillMaxWidth().height(20.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(20.dp),
                 ) {
-                    val barHeight = 10.dp.toPx()
+                    val barHeight = 9.dp.toPx()
                     val barTop = (size.height - barHeight) / 2f
                     val radius = CornerRadius(barHeight / 2f, barHeight / 2f)
 
-                    // Base track (0%..100%)
                     drawRoundRect(
                         color = trackColor,
                         topLeft = Offset(0f, barTop),
                         size = Size(size.width, barHeight),
-                        cornerRadius = radius
+                        cornerRadius = radius,
                     )
-                    // Subtle 0%..30% safe zone tint
                     val stopX = size.width * CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
                     drawRoundRect(
                         color = safeZoneTint,
                         topLeft = Offset(0f, barTop),
                         size = Size(stopX, barHeight),
-                        cornerRadius = radius
+                        cornerRadius = radius,
                     )
-                    // Actual usage bar
                     if (summary.usedPaise > 0L && summary.progress > 0f) {
                         val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
                         drawRoundRect(
                             color = statusColor,
                             topLeft = Offset(0f, barTop),
                             size = Size(fillWidth.coerceAtMost(size.width), barHeight),
-                            cornerRadius = radius
+                            cornerRadius = radius,
                         )
                     }
-                    // 30% recommended stop marker with contrast halo
                     drawLine(
                         color = cardBg,
                         start = Offset(stopX, barTop - 4.dp.toPx()),
                         end = Offset(stopX, barTop + barHeight + 4.dp.toPx()),
                         strokeWidth = 4.5.dp.toPx(),
-                        cap = StrokeCap.Round
+                        cap = StrokeCap.Round,
                     )
                     drawLine(
-                        color = stopColor,
+                        color = stopColor.copy(alpha = 0.72f),
                         start = Offset(stopX, barTop - 3.dp.toPx()),
                         end = Offset(stopX, barTop + barHeight + 3.dp.toPx()),
                         strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round
+                        cap = StrokeCap.Round,
                     )
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
                         shape = RoundedCornerShape(100),
-                        color = badgeBg
+                        color = badgeBg,
                     ) {
                         Text(
-                            "${summary.utilizationPercentRounded}% used",
+                            text = "${summary.utilizationPercentRounded}% used",
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color = badgeFg,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        "30% rec. stop · ${money(summary.recommendedLimitPaise)}",
+                        text = if (summary.isOverRecommended) {
+                            "Above 30% recommended · Stop $recommendedStopDisplay"
+                        } else {
+                            "30% rec. stop · $recommendedStopDisplay"
+                        },
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = if (summary.isOverRecommended) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isDanger) colors.error else if (isWarning) semantic.warning else colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
             }
@@ -679,84 +1048,44 @@ private fun CreditCardAccountCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SliceAtomToggleListItem(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    ListItem(
-        supportingContent = {
-            Text("Only accept incoming self-transfers from your main Slice savings account.")
-        },
-        trailingContent = {
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange
-            )
-        },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
-    ) {
-        Text("Mark as Slice Atom")
-    }
-}
-
-@Composable
-private fun AccountSettingSwitchCard(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    subtitle: String = "",
-    title: @Composable () -> Unit,
-) {
+private fun PayBillActionPill(onClick: () -> Unit) {
     val haptics = rememberSpendTrackHaptics()
-    val switchInteraction = remember { MutableInteractionSource() }
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    val colors = MaterialTheme.colorScheme
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .toggleable(
-                value = checked,
-                interactionSource = switchInteraction,
-                indication = LocalIndication.current,
-                role = Role.Switch,
-                onValueChange = {
-                    haptics.selection()
-                    onCheckedChange(it)
-                },
-            ),
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(100))
+            .clickable(role = Role.Button) {
+                haptics.click()
+                onClick()
+            },
+        contentAlignment = Alignment.TopEnd,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            shape = RoundedCornerShape(100),
+            color = colors.secondaryContainer,
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                title()
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "Pay Bill",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSecondaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.onSecondaryContainer,
+                    modifier = Modifier.size(14.dp),
+                )
             }
-            Switch(
-                checked = checked,
-                onCheckedChange = null,
-            )
         }
     }
 }
@@ -885,87 +1214,67 @@ internal fun EditAccountScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Edit Account",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = { haptics.click(); onBack() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { haptics.click(); confirmDelete = true }) {
+            ExpressiveScreenHeader(
+                title = "Edit Account",
+                onBack = onBack,
+                enforceMinTouchTargets = true,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                trailingContent = {
+                    FilledTonalIconButton(
+                        onClick = { haptics.click(); confirmDelete = true },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                        modifier = Modifier.size(48.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.Delete,
                             contentDescription = "Delete account",
-                            tint = MaterialTheme.colorScheme.error,
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                ),
             )
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                Button(
-                    onClick = {
-                        if (parsedBalance == null || parsedMin == null || parsedLimit == null || parsedRateBps == null) return@Button
-                        haptics.confirm()
-                        onSetDefaultAccount(makeDefault)
-                        val finalIsSliceAtom = !account.isCreditCard && isSliceAccount && isSliceAtom
-                        val finalParentAccountId = if (finalIsSliceAtom) {
-                            parentAccountId?.takeIf { pid ->
-                                pid != account.id && accounts.any {
-                                    it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it)
-                                }
-                            } ?: primaryMainSlice?.id
-                        } else {
-                            null
-                        }
-                        onSave(
-                            account.copy(
-                                name = name.trim(),
-                                balancePaise = parsedBalance,
-                                maskedNumber = lastFour,
-                                creditLimitPaise = parsedLimit.takeIf { account.isCreditCard && it > 0 },
-                                statementCycleDay = parsedCycle?.takeIf { account.isCreditCard && it in 1..31 },
-                                dueDay = parsedDue?.takeIf { account.isCreditCard && it in 1..31 },
-                                minimumBalancePaise = parsedMin,
-                                interestRateBps = parsedRateBps,
-                                interestCalculationMethod = InterestCalculationMethod.DAILY.name,
-                                interestCreditFrequency = interestFreq.name,
-                                isSliceAtom = finalIsSliceAtom,
-                                parentAccountId = finalParentAccountId,
-                            )
+            SpendTrackFormBottomBar(
+                buttonText = "Save Changes",
+                enabled = canSaveDetails,
+                onClick = {
+                    if (parsedBalance == null || parsedMin == null || parsedLimit == null || parsedRateBps == null) return@SpendTrackFormBottomBar
+                    haptics.confirm()
+                    onSetDefaultAccount(makeDefault)
+                    val finalIsSliceAtom = !account.isCreditCard && isSliceAccount && isSliceAtom
+                    val finalParentAccountId = if (finalIsSliceAtom) {
+                        parentAccountId?.takeIf { pid ->
+                            pid != account.id && accounts.any {
+                                it.id == pid && SliceAccountPolicy.isMainSliceSavingsAccount(it)
+                            }
+                        } ?: primaryMainSlice?.id
+                    } else {
+                        null
+                    }
+                    onSave(
+                        account.copy(
+                            name = name.trim(),
+                            balancePaise = parsedBalance,
+                            maskedNumber = lastFour,
+                            creditLimitPaise = parsedLimit.takeIf { account.isCreditCard && it > 0 },
+                            statementCycleDay = parsedCycle?.takeIf { account.isCreditCard && it in 1..31 },
+                            dueDay = parsedDue?.takeIf { account.isCreditCard && it in 1..31 },
+                            minimumBalancePaise = parsedMin,
+                            interestRateBps = parsedRateBps,
+                            interestCalculationMethod = InterestCalculationMethod.DAILY.name,
+                            interestCreditFrequency = interestFreq.name,
+                            isSliceAtom = finalIsSliceAtom,
+                            parentAccountId = finalParentAccountId,
                         )
-                    },
-                    enabled = canSaveDetails,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .height(52.dp),
-                ) {
-                    Text(
-                        text = "Save Changes",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
-                }
-            }
+                },
+            )
         },
     ) { innerPadding ->
         Column(
@@ -973,64 +1282,48 @@ internal fun EditAccountScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
-                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ExpressiveSettingsSectionHeader("Details")
-            OutlinedTextField(
+            SpendTrackTonalTextField(
                 value = name,
                 onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Name", maxLines = 1, softWrap = false) },
-                shape = MaterialTheme.shapes.medium,
+                label = "Name",
                 singleLine = true,
             )
-            OutlinedTextField(
+            SpendTrackTonalTextField(
                 value = lastFour,
                 onValueChange = { lastFour = it.filter(Char::isDigit).take(4) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Last 4 digits (optional)", maxLines = 1, softWrap = false) },
-                placeholder = { Text(if (account.isCreditCard) "e.g. 9642" else "e.g. 7164") },
-                supportingText = {
-                    Text(
-                        if (account.isCreditCard) "Used to match card SMS alerts like XX9642"
-                        else "Used to match bank SMS alerts like XX7164"
-                    )
+                label = "Last 4 digits (optional)",
+                placeholder = if (account.isCreditCard) "e.g. 9642" else "e.g. 7164",
+                supportingText = if (account.isCreditCard) {
+                    "Used to match card SMS alerts like XX9642"
+                } else {
+                    "Used to match bank SMS alerts like XX7164"
                 },
-                shape = MaterialTheme.shapes.medium,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
             )
 
             ExpressiveSettingsSectionHeader("Balance")
-            OutlinedTextField(
+            SpendTrackTonalTextField(
                 value = balance,
                 onValueChange = { balance = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = {
-                    Text(
-                        if (account.isCreditCard) "Current outstanding" else "Current balance",
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                },
-                prefix = { Text("₹") },
-                shape = MaterialTheme.shapes.medium,
+                label = if (account.isCreditCard) "Current outstanding" else "Current balance",
+                prefixText = "₹",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
             )
             if (!account.isCreditCard) {
-                OutlinedTextField(
+                SpendTrackTonalTextField(
                     value = minBalance,
                     onValueChange = { minBalance = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Minimum balance (AMB)", maxLines = 1, softWrap = false) },
-                    prefix = { Text("₹") },
-                    placeholder = { Text("0") },
-                    supportingText = { Text("Enter 0 if account has no minimum balance requirement") },
-                    shape = MaterialTheme.shapes.medium,
+                    label = "Minimum balance (AMB)",
+                    prefixText = "₹",
+                    placeholder = "0",
+                    supportingText = "Enter 0 if account has no minimum balance requirement",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
@@ -1038,13 +1331,11 @@ internal fun EditAccountScreen(
 
             if (account.isCreditCard) {
                 ExpressiveSettingsSectionHeader("Card Terms")
-                OutlinedTextField(
+                SpendTrackTonalTextField(
                     value = limit,
                     onValueChange = { limit = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Credit limit", maxLines = 1, softWrap = false) },
-                    prefix = { Text("₹") },
-                    shape = MaterialTheme.shapes.medium,
+                    label = "Credit limit",
+                    prefixText = "₹",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
@@ -1052,23 +1343,21 @@ internal fun EditAccountScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedTextField(
+                    SpendTrackTonalTextField(
                         value = cycle,
                         onValueChange = { cycle = it.filter(Char::isDigit).take(2) },
                         modifier = Modifier.weight(1f),
-                        label = { Text("Statement day", maxLines = 1, softWrap = false) },
-                        placeholder = { Text("1–31") },
-                        shape = MaterialTheme.shapes.medium,
+                        label = "Statement day",
+                        placeholder = "1–31",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                     )
-                    OutlinedTextField(
+                    SpendTrackTonalTextField(
                         value = due,
                         onValueChange = { due = it.filter(Char::isDigit).take(2) },
                         modifier = Modifier.weight(1f),
-                        label = { Text("Due day", maxLines = 1, softWrap = false) },
-                        placeholder = { Text("1–31") },
-                        shape = MaterialTheme.shapes.medium,
+                        label = "Due day",
+                        placeholder = "1–31",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                     )
@@ -1076,25 +1365,26 @@ internal fun EditAccountScreen(
                 FilledTonalButton(
                     onClick = { haptics.click(); onPayCard(account) },
                     shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) {
                     Text("Pay bill")
                 }
             } else {
                 ExpressiveSettingsSectionHeader("Interest")
-                OutlinedTextField(
+                SpendTrackTonalTextField(
                     value = interestRate,
                     onValueChange = { interestRate = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Interest rate (% p.a.)", maxLines = 1, softWrap = false) },
-                    placeholder = { Text("e.g. 3.5") },
-                    shape = MaterialTheme.shapes.medium,
+                    label = "Interest rate (% p.a.)",
+                    placeholder = "e.g. 3.5",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
                 Surface(
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = spendTrackTonalBorder(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -1108,7 +1398,7 @@ internal fun EditAccountScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        ExpressiveConnectedButtonGroup(
+                        SpendTrackTonalConnectedSelector(
                             options = InterestCreditFrequency.entries.toList(),
                             selected = interestFreq,
                             onSelect = { interestFreq = it },
@@ -1145,7 +1435,9 @@ internal fun EditAccountScreen(
                         },
                         enabled = !backfillBusy,
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(if (backfillBusy) "Scanning daily ledger…" else "Recalculate & Backfill Missing Interest")
                     }
@@ -1161,15 +1453,16 @@ internal fun EditAccountScreen(
             }
 
             ExpressiveSettingsSectionHeader("Settings")
-            AccountSettingSwitchCard(
+            SpendTrackTonalSwitchCard(
+                title = "Default account",
+                description = "Pre-selected for new Expense, Income & From in Transfer",
                 checked = makeDefault,
                 onCheckedChange = { makeDefault = it },
-                subtitle = "Pre-selected for new Expense, Income & From in Transfer",
-            ) {
-                Text("Default account", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-            }
+            )
             if (!account.isCreditCard && isSliceAccount) {
-                AccountSettingSwitchCard(
+                SpendTrackTonalSwitchCard(
+                    title = "Mark as Slice Atom",
+                    description = "Only accept incoming self-transfers from your main Slice savings account.",
                     checked = isSliceAtom,
                     onCheckedChange = { checked ->
                         isSliceAtom = checked
@@ -1183,14 +1476,7 @@ internal fun EditAccountScreen(
                             null
                         }
                     },
-                    subtitle = "Only accept incoming self-transfers from your main Slice savings account.",
-                ) {
-                    Text(
-                        "Mark as Slice Atom",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+                )
             }
             Text(
                 text = "Accounts with transactions, active FDs, or recurring schedules cannot be deleted.",

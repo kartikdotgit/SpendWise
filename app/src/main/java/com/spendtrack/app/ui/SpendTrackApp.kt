@@ -735,6 +735,12 @@ fun SpendTrackApp(
                             accountEditReturnOverlay = Overlay.ACCOUNTS
                             overlay = Overlay.EDIT_ACCOUNT
                         },
+                        onPayCard = { card ->
+                            selectedCardPaymentCardId = card.id
+                            selectedCardPaymentAmount = null
+                            cardPaymentReturnOverlay = Overlay.ACCOUNTS
+                            overlay = Overlay.CARD_PAYMENT
+                        },
                     )
                     Overlay.EDIT_ACCOUNT -> {
                         val targetAccount = accounts.find { it.id == editingAccountId }
@@ -1396,6 +1402,12 @@ fun SpendTrackApp(
                                                             accountEditReturnOverlay = Overlay.NONE
                                                             overlay = Overlay.EDIT_ACCOUNT
                                                         },
+                                                        onPayCard = { card ->
+                                                            selectedCardPaymentCardId = card.id
+                                                            selectedCardPaymentAmount = null
+                                                            cardPaymentReturnOverlay = Overlay.NONE
+                                                            overlay = Overlay.CARD_PAYMENT
+                                                        },
                                                         onSettings = { openSettingsFromRoute(TopLevelDestination.Accounts.route) }
                                                     )
                                                     TopLevelDestination.Budgets.route -> BudgetsScreen(
@@ -1599,6 +1611,12 @@ fun SpendTrackApp(
                                                 editingAccountId = account.id
                                                 accountEditReturnOverlay = Overlay.NONE
                                                 overlay = Overlay.EDIT_ACCOUNT
+                                            },
+                                            onPayCard = { card ->
+                                                selectedCardPaymentCardId = card.id
+                                                selectedCardPaymentAmount = null
+                                                cardPaymentReturnOverlay = Overlay.NONE
+                                                overlay = Overlay.CARD_PAYMENT
                                             },
                                             onSettings = { openSettingsFromRoute("accounts") }
                                         )

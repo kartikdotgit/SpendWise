@@ -204,10 +204,10 @@ internal fun <T> SpendTrackTonalConnectedSelector(
 internal fun SpendTrackHeroAmountCard(
     value: String,
     onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
     label: String = "Amount (₹)",
     enabled: Boolean = true,
     lockedReason: String? = null,
-    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
