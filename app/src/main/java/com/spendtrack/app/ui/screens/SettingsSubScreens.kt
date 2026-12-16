@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context.CLIPBOARD_SERVICE
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -15,6 +16,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,10 +39,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Storage
@@ -53,6 +59,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -69,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.BoundedFileReader
 import com.spendtrack.app.data.repository.BackupInspectionResult
 import com.spendtrack.app.data.repository.BackupRepository
@@ -92,6 +101,7 @@ import com.spendtrack.app.ui.MIN_NAV_BAR_TABS
 import com.spendtrack.app.ui.allNavBarDestinations
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveCountBadge
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSettingsGroupCard
@@ -110,8 +120,13 @@ import com.spendtrack.app.ui.resolveNavBarDestinations
 import com.spendtrack.app.ui.sanitizeNavBarDestinationRoutes
 import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import com.spendtrack.app.ui.toggleNavBarDestination
+import com.spendtrack.app.ui.update.AppUpdateCheckController
+import com.spendtrack.app.ui.update.AppUpdateCheckState
+import com.spendtrack.app.ui.update.AppVersionCheckerConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class ReminderType { CARD, LOAN }
@@ -646,12 +661,29 @@ private fun NavBarStylePreviewBadge(
 }
 
 @Composable
-internal fun AboutScreen(onBack: () -> Unit) {
+internal fun AboutScreen(
+    onBack: () -> Unit,
+    updateController: AppUpdateCheckController? = null,
+) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val clipboard = context.getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-    val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+    val scope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
+    val version = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+            .getOrDefault("")
+    }
+    val controller = remember(context, version, updateController) {
+        updateController ?: AppUpdateCheckController.createDefault(context, version)
+    }
+    val updateState by controller.state.collectAsStateWithLifecycle()
+    LaunchedEffect(controller) {
+        if (controller.state.value is AppUpdateCheckState.Idle) {
+            controller.checkForUpdates()
+        }
+    }
     fun copy(label: String, value: String) {
         clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
@@ -700,6 +732,191 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 }
             }
         }
+        item { ExpressiveSettingsSectionHeader("App updates") }
+        item {
+            val colors = MaterialTheme.colorScheme
+            val semantic = SpendTrackThemeTokens.semanticColors
+            val state = updateState
+            val (statusBadge, statusBg, statusFg, icon) = when (state) {
+                is AppUpdateCheckState.Idle,
+                is AppUpdateCheckState.Checking -> listOf(
+                    "Checking…",
+                    colors.surfaceContainerHighest,
+                    colors.onSurfaceVariant,
+                    Icons.Outlined.Refresh,
+                )
+                is AppUpdateCheckState.UpToDate -> listOf(
+                    "Up to date",
+                    semantic.positive.copy(alpha = 0.14f),
+                    semantic.positive,
+                    Icons.Outlined.CheckCircle,
+                )
+                is AppUpdateCheckState.UpdateAvailable -> listOf(
+                    "Update available",
+                    colors.primaryContainer,
+                    colors.onPrimaryContainer,
+                    Icons.Outlined.NewReleases,
+                )
+                is AppUpdateCheckState.Offline -> listOf(
+                    "Offline",
+                    colors.surfaceContainerHighest,
+                    colors.onSurfaceVariant,
+                    Icons.Outlined.CloudOff,
+                )
+                is AppUpdateCheckState.UnableToCheck -> listOf(
+                    "Unable to check",
+                    colors.errorContainer,
+                    colors.onErrorContainer,
+                    Icons.Outlined.WarningAmber,
+                )
+            }
+            @Suppress("UNCHECKED_CAST")
+            val badgeText = statusBadge as String
+            val badgeBgColor = statusBg as androidx.compose.ui.graphics.Color
+            val badgeFgColor = statusFg as androidx.compose.ui.graphics.Color
+            val statusIcon = icon as androidx.compose.ui.graphics.vector.ImageVector
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+                border = spendTrackTonalBorder(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .background(badgeBgColor, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (state is AppUpdateCheckState.Checking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.primary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = statusIcon,
+                                    contentDescription = null,
+                                    tint = badgeFgColor,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Release Status",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = when (state) {
+                                    is AppUpdateCheckState.Idle,
+                                    is AppUpdateCheckState.Checking -> "Checking GitHub Releases…"
+                                    is AppUpdateCheckState.UpToDate ->
+                                        "Installed v${state.installedVersion} matches latest v${state.latestVersion}"
+                                    is AppUpdateCheckState.UpdateAvailable ->
+                                        "Installed v${state.installedVersion} · Available v${state.availableVersion}"
+                                    is AppUpdateCheckState.Offline -> state.message
+                                    is AppUpdateCheckState.UnableToCheck -> state.message
+                                },
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        ExpressiveCountBadge(
+                            text = badgeText,
+                            containerColor = badgeBgColor,
+                            contentColor = badgeFgColor,
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ExpressiveCountBadge(
+                            text = "Installed: v${state.installedVersion}",
+                            containerColor = colors.surfaceContainerHigh,
+                            contentColor = colors.onSurfaceVariant,
+                        )
+                        when (state) {
+                            is AppUpdateCheckState.UpToDate -> ExpressiveCountBadge(
+                                text = "Latest: v${state.latestVersion}",
+                                containerColor = colors.surfaceContainerHigh,
+                                contentColor = colors.onSurfaceVariant,
+                            )
+                            is AppUpdateCheckState.UpdateAvailable -> ExpressiveCountBadge(
+                                text = "Available: v${state.availableVersion}",
+                                containerColor = colors.primaryContainer,
+                                contentColor = colors.onPrimaryContainer,
+                            )
+                            else -> Unit
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (state is AppUpdateCheckState.UpdateAvailable) {
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                            Button(
+                                onClick = {
+                                    haptics.click()
+                                    open(state.releaseUrl)
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text("Open Release")
+                            }
+                        }
+                        val canCheck = state !is AppUpdateCheckState.Checking
+                        val actionLabel = when (state) {
+                            is AppUpdateCheckState.Checking -> "Checking…"
+                            is AppUpdateCheckState.Offline,
+                            is AppUpdateCheckState.UnableToCheck -> "Retry"
+                            is AppUpdateCheckState.Idle,
+                            is AppUpdateCheckState.UpToDate,
+                            is AppUpdateCheckState.UpdateAvailable -> "Check again"
+                        }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                scope.launch { controller.checkForUpdates() }
+                            },
+                            enabled = canCheck,
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier
+                                .let { if (state is AppUpdateCheckState.UpdateAvailable) it else it.fillMaxWidth() }
+                                .defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text(actionLabel)
+                        }
+                    }
+                }
+            }
+        }
         item { ExpressiveSettingsSectionHeader("Links & resources") }
         item {
             ExpressiveSettingsGroupCard {
@@ -710,7 +927,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
                     iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     shape = expressiveSegmentShape(0, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise#readme") }
+                    onClick = { haptics.click(); open(AppVersionCheckerConfig.TRUSTED_README_URL) }
                 )
                 ExpressiveSettingsRow(
                     title = "Latest release",
@@ -719,7 +936,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
                     iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     shape = expressiveSegmentShape(1, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise/releases/latest") }
+                    onClick = { haptics.click(); open(AppVersionCheckerConfig.TRUSTED_RELEASES_PAGE_URL) }
                 )
                 ExpressiveSettingsRow(
                     title = "Report an issue",
@@ -728,7 +945,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
                     iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
                     shape = expressiveSegmentShape(2, 4),
-                    onClick = { haptics.click(); open("https://github.com/kartikdeshpande18/SpendWise/issues/new") }
+                    onClick = { haptics.click(); open(AppVersionCheckerConfig.TRUSTED_ISSUES_NEW_URL) }
                 )
                 ExpressiveSettingsRow(
                     title = "Sponsor",
