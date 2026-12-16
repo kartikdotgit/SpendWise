@@ -1,0 +1,267 @@
+package com.spendtrack.app.ui.spending
+
+import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.charts.CategorySplitSide
+import com.spendtrack.app.ui.charts.SpendingChartPeriod
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.util.Locale
+
+class SpendingUnifiedFilterTest {
+
+    private val today = LocalDate.of(2026, 12, 16)
+    private val dec16 = today.toEpochDay()
+    private val dec15 = LocalDate.of(2026, 12, 15).toEpochDay()
+    private val nov20 = LocalDate.of(2026, 11, 20).toEpochDay()
+    private val feb29Leap = LocalDate.of(2024, 2, 29).toEpochDay()
+
+    private val accounts = listOf(
+        TestFixtures.account(id = 1L, name = "HDFC Savings", bank = "HDFC", maskedNumber = "4821", balancePaise = 1_00_000_00L),
+        TestFixtures.account(id = 2L, name = "Amazon Pay ICICI", bank = "ICICI", maskedNumber = "9012", isCreditCard = true, creditLimitPaise = 1_50_000_00L, balancePaise = 12_000_00L),
+        TestFixtures.account(id = 3L, name = "Cash Wallet", bank = "Wallet", maskedNumber = "", balancePaise = 4_000_00L),
+    )
+
+    private val categories = listOf(
+        CategoryEntity(id = 10L, name = "Groceries", isIncomeCategory = false, colorHex = "#7AD896"),
+        CategoryEntity(id = 11L, name = "Dining Out", isIncomeCategory = false, colorHex = "#FFB77C"),
+        CategoryEntity(id = 20L, name = "Salary", isIncomeCategory = true, recordAsIncome = true),
+        CategoryEntity(id = 21L, name = "Refund", isIncomeCategory = true, recordAsIncome = false),
+    )
+
+    @Test
+    fun periodFilter_computesRangesLabelsSteppingAndPersistenceAccurately() {
+        val thisMonth = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, offset = 0)
+        assertEquals(
+            LocalDate.of(2026, 12, 1).toEpochDay()..LocalDate.of(2026, 12, 31).toEpochDay(),
+            thisMonth.epochRange(today),
+        )
+        assertEquals("December 2026", thisMonth.headerTitle(today, Locale.ENGLISH))
+        assertEquals("Dec 2026", thisMonth.compactPillLabel(today, Locale.ENGLISH))
+        assertTrue(thisMonth.canStepBackward)
+        assertFalse(thisMonth.canStepForward)
+
+        val prevMonth = thisMonth.step(-1) as SpendingPeriodFilter.ChartBucket
+        assertEquals(-1, prevMonth.offset)
+        assertTrue(prevMonth.canStepForward)
+        assertEquals("November 2026", prevMonth.headerTitle(today, Locale.ENGLISH))
+        assertEquals(thisMonth, prevMonth.step(+1))
+
+        val leapFeb = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, offset = 0)
+            .epochRange(LocalDate.of(2024, 2, 10))
+        assertTrue(feb29Leap in leapFeb!!)
+
+        val last7 = SpendingPeriodFilter.Last7Days
+        assertEquals((dec16 - 6L)..dec16, last7.epochRange(today))
+        assertFalse(last7.canStepBackward)
+        assertNull(last7.selectedPresetChip)
+
+        val custom = SpendingPeriodFilter.CustomRange(dec15, dec16)
+        assertEquals(custom, SpendingPeriodFilter.fromPersistedString(custom.toPersistedString()))
+        assertEquals(DateFilterType.THIS_MONTH, thisMonth.toTransactionDateFilter().type)
+        assertEquals(DateFilterType.ALL_DATES, SpendingPeriodFilter.AllDates.toTransactionDateFilter().type)
+        assertEquals(thisMonth, SpendingPeriodFilter.fromTransactionDateFilter(TransactionDateFilter(DateFilterType.THIS_MONTH), today))
+    }
+
+    @Test
+    fun amountPresetsAndCustomValidation_handleBoundariesDecimalsNegativesAndLargeInputs() {
+        assertTrue(SpendingAmountPreset.UNDER_100.range.matches(9_999L))
+        assertFalse(SpendingAmountPreset.UNDER_100.range.matches(10_000L))
+        assertTrue(SpendingAmountPreset.BETWEEN_100_500.range.matches(10_000L))
+        assertTrue(SpendingAmountPreset.BETWEEN_100_500.range.matches(50_000L))
+        assertFalse(SpendingAmountPreset.BETWEEN_100_500.range.matches(50_001L))
+        assertTrue(SpendingAmountPreset.BETWEEN_500_2000.range.matches(50_000L))
+        assertTrue(SpendingAmountPreset.BETWEEN_500_2000.range.matches(2_00_000L))
+        assertTrue(SpendingAmountPreset.OVER_2000.range.matches(99_99_99_999_00L))
+        assertFalse(SpendingAmountPreset.OVER_2000.range.matches(1_99_999L))
+
+        val validDecimal = validateCustomAmountRange("125.75", "500.50")
+        assertTrue(validDecimal.isValid)
+        assertEquals(TransactionAmountRange(12_575L, 50_050L), validDecimal.range)
+
+        val openStart = validateCustomAmountRange("", "250")
+        assertTrue(openStart.isValid)
+        assertEquals(TransactionAmountRange(null, 25_000L), openStart.range)
+
+        assertFalse(validateCustomAmountRange("-10", "500").isValid)
+        assertFalse(validateCustomAmountRange("500", "100").isValid)
+        assertFalse(validateCustomAmountRange("abc", "100").isValid)
+        assertFalse(validateCustomAmountRange("99999999999999999999999", "").isValid)
+    }
+
+    @Test
+    fun derivePresentation_enforcesUnifiedDatasetDonutParityAndCategoryFiltering() {
+        val txns = listOf(
+            // Shared groceries: amount ₹1200, myShare ₹600
+            TestFixtures.tx(id = 1L, accountId = 1L, categoryId = 10L, type = TransactionType.EXPENSE, amountPaise = 1_200_00L, isShared = true, mySharePaise = 600_00L, sharedWith = "Priya", dateEpochDay = dec16),
+            // Dining out: ₹400 on Amazon Pay card
+            TestFixtures.tx(id = 2L, accountId = 2L, categoryId = 11L, type = TransactionType.EXPENSE, amountPaise = 400_00L, description = "Cafe Coffee", dateEpochDay = dec16),
+            // Excluded expense: visible in list, excluded from donut & summary totals
+            TestFixtures.tx(id = 3L, accountId = 1L, categoryId = 10L, type = TransactionType.EXPENSE, amountPaise = 9_999_00L, description = "Excluded Adjustment", isExcludedFromCalculations = true, dateEpochDay = dec15),
+            // Uncategorized fallback expense -> should fall under -1L "Other"
+            TestFixtures.tx(id = 4L, accountId = 3L, categoryId = 999L, type = TransactionType.EXPENSE, amountPaise = 200_00L, description = "Misc Cash", dateEpochDay = dec15),
+            // Transfer in current month -> NOT in expense donut, visible in ALL/TRANSFER
+            TestFixtures.tx(id = 5L, accountId = 1L, destinationAccountId = 2L, categoryId = 10L, type = TransactionType.TRANSFER, amountPaise = 5_000_00L, description = "Card Bill", dateEpochDay = dec16),
+            // Income in current month
+            TestFixtures.tx(id = 6L, accountId = 1L, categoryId = 20L, type = TransactionType.INCOME, amountPaise = 50_000_00L, recordAsIncome = true, dateEpochDay = dec15),
+            // Historical Nov grocery expense -> outside Month(0), shown in Month(-1) or AllDates
+            TestFixtures.tx(id = 7L, accountId = 1L, categoryId = 10L, type = TransactionType.EXPENSE, amountPaise = 800_00L, dateEpochDay = nov20),
+        )
+
+        val baseState = SpendingFilterState(
+            kindMode = SpendingKindMode.EXPENSE,
+            period = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, 0),
+        )
+        val basePres = deriveSpendingPresentation(
+            filterState = baseState,
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+
+        // Donut total uses Groceries(600) + Dining Out(400) + Other(200) = 1200 (excludes id=3, transfer id=5, nov id=7)
+        assertEquals(1_200_00L, basePres.donutTotalPaise)
+        assertEquals(listOf(10L, 11L, -1L), basePres.donutSplits.map { it.categoryId })
+        assertEquals(listOf(2L, 1L, 4L, 3L), basePres.finalTransactions.map { it.id })
+        assertEquals(-1_200_00L, basePres.summaryNetPaise)
+        assertEquals(2, basePres.dateGroups.size)
+        assertEquals(dec16, basePres.dateGroups[0].epochDay)
+        assertEquals(-1_000_00L, basePres.dateGroups[0].netAmountPaise)
+        assertEquals(-200_00L, basePres.dateGroups[1].netAmountPaise)
+
+        // Selecting Groceries filters finalTransactions ONLY, keeping complete donut distribution
+        val selectedGroceries = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedCategoryId = 10L),
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertEquals(1_200_00L, selectedGroceries.donutTotalPaise)
+        assertEquals(3, selectedGroceries.donutSplits.size)
+        assertEquals(listOf(1L, 3L), selectedGroceries.finalTransactions.map { it.id })
+        assertEquals(-600_00L, selectedGroceries.summaryNetPaise)
+
+        // Selecting uncategorized "Other" (-1L) slice filters only uncategorized expenses
+        val selectedOther = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedCategoryId = -1L),
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertEquals(listOf(4L), selectedOther.finalTransactions.map { it.id })
+        assertEquals(-200_00L, selectedOther.summaryNetPaise)
+
+        // Search by account name matches Amazon Pay tx
+        val accountSearch = deriveSpendingPresentation(
+            filterState = baseState.copy(query = "Amazon Pay"),
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertEquals(listOf(2L), accountSearch.finalTransactions.map { it.id })
+        assertEquals(400_00L, accountSearch.donutTotalPaise)
+
+        // Switching Expense -> Income clears category while preserving search & secondary filters
+        val switchedToIncome = baseState.copy(
+            selectedCategoryId = 10L,
+            selectedAccountIds = setOf(1L),
+            query = "HDFC",
+        ).withKindMode(SpendingKindMode.INCOME)
+        assertNull(switchedToIncome.selectedCategoryId)
+        assertEquals(SpendingKindMode.INCOME, switchedToIncome.kindMode)
+        assertEquals(setOf(1L), switchedToIncome.selectedAccountIds)
+        assertEquals("HDFC", switchedToIncome.query)
+
+        // Reset secondary filters keeps period, mode, search, and category
+        val resetSecondary = baseState.copy(
+            selectedCategoryId = 10L,
+            selectedAccountIds = setOf(1L, 2L),
+            amountRange = SpendingAmountPreset.OVER_2000.range,
+            query = "priya",
+        ).resetSecondaryFilters()
+        assertTrue(resetSecondary.selectedAccountIds.isEmpty())
+        assertFalse(resetSecondary.amountRange.isActive)
+        assertEquals(10L, resetSecondary.selectedCategoryId)
+        assertEquals("priya", resetSecondary.query)
+        assertEquals(baseState.period, resetSecondary.period)
+
+        // Clear all additional filters keeps period and Expense/Income mode
+        val clearedAll = baseState.copy(
+            kindMode = SpendingKindMode.INCOME,
+            selectedCategoryId = 20L,
+            selectedAccountIds = setOf(1L),
+            amountRange = SpendingAmountPreset.OVER_2000.range,
+            query = "salary",
+        ).clearAllAdditionalFilters()
+        assertEquals(SpendingKindMode.INCOME, clearedAll.kindMode)
+        assertEquals(baseState.period, clearedAll.period)
+        assertNull(clearedAll.selectedCategoryId)
+        assertTrue(clearedAll.selectedAccountIds.isEmpty())
+        assertFalse(clearedAll.amountRange.isActive)
+        assertEquals("", clearedAll.query)
+
+        // Invalid category is auto-cleared when not loading, preserved while loading
+        val staleCategoryPres = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedCategoryId = 9999L),
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            isLoading = false,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertNull(staleCategoryPres.resolvedCategoryId)
+        val loadingPres = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedCategoryId = 9999L),
+            transactions = emptyList(),
+            categories = categories,
+            accounts = accounts,
+            isLoading = true,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertEquals(9999L, loadingPres.resolvedCategoryId)
+
+        // Transfer mode isolates transfers cleanly without corrupting Expense donut
+        val transferModePres = deriveSpendingPresentation(
+            filterState = baseState.copy(kindMode = SpendingKindMode.TRANSFER),
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertEquals(listOf(5L), transferModePres.finalTransactions.map { it.id })
+        assertEquals(1_200_00L, transferModePres.donutTotalPaise)
+
+        // Period summary options list dynamic historical months from transactions
+        val periodOptions = buildSpendingPeriodOptions(
+            filterState = baseState,
+            transactions = txns,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        val novOption = periodOptions.firstOrNull {
+            it.label.contains("November 2026")
+        }
+        assertNotNull(novOption)
+        assertEquals(1, novOption!!.transactionCount)
+        assertEquals(800_00L, novOption.totalAmountPaise)
+    }
+}

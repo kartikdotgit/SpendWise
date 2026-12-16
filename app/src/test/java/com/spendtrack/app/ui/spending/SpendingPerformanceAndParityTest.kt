@@ -1,0 +1,285 @@
+package com.spendtrack.app.ui.spending
+
+import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.charts.CategorySplitSide
+import com.spendtrack.app.ui.charts.SpendingChartPeriod
+import com.spendtrack.app.ui.charts.SpendingChartsCalculator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.util.Locale
+
+class SpendingPerformanceAndParityTest {
+
+    private val today = LocalDate.of(2026, 12, 18)
+    private val todayEpoch = today.toEpochDay()
+
+    private val categories = listOf(
+        CategoryEntity(id = 1L, name = "Food & Dining", isIncomeCategory = false),
+        CategoryEntity(id = 2L, name = "Groceries", isIncomeCategory = false),
+        CategoryEntity(id = 3L, name = "Rent & Housing", isIncomeCategory = false),
+        CategoryEntity(id = 4L, name = "Salary", isIncomeCategory = true, recordAsIncome = true),
+        CategoryEntity(id = 5L, name = "Cashback", isIncomeCategory = true, recordAsIncome = true),
+        CategoryEntity(id = 6L, name = "Non-Income Reimburse", isIncomeCategory = true, recordAsIncome = false),
+    )
+
+    private val accounts = listOf(
+        TestFixtures.account(id = 1L, name = "HDFC Bank", isCreditCard = false),
+        TestFixtures.account(id = 2L, name = "ICICI Coral", isCreditCard = true),
+    )
+
+    private fun buildParityDataset() = listOf(
+        // This week + this month expenses
+        TestFixtures.tx(id = 1L, dateEpochDay = todayEpoch, description = "Lunch", amountPaise = 45_000L, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),
+        // Shared expense uses mySharePaise for financial attribution
+        TestFixtures.tx(id = 2L, dateEpochDay = todayEpoch, description = "Team Dinner", amountPaise = 200_000L, isShared = true, mySharePaise = 50_000L, categoryId = 1L, accountId = 2L, type = TransactionType.EXPENSE),
+        // Earlier this month (outside current week if mid-month, still inside Dec 2026)
+        TestFixtures.tx(id = 3L, dateEpochDay = LocalDate.of(2026, 12, 2).toEpochDay(), description = "Fresh Produce", amountPaise = 82_550L, categoryId = 2L, accountId = 1L, type = TransactionType.EXPENSE),
+        // Archived / missing category falls back to Other (-1L)
+        TestFixtures.tx(id = 4L, dateEpochDay = todayEpoch - 1L, description = "Legacy Expense", amountPaise = 12_000L, categoryId = 999L, accountId = 1L, type = TransactionType.EXPENSE),
+        // Round-off entry
+        TestFixtures.tx(id = 5L, dateEpochDay = todayEpoch, description = "Settlement Roundoff", amountPaise = 400L, categoryId = 1L, accountId = 0L, type = TransactionType.EXPENSE, isSettlementRoundoff = true, affectsWalletBalance = false),
+        // Excluded entry (omitted from calculations & donut)
+        TestFixtures.tx(id = 6L, dateEpochDay = todayEpoch, description = "Ignored Expense", amountPaise = 99_900L, categoryId = 3L, accountId = 1L, type = TransactionType.EXPENSE, isExcludedFromCalculations = true),
+        // Previous month in current financial year (Nov 2026, FY 2026-27 starts Apr 2026)
+        TestFixtures.tx(id = 7L, dateEpochDay = LocalDate.of(2026, 11, 10).toEpochDay(), description = "Monthly Rent", amountPaise = 1_800_000L, categoryId = 3L, accountId = 1L, type = TransactionType.EXPENSE),
+        // Income: Salary & Cashback + non-income refund
+        TestFixtures.tx(id = 8L, dateEpochDay = todayEpoch - 2L, description = "Dec Salary", amountPaise = 8_500_000L, categoryId = 4L, accountId = 1L, type = TransactionType.INCOME, recordAsIncome = true),
+        TestFixtures.tx(id = 9L, dateEpochDay = todayEpoch, description = "Card Cashback", amountPaise = 25_000L, categoryId = 5L, accountId = 2L, type = TransactionType.INCOME, recordAsIncome = true),
+        TestFixtures.tx(id = 10L, dateEpochDay = todayEpoch, description = "Split Reimbursement", amountPaise = 40_000L, categoryId = 6L, accountId = 1L, type = TransactionType.INCOME, recordAsIncome = false),
+        // Transfer (excluded from expense/income donut & accounting total)
+        TestFixtures.tx(id = 11L, dateEpochDay = todayEpoch, description = "Card Bill Transfer", amountPaise = 500_000L, categoryId = 1L, accountId = 1L, destinationAccountId = 2L, type = TransactionType.TRANSFER),
+    )
+
+    @Test
+    fun financialParity_matchesOriginalCategoryDonutDataAcrossWeekMonthYear() {
+        val txs = buildParityDataset()
+        for (period in SpendingChartPeriod.entries) {
+            for (includeRoundOffs in listOf(true, false)) {
+                val expectedDonut = SpendingChartsCalculator.computeCategoryDonutData(
+                    transactions = txs,
+                    categories = categories,
+                    period = period,
+                    offset = 0,
+                    today = today,
+                    locale = Locale.ROOT,
+                    includeRoundOffs = includeRoundOffs,
+                )
+
+                val expensePresentation = deriveSpendingPresentation(
+                    filterState = SpendingFilterState(
+                        kindMode = SpendingKindMode.EXPENSE,
+                        period = SpendingPeriodFilter.ChartBucket(period, 0),
+                        includeRoundOffs = includeRoundOffs,
+                    ),
+                    transactions = txs,
+                    categories = categories,
+                    accounts = accounts,
+                    today = today,
+                    locale = Locale.ROOT,
+                )
+                assertEquals(
+                    "Expense total mismatch for $period includeRoundOffs=$includeRoundOffs",
+                    expectedDonut.expenseTotalPaise,
+                    expensePresentation.donutTotalPaise,
+                )
+                assertEquals(expectedDonut.expenseSplits.size, expensePresentation.donutSplits.size)
+                expectedDonut.expenseSplits.zip(expensePresentation.donutSplits).forEach { (exp, act) ->
+                    assertEquals(exp.categoryId, act.categoryId)
+                    assertEquals(exp.amountPaise, act.amountPaise)
+                    assertEquals(exp.transactionCount, act.transactionCount)
+                    assertEquals(exp.percentage, act.percentage, 0.0001f)
+                }
+
+                val incomePresentation = deriveSpendingPresentation(
+                    filterState = SpendingFilterState(
+                        kindMode = SpendingKindMode.INCOME,
+                        period = SpendingPeriodFilter.ChartBucket(period, 0),
+                        includeRoundOffs = includeRoundOffs,
+                    ),
+                    transactions = txs,
+                    categories = categories,
+                    accounts = accounts,
+                    today = today,
+                    locale = Locale.ROOT,
+                )
+                assertEquals(
+                    "Income total mismatch for $period includeRoundOffs=$includeRoundOffs",
+                    expectedDonut.incomeTotalPaise,
+                    incomePresentation.donutTotalPaise,
+                )
+                assertEquals(expectedDonut.incomeSplits, incomePresentation.donutSplits)
+            }
+        }
+    }
+
+    @Test
+    fun categorySelection_preservesDonutDistributionAcrossRapidChangesAndEdgeCases() {
+        val txs = buildParityDataset()
+        val baseline = deriveSpendingPresentation(
+            filterState = SpendingFilterState(
+                kindMode = SpendingKindMode.EXPENSE,
+                period = SpendingPeriodFilter.AllDates,
+            ),
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+        )
+        assertTrue(baseline.donutSplits.size >= 3)
+
+        // Rapid slice switching keeps exact same donut splits and total
+        for (slice in baseline.donutSplits) {
+            val selected = deriveSpendingPresentation(
+                filterState = baseline.filterState.copy(selectedCategoryId = slice.categoryId),
+                transactions = txs,
+                categories = categories,
+                accounts = accounts,
+                today = today,
+            )
+            assertEquals(baseline.donutSplits, selected.donutSplits)
+            assertEquals(baseline.donutTotalPaise, selected.donutTotalPaise)
+            assertTrue(selected.finalTransactions.isNotEmpty())
+            assertTrue(selected.finalTransactions.all { it.type == TransactionType.EXPENSE })
+        }
+
+        // Archived / deleted category fallback (-1L) filters matching legacy expenses cleanly
+        val fallbackSelected = deriveSpendingPresentation(
+            filterState = baseline.filterState.copy(selectedCategoryId = -1L),
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+        )
+        assertEquals(listOf(4L), fallbackSelected.finalTransactions.map { it.id })
+
+        // Single-category & very large amounts (Rs. 100 Cr+ without integer overflow)
+        val largeAmount = 1_000_000_000_00L // ₹100,00,00,000.00
+        val singleLarge = listOf(
+            TestFixtures.tx(id = 100L, dateEpochDay = todayEpoch, description = "Asset Buy", amountPaise = largeAmount, categoryId = 3L, accountId = 1L),
+            TestFixtures.tx(id = 101L, dateEpochDay = todayEpoch, description = "Stamp Duty", amountPaise = largeAmount, categoryId = 3L, accountId = 1L),
+        )
+        val largeDerived = deriveSpendingPresentation(
+            filterState = SpendingFilterState(period = SpendingPeriodFilter.AllDates),
+            transactions = singleLarge,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+        )
+        assertEquals(2_000_000_000_00L, largeDerived.donutTotalPaise)
+        assertEquals(1, largeDerived.donutSplits.size)
+        assertEquals(100f, largeDerived.donutSplits.single().percentage, 0.0001f)
+        assertEquals("₹2,00,00,00,000.00", formatIndianMoney(largeDerived.donutTotalPaise))
+
+        // Empty dataset check
+        val emptyDerived = deriveSpendingPresentation(
+            filterState = SpendingFilterState(selectedCategoryId = 1L),
+            transactions = emptyList(),
+            categories = categories,
+            accounts = accounts,
+            isLoading = false,
+            today = today,
+        )
+        assertTrue(emptyDerived.donutSplits.isEmpty())
+        assertEquals(0L, emptyDerived.donutTotalPaise)
+        assertNull(emptyDerived.resolvedCategoryId)
+    }
+
+    @Test
+    fun largeDatasetPerformance_1000And5000Transactions() {
+        val largeCategories = (1L..12L).map { idx ->
+            CategoryEntity(id = idx, name = "Category $idx", isIncomeCategory = idx > 9L)
+        }
+        val largeAccounts = (1L..4L).map { idx ->
+            TestFixtures.account(id = idx, name = "Account $idx", isCreditCard = idx >= 3L)
+        }
+
+        fun generateTransactions(count: Int): List<TransactionEntityAlias> = List(count) { i ->
+            val type = when {
+                i % 15 == 0 -> TransactionType.TRANSFER
+                i % 5 == 0 -> TransactionType.INCOME
+                else -> TransactionType.EXPENSE
+            }
+            val catId = when (type) {
+                TransactionType.INCOME -> 10L + (i % 3)
+                else -> 1L + (i % 9)
+            }
+            TestFixtures.tx(
+                id = i.toLong() + 1L,
+                dateEpochDay = todayEpoch - (i % 180),
+                description = "Merchant #$i ${if (i % 7 == 0) "Swiggy" else "Store"}",
+                amountPaise = ((i % 250) + 1) * 1_500L,
+                categoryId = catId,
+                accountId = 1L + (i % 4),
+                destinationAccountId = if (type == TransactionType.TRANSFER) 2L else null,
+                type = type,
+                isExcludedFromCalculations = (i % 40 == 0),
+                isSettlementRoundoff = (i % 50 == 0),
+            )
+        }
+
+        fun measureScenario(label: String, count: Int, iterations: Int = 15) {
+            val txs = generateTransactions(count)
+            val baseFilter = SpendingFilterState(
+                kindMode = SpendingKindMode.EXPENSE,
+                period = SpendingPeriodFilter.AllDates,
+            )
+            val filteredState = SpendingFilterState(
+                kindMode = SpendingKindMode.EXPENSE,
+                period = SpendingPeriodFilter.Last30Days,
+                selectedCategoryId = 2L,
+                selectedAccountIds = setOf(1L, 3L),
+                amountRange = TransactionAmountRange(10_000L, 2_50_000L),
+                query = "Swiggy",
+            )
+            // Warmup
+            repeat(3) {
+                deriveSpendingPresentation(baseFilter, txs, largeCategories, largeAccounts, today = today)
+                deriveSpendingPresentation(filteredState, txs, largeCategories, largeAccounts, today = today)
+                buildSpendingPeriodOptions(baseFilter, txs, largeCategories, largeAccounts, today = today)
+            }
+
+            val deriveTimesNs = LongArray(iterations)
+            val filterTimesNs = LongArray(iterations)
+            val periodTimesNs = LongArray(iterations)
+            for (iter in 0 until iterations) {
+                val t0 = System.nanoTime()
+                val res = deriveSpendingPresentation(baseFilter, txs, largeCategories, largeAccounts, today = today)
+                val t1 = System.nanoTime()
+                val resFiltered = deriveSpendingPresentation(filteredState, txs, largeCategories, largeAccounts, today = today)
+                val t2 = System.nanoTime()
+                val opts = buildSpendingPeriodOptions(baseFilter, txs, largeCategories, largeAccounts, today = today)
+                val t3 = System.nanoTime()
+                assertTrue(res.finalTransactions.isNotEmpty())
+                assertTrue(resFiltered.finalTransactions.all { it.categoryId == 2L })
+                assertTrue(opts.isNotEmpty())
+                deriveTimesNs[iter] = t1 - t0
+                filterTimesNs[iter] = t2 - t1
+                periodTimesNs[iter] = t3 - t2
+            }
+
+            fun stats(samples: LongArray): String {
+                val ms = samples.map { it / 1_000_000.0 }
+                return "avg=%.2fms min=%.2fms max=%.2fms".format(Locale.ROOT, ms.average(), ms.min(), ms.max())
+            }
+
+            val deriveAvgMs = deriveTimesNs.average() / 1_000_000.0
+            val filterAvgMs = filterTimesNs.average() / 1_000_000.0
+            val periodAvgMs = periodTimesNs.average() / 1_000_000.0
+            println("BENCH[$label n=$count]: derive=(${stats(deriveTimesNs)}) filtered=(${stats(filterTimesNs)}) periodOptions=(${stats(periodTimesNs)})")
+            assertTrue("$label derive avg=${deriveAvgMs}ms exceeded 500ms", deriveAvgMs < 500.0)
+            assertTrue("$label filtered avg=${filterAvgMs}ms exceeded 500ms", filterAvgMs < 500.0)
+            assertTrue("$label periodOptions avg=${periodAvgMs}ms exceeded 500ms", periodAvgMs < 500.0)
+        }
+
+        measureScenario("MEDIUM", 1_000)
+        measureScenario("LARGE", 5_000)
+    }
+}
+
+private typealias TransactionEntityAlias = com.spendtrack.app.data.local.TransactionEntity

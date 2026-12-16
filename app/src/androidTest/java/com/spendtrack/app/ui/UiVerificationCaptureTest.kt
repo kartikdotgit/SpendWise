@@ -5,13 +5,29 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.ui.animation.LocalReducedMotion
+import com.spendtrack.app.ui.charts.AnalyticsScreen
+import com.spendtrack.app.ui.spending.SpendingKindMode
+import com.spendtrack.app.ui.spending.SpendingPeriodFilter
 import com.spendtrack.app.ui.dashboard.DashboardUiState
 import com.spendtrack.app.ui.dashboard.NetWorthCalculator
 import com.spendtrack.app.ui.screens.AccountsScreen
@@ -280,10 +296,48 @@ class UiVerificationCaptureTest {
     }
 
     @Test
-    fun captureUntouchedSpendingDark() {
+    fun captureUntouchedAnalyticsDark() {
         compose.setContent {
             CompositionLocalProvider(LocalReducedMotion provides true) {
                 SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = false) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        AnalyticsScreen(
+                            transactions = UiScreenshotFixtures.transactions,
+                            categories = UiScreenshotFixtures.categories,
+                            bottomContentPadding = 24.dp,
+                            onSettings = {},
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Analytics").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_analytics_untouched_dark")
+    }
+
+    @Test
+    fun capturePhase15SpendingStates() {
+        val kindMode = mutableStateOf(SpendingKindMode.EXPENSE)
+        val period = mutableStateOf<SpendingPeriodFilter>(SpendingPeriodFilter.AllDates)
+        val categoryFilter = mutableStateOf<Long?>(null)
+        val query = mutableStateOf("")
+        val accountFilters = mutableStateOf<Set<Long>>(emptySet())
+        val trueBlack = mutableStateOf(true)
+        val darkTheme = mutableStateOf(true)
+        val dynamicColor = mutableStateOf(false)
+        val fontScale = mutableStateOf(1.0f)
+
+        compose.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalReducedMotion provides true,
+                LocalDensity provides Density(baseDensity.density, fontScale = fontScale.value),
+            ) {
+                SpendTrackTheme(
+                    darkTheme = darkTheme.value,
+                    dynamicColor = dynamicColor.value,
+                    trueBlack = trueBlack.value,
+                ) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         Spending(
                             transactions = UiScreenshotFixtures.transactions,
@@ -292,27 +346,98 @@ class UiVerificationCaptureTest {
                             remove = { _, _ -> },
                             bottomContentPadding = 24.dp,
                             listState = rememberLazyListState(),
-                            query = "",
-                            onQueryChange = {},
-                            categoryFilter = null,
-                            onCategoryFilterChange = {},
+                            query = query.value,
+                            onQueryChange = { query.value = it },
+                            categoryFilter = categoryFilter.value,
+                            onCategoryFilterChange = { categoryFilter.value = it },
                             accountFilter = null,
                             onAccountFilterChange = {},
-                            kindFilter = TransactionKindFilter.ALL,
+                            kindFilter = kindMode.value.toLegacyKindFilter(),
                             onKindFilterChange = {},
                             amountRange = TransactionAmountRange(),
                             onAmountRangeChange = {},
-                            dateFilter = TransactionDateFilter(),
+                            dateFilter = period.value.toTransactionDateFilter(),
                             onDateFilterChange = {},
                             onEdit = {},
                             onSettings = {},
+                            accountFilters = accountFilters.value,
+                            onAccountFiltersChange = { accountFilters.value = it },
+                            kindModeOverride = kindMode.value,
+                            onKindModeOverrideChange = { kindMode.value = it },
+                            periodFilterOverride = period.value,
+                            onPeriodFilterOverrideChange = { period.value = it },
                         )
                     }
                 }
             }
         }
+
+        // OLED default
         compose.onNodeWithText("Spending").assertIsDisplayed()
-        UiCaptureSupport.captureIfRequested(compose, "after_untouched_spending_dark")
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_oled_default")
+
+        // Dark, Light, and Dynamic theme adaptations
+        compose.runOnIdle { trueBlack.value = false }
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_dark")
+        compose.runOnIdle { darkTheme.value = false }
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_light")
+        compose.runOnIdle {
+            darkTheme.value = true
+            dynamicColor.value = true
+        }
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_dynamic")
+
+        // Back to OLED for state matrix captures
+        compose.runOnIdle {
+            dynamicColor.value = false
+            darkTheme.value = true
+            trueBlack.value = true
+        }
+        compose.onNodeWithTag("CategoryDonutChart").performTouchInput { click(Offset(width * 0.90f, centerY)) }
+        compose.onNodeWithTag("ActiveFilterChip_chip_cat_1").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_slice_selected")
+
+        compose.runOnIdle {
+            accountFilters.value = setOf(UiScreenshotFixtures.accounts.first().id)
+            query.value = "a"
+        }
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_filtered_chips")
+
+        compose.runOnIdle {
+            accountFilters.value = emptySet()
+            query.value = ""
+            categoryFilter.value = null
+            kindMode.value = SpendingKindMode.INCOME
+        }
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_income")
+
+        compose.runOnIdle { kindMode.value = SpendingKindMode.EXPENSE }
+        compose.onNodeWithTag("SpendingPeriodTrigger").performClick()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_period_sheet")
+        compose.onNodeWithContentDescription("Close period selector").performClick()
+
+        compose.onNodeWithTag("SpendingFiltersButton").performClick()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_filters_sheet")
+        compose.onNodeWithContentDescription("Close filters").performClick()
+
+        compose.onNodeWithTag("SpendingLazyColumn").performScrollToNode(hasTestTag("SpendingTxCard_101"))
+        compose.onNodeWithTag("SpendingTxCard_101").performClick()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_tx_viewer")
+        compose.onNodeWithContentDescription("Close details").performClick()
+
+        compose.onNodeWithTag("SpendingLazyColumn").performScrollToNode(hasTestTag("SpendingSearchInput"))
+        compose.runOnIdle { query.value = "nomatch_zzz_empty" }
+        compose.onNodeWithTag("SpendingLazyColumn").performScrollToNode(hasText("No Matching Expenses"))
+        compose.onNodeWithText("No Matching Expenses").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_empty")
+
+        compose.runOnIdle {
+            query.value = ""
+            fontScale.value = 2.0f
+        }
+        compose.onNodeWithTag("SpendingLazyColumn").performScrollToIndex(0)
+        compose.onNodeWithText("Spending").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "after_p15_spending_200_font")
     }
 
     @Test
