@@ -304,15 +304,19 @@ object SpendingChartsCalculator {
      * - MONTH: single calendar month (step = 1 month)
      * - YEAR: single Indian financial year 1 Apr - 31 Mar (step = 1 FY)
      */
-    fun computeCategoryDonutData(
-        transactions: List<TransactionEntity>,
-        categories: List<CategoryEntity>,
+    internal data class PeriodBounds(
+        val headerTitle: String,
+        val compactPillLabel: String,
+        val startDate: LocalDate,
+        val endDate: LocalDate,
+    )
+
+    internal fun resolveCategoryDonutPeriodBounds(
         period: SpendingChartPeriod,
         offset: Int,
         today: LocalDate = LocalDate.now(),
         locale: Locale = Locale.getDefault(),
-        includeRoundOffs: Boolean = true,
-    ): CategoryDonutData {
+    ): PeriodBounds {
         val (headerTitle, startDate, endDate) = when (period) {
             SpendingChartPeriod.WEEK -> {
                 val baseMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -343,6 +347,39 @@ object SpendingChartsCalculator {
                 Triple(title, LocalDate.of(targetFyStart, 4, 1), LocalDate.of(targetFyEnd, 3, 31))
             }
         }
+        val compactPillLabel = formatCompactCenterPillLabel(
+            period = period,
+            startDate = startDate,
+            endDate = endDate,
+            locale = locale,
+        )
+        return PeriodBounds(
+            headerTitle = headerTitle,
+            compactPillLabel = compactPillLabel,
+            startDate = startDate,
+            endDate = endDate,
+        )
+    }
+
+    fun computeCategoryDonutData(
+        transactions: List<TransactionEntity>,
+        categories: List<CategoryEntity>,
+        period: SpendingChartPeriod,
+        offset: Int,
+        today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault(),
+        includeRoundOffs: Boolean = true,
+    ): CategoryDonutData {
+        val bounds = resolveCategoryDonutPeriodBounds(
+            period = period,
+            offset = offset,
+            today = today,
+            locale = locale,
+        )
+        val headerTitle = bounds.headerTitle
+        val startDate = bounds.startDate
+        val endDate = bounds.endDate
+        val compactPillLabel = bounds.compactPillLabel
 
         val startEpoch = startDate.toEpochDay()
         val endEpoch = endDate.toEpochDay()
@@ -360,13 +397,6 @@ object SpendingChartsCalculator {
         val incomeColors = buildColorAssignment(incomeTotals)
         val expenseSplits = toSplitItems(expenseTotals, expenseColors)
         val incomeSplits = toSplitItems(incomeTotals, incomeColors)
-
-        val compactPillLabel = formatCompactCenterPillLabel(
-            period = period,
-            startDate = startDate,
-            endDate = endDate,
-            locale = locale,
-        )
 
         return CategoryDonutData(
             headerTitle = headerTitle,

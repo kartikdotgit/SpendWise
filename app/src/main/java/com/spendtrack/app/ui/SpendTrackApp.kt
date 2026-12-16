@@ -75,11 +75,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import com.spendtrack.app.ui.spending.DateFilterType
+import com.spendtrack.app.ui.spending.SpendingFilterState
+import com.spendtrack.app.ui.spending.SpendingKindMode
+import com.spendtrack.app.ui.spending.SpendingPeriodFilter
 import com.spendtrack.app.ui.spending.TransactionDateFilter
 import com.spendtrack.app.ui.spending.TransactionKindFilter
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
 import com.spendtrack.app.ui.spending.MonthSelectorDialog
+import com.spendtrack.app.ui.spending.deriveSpendingPresentation
 import com.spendtrack.app.ui.dashboard.PendingBill
 import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 
@@ -130,6 +134,7 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.AnalyticsScreen
+import com.spendtrack.app.ui.charts.CategorySplitSide
 import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
 import com.spendtrack.app.ui.dashboard.DashboardSkeleton
 import com.spendtrack.app.ui.dashboard.DashboardUiState
@@ -472,13 +477,26 @@ fun SpendTrackApp(
     var importFlowActive by remember { mutableStateOf(false) }
     var spendingQuery by rememberSaveable { mutableStateOf("") }
     var spendingCategoryFilter by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingAccountFilter by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingKindFilter by rememberSaveable { mutableStateOf(TransactionKindFilter.ALL.name) }
+    var spendingAccountFiltersRaw by rememberSaveable { mutableStateOf("") }
+    var spendingKindModeStr by rememberSaveable { mutableStateOf(SpendingKindMode.EXPENSE.name) }
+    var spendingLastChartSideStr by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
     var spendingMinimumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
     var spendingMaximumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingDateFilterType by rememberSaveable { mutableStateOf(DateFilterType.ALL_DATES.name) }
-    var spendingCustomStartDay by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingCustomEndDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var spendingPeriodStr by rememberSaveable { mutableStateOf(SpendingPeriodFilter.default().toPersistedString()) }
+    var spendingIncludeRoundOffs by rememberSaveable { mutableStateOf(true) }
+
+    val spendingAccountIds = remember(spendingAccountFiltersRaw) {
+        spendingAccountFiltersRaw.split(",")
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty)?.toLongOrNull() }
+            .toSet()
+    }
+    val updateSpendingAccountIds: (Set<Long>) -> Unit = { ids ->
+        spendingAccountFiltersRaw = ids.sorted().joinToString(",")
+    }
+    val currentSpendingKindMode = SpendingKindMode.fromPersistedString(spendingKindModeStr)
+    val currentSpendingChartSide = runCatching { CategorySplitSide.valueOf(spendingLastChartSideStr) }
+        .getOrDefault(CategorySplitSide.EXPENSES)
+    val currentSpendingPeriod = SpendingPeriodFilter.fromPersistedString(spendingPeriodStr)
 
     var floatingControlsHeightPx by remember(navBarStyle) { mutableIntStateOf(0) }
     val measuredControlsHeight = with(LocalDensity.current) { floatingControlsHeightPx.toDp() }
@@ -496,7 +514,9 @@ fun SpendTrackApp(
     }
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val transactionsSnapshot by viewModel.transactions.collectAsStateWithLifecycle()
+    val transactionsReadError by viewModel.transactionsReadError.collectAsStateWithLifecycle()
     val transactions = transactionsSnapshot.orEmpty()
+    val isSpendingLoading = transactionsSnapshot == null && transactionsReadError == null
     val loansSnapshot by viewModel.loans.collectAsStateWithLifecycle()
     val loans = loansSnapshot.orEmpty()
     val owedSnapshot by viewModel.owed.collectAsStateWithLifecycle()
@@ -948,33 +968,32 @@ fun SpendTrackApp(
                                 onNavigateToOriginalTransaction = { txId ->
                                     val targetTx = transactions.firstOrNull { it.id == txId }
                                     if (targetTx != null) {
-                                        val currentDateFilter = TransactionDateFilter(
-                                            type = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES),
-                                            customStartDateEpochDay = spendingCustomStartDay,
-                                            customEndDateEpochDay = spendingCustomEndDay
-                                        )
-                                        val currentKind = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }.getOrDefault(TransactionKindFilter.ALL)
-                                        val currentlyVisible = TransactionDateFilter.filterTransactions(
-                                            transactions = transactions,
-                                            categoryFilter = spendingCategoryFilter,
-                                            dateFilter = currentDateFilter,
+                                        val activeState = SpendingFilterState(
+                                            kindMode = currentSpendingKindMode,
+                                            lastChartSide = currentSpendingChartSide,
+                                            period = currentSpendingPeriod,
+                                            selectedCategoryId = spendingCategoryFilter,
+                                            selectedAccountIds = spendingAccountIds,
+                                            amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
                                             query = spendingQuery,
+                                            includeRoundOffs = spendingIncludeRoundOffs,
+                                        )
+                                        val currentlyVisible = deriveSpendingPresentation(
+                                            filterState = activeState,
+                                            transactions = transactions,
                                             categories = categories,
                                             accounts = accounts,
-                                            accountFilter = spendingAccountFilter,
-                                            kindFilter = currentKind,
-                                            amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise)
-                                        ).any { it.id == txId }
+                                            isLoading = isSpendingLoading,
+                                        ).finalTransactions.any { it.id == txId }
                                         if (!currentlyVisible) {
                                             spendingQuery = ""
                                             spendingCategoryFilter = null
-                                            spendingAccountFilter = null
-                                            spendingKindFilter = TransactionKindFilter.ALL.name
+                                            updateSpendingAccountIds(emptySet())
+                                            spendingKindModeStr = SpendingKindMode.ALL.name
                                             spendingMinimumPaise = null
                                             spendingMaximumPaise = null
-                                            spendingDateFilterType = DateFilterType.ALL_DATES.name
-                                            spendingCustomStartDay = null
-                                            spendingCustomEndDay = null
+                                            spendingPeriodStr = SpendingPeriodFilter.AllDates.toPersistedString()
+                                            spendingIncludeRoundOffs = true
                                         }
                                         focusedTransactionId = txId
                                         overlay = Overlay.NONE
@@ -1249,14 +1268,9 @@ fun SpendTrackApp(
                                 val transitionRoute = if (isCurrentRoutePinnedTab) TOP_LEVEL_PAGER_ROUTE else route
                                 val orderedRoutes = remember(activeNavDestinations) { activeNavDestinations.map { it.route } }
                                 val spendingContent: @Composable (Dp) -> Unit = { bottomPadding ->
-                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
-                                    val currentDateFilter = TransactionDateFilter(
-                                        type = currentFilterType,
-                                        customStartDateEpochDay = spendingCustomStartDay,
-                                        customEndDateEpochDay = spendingCustomEndDay
-                                    )
-                                    val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
-                                        .getOrDefault(TransactionKindFilter.ALL)
+                                    val currentAmountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise)
+                                    val compatDateFilter = currentSpendingPeriod.toTransactionDateFilter()
+                                    val compatKindFilter = currentSpendingKindMode.toLegacyKindFilter()
                                     Spending(
                                         transactions = transactions,
                                         categories = categories,
@@ -1271,25 +1285,26 @@ fun SpendTrackApp(
                                         onQueryChange = { spendingQuery = it },
                                         categoryFilter = spendingCategoryFilter,
                                         onCategoryFilterChange = { spendingCategoryFilter = it },
-                                        accountFilter = spendingAccountFilter,
-                                        onAccountFilterChange = { spendingAccountFilter = it },
-                                        kindFilter = currentKindFilter,
+                                        accountFilter = spendingAccountIds.firstOrNull(),
+                                        onAccountFilterChange = { accId ->
+                                            updateSpendingAccountIds(accId?.let(::setOf).orEmpty())
+                                        },
+                                        kindFilter = compatKindFilter,
                                         onKindFilterChange = { newKind ->
-                                            spendingKindFilter = newKind.name
-                                            val selectedCategory = categories.firstOrNull { it.id == spendingCategoryFilter }
-                                            if (selectedCategory != null &&
-                                                selectedCategory !in filterSpendingCategoryOptions(categories, newKind)
-                                            ) {
-                                                spendingCategoryFilter = null
+                                            spendingKindModeStr = when (newKind) {
+                                                TransactionKindFilter.EXPENSE -> SpendingKindMode.EXPENSE.name
+                                                TransactionKindFilter.INCOME -> SpendingKindMode.INCOME.name
+                                                TransactionKindFilter.ALL -> SpendingKindMode.ALL.name
                                             }
                                         },
-                                        amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                        onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
-                                        dateFilter = currentDateFilter,
+                                        amountRange = currentAmountRange,
+                                        onAmountRangeChange = {
+                                            spendingMinimumPaise = it.minimumPaise
+                                            spendingMaximumPaise = it.maximumPaise
+                                        },
+                                        dateFilter = compatDateFilter,
                                         onDateFilterChange = { newFilter ->
-                                            spendingDateFilterType = newFilter.type.name
-                                            spendingCustomStartDay = newFilter.customStartDateEpochDay
-                                            spendingCustomEndDay = newFilter.customEndDateEpochDay
+                                            spendingPeriodStr = SpendingPeriodFilter.fromTransactionDateFilter(newFilter).toPersistedString()
                                         },
                                         onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
                                         onSettings = { openSettingsFromRoute(TopLevelDestination.Spending.route) },
@@ -1303,7 +1318,26 @@ fun SpendTrackApp(
                                                 overlay = Overlay.TRANSACTION_DRAFTS
                                             }
                                         },
-                                        onModalVisibilityChange = { spendingModalOpen = it }
+                                        onModalVisibilityChange = { spendingModalOpen = it },
+                                        accountFilters = spendingAccountIds,
+                                        onAccountFiltersChange = updateSpendingAccountIds,
+                                        kindModeOverride = currentSpendingKindMode,
+                                        onKindModeOverrideChange = { newMode ->
+                                            spendingKindModeStr = newMode.name
+                                            newMode.primaryChartSide?.let { side ->
+                                                spendingLastChartSideStr = side.name
+                                            }
+                                        },
+                                        lastChartSideOverride = currentSpendingChartSide,
+                                        onLastChartSideChange = { side -> spendingLastChartSideStr = side.name },
+                                        periodFilterOverride = currentSpendingPeriod,
+                                        onPeriodFilterOverrideChange = { nextPeriod ->
+                                            spendingPeriodStr = nextPeriod.toPersistedString()
+                                        },
+                                        includeRoundOffsOverride = spendingIncludeRoundOffs,
+                                        onIncludeRoundOffsChange = { spendingIncludeRoundOffs = it },
+                                        isLoading = isSpendingLoading,
+                                        dataReadErrorMessage = transactionsReadError,
                                     )
                                 }
                                 AnimatedContent(
@@ -1444,7 +1478,33 @@ fun SpendTrackApp(
                                                         applyStatusBarPadding = false,
                                                         onSettings = { openSettingsFromRoute(TopLevelDestination.Analytics.route) },
                                                         onOpenCategoryInSpending = { categoryId ->
+                                                            val matchedCategory = categories.firstOrNull { it.id == categoryId }
+                                                            val targetMode = if (matchedCategory?.isIncomeCategory == true) {
+                                                                SpendingKindMode.INCOME
+                                                            } else {
+                                                                SpendingKindMode.EXPENSE
+                                                            }
+                                                            spendingKindModeStr = targetMode.name
+                                                            spendingLastChartSideStr = (targetMode.primaryChartSide ?: CategorySplitSide.EXPENSES).name
                                                             spendingCategoryFilter = categoryId
+                                                            val hasMatchInCurrentPeriod = deriveSpendingPresentation(
+                                                                filterState = SpendingFilterState(
+                                                                    kindMode = targetMode,
+                                                                    lastChartSide = targetMode.primaryChartSide ?: CategorySplitSide.EXPENSES,
+                                                                    period = currentSpendingPeriod,
+                                                                    selectedCategoryId = categoryId,
+                                                                    selectedAccountIds = spendingAccountIds,
+                                                                    amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
+                                                                    query = spendingQuery,
+                                                                    includeRoundOffs = spendingIncludeRoundOffs,
+                                                                ),
+                                                                transactions = transactions,
+                                                                categories = categories,
+                                                                accounts = accounts,
+                                                            ).resolvedCategoryId == categoryId
+                                                            if (!hasMatchInCurrentPeriod) {
+                                                                spendingPeriodStr = SpendingPeriodFilter.AllDates.toPersistedString()
+                                                            }
                                                             if (isTopLevelTabRoute(TopLevelDestination.Spending.route, activeNavDestinations)) {
                                                                 selectTopLevelTab(TopLevelDestination.Spending.route)
                                                             } else {

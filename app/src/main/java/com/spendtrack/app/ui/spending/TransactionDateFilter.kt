@@ -111,12 +111,22 @@ data class TransactionDateFilter(
                 startEpochDay in VALID_EPOCH_DAYS && endEpochDay in VALID_EPOCH_DAYS && startEpochDay <= endEpochDay
         }
 
-        fun matchesTransactionQuery(t: TransactionEntity, query: String): Boolean {
+        fun matchesTransactionQuery(t: TransactionEntity, query: String): Boolean =
+            matchesTransactionQueryWithMeta(t = t, query = query)
+
+        fun matchesTransactionQueryWithMeta(
+            t: TransactionEntity,
+            query: String,
+            categoryName: String? = null,
+            accountNames: List<String> = emptyList(),
+        ): Boolean {
             val q = query.trim()
             if (q.isEmpty()) return true
 
-            // 1. Description
+            // 1. Description, category name, account / payment method names
             if (t.description.contains(q, ignoreCase = true)) return true
+            if (!categoryName.isNullOrBlank() && categoryName.contains(q, ignoreCase = true)) return true
+            if (accountNames.any { it.contains(q, ignoreCase = true) }) return true
 
             // 2. Amount: exact rupees integer, decimal rupees, paise, share
             val rupees = t.amountPaise / 100
@@ -189,6 +199,8 @@ data class TransactionDateFilter(
             val range = dateFilter.dateRangeEpochDays(today)
             val isCustomRange = dateFilter.type == DateFilterType.CUSTOM_RANGE
             val trimmedQuery = query.trim()
+            val categoryById = if (trimmedQuery.isEmpty() || categories.isEmpty()) null else categories.associateBy { it.id }
+            val accountById = if (trimmedQuery.isEmpty() || accounts.isEmpty()) null else accounts.associateBy { it.id }
 
             return transactions.filter { t ->
                 val matchesCategory = categoryFilter == null || (t.type != TransactionType.TRANSFER && t.categoryId == categoryFilter)
@@ -210,7 +222,28 @@ data class TransactionDateFilter(
                 }
                 if (!matchesDate) return@filter false
 
-                matchesTransactionQuery(t, trimmedQuery)
+                if (trimmedQuery.isEmpty()) {
+                    true
+                } else {
+                    val catName = categoryById?.get(t.categoryId)?.name
+                    val accNames = if (accountById != null) {
+                        buildList(2) {
+                            accountById[t.accountId]?.name?.let(::add)
+                            t.destinationAccountId?.let { dst -> accountById[dst]?.name?.let(::add) }
+                            if (t.isSettlementRoundoff || !t.affectsWalletBalance || t.accountId == 0L) {
+                                add("Non-cash")
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    matchesTransactionQueryWithMeta(
+                        t = t,
+                        query = trimmedQuery,
+                        categoryName = catName,
+                        accountNames = accNames,
+                    )
+                }
             }
         }
 

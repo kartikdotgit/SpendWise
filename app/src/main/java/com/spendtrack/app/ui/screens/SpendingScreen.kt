@@ -12,98 +12,120 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import com.spendtrack.app.ui.charts.expressiveCategoryPalette
+import com.spendtrack.app.ui.charts.resolveCategoryColor
+import com.spendtrack.app.ui.components.spendTrackTonalBorder
+import com.spendtrack.app.ui.components.tabular
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
-import com.spendtrack.app.data.repository.SettlementDeleteMode
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.data.repository.SettlementDeletePolicy
 import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
-import com.spendtrack.app.ui.TransactionCard
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.charts.CategorySplitSide
+import com.spendtrack.app.ui.charts.ExternalCategoryDonutConfig
 import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
-import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
-import com.spendtrack.app.ui.filterSpendingCategoryOptions
-import com.spendtrack.app.domain.formatPaiseInput
-import com.spendtrack.app.domain.money
-import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.notifications.PendingDraftsBanner
 import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
+import com.spendtrack.app.ui.spending.ConnectedTransactionCard
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
-import com.spendtrack.app.ui.spending.DateFilterType
+import com.spendtrack.app.ui.spending.SpendingActiveChip
+import com.spendtrack.app.ui.spending.SpendingActiveFilterChipsRow
+import com.spendtrack.app.ui.spending.SpendingDateGroupHeader
+import com.spendtrack.app.ui.spending.SpendingFilterState
+import com.spendtrack.app.ui.spending.SpendingFiltersBottomSheet
+import com.spendtrack.app.ui.spending.SpendingKindMode
+import com.spendtrack.app.ui.spending.SpendingLoadingSkeleton
+import com.spendtrack.app.ui.spending.SpendingPeriodBottomSheet
+import com.spendtrack.app.ui.spending.SpendingPeriodFilter
+import com.spendtrack.app.ui.spending.SpendingSummaryRow
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.TransactionDateFilter
+import com.spendtrack.app.ui.spending.TransactionDeleteConfirmationDialog
 import com.spendtrack.app.ui.spending.TransactionKindFilter
+import com.spendtrack.app.ui.spending.TransactionViewerBottomSheet
+import com.spendtrack.app.ui.spending.buildSpendingPeriodOptions
+import com.spendtrack.app.ui.spending.connectedCardPosition
+import com.spendtrack.app.ui.spending.deriveSpendingPresentation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.temporal.TemporalAdjusters
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Spending(
     transactions: List<TransactionEntity>,
@@ -133,26 +155,134 @@ internal fun Spending(
     onFocusedTransactionConsumed: () -> Unit = {},
     pendingDraftCount: Int = 0,
     onOpenDrafts: () -> Unit = {},
-    onModalVisibilityChange: (Boolean) -> Unit = {}
+    onModalVisibilityChange: (Boolean) -> Unit = {},
+    accountFilters: Set<Long>? = null,
+    onAccountFiltersChange: ((Set<Long>) -> Unit)? = null,
+    kindModeOverride: SpendingKindMode? = null,
+    onKindModeOverrideChange: ((SpendingKindMode) -> Unit)? = null,
+    lastChartSideOverride: CategorySplitSide? = null,
+    onLastChartSideChange: ((CategorySplitSide) -> Unit)? = null,
+    periodFilterOverride: SpendingPeriodFilter? = null,
+    onPeriodFilterOverrideChange: ((SpendingPeriodFilter) -> Unit)? = null,
+    includeRoundOffsOverride: Boolean? = null,
+    onIncludeRoundOffsChange: ((Boolean) -> Unit)? = null,
+    isLoading: Boolean = false,
+    dataReadErrorMessage: String? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
+
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
-    var categoryExpanded by remember { mutableStateOf(false) }
-    var dateExpanded by remember { mutableStateOf(false) }
-    var accountExpanded by remember { mutableStateOf(false) }
+    var showPeriodSheet by remember { mutableStateOf(false) }
+    var showFiltersSheet by remember { mutableStateOf(false) }
     var showCustomDateRangeDialog by remember { mutableStateOf(false) }
-    var showAmountRangeDialog by remember { mutableStateOf(false) }
-    var deletingLinkedTx by remember { mutableStateOf<Triple<TransactionEntity, String?, SettlementDeletePolicy>?>(null) }
+    var viewingTxId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var confirmingDeleteTx by remember { mutableStateOf<Triple<TransactionEntity, String?, SettlementDeletePolicy>?>(null) }
 
-    val hasModalOpen = categoryExpanded || dateExpanded || accountExpanded || showCustomDateRangeDialog || showAmountRangeDialog || deletingLinkedTx != null
+    val viewingTx = remember(viewingTxId, transactions) {
+        viewingTxId?.let { id -> transactions.firstOrNull { it.id == id } }
+    }
+    LaunchedEffect(viewingTxId, viewingTx, isLoading) {
+        if (!isLoading && viewingTxId != null && viewingTx == null) {
+            viewingTxId = null
+        }
+    }
+
+    val hasModalOpen = showPeriodSheet ||
+        showFiltersSheet ||
+        showCustomDateRangeDialog ||
+        viewingTx != null ||
+        confirmingDeleteTx != null
     LaunchedEffect(hasModalOpen) {
         onModalVisibilityChange(hasModalOpen)
     }
     DisposableEffect(Unit) {
         onDispose { onModalVisibilityChange(false) }
     }
-    var minimumAmountText by rememberSaveable(amountRange.minimumPaise) { mutableStateOf(amountRange.minimumPaise?.let(::formatPaiseInput).orEmpty()) }
-    var maximumAmountText by rememberSaveable(amountRange.maximumPaise) { mutableStateOf(amountRange.maximumPaise?.let(::formatPaiseInput).orEmpty()) }
+
+    var localLastChartSide by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES) }
+    var localIncludeRoundOffs by rememberSaveable { mutableStateOf(true) }
+
+    val today = remember { LocalDate.now() }
+    val activeAccountIds = remember(accountFilters, accountFilter) {
+        accountFilters ?: accountFilter?.let(::setOf).orEmpty()
+    }
+    val activeKindMode = remember(kindModeOverride, kindFilter) {
+        kindModeOverride ?: when (kindFilter) {
+            TransactionKindFilter.EXPENSE -> SpendingKindMode.EXPENSE
+            TransactionKindFilter.INCOME -> SpendingKindMode.INCOME
+            TransactionKindFilter.ALL -> SpendingKindMode.ALL
+        }
+    }
+    val activeLastChartSide = lastChartSideOverride ?: localLastChartSide
+    val activePeriod = remember(periodFilterOverride, dateFilter, today) {
+        periodFilterOverride ?: SpendingPeriodFilter.fromTransactionDateFilter(dateFilter, today)
+    }
+    val activeIncludeRoundOffs = includeRoundOffsOverride ?: localIncludeRoundOffs
+
+    val unifiedState = remember(
+        activeKindMode,
+        activeLastChartSide,
+        activePeriod,
+        categoryFilter,
+        activeAccountIds,
+        amountRange,
+        query,
+        activeIncludeRoundOffs,
+    ) {
+        SpendingFilterState(
+            kindMode = activeKindMode,
+            lastChartSide = activeLastChartSide,
+            period = activePeriod,
+            selectedCategoryId = categoryFilter,
+            selectedAccountIds = activeAccountIds,
+            amountRange = amountRange,
+            query = query,
+            includeRoundOffs = activeIncludeRoundOffs,
+        )
+    }
+
+    val applyKindMode: (SpendingKindMode) -> Unit = { newMode ->
+        val nextChartSide = newMode.primaryChartSide ?: activeLastChartSide
+        if (onLastChartSideChange != null) {
+            onLastChartSideChange(nextChartSide)
+        } else {
+            localLastChartSide = nextChartSide
+        }
+        if (onKindModeOverrideChange != null) {
+            onKindModeOverrideChange(newMode)
+        } else {
+            onKindFilterChange(newMode.toLegacyKindFilter())
+        }
+        if (newMode != activeKindMode && categoryFilter != null) {
+            onCategoryFilterChange(null)
+        }
+    }
+    val applyPeriodFilter: (SpendingPeriodFilter) -> Unit = { nextPeriod ->
+        if (onPeriodFilterOverrideChange != null) {
+            onPeriodFilterOverrideChange(nextPeriod)
+        } else {
+            onDateFilterChange(nextPeriod.toTransactionDateFilter())
+        }
+    }
+    val applyAccountIds: (Set<Long>) -> Unit = { nextIds ->
+        if (onAccountFiltersChange != null) {
+            onAccountFiltersChange(nextIds)
+        } else {
+            onAccountFilterChange(nextIds.firstOrNull())
+        }
+    }
+    val applyIncludeRoundOffs: (Boolean) -> Unit = { include ->
+        if (onIncludeRoundOffsChange != null) {
+            onIncludeRoundOffsChange(include)
+        } else {
+            localIncludeRoundOffs = include
+        }
+    }
+
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val linkedSettlementByTxId by produceState(
@@ -164,266 +294,239 @@ internal fun Spending(
         }
     }
 
-    val visible by produceState(
-        initialValue = emptyList(),
-        transactions, query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter, categories, accounts
+    val derivationKey = remember(
+        unifiedState,
+        transactions,
+        categories,
+        accounts,
+        isLoading,
+        today,
     ) {
-        value = withContext(Dispatchers.Default) {
-            TransactionDateFilter.filterTransactions(
+        SpendingDerivationKey(
+            filterState = unifiedState,
+            transactions = transactions,
+            categories = categories,
+            accounts = accounts,
+            isLoading = isLoading,
+            today = today,
+        )
+    }
+    val derivedResultState = if (transactions.size <= 1_500) {
+        remember(derivationKey) {
+            derivationKey to deriveSpendingPresentation(
+                filterState = unifiedState,
                 transactions = transactions,
-                categoryFilter = categoryFilter,
-                dateFilter = dateFilter,
-                query = query,
                 categories = categories,
                 accounts = accounts,
-                accountFilter = accountFilter,
-                kindFilter = kindFilter,
-                amountRange = amountRange
+                isLoading = isLoading,
+                today = today,
             )
         }
+    } else {
+        val largeInitial = remember {
+            derivationKey to deriveSpendingPresentation(
+                filterState = unifiedState,
+                transactions = transactions,
+                categories = categories,
+                accounts = accounts,
+                isLoading = isLoading,
+                today = today,
+            )
+        }
+        val asyncDerived by produceState(
+            initialValue = largeInitial,
+            derivationKey,
+        ) {
+            value = withContext(Dispatchers.Default) {
+                derivationKey to deriveSpendingPresentation(
+                    filterState = unifiedState,
+                    transactions = transactions,
+                    categories = categories,
+                    accounts = accounts,
+                    isLoading = isLoading,
+                    today = today,
+                )
+            }
+        }
+        asyncDerived
     }
-    val today = remember { LocalDate.now() }
-    val currentWeekMondayEpoch = remember(today) {
-        today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochDay()
-    }
-    val isAllDatesFilter = dateFilter.type == DateFilterType.ALL_DATES
-    val hasActiveFilter = query.isNotBlank() ||
-        categoryFilter != null ||
-        accountFilter != null ||
-        kindFilter != TransactionKindFilter.ALL ||
-        amountRange.isActive ||
-        dateFilter.type != DateFilterType.ALL_DATES
-    var weeksBack by rememberSaveable { mutableIntStateOf(0) }
-    var loadAll by rememberSaveable { mutableStateOf(false) }
-    val currentFocusedId by rememberUpdatedState(focusedTransactionId)
-    LaunchedEffect(query, categoryFilter, accountFilter, kindFilter, amountRange, dateFilter) {
-        if (currentFocusedId == null) {
-            weeksBack = 0
-            loadAll = false
+    val presentation = derivedResultState.second
+
+    LaunchedEffect(derivedResultState, derivationKey, categoryFilter, isLoading) {
+        if (derivedResultState.first == derivationKey &&
+            !isLoading &&
+            categoryFilter != null &&
+            presentation.resolvedCategoryId == null
+        ) {
+            onCategoryFilterChange(null)
         }
     }
-    LaunchedEffect(focusedTransactionId) {
-        if (focusedTransactionId != null) {
-            loadAll = true
+
+    val periodOptions by produceState(
+        initialValue = emptyList(),
+        showPeriodSheet,
+        unifiedState,
+        transactions,
+        categories,
+        accounts,
+        today,
+    ) {
+        if (showPeriodSheet) {
+            value = withContext(Dispatchers.Default) {
+                buildSpendingPeriodOptions(
+                    filterState = unifiedState,
+                    transactions = transactions,
+                    categories = categories,
+                    accounts = accounts,
+                    today = today,
+                )
+            }
         }
     }
-    val minEpochToShow = remember(currentWeekMondayEpoch, weeksBack) {
-        LocalDate.ofEpochDay(currentWeekMondayEpoch).minusWeeks(weeksBack.toLong()).toEpochDay()
-    }
-    val displayedItems = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
-        if (loadAll || !isAllDatesFilter) visible
-        else visible.filter { it.dateEpochDay >= minEpochToShow }
-    }
-    val hasOlderTransactions = remember(visible, minEpochToShow, isAllDatesFilter, loadAll) {
-        !loadAll && isAllDatesFilter && visible.any { it.dateEpochDay < minEpochToShow }
-    }
-    val canQuickRevealPast = displayedItems.isEmpty() && visible.isNotEmpty() && hasActiveFilter && visible.size < 10
-    LaunchedEffect(focusedTransactionId, displayedItems, pendingDraftCount) {
+
+    val visible = presentation.finalTransactions
+    val hasActiveChipsStrip = presentation.activeChips.isNotEmpty()
+    LaunchedEffect(focusedTransactionId, presentation.dateGroups, pendingDraftCount, hasActiveChipsStrip) {
         val targetId = focusedTransactionId ?: return@LaunchedEffect
-        val idx = displayedItems.indexOfFirst { it.id == targetId }
-        if (idx >= 0) {
-            // 6 fixed header items (+ optional drafts banner) precede items(displayedItems)
-            val headerCount = 6 + if (pendingDraftCount > 0) 1 else 0
-            listState.animateScrollToItem((headerCount + idx).coerceAtLeast(0))
+        val prefixCount = 3 +
+            (if (pendingDraftCount > 0) 1 else 0) +
+            (if (hasActiveChipsStrip) 1 else 0) +
+            1 // summary_row
+        var offset = prefixCount
+        var foundIndex = -1
+        for (group in presentation.dateGroups) {
+            offset += 1 // group_header
+            val matchInGroup = group.transactions.indexOfFirst { it.id == targetId }
+            if (matchInGroup >= 0) {
+                foundIndex = offset + matchInGroup
+                break
+            }
+            offset += group.transactions.size
+        }
+        if (foundIndex >= 0) {
+            listState.animateScrollToItem(foundIndex)
             delay(2600)
             onFocusedTransactionConsumed()
         }
     }
 
+    if (showPeriodSheet) {
+        SpendingPeriodBottomSheet(
+            options = periodOptions,
+            currentPeriod = activePeriod,
+            kindMode = activeKindMode,
+            hasActiveSecondaryOrSearchFilters = unifiedState.activeSecondaryFilterCount > 0 || query.isNotBlank(),
+            amountsHidden = amountsHidden,
+            onSelectPeriod = { applyPeriodFilter(it) },
+            onOpenCustomRange = { showCustomDateRangeDialog = true },
+            onDismiss = { showPeriodSheet = false },
+        )
+    }
+
+    if (showFiltersSheet) {
+        SpendingFiltersBottomSheet(
+            filterState = unifiedState,
+            accounts = accounts,
+            accountMatchCounts = presentation.accountMatchCounts,
+            matchingTransactionCount = presentation.summaryCount,
+            hasRoundOffs = presentation.hasRoundOffs,
+            onSelectKindMode = { applyKindMode(it) },
+            onToggleAccount = { accId ->
+                val next = if (accId in activeAccountIds) activeAccountIds - accId else activeAccountIds + accId
+                applyAccountIds(next)
+            },
+            onAmountRangeChange = { onAmountRangeChange(it) },
+            onIncludeRoundOffsChange = { applyIncludeRoundOffs(it) },
+            onResetSecondaryFilters = {
+                applyAccountIds(emptySet())
+                onAmountRangeChange(TransactionAmountRange())
+            },
+            onDismiss = { showFiltersSheet = false },
+        )
+    }
+
     if (showCustomDateRangeDialog) {
+        val customInit = activePeriod as? SpendingPeriodFilter.CustomRange
         CustomDateRangeDialog(
-            initialStartEpochDay = dateFilter.customStartDateEpochDay,
-            initialEndEpochDay = dateFilter.customEndDateEpochDay,
+            initialStartEpochDay = customInit?.startEpochDay ?: dateFilter.customStartDateEpochDay,
+            initialEndEpochDay = customInit?.endEpochDay ?: dateFilter.customEndDateEpochDay,
             onDismiss = { showCustomDateRangeDialog = false },
             onApply = { startEpochDay, endEpochDay ->
-                onDateFilterChange(
-                    TransactionDateFilter(
-                        type = DateFilterType.CUSTOM_RANGE,
-                        customStartDateEpochDay = startEpochDay,
-                        customEndDateEpochDay = endEpochDay
-                    )
-                )
+                applyPeriodFilter(SpendingPeriodFilter.CustomRange(startEpochDay, endEpochDay))
                 showCustomDateRangeDialog = false
             }
         )
     }
-    if (showAmountRangeDialog) {
-        val minimum = minimumAmountText.trim().takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()
-        val maximum = maximumAmountText.trim().takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()
-        val minPaise = minimum?.let { parsePaise(minimumAmountText) }
-        val maxPaise = maximum?.let { parsePaise(maximumAmountText) }
-        val validMinimum = minimumAmountText.isBlank() || (minPaise != null && minimum.signum() >= 0)
-        val validMaximum = maximumAmountText.isBlank() || (maxPaise != null && maximum.signum() >= 0)
-        val validRange = validMinimum && validMaximum && (minPaise == null || maxPaise == null || minPaise <= maxPaise)
-        AlertDialog(
-            onDismissRequest = { showAmountRangeDialog = false },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Amount Range", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = minimumAmountText,
-                        onValueChange = { minimumAmountText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Minimum amount (₹)") },
-                        shape = MaterialTheme.shapes.medium,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        isError = !validMinimum
-                    )
-                    OutlinedTextField(
-                        value = maximumAmountText,
-                        onValueChange = { maximumAmountText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Maximum amount (₹)") },
-                        shape = MaterialTheme.shapes.medium,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        isError = !validMaximum
-                    )
-                    if (validMinimum && validMaximum && !validRange) {
-                        Text("Minimum must not exceed maximum.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+    viewingTx?.let { detailTx ->
+        TransactionViewerBottomSheet(
+            transaction = detailTx,
+            accounts = accounts,
+            categories = categories,
+            linkedSettlementPersonName = linkedSettlementByTxId[detailTx.id],
+            amountsHidden = amountsHidden,
+            onEdit = { txToEdit ->
+                viewingTxId = null
+                onEdit(txToEdit)
             },
-            confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    TextButton(
-                        onClick = {
-                            minimumAmountText = ""
-                            maximumAmountText = ""
-                            onAmountRangeChange(TransactionAmountRange())
-                            showAmountRangeDialog = false
-                        },
-                        shapes = ButtonDefaults.shapes()
-                    ) { Text("Clear") }
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    TextButton(onClick = { showAmountRangeDialog = false }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    Button(
-                        onClick = {
-                            onAmountRangeChange(TransactionAmountRange(minPaise, maxPaise))
-                            showAmountRangeDialog = false
-                        },
-                        enabled = validRange,
-                        shapes = ButtonDefaults.shapes()
-                    ) { Text("Apply") }
-                }
+            onRequestDelete = { txToDelete ->
+                val linkedPersonName = linkedSettlementByTxId[txToDelete.id]
+                val policy = SettlementRoundOffPolicy.resolveDeletePolicy(
+                    txToDelete,
+                    transactions,
+                    linkedPersonName,
+                )
+                confirmingDeleteTx = Triple(txToDelete, linkedPersonName, policy)
             },
-            dismissButton = {}
+            onDismiss = { viewingTxId = null },
         )
     }
-    deletingLinkedTx?.let { (tx, linkedPersonName, deletePolicy) ->
-        val pairedSibling = deletePolicy.pairedSibling
-        val hasPairedGroup = pairedSibling != null
-        val allowSingleDelete = deletePolicy.mode == SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED
-        val targetPerson = linkedPersonName ?: "this person"
-        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-        AlertDialog(
-            onDismissRequest = { deletingLinkedTx = null },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = {
-                Text(
-                    text = when (deletePolicy.mode) {
-                        SettlementDeleteMode.PAIR_ATOMIC_ONLY -> "Delete Overpayment Settlement Pair?"
-                        SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED -> "Delete Settlement & Round-off?"
-                        SettlementDeleteMode.LINKED_SINGLE -> {
-                            if (tx.isSettlementRoundoff) "Delete Round-off Entry?" else "Delete Linked Transaction?"
-                        }
-                        SettlementDeleteMode.STANDARD -> "Delete Transaction?"
-                    },
-                    style = MaterialTheme.typography.titleLarge
-                )
-            },
-            text = {
-                val msg = when (deletePolicy.mode) {
-                    SettlementDeleteMode.PAIR_ATOMIC_ONLY -> {
-                        val siblingDesc = pairedSibling?.description?.ifBlank { "Paired entry" } ?: "Paired entry"
-                        val siblingAmount = pairedSibling?.amountPaise ?: 0L
-                        val originalNote = tx.originalPendingPaise?.let { " Restores original ${money(it)} pending balance for $targetPerson." }.orEmpty()
-                        "This overpayment settlement and its round-off entry are locked together so cash never becomes untracked in P&L:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(siblingAmount)})\n\nDeleting will atomically remove both entries and restore the ledger.$originalNote"
-                    }
-                    SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED -> {
-                        val siblingDesc = pairedSibling?.description?.ifBlank { "Paired entry" } ?: "Paired entry"
-                        val siblingAmount = pairedSibling?.amountPaise ?: 0L
-                        val originalNote = tx.originalPendingPaise?.let { " Restores original ${money(it)} pending balance for $targetPerson." }.orEmpty()
-                        "This entry is paired via settlement round-off:\n• Selected: ${tx.description.ifBlank { "Settlement" }} (${money(tx.amountPaise)})\n• Linked: $siblingDesc (${money(siblingAmount)})\n\nDelete both linked entries together (recommended to avoid orphaned round-offs), or delete only the selected entry?$originalNote"
-                    }
-                    else -> if (tx.isSettlementRoundoff) {
-                        "Deleting \"${tx.description.ifBlank { "this round-off" }}\" (${money(tx.amountPaise)}) will undo the write-off and restore $targetPerson's pending balance. No wallet balance will change."
-                    } else {
-                        "Deleting \"${tx.description.ifBlank { "this transaction" }}\" (${money(tx.amountPaise)}) will also remove its linked Personal Ledger settlement for $targetPerson and restore their owed balance."
-                    }
-                }
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        haptics.reject()
-                        remove(tx.id, hasPairedGroup)
-                        deletingLinkedTx = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    shapes = ButtonDefaults.shapes()
-                ) {
-                    Text(if (hasPairedGroup) "Delete Both" else "Delete & Restore")
+    confirmingDeleteTx?.let { (tx, linkedPersonName, deletePolicy) ->
+        TransactionDeleteConfirmationDialog(
+            transaction = tx,
+            linkedPersonName = linkedPersonName,
+            deletePolicy = deletePolicy,
+            amountsHidden = amountsHidden,
+            onConfirm = { txId, deleteGroup ->
+                remove(txId, deleteGroup)
+                confirmingDeleteTx = null
+                if (viewingTxId == txId) {
+                    viewingTxId = null
                 }
             },
-            dismissButton = {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (allowSingleDelete) {
-                        TextButton(
-                            onClick = {
-                                haptics.reject()
-                                remove(tx.id, false)
-                                deletingLinkedTx = null
-                            },
-                            shapes = ButtonDefaults.shapes()
-                        ) {
-                            Text("Only Selected")
-                        }
-                    }
-                    TextButton(
-                        onClick = { haptics.click(); deletingLinkedTx = null },
-                        shapes = ButtonDefaults.shapes()
-                    ) {
-                        Text("Cancel")
-                    }
+            onDismiss = { confirmingDeleteTx = null },
+        )
+    }
+
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val categoryPalette = expressiveCategoryPalette(isDarkTheme)
+    val categoryColorById = remember(presentation.donutSplits, categories, categoryPalette) {
+        buildMap {
+            presentation.donutSplits.forEach { split ->
+                put(split.categoryId, resolveCategoryColor(split.colorIndex, split.colorHex, categoryPalette))
+            }
+            categories.forEachIndexed { idx, cat ->
+                if (!containsKey(cat.id)) {
+                    put(cat.id, resolveCategoryColor(idx, cat.colorHex, categoryPalette))
                 }
             }
-        )
+        }
     }
 
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp),
+            .imePadding()
+            .padding(horizontal = 16.dp)
+            .testTag("SpendingLazyColumn"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        item {
+        item(key = "spending_header") {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .padding(bottom = 12.dp)
                     .clip(MaterialTheme.shapes.large)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -434,12 +537,14 @@ internal fun Spending(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "Spending",
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                }
+                Text(
+                    text = "Spending",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
                 val settingsInteraction = remember { MutableInteractionSource() }
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 FilledTonalIconButton(
@@ -451,7 +556,7 @@ internal fun Spending(
                     ),
                     interactionSource = settingsInteraction,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .pressScale(settingsInteraction, targetScale = SpendTrackMotion.ScaleIcon)
                 ) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Settings")
@@ -459,376 +564,449 @@ internal fun Spending(
             }
         }
         if (pendingDraftCount > 0) {
-            item {
-                PendingDraftsBanner(
-                    pendingCount = pendingDraftCount,
-                    onClick = onOpenDrafts
+            item(key = "spending_drafts_banner") {
+                Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                    PendingDraftsBanner(
+                        pendingCount = pendingDraftCount,
+                        onClick = onOpenDrafts
+                    )
+                }
+            }
+        }
+        item(key = "spending_search_filters_row") {
+            SpendingSearchAndFiltersRow(
+                query = query,
+                onQueryChange = onQueryChange,
+                activeSecondaryFilterCount = unifiedState.activeSecondaryFilterCount,
+                onOpenFilters = {
+                    haptics.selection()
+                    showFiltersSheet = true
+                },
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
+        if (hasActiveChipsStrip) {
+            item(key = "spending_active_chips") {
+                SpendingActiveFilterChipsRow(
+                    chips = presentation.activeChips,
+                    showClearAll = presentation.showClearAllChip,
+                    onRemoveChip = { chip ->
+                        when (chip) {
+                            is SpendingActiveChip.CategoryChip -> onCategoryFilterChange(null)
+                            is SpendingActiveChip.AccountChip -> applyAccountIds(activeAccountIds - chip.accountId)
+                            is SpendingActiveChip.AmountChip -> onAmountRangeChange(TransactionAmountRange())
+                            is SpendingActiveChip.QueryChip -> onQueryChange("")
+                            is SpendingActiveChip.ScopeChip -> {
+                                val reverted = if (activeLastChartSide == CategorySplitSide.INCOME) {
+                                    SpendingKindMode.INCOME
+                                } else {
+                                    SpendingKindMode.EXPENSE
+                                }
+                                applyKindMode(reverted)
+                            }
+                            SpendingActiveChip.RoundOffExcludedChip -> applyIncludeRoundOffs(true)
+                        }
+                    },
+                    onClearAll = {
+                        onQueryChange("")
+                        onCategoryFilterChange(null)
+                        applyAccountIds(emptySet())
+                        onAmountRangeChange(TransactionAmountRange())
+                        applyIncludeRoundOffs(true)
+                        if (activeKindMode == SpendingKindMode.ALL || activeKindMode == SpendingKindMode.TRANSFER) {
+                            val reverted = if (activeLastChartSide == CategorySplitSide.INCOME) {
+                                SpendingKindMode.INCOME
+                            } else {
+                                SpendingKindMode.EXPENSE
+                            }
+                            applyKindMode(reverted)
+                        }
+                    },
+                    modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
         }
-        item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search transactions", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                trailingIcon = {
-                    val reducedMotion = rememberReducedMotionEnabled()
-                    AnimatedVisibility(
-                        visible = query.isNotEmpty(),
-                        enter = if (reducedMotion) {
-                            fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
-                        } else {
-                            fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) +
-                                scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut))
-                        },
-                        exit = if (reducedMotion) {
-                            fadeOut(tween(100, easing = SpendTrackMotion.EaseOut))
-                        } else {
-                            fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) +
-                                scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
-                        }
-                    ) {
-                        IconButton(onClick = { haptics.click(); onQueryChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent
-                )
-            )
-        }
-        item {
+        item(key = "spending_category_breakdown") {
             SpendingAnalyticsCard(
                 transactions = transactions,
                 categories = categories,
-                onApplyCategoryFilter = { catId ->
-                    onCategoryFilterChange(if (categoryFilter == catId) null else catId)
-                }
-            )
-        }
-        item {
-            val pillChipColors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.weight(1f)) {
-                    val catChipInteraction = remember { MutableInteractionSource() }
-                    FilterChip(
-                        selected = categoryFilter != null,
-                        onClick = { haptics.selection(); categoryExpanded = true },
-                        interactionSource = catChipInteraction,
-                        shape = CircleShape,
-                        colors = pillChipColors,
-                        label = {
-                            Text(
-                                categories.find { it.id == categoryFilter }?.name ?: "All Categories",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        trailingIcon = {
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                        },
-                        modifier = Modifier.fillMaxWidth().pressScale(catChipInteraction, SpendTrackMotion.ScaleButton)
-                    )
-                    DropdownMenu(
-                        expanded = categoryExpanded,
-                        onDismissRequest = { categoryExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("All categories") },
-                            onClick = {
-                                haptics.selection()
-                                onCategoryFilterChange(null)
-                                categoryExpanded = false
-                            }
-                        )
-                        filterSpendingCategoryOptions(categories, kindFilter).forEach { category ->
-                            DropdownMenuItem(
-                                text = { Text(category.name) },
-                                onClick = {
-                                    haptics.selection()
-                                    onCategoryFilterChange(category.id)
-                                    categoryExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-                Box(Modifier.weight(1f)) {
-                    val dateChipInteraction = remember { MutableInteractionSource() }
-                    FilterChip(
-                        selected = dateFilter.type != DateFilterType.ALL_DATES,
-                        onClick = { haptics.selection(); dateExpanded = true },
-                        interactionSource = dateChipInteraction,
-                        shape = CircleShape,
-                        colors = pillChipColors,
-                        label = {
-                            Text(
-                                dateFilter.label(),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        trailingIcon = {
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                        },
-                        modifier = Modifier.fillMaxWidth().pressScale(dateChipInteraction, SpendTrackMotion.ScaleButton)
-                    )
-                    DropdownMenu(
-                        expanded = dateExpanded,
-                        onDismissRequest = { dateExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("All dates") },
-                            onClick = {
-                                haptics.selection()
-                                onDateFilterChange(TransactionDateFilter(DateFilterType.ALL_DATES))
-                                dateExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("This month") },
-                            onClick = {
-                                haptics.selection()
-                                onDateFilterChange(TransactionDateFilter(DateFilterType.THIS_MONTH))
-                                dateExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Last 7 days") },
-                            onClick = {
-                                haptics.selection()
-                                onDateFilterChange(TransactionDateFilter(DateFilterType.LAST_7_DAYS))
-                                dateExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Last 30 days") },
-                            onClick = {
-                                haptics.selection()
-                                onDateFilterChange(TransactionDateFilter(DateFilterType.LAST_30_DAYS))
-                                dateExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Custom range…") },
-                            onClick = {
-                                haptics.selection()
-                                dateExpanded = false
-                                showCustomDateRangeDialog = true
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        item {
-            val pillChipColors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) {
-                    val accChipInteraction = remember { MutableInteractionSource() }
-                    FilterChip(
-                        selected = accountFilter != null,
-                        onClick = { haptics.selection(); accountExpanded = true },
-                        interactionSource = accChipInteraction,
-                        shape = CircleShape,
-                        colors = pillChipColors,
-                        label = {
-                            Text(
-                                accountFilter?.let { id -> accounts.find { it.id == id }?.name }?.let { "Payment: $it" } ?: "Payment Method",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth().pressScale(accChipInteraction, SpendTrackMotion.ScaleButton)
-                    )
-                    DropdownMenu(expanded = accountExpanded, onDismissRequest = { accountExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("All Payment Methods") },
-                            onClick = { haptics.selection(); onAccountFilterChange(null); accountExpanded = false }
-                        )
-                        accounts.forEach { account ->
-                            DropdownMenuItem(
-                                text = { Text(account.name) },
-                                onClick = { haptics.selection(); onAccountFilterChange(account.id); accountExpanded = false }
-                            )
-                        }
-                    }
-                }
-                val amountChipInteraction = remember { MutableInteractionSource() }
-                FilterChip(
-                    selected = amountRange.isActive,
-                    onClick = { haptics.selection(); showAmountRangeDialog = true },
-                    interactionSource = amountChipInteraction,
-                    shape = CircleShape,
-                    colors = pillChipColors,
-                    label = {
-                        Text(
-                            amountRange.toLabel(),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    modifier = Modifier.weight(1f).pressScale(amountChipInteraction, SpendTrackMotion.ScaleButton)
-                )
-            }
-        }
-        item {
-            ExpressiveConnectedButtonGroup(
-                options = TransactionKindFilter.entries.toList(),
-                selected = kindFilter,
-                onSelect = onKindFilterChange,
-                label = { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        if (visible.isEmpty()) {
-            item {
-                ExpressiveEmptyStateCard(
-                    title = if (transactions.isEmpty()) "No Transactions Yet" else "No Matching Transactions",
-                    message = if (transactions.isEmpty()) "Tap + to record your first transaction" else "Try adjusting your search or filters",
-                    icon = Icons.Outlined.AccountBalanceWallet
-                )
-            }
-        } else if (displayedItems.isEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ExpressiveEmptyStateCard(
-                        title = "No transactions in current week",
-                        message = if (canQuickRevealPast) {
-                            "${visible.size} matching transaction${if (visible.size == 1) "" else "s"} found in past weeks"
+                showModeSwitcher = false,
+                amountsHidden = amountsHidden,
+                modifier = Modifier.padding(bottom = 12.dp),
+                externalDonutConfig = ExternalCategoryDonutConfig(
+                    headerTitle = presentation.donutHeaderTitle,
+                    scopeLabel = presentation.donutHeaderTitle,
+                    compactScopeLabel = presentation.donutCompactLabel,
+                    splitSide = unifiedState.activeChartSide,
+                    onSplitSideChange = { side ->
+                        val nextMode = if (side == CategorySplitSide.INCOME) {
+                            SpendingKindMode.INCOME
                         } else {
-                            "Tap Load More below to load previous weeks"
-                        },
-                        icon = Icons.Outlined.AccountBalanceWallet
+                            SpendingKindMode.EXPENSE
+                        }
+                        applyKindMode(nextMode)
+                    },
+                    splits = presentation.donutSplits,
+                    totalAmountPaise = presentation.donutTotalPaise,
+                    selectedCategoryId = presentation.resolvedCategoryId,
+                    onToggleCategory = { catId ->
+                        onCategoryFilterChange(if (presentation.resolvedCategoryId == catId) null else catId)
+                    },
+                    onSelectCategory = { catId ->
+                        onCategoryFilterChange(catId)
+                    },
+                    onClearCategory = {
+                        if (presentation.resolvedCategoryId != null) {
+                            onCategoryFilterChange(null)
+                        }
+                    },
+                    canStepBackward = activePeriod.canStepBackward,
+                    canStepForward = activePeriod.canStepForward,
+                    onStepBackward = { applyPeriodFilter(activePeriod.step(-1)) },
+                    onStepForward = { applyPeriodFilter(activePeriod.step(+1)) },
+                    onHeaderTitleClick = { showPeriodSheet = true },
+                    selectedPeriodPreset = activePeriod.selectedPresetChip,
+                    onSelectPeriodPreset = { preset ->
+                        applyPeriodFilter(SpendingPeriodFilter.ChartBucket(preset, offset = 0))
+                    },
+                    hasRoundOffs = presentation.hasRoundOffs,
+                    includeRoundOffs = activeIncludeRoundOffs,
+                    onIncludeRoundOffsChange = { applyIncludeRoundOffs(it) },
+                ),
+            )
+        }
+        if (isLoading && dataReadErrorMessage == null) {
+            item(key = "spending_loading_skeleton") {
+                SpendingLoadingSkeleton()
+            }
+        } else if (dataReadErrorMessage != null) {
+            item(key = "spending_read_error_state") {
+                ExpressiveEmptyStateCard(
+                    title = "Unable to Load Transactions",
+                    message = dataReadErrorMessage,
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    accentColor = MaterialTheme.colorScheme.error,
+                )
+            }
+        } else if (visible.isEmpty()) {
+            item(key = "spending_empty_state") {
+                val emptyTitle = if (transactions.isEmpty()) {
+                    "No Transactions Yet"
+                } else {
+                    when (activeKindMode) {
+                        SpendingKindMode.EXPENSE -> "No Matching Expenses"
+                        SpendingKindMode.INCOME -> "No Matching Income"
+                        SpendingKindMode.TRANSFER -> "No Matching Transfers"
+                        SpendingKindMode.ALL -> "No Matching Transactions"
+                    }
+                }
+                val emptyMessage = if (transactions.isEmpty()) {
+                    "Tap + to record your first transaction"
+                } else {
+                    "Try adjusting your search, period, or active filters"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (transactions.isNotEmpty()) {
+                        SpendingSummaryRow(
+                            count = 0,
+                            netPaise = 0L,
+                            transferPaise = 0L,
+                            isTransferOnly = false,
+                            hasExcludedTransactions = false,
+                            amountsHidden = amountsHidden,
+                        )
+                    }
+                    ExpressiveEmptyStateCard(
+                        title = emptyTitle,
+                        message = emptyMessage,
+                        icon = Icons.Outlined.AccountBalanceWallet,
                     )
-                    if (canQuickRevealPast) {
-                        val revealInteraction = remember { MutableInteractionSource() }
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        Button(
-                            onClick = {
-                                haptics.selection()
-                                loadAll = true
-                            },
-                            shapes = ButtonDefaults.shapes(),
-                            interactionSource = revealInteraction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pressScale(revealInteraction)
+                    if (transactions.isNotEmpty()) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Show Past Transactions (${visible.size})")
+                            if (presentation.resolvedCategoryId != null) {
+                                FilledTonalButton(
+                                    onClick = { onCategoryFilterChange(null) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("Clear Category", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (query.isNotBlank()) {
+                                FilledTonalButton(
+                                    onClick = { onQueryChange("") },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("Clear Search", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (unifiedState.activeSecondaryFilterCount > 0) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        applyAccountIds(emptySet())
+                                        onAmountRangeChange(TransactionAmountRange())
+                                        applyIncludeRoundOffs(true)
+                                        if (activeKindMode == SpendingKindMode.ALL || activeKindMode == SpendingKindMode.TRANSFER) {
+                                            applyKindMode(
+                                                if (activeLastChartSide == CategorySplitSide.INCOME) SpendingKindMode.INCOME
+                                                else SpendingKindMode.EXPENSE
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("Reset Filters", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (activePeriod != SpendingPeriodFilter.AllDates) {
+                                FilledTonalButton(
+                                    onClick = { applyPeriodFilter(SpendingPeriodFilter.AllDates) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("All Dates", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                     }
                 }
             }
+        } else {
+            item(key = "spending_summary_row") {
+                SpendingSummaryRow(
+                    count = presentation.summaryCount,
+                    netPaise = presentation.summaryNetPaise,
+                    transferPaise = presentation.summaryTransferPaise,
+                    isTransferOnly = presentation.summaryIsTransferOnly,
+                    hasExcludedTransactions = presentation.summaryHasExcludedTransactions,
+                    amountsHidden = amountsHidden,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+            presentation.dateGroups.forEachIndexed { groupIdx, group ->
+                item(
+                    key = "group_header_${group.epochDay}",
+                    contentType = "spending_date_header",
+                ) {
+                    SpendingDateGroupHeader(
+                        group = group,
+                        today = today,
+                        amountsHidden = amountsHidden,
+                        modifier = Modifier.padding(
+                            top = if (groupIdx == 0) 2.dp else 16.dp,
+                            bottom = 6.dp,
+                        ),
+                    )
+                }
+                itemsIndexed(
+                    items = group.transactions,
+                    key = { _, tx -> "tx_${tx.id}" },
+                    contentType = { _, _ -> "spending_tx_card" },
+                ) { txIdx, t ->
+                    val linkedPersonName = linkedSettlementByTxId[t.id]
+                    val cardPos = connectedCardPosition(txIdx, group.transactions.size)
+                    ConnectedTransactionCard(
+                        transaction = t,
+                        position = cardPos,
+                        accounts = accounts,
+                        categories = categories,
+                        accountMap = accountMap,
+                        categoryMap = categoryMap,
+                        categoryColorOverride = categoryColorById[t.categoryId],
+                        linkedSettlementPersonName = linkedPersonName,
+                        amountsHidden = amountsHidden,
+                        isHighlighted = t.id == focusedTransactionId,
+                        onClick = { viewingTxId = t.id },
+                        modifier = Modifier.padding(
+                            bottom = if (txIdx < group.transactions.lastIndex) 3.dp else 0.dp,
+                        ),
+                    )
+                }
+            }
         }
-        items(displayedItems, key = { it.id }) { t ->
-            val linkedPersonName = linkedSettlementByTxId[t.id]
-            TransactionCard(
-                transaction = t,
-                accounts = accounts,
-                categories = categories,
-                accountMap = accountMap,
-                categoryMap = categoryMap,
-                onEdit = onEdit,
-                onDelete = { txId ->
-                    val policy = SettlementRoundOffPolicy.resolveDeletePolicy(t, transactions, linkedPersonName)
-                    if (policy.mode != SettlementDeleteMode.STANDARD) {
-                        deletingLinkedTx = Triple(t, linkedPersonName, policy)
-                    } else {
-                        remove(txId, false)
-                    }
-                },
-                isHighlighted = t.id == focusedTransactionId,
-                linkedSettlementPersonName = linkedPersonName
-            )
+        item(key = "spending_bottom_spacer") {
+            Spacer(modifier = Modifier.height(4.dp))
         }
-        if (hasOlderTransactions && !canQuickRevealPast) {
-            item {
-                if (weeksBack >= 3) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val moreInteraction = remember { MutableInteractionSource() }
-                        val allInteraction = remember { MutableInteractionSource() }
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.selection()
-                                weeksBack++
-                            },
-                            shapes = ButtonDefaults.shapes(),
-                            interactionSource = moreInteraction,
-                            modifier = Modifier
-                                .weight(1f)
-                                .pressScale(moreInteraction)
-                        ) {
-                            Text("Load More")
-                        }
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        Button(
-                            onClick = {
-                                haptics.selection()
-                                loadAll = true
-                            },
-                            shapes = ButtonDefaults.shapes(),
-                            interactionSource = allInteraction,
-                            modifier = Modifier
-                                .weight(1f)
-                                .pressScale(allInteraction)
-                        ) {
-                            Text("Load All", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+    }
+}
+
+private data class SpendingDerivationKey(
+    val filterState: SpendingFilterState,
+    val transactions: List<TransactionEntity>,
+    val categories: List<CategoryEntity>,
+    val accounts: List<AccountEntity>,
+    val isLoading: Boolean,
+    val today: LocalDate,
+)
+
+/**
+ * Combined search bar and Filters trigger row following the approved Neon V5 layout,
+ * adapting to font scale so labels never overflow or clip at 360dp–412dp viewports.
+ */
+@Composable
+internal fun SpendingSearchAndFiltersRow(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    activeSecondaryFilterCount: Int,
+    onOpenFilters: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
+    val focusManager = LocalFocusManager.current
+    val hasActiveFilters = activeSecondaryFilterCount > 0
+    val filtersInteraction = remember { MutableInteractionSource() }
+    val showCompactBadgeOnly = LocalDensity.current.fontScale >= 1.85f
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 48.dp),
+            shape = CircleShape,
+            color = colors.surfaceContainer,
+            border = spendTrackTonalBorder(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, top = 4.dp, end = if (query.isNotEmpty()) 4.dp else 14.dp, bottom = 4.dp)
+                    .heightIn(min = 40.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search transactions",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                } else {
-                    val moreInteraction = remember { MutableInteractionSource() }
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.selection()
-                            weeksBack++
-                        },
-                        shapes = ButtonDefaults.shapes(),
-                        interactionSource = moreInteraction,
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                        cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                            .pressScale(moreInteraction)
+                            .testTag("SpendingSearchInput")
+                            .semantics { contentDescription = "Search transactions" },
+                    )
+                }
+                AnimatedVisibility(
+                    visible = query.isNotEmpty(),
+                    enter = if (reducedMotion) {
+                        fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
+                    } else {
+                        fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) +
+                            scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut))
+                    },
+                    exit = if (reducedMotion) {
+                        fadeOut(tween(100, easing = SpendTrackMotion.EaseOut))
+                    } else {
+                        fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) +
+                            scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                    },
+                ) {
+                    IconButton(
+                        onClick = { haptics.click(); onQueryChange("") },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("SpendingClearSearchButton"),
                     ) {
-                        Text("Load More")
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Surface(
+            onClick = {
+                haptics.selection()
+                onOpenFilters()
+            },
+            interactionSource = filtersInteraction,
+            shape = CircleShape,
+            color = if (hasActiveFilters) colors.primaryContainer else colors.surfaceContainer,
+            contentColor = if (hasActiveFilters) colors.onPrimaryContainer else colors.onSurface,
+            border = spendTrackTonalBorder(
+                accentBorderColor = if (hasActiveFilters) colors.primary.copy(alpha = 0.45f) else null,
+            ),
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .pressScale(filtersInteraction, targetScale = SpendTrackMotion.ScaleButton)
+                .testTag("SpendingFiltersButton")
+                .semantics {
+                    contentDescription = if (hasActiveFilters) {
+                        "Filters, $activeSecondaryFilterCount active"
+                    } else {
+                        "Filters"
+                    }
+                },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = if (showCompactBadgeOnly) 12.dp else 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (!showCompactBadgeOnly) {
+                    Text(
+                        text = "Filters",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                if (hasActiveFilters) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ) {
+                        Text(
+                            text = activeSecondaryFilterCount.toString(),
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
                     }
                 }
             }
         }
     }
-}
-
-private fun TransactionAmountRange.toLabel(): String = when {
-    minimumPaise != null && maximumPaise != null -> "${money(minimumPaise)} – ${money(maximumPaise)}"
-    minimumPaise != null -> "From ${money(minimumPaise)}"
-    maximumPaise != null -> "Up to ${money(maximumPaise)}"
-    else -> "Amount Range"
 }
