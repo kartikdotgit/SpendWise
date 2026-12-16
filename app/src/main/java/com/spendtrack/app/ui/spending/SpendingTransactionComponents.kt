@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -1183,9 +1184,16 @@ internal fun TransactionDeleteConfirmationDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
+        onDismissRequest = { if (!deleteSubmitted) onDismiss() },
+        shape = com.spendtrack.app.ui.components.ExpressiveDialogShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
         title = {
             Text(
                 text = dialogTitle,
@@ -1214,7 +1222,9 @@ internal fun TransactionDeleteConfirmationDialog(
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
                 shapes = ButtonDefaults.shapes(),
-                modifier = Modifier.testTag("ConfirmDeleteButton"),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("ConfirmDeleteButton"),
             ) {
                 Text(
                     text = when {
@@ -1241,14 +1251,23 @@ internal fun TransactionDeleteConfirmationDialog(
                         },
                         enabled = !deleteSubmitted,
                         shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Only Selected")
                     }
                 }
                 TextButton(
-                    onClick = { haptics.click(); onDismiss() },
+                    onClick = {
+                        if (!deleteSubmitted) {
+                            haptics.click()
+                            onDismiss()
+                        }
+                    },
+                    enabled = !deleteSubmitted,
                     shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.testTag("CancelDeleteButton"),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("CancelDeleteButton"),
                 ) {
                     Text("Cancel")
                 }

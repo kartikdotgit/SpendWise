@@ -1259,7 +1259,7 @@ internal fun DataScreen(
         val hasTrailing = inspection?.hadTrailingGarbage == true
         AlertDialog(
             onDismissRequest = { if (!isRestoring) { pendingRestore = null; pendingInspection = null } },
-            shape = MaterialTheme.shapes.extraLarge,
+            shape = com.spendtrack.app.ui.components.ExpressiveDialogShape,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             icon = {
                 Icon(
@@ -1295,6 +1295,7 @@ internal fun DataScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.reject()
                         isRestoring = true
                         viewModel.restoreBackup(text, sanitizeTrailingGarbage = hasTrailing) { result ->
                             isRestoring = false
@@ -1315,6 +1316,7 @@ internal fun DataScreen(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
                     ),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text(
                         when {
@@ -1327,9 +1329,16 @@ internal fun DataScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { if (!isRestoring) { pendingRestore = null; pendingInspection = null } },
+                    onClick = {
+                        if (!isRestoring) {
+                            haptics.click()
+                            pendingRestore = null
+                            pendingInspection = null
+                        }
+                    },
                     enabled = !isRestoring,
-                    shapes = ButtonDefaults.shapes()
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) { Text("Cancel") }
             }
         )

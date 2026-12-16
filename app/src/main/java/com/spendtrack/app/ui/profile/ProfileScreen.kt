@@ -798,60 +798,26 @@ fun ProfileScreen(
 
     // Sign Out Confirmation AlertDialog
     if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!uiState.isSigningOut) showSignOutDialog = false },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = colors.surfaceContainerHigh,
-            icon = {
-                Icon(
-                    imageVector = Icons.Outlined.WarningAmber,
-                    contentDescription = null,
-                    tint = colors.error,
-                )
+        com.spendtrack.app.ui.components.ExpressiveConfirmationDialog(
+            title = "Sign out of Cloud Sync?",
+            confirmLabel = "Sign Out",
+            message = "Your accounts, transactions, budgets, loans, and settings remain untouched on this device.",
+            isDestructive = true,
+            isSubmitting = uiState.isSigningOut,
+            onDismiss = { showSignOutDialog = false },
+            onConfirm = {
+                viewModel.signOut()
+                showSignOutDialog = false
             },
-            title = {
-                Text("Sign out of Cloud Sync?", style = MaterialTheme.typography.titleLarge)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            bodyContent = if (syncState.pendingCount > 0) {
+                {
                     Text(
-                        text = "Your accounts, transactions, budgets, loans, and settings remain untouched on this device.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
+                        text = "${syncState.pendingCount} pending local change(s) will stay safely in your local database until you sign in again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.primary,
                     )
-                    if (syncState.pendingCount > 0) {
-                        Text(
-                            text = "${syncState.pendingCount} pending local change(s) will stay safely in your local database until you sign in again.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.primary,
-                        )
-                    }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        haptics.reject()
-                        viewModel.signOut()
-                        showSignOutDialog = false
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.error,
-                        contentColor = colors.onError,
-                    ),
-                ) {
-                    Text("Sign Out")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showSignOutDialog = false },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text("Cancel")
-                }
-            },
+            } else null,
         )
     }
 }

@@ -120,6 +120,8 @@ import com.spendtrack.app.domain.parsePercentBps
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
+import com.spendtrack.app.ui.components.ExpressiveDialogShape
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
@@ -366,7 +368,6 @@ internal fun LoansOwed(
             amountPaise = target.pendingOwedToMePaise,
             onDismiss = { squaringOffSummary = null },
             onConfirm = {
-                haptics.confirm()
                 onSquareOffPerson(target.normalizedName)
                 squaringOffSummary = null
             }
@@ -1053,7 +1054,6 @@ internal fun PersonLedgerDetailScreen(
             amountPaise = summary.pendingOwedToMePaise,
             onDismiss = { confirmingSquareOff = false },
             onConfirm = {
-                haptics.confirm()
                 onSquareOffPerson(summary.normalizedName)
                 confirmingSquareOff = false
             }
@@ -1066,7 +1066,6 @@ internal fun PersonLedgerDetailScreen(
             isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
             onDismiss = { confirmingQuickClose = false },
             onConfirm = {
-                haptics.confirm()
                 onSettlePersonWithRoundOff(summary.normalizedName, 0L, null)
                 confirmingQuickClose = false
             }
@@ -1168,7 +1167,6 @@ private fun SettlementAllocationRecordRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun QuickCloseConfirmDialog(
     displayName: String,
@@ -1179,65 +1177,55 @@ private fun QuickCloseConfirmDialog(
 ) {
     val entryTypeLabel = if (isIncoming) "Expense" else "Income"
     val previewNote = SettlementLedgerManager.buildZeroCashWriteOffNote(amountPaise, displayName)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Round off & close balance?", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (isIncoming) {
-                        "$displayName owes you ${money(amountPaise)}. Closing with ₹0 received will log:"
-                    } else {
-                        "You owe $displayName ${money(amountPaise)}. Closing with ₹0 paid will log:"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+    var confirmSubmitted by remember(displayName, amountPaise, isIncoming) { mutableStateOf(false) }
+    ExpressiveConfirmationDialog(
+        title = "Round off & close balance?",
+        confirmLabel = "Round off & Close",
+        onDismiss = onDismiss,
+        onConfirm = {
+            if (!confirmSubmitted) {
+                confirmSubmitted = true
+                onConfirm()
+            }
+        },
+        isSubmitting = confirmSubmitted,
+        message = if (isIncoming) {
+            "$displayName owes you ${money(amountPaise)}. Closing with ₹0 received will log:"
+        } else {
+            "You owe $displayName ${money(amountPaise)}. Closing with ₹0 paid will log:"
+        },
+        bodyContent = {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "$entryTypeLabel ${money(amountPaise)} · ${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}",
-                            style = MaterialTheme.typography.titleSmall.tabular(),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = previewNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "$entryTypeLabel ${money(amountPaise)} · ${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}",
+                        style = MaterialTheme.typography.titleSmall.tabular(),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = previewNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                Text(
-                    text = "No bank, UPI, or cash wallet balance will change. $displayName's pending balance becomes ₹0.00.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
+            Text(
+                text = "No bank, UPI, or cash wallet balance will change. $displayName's pending balance becomes ₹0.00.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         },
-        confirmButton = {
-            Button(onClick = onConfirm, shapes = ButtonDefaults.shapes()) {
-                Text("Round off & Close")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
-                Text("Cancel")
-            }
-        }
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SquareOffConfirmDialog(
     displayName: String,
@@ -1245,27 +1233,20 @@ private fun SquareOffConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Square off with $displayName?") },
-        text = {
-            Text(
-                "You owe ${money(amountPaise)} and $displayName owes you ${money(amountPaise)}. " +
-                    "Squaring off will mark all pending entries for $displayName as settled with no bank transaction or balance change."
-            )
-        },
-        confirmButton = {
-            Button(onClick = onConfirm, shapes = ButtonDefaults.shapes()) {
-                Text("Square Off")
+    var confirmSubmitted by remember(displayName, amountPaise) { mutableStateOf(false) }
+    ExpressiveConfirmationDialog(
+        title = "Square off with $displayName?",
+        confirmLabel = "Square Off",
+        onDismiss = onDismiss,
+        onConfirm = {
+            if (!confirmSubmitted) {
+                confirmSubmitted = true
+                onConfirm()
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
+        isSubmitting = confirmSubmitted,
+        message = "You owe ${money(amountPaise)} and $displayName owes you ${money(amountPaise)}. " +
+            "Squaring off will mark all pending entries for $displayName as settled with no bank transaction or balance change.",
     )
 }
 
@@ -1486,13 +1467,31 @@ internal fun SharedExpensesPeopleScreen(
     if (dialogPerson != null) {
         val isRename = editing != null
         var renameName by remember(dialogPerson.id, isRename) { mutableStateOf(dialogPerson.name) }
-        AlertDialog(
-            onDismissRequest = { editing = null; deleting = null },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text(if (isRename) "Rename person" else "Delete person?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                if (isRename) {
+        var actionSubmitted by remember(dialogPerson.id, isRename) { mutableStateOf(false) }
+        if (!isRename) {
+            ExpressiveConfirmationDialog(
+                title = "Delete person?",
+                confirmLabel = "Delete",
+                message = "This person has no historical shared expenses or Ledger records and will be removed.",
+                isDestructive = true,
+                isSubmitting = actionSubmitted,
+                onDismiss = { editing = null; deleting = null },
+                onConfirm = {
+                    if (!actionSubmitted) {
+                        actionSubmitted = true
+                        onDelete(dialogPerson.id)
+                        editing = null
+                        deleting = null
+                    }
+                },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { if (!actionSubmitted) { editing = null; deleting = null } },
+                shape = ExpressiveDialogShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                title = { Text("Rename person", style = MaterialTheme.typography.titleLarge) },
+                text = {
                     val normalizedRename = PersonalLedgerCalculator.normalizePersonKey(renameName)
                     val duplicate = people.any {
                         it.id != dialogPerson.id &&
@@ -1502,24 +1501,36 @@ internal fun SharedExpensesPeopleScreen(
                         OutlinedTextField(value = renameName, onValueChange = { renameName = it }, label = { Text("Name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
                         if (duplicate) Text("A person with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                } else Text("This person has no historical shared expenses or Ledger records and will be removed.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (isRename && renameName.isNotBlank()) onRename(dialogPerson.id, renameName.trim())
-                        else if (!isRename) onDelete(dialogPerson.id)
-                        editing = null; deleting = null
-                    },
-                    enabled = !isRename || (renameName.isNotBlank() && people.none {
-                        it.id != dialogPerson.id &&
-                            PersonalLedgerCalculator.normalizePersonKey(it.name) == PersonalLedgerCalculator.normalizePersonKey(renameName)
-                    }),
-                    shapes = ButtonDefaults.shapes()
-                ) { Text(if (isRename) "Save" else "Delete") }
-            },
-            dismissButton = { TextButton(onClick = { editing = null; deleting = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") } }
-        )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (!actionSubmitted && renameName.isNotBlank()) {
+                                actionSubmitted = true
+                                haptics.confirm()
+                                onRename(dialogPerson.id, renameName.trim())
+                                editing = null
+                                deleting = null
+                            }
+                        },
+                        enabled = !actionSubmitted && renameName.isNotBlank() && people.none {
+                            it.id != dialogPerson.id &&
+                                PersonalLedgerCalculator.normalizePersonKey(it.name) == PersonalLedgerCalculator.normalizePersonKey(renameName)
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { haptics.click(); editing = null; deleting = null },
+                        enabled = !actionSubmitted,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) { Text("Cancel") }
+                }
+            )
+        }
     }
 }
 
@@ -1687,6 +1698,8 @@ private fun LoanRepaySheet(
         parsedRepaymentPaise != emiTargetPaise
     val invalidAmount = repayment.isNotBlank() && (parsedRepaymentPaise == null || parsedRepaymentPaise <= 0L)
 
+    var repaySubmitted by remember(loan.id) { mutableStateOf(false) }
+
     LedgerExpressiveModalSheet(
         title = "Record Repayment",
         subtitle = loan.name,
@@ -1793,12 +1806,13 @@ private fun LoanRepaySheet(
         Button(
             onClick = {
                 selectedAccount?.let { acc ->
-                    if (repaymentPaise > 0L) {
+                    if (!repaySubmitted && repaymentPaise > 0L) {
+                        repaySubmitted = true
                         onRepay(acc.id, repaymentPaise)
                     }
                 }
             },
-            enabled = parsedRepaymentPaise != null && parsedRepaymentPaise > 0L && selectedAccount != null && loan.currentOutstandingPaise > 0L,
+            enabled = !repaySubmitted && parsedRepaymentPaise != null && parsedRepaymentPaise > 0L && selectedAccount != null && loan.currentOutstandingPaise > 0L,
             shapes = ButtonDefaults.shapes(),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1866,40 +1880,19 @@ internal fun EditLoanScreen(
     val canSaveDetails = editValidationError == null
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Delete loan?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Text(
-                    "Remove \"${loan.name}\" from Loans? Previously recorded repayment transactions will remain in Transactions.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDelete = false
-                        haptics.reject()
-                        onDelete()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { haptics.click(); confirmDelete = false },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text("Cancel")
+        var deleteSubmitted by remember(loan.id) { mutableStateOf(false) }
+        ExpressiveConfirmationDialog(
+            title = "Delete loan?",
+            confirmLabel = "Delete",
+            message = "Remove \"${loan.name}\" from Loans? Previously recorded repayment transactions will remain in Transactions.",
+            isDestructive = true,
+            isSubmitting = deleteSubmitted,
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                if (!deleteSubmitted) {
+                    deleteSubmitted = true
+                    confirmDelete = false
+                    onDelete()
                 }
             },
         )
@@ -2139,10 +2132,11 @@ private fun OwedManageDialog(
     var person by remember(owed.id) { mutableStateOf(owed.personName) }
     var note by remember(owed.id) { mutableStateOf(owed.note) }
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
+    var actionSubmitted by remember(owed.id) { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
+        onDismissRequest = { if (!actionSubmitted) onDismiss() },
+        shape = ExpressiveDialogShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text("Manage Owed Entry", style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -2212,16 +2206,25 @@ private fun OwedManageDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
+                TextButton(
+                    onClick = { if (!actionSubmitted) { haptics.click(); onDismiss() } },
+                    enabled = !actionSubmitted,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
                     Text("Cancel")
                 }
                 Button(
                     onClick = {
-                        haptics.confirm()
-                        onSave(owed.copy(personName = person.trim(), note = note.trim()))
+                        if (!actionSubmitted) {
+                            actionSubmitted = true
+                            haptics.confirm()
+                            onSave(owed.copy(personName = person.trim(), note = note.trim()))
+                        }
                     },
-                    enabled = person.isNotBlank(),
-                    shapes = ButtonDefaults.shapes()
+                    enabled = !actionSubmitted && person.isNotBlank(),
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text("Save")
                 }
@@ -2229,9 +2232,17 @@ private fun OwedManageDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = { haptics.reject(); onDelete() },
+                onClick = {
+                    if (!actionSubmitted) {
+                        actionSubmitted = true
+                        haptics.reject()
+                        onDelete()
+                    }
+                },
+                enabled = !actionSubmitted,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                shapes = ButtonDefaults.shapes()
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Delete")
             }
@@ -2311,6 +2322,7 @@ private fun SettleBalanceBottomSheet(
 
     var amountText by remember(itemKey) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
     var roundOffEnabled by remember(itemKey) { mutableStateOf(false) }
+    var isSubmitting by remember(itemKey) { mutableStateOf(false) }
     val parsedEnteredPaise = parsePaise(amountText)
     val enteredPaise = parsedEnteredPaise ?: 0L
     val invalidAmount = amountText.isNotBlank() && (parsedEnteredPaise == null || parsedEnteredPaise <= 0L)
@@ -2590,7 +2602,8 @@ private fun SettleBalanceBottomSheet(
             Button(
                 onClick = {
                     val account = selectedAccount
-                    if (enteredPaise > 0L && account != null) {
+                    if (!isSubmitting && enteredPaise > 0L && account != null) {
+                        isSubmitting = true
                         haptics.confirm()
                         if (differsFromPending && effectiveRoundOff) {
                             onSettleWithRoundOff(enteredPaise, account.id)
@@ -2599,7 +2612,7 @@ private fun SettleBalanceBottomSheet(
                         }
                     }
                 },
-                enabled = canConfirmRecordNew,
+                enabled = !isSubmitting && canConfirmRecordNew,
                 shapes = ButtonDefaults.shapes(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2836,12 +2849,15 @@ private fun SettleBalanceBottomSheet(
 
             Button(
                 onClick = {
-                    selectedCandidate?.let { candidate ->
-                        haptics.confirm()
-                        onLinkExisting(candidate.transaction.id)
+                    if (!isSubmitting) {
+                        selectedCandidate?.let { candidate ->
+                            isSubmitting = true
+                            haptics.confirm()
+                            onLinkExisting(candidate.transaction.id)
+                        }
                     }
                 },
-                enabled = selectedCandidate != null,
+                enabled = !isSubmitting && selectedCandidate != null,
                 shapes = ButtonDefaults.shapes(),
                 modifier = Modifier
                     .fillMaxWidth()

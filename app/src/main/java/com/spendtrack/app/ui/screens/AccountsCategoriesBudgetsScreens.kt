@@ -108,6 +108,8 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
+import com.spendtrack.app.ui.components.ExpressiveDialogShape
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
@@ -1183,40 +1185,19 @@ internal fun EditAccountScreen(
     val canSaveDetails = editValidationError == null
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Delete account?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Text(
-                    "Remove \"${account.name}\" from Accounts? Accounts with transactions, active FDs, or recurring schedules cannot be deleted.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDelete = false
-                        haptics.reject()
-                        onDelete()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { haptics.click(); confirmDelete = false },
-                    shapes = ButtonDefaults.shapes(),
-                ) {
-                    Text("Cancel")
+        var deleteSubmitted by remember(account.id) { mutableStateOf(false) }
+        ExpressiveConfirmationDialog(
+            title = "Delete account?",
+            confirmLabel = "Delete",
+            message = "Remove \"${account.name}\" from Accounts? Accounts with transactions, active FDs, or recurring schedules cannot be deleted.",
+            isDestructive = true,
+            isSubmitting = deleteSubmitted,
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                if (!deleteSubmitted) {
+                    deleteSubmitted = true
+                    confirmDelete = false
+                    onDelete()
                 }
             },
         )
@@ -1625,9 +1606,10 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
     var disabled by remember(category.id) { mutableStateOf(category.isDisabled) }
     val isSystemProtected = category.isSystemCategory
     val reducedMotion = rememberReducedMotionEnabled()
+    var actionSubmitted by remember(category.id) { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
+        onDismissRequest = { if (!actionSubmitted) onDismiss() },
+        shape = ExpressiveDialogShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text("Manage category", style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -1720,9 +1702,31 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
         },
         confirmButton = {
             if (!isSystemProtected) {
-                Button({ haptics.confirm(); onSave(category.copy(name = name.trim(), isIncomeCategory = income, isDisabled = disabled, recordAsIncome = if (income) recordAsIncome else true)) }, enabled = name.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("Save") }
+                Button(
+                    onClick = {
+                        if (!actionSubmitted) {
+                            actionSubmitted = true
+                            haptics.confirm()
+                            onSave(
+                                category.copy(
+                                    name = name.trim(),
+                                    isIncomeCategory = income,
+                                    isDisabled = disabled,
+                                    recordAsIncome = if (income) recordAsIncome else true,
+                                ),
+                            )
+                        }
+                    },
+                    enabled = !actionSubmitted && name.isNotBlank(),
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) { Text("Save") }
             } else {
-                TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) { Text("Done") }
+                TextButton(
+                    onClick = { haptics.click(); onDismiss() },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) { Text("Done") }
             }
         },
         dismissButton = {
@@ -1730,14 +1734,27 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (!category.isSystemFallback) {
                         TextButton(
-                            onClick = { haptics.reject(); onDelete() },
+                            onClick = {
+                                if (!actionSubmitted) {
+                                    actionSubmitted = true
+                                    haptics.reject()
+                                    onDelete()
+                                }
+                            },
+                            enabled = !actionSubmitted,
                             shapes = ButtonDefaults.shapes(),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
                             Text("Delete")
                         }
                     }
-                    TextButton(onClick = { haptics.click(); onDismiss() }, shapes = ButtonDefaults.shapes()) {
+                    TextButton(
+                        onClick = { if (!actionSubmitted) { haptics.click(); onDismiss() } },
+                        enabled = !actionSubmitted,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
                         Text("Cancel")
                     }
                 }

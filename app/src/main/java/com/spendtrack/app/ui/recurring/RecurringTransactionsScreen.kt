@@ -32,6 +32,7 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
@@ -334,35 +335,21 @@ fun RecurringTransactionsScreen(
 
     // Delete Confirmation Dialog
     scheduleToDelete?.let { schedule ->
-        AlertDialog(
-            onDismissRequest = { scheduleToDelete = null },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Delete recurring schedule?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Text("This will stop future recurring occurrences. Transactions already created by this schedule will NOT be deleted.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        haptics.reject()
-                        onDelete(schedule)
-                        scheduleToDelete = null
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
-                ) {
-                    Text("Delete")
+        var deleteSubmitted by remember(schedule.id) { mutableStateOf(false) }
+        ExpressiveConfirmationDialog(
+            title = "Delete recurring schedule?",
+            confirmLabel = "Delete",
+            message = "This stops future recurring occurrences. Transactions already created by this schedule will not be deleted.",
+            isDestructive = true,
+            isSubmitting = deleteSubmitted,
+            onDismiss = { scheduleToDelete = null },
+            onConfirm = {
+                if (!deleteSubmitted) {
+                    deleteSubmitted = true
+                    onDelete(schedule)
+                    scheduleToDelete = null
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { scheduleToDelete = null }, shapes = ButtonDefaults.shapes()) {
-                    Text("Cancel")
-                }
-            }
         )
     }
 
