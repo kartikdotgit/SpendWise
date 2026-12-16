@@ -2133,7 +2133,7 @@ fun NotificationAutoDraftSettingsScreen(
                             trailing = {
                                 FilledTonalButton(
                                     onClick = {
-                                        haptics.confirm()
+                                        haptics.selection()
                                         onDeleteMutedRule(rule)
                                     },
                                     shapes = ButtonDefaults.shapes(),
@@ -2143,7 +2143,7 @@ fun NotificationAutoDraftSettingsScreen(
                                 }
                             },
                             onClick = {
-                                haptics.confirm()
+                                haptics.selection()
                                 onDeleteMutedRule(rule)
                             }
                         )

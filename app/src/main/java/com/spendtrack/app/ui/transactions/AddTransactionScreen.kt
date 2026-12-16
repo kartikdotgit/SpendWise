@@ -463,8 +463,6 @@ fun AddTransactionScreen(
     }
 
     fun performSave() {
-        haptics.confirm()
-
         val resolvedRecordAsIncome = when {
             !isIncome -> true
             isSettlementLinked -> false
@@ -610,16 +608,20 @@ fun AddTransactionScreen(
                     val savedType = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
                     buildStandardTx(accId, catId, paise, savedType)
                 }
+                haptics.confirm()
                 onSaveEditWithRecurring?.invoke(editedTx, recurring)
             } else {
+                haptics.confirm()
                 onSaveRecurring?.invoke(recurring)
             }
         } else if (isTransfer) {
             val fromId = fromAccount?.id ?: initial?.accountId ?: 0L
             val toId = toAccount?.id ?: initial?.destinationAccountId
+            haptics.confirm()
             onSaved(buildTransferTx(fromId, toId, keepInBalance = initial?.keepInAccountBalance ?: false))
         } else if (isRoundOffTx) {
             val previous = initial
+            haptics.confirm()
             onSaved(
                 SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
                     previous = previous,
@@ -633,6 +635,7 @@ fun AddTransactionScreen(
             val savedAmount = if (isGroupedSettlementCashTx) initial.amountPaise else paise
             val savedType = if (isGroupedSettlementCashTx) initial.type else if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
             val txToSave = buildStandardTx(accId, catId, savedAmount, savedType)
+            haptics.confirm()
             if (onSavedWithSettlementLink != null) {
                 onSavedWithSettlementLink(txToSave, activeLinkedPersonId)
             } else {

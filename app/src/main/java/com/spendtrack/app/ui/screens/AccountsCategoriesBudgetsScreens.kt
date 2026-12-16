@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -539,10 +540,18 @@ internal fun CategoriesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { haptics.selection(); recordAsIncome = !recordAsIncome }
+                                .defaultMinSize(minHeight = 48.dp)
+                                .toggleable(
+                                    value = recordAsIncome,
+                                    role = Role.Checkbox,
+                                    onValueChange = { next ->
+                                        haptics.selection()
+                                        recordAsIncome = next
+                                    },
+                                )
                                 .padding(vertical = 4.dp)
                         ) {
-                            Checkbox(recordAsIncome, { haptics.selection(); recordAsIncome = it })
+                            Checkbox(checked = recordAsIncome, onCheckedChange = null)
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text("Record as income", style = MaterialTheme.typography.bodyMedium)
@@ -1570,16 +1579,18 @@ internal fun EditAccountScreen(
                 if (hasWork && onApplyBackfillInterest != null) {
                     Button(
                         onClick = {
-                            haptics.confirm()
+                            haptics.click()
                             backfillBusy = true
                             onApplyBackfillInterest(account.id) { result ->
                                 backfillBusy = false
                                 backfillPreview = null
                                 result.onSuccess { res ->
+                                    haptics.confirm()
                                     balance = formatPaiseInput(res.newBalancePaise)
                                     backfillStatus = "Added ${res.postedCount} missing days (+${money(res.addedInterestPaise)})" +
                                         if (res.fixedDateCount > 0) " and aligned ${res.fixedDateCount} shifted dates." else "."
                                 }.onFailure { err ->
+                                    haptics.reject()
                                     backfillStatus = err.localizedMessage ?: "Backfill failed"
                                 }
                             }
@@ -1630,8 +1641,22 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                     shape = MaterialTheme.shapes.medium,
                     singleLine = true
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(income, { if (!isSystemProtected) { haptics.selection(); income = it } }, enabled = !isSystemProtected)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .toggleable(
+                            value = income,
+                            enabled = !isSystemProtected,
+                            role = Role.Checkbox,
+                            onValueChange = { next ->
+                                haptics.selection()
+                                income = next
+                            },
+                        ),
+                ) {
+                    Checkbox(checked = income, onCheckedChange = null, enabled = !isSystemProtected)
                     Text("Income category")
                 }
                 AnimatedVisibility(
@@ -1643,10 +1668,19 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = !isSystemProtected) { haptics.selection(); recordAsIncome = !recordAsIncome }
+                            .defaultMinSize(minHeight = 48.dp)
+                            .toggleable(
+                                value = recordAsIncome,
+                                enabled = !isSystemProtected,
+                                role = Role.Checkbox,
+                                onValueChange = { next ->
+                                    haptics.selection()
+                                    recordAsIncome = next
+                                },
+                            )
                             .padding(vertical = 4.dp)
                     ) {
-                        Checkbox(recordAsIncome, { if (!isSystemProtected) { haptics.selection(); recordAsIncome = it } }, enabled = !isSystemProtected)
+                        Checkbox(checked = recordAsIncome, onCheckedChange = null, enabled = !isSystemProtected)
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text("Record as income", style = MaterialTheme.typography.bodyMedium)
@@ -1658,8 +1692,22 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(disabled, { if (!isSystemProtected) { haptics.selection(); disabled = it } }, enabled = !isSystemProtected)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .toggleable(
+                            value = disabled,
+                            enabled = !isSystemProtected,
+                            role = Role.Checkbox,
+                            onValueChange = { next ->
+                                haptics.selection()
+                                disabled = next
+                            },
+                        ),
+                ) {
+                    Checkbox(checked = disabled, onCheckedChange = null, enabled = !isSystemProtected)
                     Text("Disable category (hide from new transactions)")
                 }
                 Text(

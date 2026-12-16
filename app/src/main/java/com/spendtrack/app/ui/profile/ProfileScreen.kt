@@ -152,6 +152,7 @@ fun ProfileScreen(
 
     LaunchedEffect(uiState.profileSaveSucceeded) {
         if (uiState.profileSaveSucceeded) {
+            haptics.confirm()
             showEditSheet = false
             viewModel.consumeProfileSaveSuccess()
         }
@@ -768,7 +769,7 @@ fun ProfileScreen(
                     ),
                     keyboardActions = KeyboardActions(
                         onDone = {
-                            haptics.confirm()
+                            haptics.click()
                             viewModel.saveDisplayName(editNameInput)
                         },
                     ),
@@ -776,7 +777,7 @@ fun ProfileScreen(
 
                 Button(
                     onClick = {
-                        haptics.confirm()
+                        haptics.click()
                         viewModel.saveDisplayName(editNameInput)
                     },
                     enabled = !uiState.isSavingProfile,

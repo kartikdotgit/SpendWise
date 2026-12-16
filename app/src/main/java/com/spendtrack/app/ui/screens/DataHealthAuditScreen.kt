@@ -209,12 +209,13 @@ internal fun DataHealthAuditScreen(
                         if (currentReport != null && !currentReport.isHealthy) {
                             Button(
                                 onClick = {
-                                    haptics.confirm()
+                                    haptics.click()
                                     isRepairing = true
                                     statusMessage = null
                                     viewModel.repairDataHealth { res ->
                                         isRepairing = false
                                         res.onSuccess { summary ->
+                                            haptics.confirm()
                                             statusMessage = buildString {
                                                 append("Repaired ${summary.totalRepairedItems} items: ")
                                                 val parts = listOfNotNull(
@@ -230,6 +231,7 @@ internal fun DataHealthAuditScreen(
                                             }
                                             refreshAudit()
                                         }.onFailure { err ->
+                                            haptics.reject()
                                             statusMessage = "Repair failed: ${err.localizedMessage ?: "Unknown error"}"
                                         }
                                     }
@@ -488,12 +490,13 @@ internal fun DataHealthAuditScreen(
                                     ) {
                                         OutlinedButton(
                                             onClick = {
-                                                haptics.confirm()
+                                                haptics.click()
                                                 isRepairing = true
                                                 statusMessage = null
                                                 viewModel.deleteUnpairedCardPayment(cp.id) { res ->
                                                     isRepairing = false
                                                     res.onSuccess { deleted ->
+                                                        if (deleted) haptics.confirm() else haptics.click()
                                                         statusMessage = if (deleted) {
                                                             "Deleted stale card payment #${cp.id} (${money(cp.amountPaise)} on $payDate)."
                                                         } else {
@@ -501,6 +504,7 @@ internal fun DataHealthAuditScreen(
                                                         }
                                                         refreshAudit()
                                                     }.onFailure { err ->
+                                                        haptics.reject()
                                                         statusMessage = "Delete failed: ${err.localizedMessage ?: "Unknown error"}"
                                                     }
                                                 }
@@ -517,12 +521,13 @@ internal fun DataHealthAuditScreen(
                                         if (canBackfill) {
                                             FilledTonalButton(
                                                 onClick = {
-                                                    haptics.confirm()
+                                                    haptics.click()
                                                     isRepairing = true
                                                     statusMessage = null
                                                     viewModel.backfillUnpairedCardPayment(cp.id) { res ->
                                                         isRepairing = false
                                                         res.onSuccess { txId ->
+                                                            if (txId != null) haptics.confirm() else haptics.click()
                                                             statusMessage = if (txId != null) {
                                                                 "Backfilled transfer #$txId for ${money(cp.amountPaise)} on $payDate."
                                                             } else {
@@ -530,6 +535,7 @@ internal fun DataHealthAuditScreen(
                                                             }
                                                             refreshAudit()
                                                         }.onFailure { err ->
+                                                            haptics.reject()
                                                             statusMessage = "Backfill failed: ${err.localizedMessage ?: "Unknown error"}"
                                                         }
                                                     }

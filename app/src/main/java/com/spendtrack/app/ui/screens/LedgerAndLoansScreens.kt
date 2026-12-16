@@ -978,8 +978,8 @@ internal fun PersonLedgerDetailScreen(
             owed = entry,
             amountsHidden = amountsHidden,
             onDismiss = { managingOwed = null },
-            onSave = { haptics.confirm(); onUpdateOwed(it); managingOwed = null },
-            onDelete = { haptics.reject(); onDeleteOwed(entry); managingOwed = null },
+            onSave = { onUpdateOwed(it); managingOwed = null },
+            onDelete = { onDeleteOwed(entry); managingOwed = null },
             onOpenSettle = {
                 val target = entry
                 managingOwed = null
@@ -999,18 +999,15 @@ internal fun PersonLedgerDetailScreen(
             linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingOwed = null },
             onSettle = { amount, accountId ->
-                haptics.confirm()
                 onSettleOwed(entry.id, amount, accountId)
                 settlingOwed = null
             },
             onSettleWithRoundOff = { actualAmount, accountId ->
-                haptics.confirm()
                 onSettleOwedWithRoundOff(entry.id, actualAmount, accountId)
                 settlingOwed = null
             },
             onLinkExisting = if (resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L) {
                 { txId ->
-                    haptics.confirm()
                     onLinkExistingTransaction(txId, resolvedPersonId)
                     settlingOwed = null
                 }
@@ -1035,18 +1032,15 @@ internal fun PersonLedgerDetailScreen(
             linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingNet = false },
             onSettle = { amount, accountId ->
-                haptics.confirm()
                 onSettlePersonNet(summary.normalizedName, amount, accountId)
                 settlingNet = false
             },
             onSettleWithRoundOff = { actualAmount, accountId ->
-                haptics.confirm()
                 onSettlePersonWithRoundOff(summary.normalizedName, actualAmount, accountId)
                 settlingNet = false
             },
             onLinkExisting = personId?.let { targetPersonId ->
                 { txId ->
-                    haptics.confirm()
                     onLinkExistingTransaction(txId, targetPersonId)
                     settlingNet = false
                 }

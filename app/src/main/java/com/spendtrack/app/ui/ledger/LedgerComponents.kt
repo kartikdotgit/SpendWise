@@ -64,7 +64,13 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +98,7 @@ import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatDdMmmYyyy
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 internal val LedgerSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 internal val LedgerHeroShape = RoundedCornerShape(28.dp)
@@ -311,6 +318,25 @@ internal fun LoanCarouselSection(
     }
 
     val carouselState = rememberLazyListState()
+    val currentLoans by rememberUpdatedState(loans)
+    var settledLoanId by remember { mutableStateOf(loans.firstOrNull()?.id) }
+    var awaitingSnapHaptic by remember { mutableStateOf(false) }
+    LaunchedEffect(carouselState) {
+        snapshotFlow { carouselState.isScrollInProgress to carouselState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { (isScrolling, visibleIndex) ->
+                if (isScrolling) {
+                    awaitingSnapHaptic = true
+                } else if (awaitingSnapHaptic) {
+                    awaitingSnapHaptic = false
+                    val candidateId = currentLoans.getOrNull(visibleIndex)?.id
+                    if (candidateId != null && candidateId != settledLoanId) {
+                        settledLoanId = candidateId
+                        haptics.selection()
+                    }
+                }
+            }
+    }
     val snapBehavior = rememberSnapFlingBehavior(
         lazyListState = carouselState,
         snapPosition = SnapPosition.Start,

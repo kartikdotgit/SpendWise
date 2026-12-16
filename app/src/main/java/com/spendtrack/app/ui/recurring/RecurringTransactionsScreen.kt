@@ -314,7 +314,7 @@ fun RecurringTransactionsScreen(
                             }
                             FilledTonalIconButton(
                                 onClick = {
-                                    haptics.reject()
+                                    haptics.click()
                                     scheduleToDelete = schedule
                                 },
                                 shapes = IconButtonDefaults.shapes(),
@@ -345,7 +345,7 @@ fun RecurringTransactionsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        haptics.confirm()
+                        haptics.reject()
                         onDelete(schedule)
                         scheduleToDelete = null
                     },
