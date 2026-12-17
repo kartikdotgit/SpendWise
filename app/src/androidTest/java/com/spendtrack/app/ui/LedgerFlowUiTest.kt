@@ -30,11 +30,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -156,32 +158,42 @@ class LedgerFlowUiTest {
             }
         }
 
-        // Zero state
+        // Zero state: prominent two-zone hero displays ₹0.00 side-by-side without clipping Personal Ledger
         compose.onNodeWithText("No loans tracked yet").assertIsDisplayed()
         compose.onNodeWithText("No Personal Ledger Entries").assertIsDisplayed()
-        val tickerBounds = compose.onNodeWithTag("LedgerBalancePillTicker").getUnclippedBoundsInRoot()
-        val tickerHeight = tickerBounds.bottom - tickerBounds.top
-        assertTrue("Expected compact pill ticker (~48-56dp), got $tickerHeight", tickerHeight in 48.dp..58.dp)
+        compose.onNodeWithTag("LedgerBalanceHero").assertIsDisplayed()
+        val owedHeroBounds = compose.onNodeWithTag("LedgerOwedToYouCard").getUnclippedBoundsInRoot()
+        val oweHeroBounds = compose.onNodeWithTag("LedgerYouOweCard").getUnclippedBoundsInRoot()
+        assertTrue("Expected side-by-side hero cards at 1.0x scale", owedHeroBounds.right <= oweHeroBounds.left + 1.dp)
+        assertTrue("Expected prominent hero height (>=88dp)", (owedHeroBounds.bottom - owedHeroBounds.top) >= 88.dp)
+        compose.onNode(
+            hasText("₹0.00") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("₹0.00") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+        ).assertIsDisplayed()
 
-        // One loan -> full width without carousel
+        // One loan -> full width without carousel; active receivable & payable balances
         compose.runOnIdle {
             loansState = listOf(sampleLoans.first())
             owedState = sampleOwed
         }
         compose.onNodeWithTag("LoansCarousel").assertDoesNotExist()
         compose.onNodeWithText("26% Paid").assertIsDisplayed()
-        compose.onNodeWithText("Owed to you").assertIsDisplayed()
         compose.onNode(
-            hasText("₹4,250.00") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+            hasText("Owed to you") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("₹4,250.00") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
         ).assertIsDisplayed()
         compose.onNode(
             hasTestTag("PersonLedgerCard_rohan sharma") and hasText("₹4,250.00"),
         ).assertIsDisplayed()
         compose.onNode(
-            hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+            hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
         ).assertIsDisplayed()
         compose.onNode(
-            hasText("₹1,800.00") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+            hasText("₹1,800.00") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
         ).assertIsDisplayed()
         compose.onNode(
             hasTestTag("PersonLedgerCard_ananya krishnan-venkatesh") and hasText("₹1,800.00"),
@@ -203,22 +215,52 @@ class LedgerFlowUiTest {
         compose.onNodeWithText("Car Loan").assertIsDisplayed()
         compose.onNodeWithText("₹3,20,000.00").assertIsDisplayed()
 
+        // Long crore amounts fit hero without clipping or ellipsis
+        compose.runOnIdle {
+            owedState = listOf(
+                OwedEntity(id = 31L, personName = "Aarav", amountPaise = 12_34_56_789_00L, direction = OwedDirection.OWED_TO_ME),
+                OwedEntity(id = 32L, personName = "Diya", amountPaise = 9_87_65_432_10L, direction = OwedDirection.I_OWE),
+            )
+        }
+        val longHeroVal = compose.onNode(
+            hasText("₹12,34,56,789.00") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+            useUnmergedTree = true,
+        )
+        longHeroVal.assertIsDisplayed()
+        val longLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        longHeroVal.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(longLayouts) }
+        val resolvedLong = longLayouts.first()
+        assertFalse(resolvedLong.multiParagraph.didExceedMaxLines)
+        assertFalse(resolvedLong.isLineEllipsized(0))
+        assertTrue(resolvedLong.getLineRight(0) <= resolvedLong.size.width + 1f)
+
         // Privacy masking
-        compose.runOnIdle { hiddenState = true }
-        compose.onAllNodesWithText("₹••••").onFirst().assertIsDisplayed()
+        compose.runOnIdle {
+            owedState = sampleOwed
+            hiddenState = true
+        }
+        compose.onNode(
+            hasText("₹••••") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("₹••••") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+        ).assertIsDisplayed()
         compose.onNodeWithText("₹4,250.00").assertDoesNotExist()
 
-        // 200% font scale adapts ticker & cards cleanly
+        // 200% font scale adapts hero cleanly into vertical stack without clipping
         compose.runOnIdle {
             hiddenState = false
             fontScaleState = 2.0f
         }
-        compose.onNodeWithTag("LedgerBalancePillTicker").assertIsDisplayed()
+        compose.onNodeWithTag("LedgerBalanceHero").assertIsDisplayed()
+        val stackedOwed = compose.onNodeWithTag("LedgerOwedToYouCard").getUnclippedBoundsInRoot()
+        val stackedOwe = compose.onNodeWithTag("LedgerYouOweCard").getUnclippedBoundsInRoot()
+        assertTrue("Expected stacked hero cards at 2.0x scale", stackedOwed.bottom <= stackedOwe.top + 1.dp)
         compose.onNode(
-            hasText("Owed to you") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+            hasText("Owed to you") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
         ).assertIsDisplayed()
         compose.onNode(
-            hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+            hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
         ).assertIsDisplayed()
     }
 

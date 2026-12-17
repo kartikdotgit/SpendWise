@@ -142,7 +142,7 @@ import com.spendtrack.app.ui.formatDate
 import com.spendtrack.app.ui.formatDdMmmYyyy
 import com.spendtrack.app.ui.formatEpochDate
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.ledger.LedgerBalancePillTicker
+import com.spendtrack.app.ui.ledger.LedgerBalanceHero
 import com.spendtrack.app.ui.ledger.LedgerCardShape
 import com.spendtrack.app.ui.ledger.LedgerExpressiveModalSheet
 import com.spendtrack.app.ui.ledger.LedgerFormScaffold
@@ -249,14 +249,14 @@ internal fun LoansOwed(
                 }
             }
         }
-        item(key = "ledger_balance_ticker") {
-            LedgerBalancePillTicker(
+        item(key = "ledger_balance_hero") {
+            LedgerBalanceHero(
                 owedToMePaise = owedToMe,
                 iOwePaise = iOwe,
                 amountsHidden = amountsHidden,
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 14.dp),
+                    .padding(bottom = 16.dp),
             )
         }
         item(key = "ledger_loans_header") {

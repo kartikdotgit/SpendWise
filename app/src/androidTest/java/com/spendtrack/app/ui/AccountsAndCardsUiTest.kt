@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -17,18 +19,25 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -76,40 +85,51 @@ class AccountsAndCardsUiTest {
             }
         }
 
-        // Totals & section separation
+        // Totals, section separation & compact count badges
         compose.onNodeWithText("Accounts").assertIsDisplayed()
         compose.onNodeWithText("Assets ₹2,16,030.50 · Cards ₹52,680.00").assertIsDisplayed()
         compose.onNodeWithText("Cash & Bank").assertIsDisplayed()
+        compose.onNodeWithText("3").assertIsDisplayed()
         compose.onNodeWithText("Credit Cards").assertIsDisplayed()
+        compose.onNodeWithText("2").assertIsDisplayed()
 
-        // Cash accounts & balances + accessibility targets
+        // Cash accounts carousel & balances + edit navigation
+        compose.onNodeWithTag("CashBankCarousel").assertIsDisplayed()
         compose.onNodeWithText("HDFC Savings").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         compose.onNodeWithText("₹1,42,850.00").assertIsDisplayed()
+        compose.onNodeWithText("HDFC Savings").performClick()
+        assertEquals(listOf(1L), editedIds)
+
+        compose.onNodeWithTag("CashBankCarousel").performTouchInput { swipeLeft() }
         compose.onNodeWithText("Slice Savings").assertIsDisplayed()
         compose.onNodeWithText("₹68,420.50").assertIsDisplayed()
 
-        // Credit cards, utilization & warning above 30%
-        compose.onNodeWithText("Amazon Pay ICICI").performScrollTo().assertIsDisplayed()
+        // Credit cards carousel, utilization & warning above 30%
+        compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CreditCardsCarousel"))
+        compose.onNodeWithTag("CreditCardsCarousel").assertIsDisplayed()
+        compose.onNodeWithText("Amazon Pay ICICI").assertIsDisplayed()
         compose.onNodeWithText("₹14,280.00").assertIsDisplayed()
         compose.onNodeWithText("10% used").assertIsDisplayed()
 
-        compose.onNodeWithText("Axis Atlas").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("CreditCardsCarousel").performTouchInput { swipeLeft() }
+        compose.onNodeWithText("Axis Atlas").assertIsDisplayed()
         compose.onNodeWithText("₹38,400.00").assertIsDisplayed()
-        compose.onNodeWithText("32% used").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Above 30% recommended · Stop ₹36,000.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("32% used").assertIsDisplayed()
+        compose.onNodeWithText("Above 30% recommended · Stop ₹36,000.00").assertIsDisplayed()
 
-        // Pay Bill CTA on cards triggers card payment callback with >= 48dp touch target
-        val payButtons = compose.onAllNodesWithText("Pay Bill", useUnmergedTree = true)
-        payButtons.onFirst().assertHeightIsAtLeast(12.dp) // visual label inside >=48dp container
-        compose.onAllNodesWithText("Pay Bill")[1].performScrollTo().performClick()
+        // Pay Bill CTA on second card triggers card payment callback with >= 48dp touch target
+        compose.onNode(
+            hasText("Pay Bill") and hasAnyAncestor(hasTestTag("CreditCardCard_5")),
+            useUnmergedTree = true,
+        ).assertHeightIsAtLeast(12.dp)
+        compose.onNode(
+            hasText("Pay Bill") and hasAnyAncestor(hasTestTag("CreditCardCard_5")),
+        ).performClick()
         assertEquals(listOf(5L), paidIds)
 
-        // Card tap opens EditAccount callback
-        compose.onNodeWithText("HDFC Savings").performScrollTo().performClick()
-        assertEquals(listOf(1L), editedIds)
-
         // Add account inline form -> Credit Card creation preserves exact amounts
-        compose.onNodeWithText("Add").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithTag("AccountsLazyColumn").performScrollToIndex(0)
+        compose.onNodeWithText("Add").assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Credit Card").assertHeightIsAtLeast(48.dp).performClick()
         compose.onNode(hasSetTextAction() and hasText("Card name")).performTextInput("SBI Cashback")
         compose.onNode(hasSetTextAction() and hasText("Current outstanding")).performTextInput("2500.25")
@@ -117,6 +137,67 @@ class AccountsAndCardsUiTest {
         compose.onNodeWithText("Save").performScrollTo().assertIsEnabled().performClick()
 
         assertEquals(listOf(Triple("SBI Cashback", true, 250_025L)), added)
+    }
+
+    @Test
+    fun accountsScreen_zeroOneAndMultipleCarousels_geometrySnappingPeekAndIndependentScroll() {
+        var accountsState by mutableStateOf<List<AccountEntity>>(emptyList())
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Box(Modifier.requiredWidth(360.dp)) {
+                            AccountsScreen(
+                                accounts = accountsState,
+                                defaultAccountId = 1L,
+                                onBack = {},
+                                onAdd = { _, _, _, _, _, _, _, _, _, _ -> },
+                                onEditAccount = {},
+                                onPayCard = {},
+                                amountsHiddenOverride = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Zero state
+        compose.onNodeWithText("No Accounts Yet").assertIsDisplayed()
+        compose.onNodeWithTag("CashBankCarousel").assertDoesNotExist()
+        compose.onNodeWithTag("CreditCardsCarousel").assertDoesNotExist()
+
+        // Single cash account + single credit card -> full available width (320dp on 360dp viewport) without carousels
+        compose.runOnIdle {
+            accountsState = listOf(UiScreenshotFixtures.accounts[0], UiScreenshotFixtures.accounts[3])
+        }
+        compose.onNodeWithTag("CashBankCarousel").assertDoesNotExist()
+        compose.onNodeWithTag("CreditCardsCarousel").assertDoesNotExist()
+        val singleCashBounds = compose.onNodeWithText("HDFC Savings").getUnclippedBoundsInRoot()
+        assertEquals(320.dp.value, (singleCashBounds.right - singleCashBounds.left).value, 2f)
+        val singleCardBounds = compose.onNodeWithText("Amazon Pay ICICI").getUnclippedBoundsInRoot()
+        assertEquals(320.dp.value, (singleCardBounds.right - singleCardBounds.left).value, 2f)
+
+        // Multiple accounts & cards -> independent snapping carousels with ~80% width & next-card peek
+        compose.runOnIdle { accountsState = UiScreenshotFixtures.accounts }
+        compose.onNodeWithTag("CashBankCarousel").assertIsDisplayed()
+        val firstCashBounds = compose.onNodeWithTag("CashBankCard_1").getUnclippedBoundsInRoot()
+        val firstCashWidth = firstCashBounds.right - firstCashBounds.left
+        assertTrue("Expected 78-82% of 360dp (~280.8..295.2dp), got $firstCashWidth", firstCashWidth in 278.dp..296.dp)
+        compose.onNodeWithTag("CashBankCard_2").assertIsDisplayed() // next-card peek visible
+
+        compose.onNodeWithTag("CreditCardsCarousel").assertIsDisplayed()
+        val firstCardBounds = compose.onNodeWithTag("CreditCardCard_4").getUnclippedBoundsInRoot()
+        val firstCardWidth = firstCardBounds.right - firstCardBounds.left
+        assertTrue("Expected 78-82% of 360dp (~280.8..295.2dp), got $firstCardWidth", firstCardWidth in 278.dp..296.dp)
+        compose.onNodeWithTag("CreditCardCard_5").assertIsDisplayed() // next-card peek visible
+
+        // Scrolling Cash & Bank does not scroll Credit Cards carousel
+        compose.onNodeWithTag("CashBankCarousel").performTouchInput { swipeLeft() }
+        compose.onNodeWithText("Slice Savings").assertIsDisplayed()
+        compose.onNodeWithText("Amazon Pay ICICI").assertIsDisplayed()
+        compose.onNodeWithTag("CashBankCarousel").performTouchInput { swipeRight() }
+        compose.onNodeWithText("HDFC Savings").assertIsDisplayed()
     }
 
     @Test
@@ -221,6 +302,7 @@ class AccountsAndCardsUiTest {
                 dueDay = 5,
             ),
         )
+        val accountsState = mutableStateOf(longAccounts)
         val widthDp = mutableStateOf(360.dp)
         val scaleState = mutableStateOf(1.0f)
         compose.setContent {
@@ -232,7 +314,7 @@ class AccountsAndCardsUiTest {
                 SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
                     Box(Modifier.requiredWidth(widthDp.value)) {
                         AccountsScreen(
-                            accounts = longAccounts,
+                            accounts = accountsState.value,
                             defaultAccountId = 10L,
                             onBack = {},
                             onAdd = { _, _, _, _, _, _, _, _, _, _ -> },
@@ -271,6 +353,28 @@ class AccountsAndCardsUiTest {
                 }
             }
         }
+
+        // Verify 80% carousel cards (~288dp) at 360dp and 200% font scale also render without clipping
+        compose.runOnIdle {
+            widthDp.value = 360.dp
+            scaleState.value = 2.0f
+            accountsState.value = longAccounts + listOf(
+                AccountEntity(id = 12L, name = "Reserve Savings", balancePaise = 25_000_00L),
+                AccountEntity(id = 13L, name = "Secondary Card", balancePaise = 5_000_00L, isCreditCard = true, creditLimitPaise = 50_000_00L),
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CashBankCarousel"))
+        compose.onNodeWithText("₹1,23,45,678.90", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CreditCardsCarousel"))
+        compose.onNode(
+            hasText("82% used") and hasAnyAncestor(hasTestTag("CreditCardCard_11")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("Pay Bill") and hasAnyAncestor(hasTestTag("CreditCardCard_11")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
     }
 
     @Test

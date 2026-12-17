@@ -287,11 +287,22 @@ internal fun resolveCategoryVisualKey(
     if (tx.type == TransactionType.TRANSFER) return SpendingCategoryVisualKey.TRANSFER
     if (tx.isSettlementRoundoff) return SpendingCategoryVisualKey.ROUNDOFF
     if (tx.isLoanRepayment) return SpendingCategoryVisualKey.LOAN
+    return resolveCategoryVisualKey(
+        category = category,
+        isIncomeFallback = tx.type == TransactionType.INCOME,
+    )
+}
 
+internal fun resolveCategoryVisualKey(
+    category: CategoryEntity?,
+    isIncomeFallback: Boolean = category?.isIncomeCategory == true,
+): SpendingCategoryVisualKey {
     val label = listOfNotNull(category?.iconName, category?.externalKey, category?.name)
         .joinToString(" ")
         .lowercase(Locale.ROOT)
     return when {
+        category?.isSystemCategory == true || "round-off" in label || "roundoff" in label ->
+            SpendingCategoryVisualKey.ROUNDOFF
         "food" in label || "dining" in label || "restaurant" in label || "cafe" in label ->
             SpendingCategoryVisualKey.FOOD_DINING
         "grocer" in label || "supermarket" in label ->
@@ -324,7 +335,7 @@ internal fun resolveCategoryVisualKey(
             SpendingCategoryVisualKey.REFUND_RETURN
         "transfer" in label ->
             SpendingCategoryVisualKey.TRANSFER
-        tx.type == TransactionType.INCOME ->
+        isIncomeFallback ->
             SpendingCategoryVisualKey.INCOME_GENERIC
         else ->
             SpendingCategoryVisualKey.EXPENSE_GENERIC

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -63,7 +64,7 @@ class AnimationAndReducedMotionUiTest {
         }
 
         // Expanding Add category -> Income immediately exposes Record as income option
-        compose.onNodeWithText("Add category").performClick()
+        compose.onNodeWithContentDescription("Add category").performClick()
         compose.onNodeWithText("Income").performClick()
         compose.onNodeWithText("Record as income").assertIsDisplayed()
 

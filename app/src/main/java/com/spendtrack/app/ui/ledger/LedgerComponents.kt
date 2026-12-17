@@ -1,6 +1,8 @@
 package com.spendtrack.app.ui.ledger
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -42,6 +44,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.SouthWest
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,7 +54,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialShapes
@@ -60,7 +63,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -74,22 +76,34 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.graphics.shapes.RoundedPolygon
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
+import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.SpendTrackFormBottomBar
 import com.spendtrack.app.ui.components.expressiveSegmentShape
@@ -98,6 +112,7 @@ import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatDdMmmYyyy
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 internal val LedgerSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -134,152 +149,375 @@ internal fun formatPersonLedgerStatus(
     }
 }
 
+internal fun resolveLedgerHeroStateDescription(
+    label: String,
+    isReceivable: Boolean,
+    isActive: Boolean,
+    amountsHidden: Boolean,
+): String {
+    val flowDescription = if (isReceivable) "Incoming receivable" else "Outgoing payable"
+    val balanceState = when {
+        amountsHidden -> "amount hidden"
+        isActive -> "active balance"
+        else -> "zero balance"
+    }
+    return "$label, $flowDescription, $balanceState"
+}
+
+internal fun resolveSnapCarouselCardWidth(viewportWidth: Dp): Dp {
+    val minSafe = minOf(240.dp, (viewportWidth - 32.dp).coerceAtLeast(160.dp))
+    return (viewportWidth * 0.80f).coerceAtLeast(minSafe)
+}
+
 /**
- * Compact 48–52dp pill ticker summarizing Owed to you and You owe balances.
- * Adapts smoothly to a stacked pill layout at large accessibility font scales.
+ * Prominent Material 3 Expressive two-zone balance hero for Ledger receivables and payables.
+ * Renders side-by-side metric cards with static directional flow motifs and positive/payable
+ * semantic tonal containers, adapting to a vertical stack on narrow screens or large font scales.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun LedgerBalancePillTicker(
+internal fun LedgerBalanceHero(
     owedToMePaise: Long,
     iOwePaise: Long,
     amountsHidden: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val semanticPositive = SpendTrackThemeTokens.semanticColors.positive
     val fontScale = LocalDensity.current.fontScale
-    val useStackedLayout = fontScale >= 1.5f
-    val containerShape: Shape = if (useStackedLayout) LedgerCardShape else CircleShape
     val owedToMeText = formatLedgerAmount(owedToMePaise, amountsHidden)
     val iOweText = formatLedgerAmount(iOwePaise, amountsHidden)
-    val owedToMeColor = if (owedToMePaise > 0L) colors.primary else colors.onSurface
-    val iOweColor = if (iOwePaise > 0L) colors.error else colors.onSurface
 
-    Surface(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 50.dp)
-            .testTag("LedgerBalancePillTicker"),
-        shape = containerShape,
-        color = colors.surfaceContainerLow,
-        border = spendTrackTonalBorder(),
+            .testTag("LedgerBalanceHero"),
     ) {
-        if (useStackedLayout) {
+        val stackVertically = fontScale >= 1.4f || maxWidth < 310.dp
+        if (stackVertically) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                LedgerTickerStackedRow(
+                LedgerBalanceHeroMetricCard(
                     label = "Owed to you",
                     amountText = owedToMeText,
-                    amountColor = owedToMeColor,
+                    isReceivable = true,
+                    isActive = owedToMePaise > 0L,
+                    amountsHidden = amountsHidden,
+                    accentColor = semanticPositive,
+                    directionIcon = Icons.Rounded.SouthWest,
+                    badgePolygon = MaterialShapes.Cookie9Sided,
+                    fillEqualHeight = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("LedgerOwedToYouCard"),
                 )
-                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
-                LedgerTickerStackedRow(
+                LedgerBalanceHeroMetricCard(
                     label = "You owe",
                     amountText = iOweText,
-                    amountColor = iOweColor,
+                    isReceivable = false,
+                    isActive = iOwePaise > 0L,
+                    amountsHidden = amountsHidden,
+                    accentColor = colors.error,
+                    directionIcon = Icons.Rounded.NorthEast,
+                    badgePolygon = MaterialShapes.Clover4Leaf,
+                    fillEqualHeight = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("LedgerYouOweCard"),
                 )
             }
         } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .defaultMinSize(minHeight = 50.dp)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                LedgerTickerHalf(
+                LedgerBalanceHeroMetricCard(
                     label = "Owed to you",
                     amountText = owedToMeText,
-                    amountColor = owedToMeColor,
+                    isReceivable = true,
+                    isActive = owedToMePaise > 0L,
+                    amountsHidden = amountsHidden,
+                    accentColor = semanticPositive,
+                    directionIcon = Icons.Rounded.SouthWest,
+                    badgePolygon = MaterialShapes.Cookie9Sided,
+                    fillEqualHeight = true,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 10.dp),
-                )
-                VerticalDivider(
-                    modifier = Modifier
                         .fillMaxHeight()
-                        .padding(vertical = 4.dp),
-                    thickness = 1.dp,
-                    color = colors.outlineVariant.copy(alpha = 0.45f),
+                        .testTag("LedgerOwedToYouCard"),
                 )
-                LedgerTickerHalf(
+                LedgerBalanceHeroMetricCard(
                     label = "You owe",
                     amountText = iOweText,
-                    amountColor = iOweColor,
+                    isReceivable = false,
+                    isActive = iOwePaise > 0L,
+                    amountsHidden = amountsHidden,
+                    accentColor = colors.error,
+                    directionIcon = Icons.Rounded.NorthEast,
+                    badgePolygon = MaterialShapes.Clover4Leaf,
+                    fillEqualHeight = true,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 10.dp),
+                        .fillMaxHeight()
+                        .testTag("LedgerYouOweCard"),
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun LedgerTickerHalf(
+private fun LedgerBalanceHeroMetricCard(
     label: String,
     amountText: String,
-    amountColor: Color,
+    isReceivable: Boolean,
+    isActive: Boolean,
+    amountsHidden: Boolean,
+    accentColor: Color,
+    directionIcon: ImageVector,
+    badgePolygon: RoundedPolygon,
+    fillEqualHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotionEnabled()
+    val isDark = colors.background.luminance() < 0.5f
+    val isOled = rememberIsTrueBlackOled()
+
+    val containerColor = if (isActive) {
+        accentColor.copy(alpha = if (isDark) 0.17f else 0.10f).compositeOver(colors.surfaceContainerHigh)
+    } else {
+        colors.surfaceContainerHigh
+    }
+    val badgeContainerColor = if (isActive) {
+        accentColor.copy(alpha = if (isDark) 0.24f else 0.16f).compositeOver(containerColor)
+    } else {
+        colors.surfaceContainerHighest
+    }
+    val badgeContentColor = if (isActive) accentColor else colors.onSurfaceVariant
+    val valueColor = if (isActive) accentColor else colors.onSurface
+    val labelColor = if (isActive) colors.onSurface else colors.onSurfaceVariant
+    val border = BorderStroke(
+        width = 1.dp,
+        color = when {
+            isActive -> accentColor.copy(alpha = if (isOled) 0.48f else 0.28f)
+            isOled -> colors.outlineVariant.copy(alpha = 0.45f)
+            else -> colors.outlineVariant.copy(alpha = 0.22f)
+        },
+    )
+    val motifFillColor = accentColor.copy(
+        alpha = when {
+            isActive && isDark -> 0.10f
+            isActive -> 0.08f
+            else -> 0.04f
+        },
+    )
+    val motifStrokeColor = accentColor.copy(
+        alpha = when {
+            isActive && isDark -> 0.24f
+            isActive -> 0.18f
+            else -> 0.08f
+        },
+    )
+    val accessibilityState = resolveLedgerHeroStateDescription(
+        label = label,
+        isReceivable = isReceivable,
+        isActive = isActive,
+        amountsHidden = amountsHidden,
+    )
+
+    Card(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            stateDescription = accessibilityState
+        },
+        shape = LedgerCardShape,
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = border,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = amountText,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular(),
-            color = amountColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            autoSize = TextAutoSize.StepBased(
-                minFontSize = 11.sp,
-                maxFontSize = 15.sp,
-                stepSize = 0.5.sp,
-            ),
-        )
+        val fillModifier = if (fillEqualHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+        Box(modifier = fillModifier) {
+            // Static geometric directional flow motif (never implies historical time-series trends)
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val badgeCenterX = size.width - 31.dp.toPx()
+                val badgeCenterY = 31.dp.toPx()
+                val motifStroke = 1.5.dp.toPx()
+                drawCircle(
+                    color = motifFillColor,
+                    radius = 52.dp.toPx(),
+                    center = Offset(badgeCenterX, badgeCenterY),
+                )
+                if (isReceivable) {
+                    drawCircle(
+                        color = motifStrokeColor,
+                        radius = 31.dp.toPx(),
+                        center = Offset(badgeCenterX, badgeCenterY),
+                        style = Stroke(width = motifStroke),
+                    )
+                    drawCircle(
+                        color = motifStrokeColor.copy(alpha = motifStrokeColor.alpha * 0.65f),
+                        radius = 46.dp.toPx(),
+                        center = Offset(badgeCenterX, badgeCenterY),
+                        style = Stroke(width = motifStroke),
+                    )
+                } else {
+                    drawArc(
+                        color = motifStrokeColor,
+                        startAngle = 115f,
+                        sweepAngle = 135f,
+                        useCenter = false,
+                        topLeft = Offset(badgeCenterX - 32.dp.toPx(), badgeCenterY - 32.dp.toPx()),
+                        size = Size(64.dp.toPx(), 64.dp.toPx()),
+                        style = Stroke(width = motifStroke, cap = StrokeCap.Round),
+                    )
+                    drawArc(
+                        color = motifStrokeColor.copy(alpha = motifStrokeColor.alpha * 0.65f),
+                        startAngle = 115f,
+                        sweepAngle = 135f,
+                        useCenter = false,
+                        topLeft = Offset(badgeCenterX - 47.dp.toPx(), badgeCenterY - 47.dp.toPx()),
+                        size = Size(94.dp.toPx(), 94.dp.toPx()),
+                        style = Stroke(width = motifStroke, cap = StrokeCap.Round),
+                    )
+                }
+            }
+
+            Column(
+                modifier = fillModifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = labelColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp),
+                    )
+                    ExpressiveTonalIconBadge(
+                        icon = directionIcon,
+                        contentDescription = null,
+                        containerColor = badgeContainerColor,
+                        contentColor = badgeContentColor,
+                        polygon = badgePolygon,
+                        size = 34.dp,
+                        iconSize = 18.dp,
+                    )
+                }
+
+                AnimatedContent(
+                    targetState = amountText,
+                    transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
+                    label = "LedgerHeroMetricValue",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                ) { targetAmount ->
+                    Text(
+                        text = targetAmount,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 25.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp,
+                        ).tabular(),
+                        color = valueColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 12.sp,
+                            maxFontSize = 25.sp,
+                            stepSize = 0.5.sp,
+                        ),
+                    )
+                }
+            }
+        }
     }
 }
 
+/**
+ * Reusable snapping horizontal carousel section: full-width single item when one entry exists,
+ * and an ~80% viewport-width snapping LazyRow with 16dp content padding, 12dp gap, visible peek,
+ * stable keys, and snap-settled selection haptics for two or more items.
+ */
 @Composable
-private fun LedgerTickerStackedRow(
-    label: String,
-    amountText: String,
-    amountColor: Color,
+internal fun <T> ExpressiveSnapCarouselSection(
+    items: List<T>,
+    itemKey: (T) -> Any,
+    modifier: Modifier = Modifier,
+    carouselTestTag: String? = null,
+    containerTestTag: String? = null,
+    singleItemContentPadding: PaddingValues = PaddingValues(horizontal = 20.dp),
+    itemContent: @Composable (item: T, itemModifier: Modifier) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    val haptics = rememberSpendTrackHaptics()
+    if (items.isEmpty()) return
+    if (items.size == 1) {
+        val singleItem = items.first()
+        Box(modifier = modifier.padding(singleItemContentPadding)) {
+            itemContent(singleItem, Modifier.fillMaxWidth())
+        }
+        return
+    }
+
+    val carouselState = rememberLazyListState()
+    val currentItems by rememberUpdatedState(items)
+    val currentKeySelector by rememberUpdatedState(itemKey)
+    var settledKey by remember { mutableStateOf(itemKey(items.first())) }
+    var awaitingSnapHaptic by remember { mutableStateOf(false) }
+    LaunchedEffect(carouselState) {
+        snapshotFlow { carouselState.isScrollInProgress to carouselState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { (isScrolling, visibleIndex) ->
+                if (isScrolling) {
+                    awaitingSnapHaptic = true
+                } else if (awaitingSnapHaptic) {
+                    awaitingSnapHaptic = false
+                    val candidateKey = currentItems.getOrNull(visibleIndex)?.let(currentKeySelector)
+                    if (candidateKey != null && candidateKey != settledKey) {
+                        settledKey = candidateKey
+                        haptics.selection()
+                    }
+                }
+            }
+    }
+    val snapBehavior = rememberSnapFlingBehavior(
+        lazyListState = carouselState,
+        snapPosition = SnapPosition.Start,
+    )
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .let { if (containerTestTag != null) it.testTag(containerTestTag) else it },
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        val cardWidth = resolveSnapCarouselCardWidth(maxWidth)
+        LazyRow(
+            state = carouselState,
+            flingBehavior = snapBehavior,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp),
-        )
-        Text(
-            text = amountText,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabular(),
-            color = amountColor,
-            maxLines = 1,
-            softWrap = false,
-        )
+                .fillMaxWidth()
+                .let { if (carouselTestTag != null) it.testTag(carouselTestTag) else it },
+        ) {
+            items(items, key = itemKey) { item ->
+                itemContent(item, Modifier.width(cardWidth))
+            }
+        }
     }
 }
 
@@ -296,86 +534,29 @@ internal fun LoanCarouselSection(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberSpendTrackHaptics()
-    if (loans.size == 1) {
-        val loan = loans.first()
-        Box(modifier = modifier.padding(horizontal = 20.dp)) {
-            LoanCarouselCard(
-                loan = loan,
-                amountsHidden = amountsHidden,
-                onShowHistory = { onShowHistory(loan) },
-                onEditDetails = {
-                    haptics.click()
-                    onEditDetails(loan)
-                },
-                onQuickRepay = {
-                    haptics.click()
-                    onQuickRepay(loan)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        return
-    }
-
-    val carouselState = rememberLazyListState()
-    val currentLoans by rememberUpdatedState(loans)
-    var settledLoanId by remember { mutableStateOf(loans.firstOrNull()?.id) }
-    var awaitingSnapHaptic by remember { mutableStateOf(false) }
-    LaunchedEffect(carouselState) {
-        snapshotFlow { carouselState.isScrollInProgress to carouselState.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .collect { (isScrolling, visibleIndex) ->
-                if (isScrolling) {
-                    awaitingSnapHaptic = true
-                } else if (awaitingSnapHaptic) {
-                    awaitingSnapHaptic = false
-                    val candidateId = currentLoans.getOrNull(visibleIndex)?.id
-                    if (candidateId != null && candidateId != settledLoanId) {
-                        settledLoanId = candidateId
-                        haptics.selection()
-                    }
-                }
-            }
-    }
-    val snapBehavior = rememberSnapFlingBehavior(
-        lazyListState = carouselState,
-        snapPosition = SnapPosition.Start,
-    )
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("LoansCarouselContainer"),
-    ) {
-        val cardWidth = (maxWidth * 0.80f).coerceAtLeast(240.dp)
-        LazyRow(
-            state = carouselState,
-            flingBehavior = snapBehavior,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("LoansCarousel"),
-        ) {
-            items(loans, key = { "loan_${it.id}" }) { loan ->
-                LoanCarouselCard(
-                    loan = loan,
-                    amountsHidden = amountsHidden,
-                    onShowHistory = { onShowHistory(loan) },
-                    onEditDetails = {
-                        haptics.click()
-                        onEditDetails(loan)
-                    },
-                    onQuickRepay = {
-                        haptics.click()
-                        onQuickRepay(loan)
-                    },
-                    modifier = Modifier
-                        .width(cardWidth)
-                        .testTag("LoanCarouselCard_${loan.id}"),
-                )
-            }
-        }
+    ExpressiveSnapCarouselSection(
+        items = loans,
+        itemKey = { "loan_${it.id}" },
+        modifier = modifier,
+        containerTestTag = "LoansCarouselContainer",
+        carouselTestTag = "LoansCarousel",
+    ) { loan, itemModifier ->
+        LoanCarouselCard(
+            loan = loan,
+            amountsHidden = amountsHidden,
+            onShowHistory = { onShowHistory(loan) },
+            onEditDetails = {
+                haptics.click()
+                onEditDetails(loan)
+            },
+            onQuickRepay = {
+                haptics.click()
+                onQuickRepay(loan)
+            },
+            modifier = itemModifier.let {
+                if (loans.size > 1) it.testTag("LoanCarouselCard_${loan.id}") else it
+            },
+        )
     }
 }
 

@@ -131,4 +131,25 @@ class SpendingTransactionComponentsTest {
         assertEquals("−₹4,500.00", formatPeriodOptionAmount(-4_500_00L, SpendingKindMode.ALL, amountsHidden = false))
         assertEquals("+₹4,500.00", formatPeriodOptionAmount(4_500_00L, SpendingKindMode.ALL, amountsHidden = false))
     }
+
+    @Test
+    fun categoryOnlyIconResolution_mapsStandardAndCustomCategoriesWithoutConflictingWithTxResolution() {
+        val roundOffCat = CategoryEntity(id = 10L, name = "Net Settlement Round-off", isSystemCategory = true)
+        assertEquals(SpendingCategoryVisualKey.ROUNDOFF, resolveCategoryVisualKey(roundOffCat))
+
+        val refundCat = CategoryEntity(id = 11L, name = "Refund", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.REFUND_RETURN, resolveCategoryVisualKey(refundCat))
+
+        val dividendCat = CategoryEntity(id = 12L, name = "Dividend", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.INTEREST_SAVINGS, resolveCategoryVisualKey(dividendCat))
+
+        val cashbackCat = CategoryEntity(id = 13L, name = "Cashback", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.CASHBACK_GIFT, resolveCategoryVisualKey(cashbackCat))
+
+        val customIncome = CategoryEntity(id = 14L, name = "Side Gig", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.INCOME_GENERIC, resolveCategoryVisualKey(customIncome))
+
+        val customExpense = CategoryEntity(id = 15L, name = "Subscriptions", isIncomeCategory = false)
+        assertEquals(SpendingCategoryVisualKey.EXPENSE_GENERIC, resolveCategoryVisualKey(customExpense))
+    }
 }
