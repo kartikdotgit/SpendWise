@@ -322,6 +322,7 @@ fun SpendingAnalyticsCard(
     modifier: Modifier = Modifier,
     onApplyCategoryFilter: ((Long) -> Unit)? = null,
     showModeSwitcher: Boolean = true,
+    showPeriodSelector: Boolean = true,
     externalDonutConfig: ExternalCategoryDonutConfig? = null,
     amountsHidden: Boolean = false,
 ) {
@@ -869,53 +870,55 @@ fun SpendingAnalyticsCard(
             }
 
             // 4. Period Selector (Week | Month | Year) - M3 Expressive Connected Button Group
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            ) {
-                val periods = SpendingChartPeriod.entries
-                periods.forEachIndexed { index, entry ->
-                    val isSelected = activePeriod == entry
-                    val interactionSource = remember { MutableInteractionSource() }
-                    FilledTonalToggleButton(
-                        checked = isSelected,
-                        onCheckedChange = { checked ->
-                            if (checked && activePeriod != entry) {
-                                haptics.selection()
-                                if (externalDonutConfig != null) {
-                                    externalDonutConfig.onSelectPeriodPreset(entry)
-                                } else if (mode == SpendingChartMode.CATEGORIES) {
-                                    categoryPeriodName = entry.name
-                                } else {
-                                    expensePeriodName = entry.name
+            if (showPeriodSelector) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    val periods = SpendingChartPeriod.entries
+                    periods.forEachIndexed { index, entry ->
+                        val isSelected = activePeriod == entry
+                        val interactionSource = remember { MutableInteractionSource() }
+                        FilledTonalToggleButton(
+                            checked = isSelected,
+                            onCheckedChange = { checked ->
+                                if (checked && activePeriod != entry) {
+                                    haptics.selection()
+                                    if (externalDonutConfig != null) {
+                                        externalDonutConfig.onSelectPeriodPreset(entry)
+                                    } else if (mode == SpendingChartMode.CATEGORIES) {
+                                        categoryPeriodName = entry.name
+                                    } else {
+                                        expensePeriodName = entry.name
+                                    }
                                 }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .pressScale(interactionSource, targetScale = 0.97f),
-                        shapes = when (index) {
-                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            periods.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                        },
-                        colors = FilledTonalToggleButtonDefaults.colors(
-                            containerColor = pillUnselectedBg,
-                            contentColor = pillUnselectedText,
-                            checkedContainerColor = pillCheckedBg,
-                            checkedContentColor = pillCheckedText,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 6.dp),
-                        interactionSource = interactionSource,
-                    ) {
-                        Text(
-                            text = entry.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
-                        )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScale(interactionSource, targetScale = 0.97f),
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                periods.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            colors = FilledTonalToggleButtonDefaults.colors(
+                                containerColor = pillUnselectedBg,
+                                contentColor = pillUnselectedText,
+                                checkedContainerColor = pillCheckedBg,
+                                checkedContentColor = pillCheckedText,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 6.dp),
+                            interactionSource = interactionSource,
+                        ) {
+                            Text(
+                                text = entry.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
+                            )
+                        }
                     }
                 }
             }

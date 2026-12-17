@@ -143,11 +143,11 @@ sealed interface SpendingPeriodFilter {
         is CustomRange -> formatCustomRangeLabel(startEpochDay, endEpochDay, today.year, locale, compact = true)
     }
 
-    fun toTransactionDateFilter(): TransactionDateFilter = when (this) {
+    fun toTransactionDateFilter(today: LocalDate = LocalDate.now()): TransactionDateFilter = when (this) {
         is ChartBucket -> when {
             period == SpendingChartPeriod.MONTH && offset == 0 -> TransactionDateFilter(DateFilterType.THIS_MONTH)
             else -> {
-                val r = epochRange()
+                val r = epochRange(today)
                 if (r != null) TransactionDateFilter(DateFilterType.CUSTOM_RANGE, r.first, r.last)
                 else TransactionDateFilter(DateFilterType.ALL_DATES)
             }
@@ -156,6 +156,63 @@ sealed interface SpendingPeriodFilter {
         Last7Days -> TransactionDateFilter(DateFilterType.LAST_7_DAYS)
         Last30Days -> TransactionDateFilter(DateFilterType.LAST_30_DAYS)
         is CustomRange -> TransactionDateFilter(DateFilterType.CUSTOM_RANGE, startEpochDay, endEpochDay)
+    }
+
+    fun classificationKicker(): String = when (this) {
+        is ChartBucket -> when (period) {
+            SpendingChartPeriod.MONTH -> if (offset == 0) "CURRENT MONTH" else "HISTORICAL MONTH"
+            SpendingChartPeriod.WEEK -> if (offset == 0) "THIS WEEK" else "WEEKLY"
+            SpendingChartPeriod.YEAR -> "FINANCIAL YEAR"
+        }
+        Last7Days, Last30Days -> "ROLLING WINDOW"
+        AllDates -> "ALL TIME"
+        is CustomRange -> "CUSTOM RANGE"
+    }
+
+    fun dateBoundsLabel(
+        today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val range = epochRange(today) ?: return "All recorded dates"
+        return formatEpochBoundsLabel(range.first, range.last, locale)
+    }
+
+    fun shortChartLabel(
+        today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault(),
+    ): String = when (this) {
+        is ChartBucket -> when (period) {
+            SpendingChartPeriod.MONTH -> {
+                val ym = YearMonth.from(today).plusMonths(offset.toLong())
+                val mShort = ym.month.getDisplayName(TextStyle.SHORT, locale)
+                if (ym.year == today.year) mShort else "$mShort '${(ym.year % 100).toString().padStart(2, '0')}"
+            }
+            SpendingChartPeriod.WEEK -> if (offset == 0) "Week" else "W${offset}"
+            SpendingChartPeriod.YEAR -> {
+                val currentFyStart = if (today.monthValue >= 4) today.year else today.year - 1
+                val targetFyStart = currentFyStart + offset
+                "FY${(targetFyStart % 100).toString().padStart(2, '0')}"
+            }
+        }
+        Last7Days -> "7d"
+        Last30Days -> "30d"
+        AllDates -> "All"
+        is CustomRange -> "Custom"
+    }
+
+    fun quickSwitchLabel(
+        today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault(),
+    ): String = when (this) {
+        is ChartBucket -> when (period) {
+            SpendingChartPeriod.MONTH -> if (offset == 0) "This Month" else headerTitle(today, locale)
+            SpendingChartPeriod.WEEK -> if (offset == 0) "This Week" else headerTitle(today, locale)
+            SpendingChartPeriod.YEAR -> headerTitle(today, locale)
+        }
+        Last7Days -> "Last 7d"
+        Last30Days -> "Last 30d"
+        AllDates -> "All Time"
+        is CustomRange -> compactPillLabel(today, locale)
     }
 
     fun toPersistedString(): String = when (this) {
@@ -225,6 +282,23 @@ sealed interface SpendingPeriodFilter {
     }
 }
 
+private fun formatEpochBoundsLabel(
+    startEpochDay: Long,
+    endEpochDay: Long,
+    locale: Locale,
+): String {
+    if (startEpochDay !in VALID_EPOCH_DAYS || endEpochDay !in VALID_EPOCH_DAYS) return "Custom Range"
+    val start = LocalDate.ofEpochDay(startEpochDay)
+    val end = LocalDate.ofEpochDay(endEpochDay)
+    val sMonth = start.month.getDisplayName(TextStyle.SHORT, locale)
+    val eMonth = end.month.getDisplayName(TextStyle.SHORT, locale)
+    return if (start.year == end.year) {
+        "${start.dayOfMonth} $sMonth – ${end.dayOfMonth} $eMonth ${end.year}"
+    } else {
+        "${start.dayOfMonth} $sMonth ${start.year} – ${end.dayOfMonth} $eMonth ${end.year}"
+    }
+}
+
 private fun formatCustomRangeLabel(
     startEpochDay: Long,
     endEpochDay: Long,
@@ -272,6 +346,74 @@ data class AmountRangeValidationResult(
 ) {
     val combinedError: String?
         get() = rangeError ?: minError ?: maxError
+}
+
+internal const val SLIDER_VISUAL_MAX_PAISE: Long = 10_00_000L
+
+private fun paiseToSliderPos(paise: Long): Float = when {
+    paise <= 0L -> 0f
+    paise <= 10_000L -> 0.25f * (paise.toFloat() / 10_000f)
+    paise <= 50_000L -> 0.25f + 0.25f * ((paise - 10_000L).toFloat() / 40_000f)
+    paise <= 2_00_000L -> 0.50f + 0.25f * ((paise - 50_000L).toFloat() / 1_50_000f)
+    paise < SLIDER_VISUAL_MAX_PAISE -> 0.75f + 0.25f * ((paise - 2_00_000L).toFloat() / 8_00_000f)
+    else -> 1f
+}
+
+private fun snapRupees(value: Float, step: Long): Long =
+    ((value / step).let { kotlin.math.round(it) }.toLong() * step).coerceAtLeast(0L)
+
+private fun sliderPosToSnappedPaise(pos: Float): Long {
+    val clamped = pos.coerceIn(0f, 1f)
+    val rupees = when {
+        clamped <= 0.005f -> 0L
+        clamped <= 0.25f -> snapRupees((clamped / 0.25f) * 100f, 10L)
+        clamped <= 0.50f -> 100L + snapRupees(((clamped - 0.25f) / 0.25f) * 400f, 50L)
+        clamped <= 0.75f -> 500L + snapRupees(((clamped - 0.50f) / 0.25f) * 1500f, 100L)
+        else -> 2000L + snapRupees(((clamped - 0.75f) / 0.25f) * 8000f, 500L)
+    }
+    return rupees * 100L
+}
+
+fun spendingAmountRangeToSliderBounds(range: TransactionAmountRange): ClosedFloatingPointRange<Float> {
+    val startPos = range.minimumPaise?.let(::paiseToSliderPos) ?: 0f
+    val endPos = range.maximumPaise?.let(::paiseToSliderPos) ?: 1f
+    val coercedStart = startPos.coerceIn(0f, 1f)
+    val coercedEnd = maxOf(coercedStart, endPos).coerceIn(0f, 1f)
+    return coercedStart..coercedEnd
+}
+
+fun sliderBoundsToAmountRange(
+    startPos: Float,
+    endPos: Float,
+    previousRange: TransactionAmountRange,
+    startMoved: Boolean,
+    endMoved: Boolean,
+): TransactionAmountRange {
+    val coercedStart = startPos.coerceIn(0f, 1f)
+    val coercedEnd = maxOf(coercedStart, endPos).coerceIn(0f, 1f)
+
+    var minPaise: Long? = when {
+        !startMoved -> previousRange.minimumPaise
+        coercedStart <= 0.005f -> null
+        coercedStart >= 0.995f && previousRange.minimumPaise != null && previousRange.minimumPaise > SLIDER_VISUAL_MAX_PAISE ->
+            previousRange.minimumPaise
+        else -> sliderPosToSnappedPaise(coercedStart)
+    }
+
+    var maxPaise: Long? = when {
+        !endMoved -> previousRange.maximumPaise
+        coercedEnd >= 0.995f -> null
+        else -> sliderPosToSnappedPaise(coercedEnd)
+    }
+
+    if (minPaise != null && maxPaise != null && minPaise > maxPaise) {
+        if (startMoved && !endMoved) {
+            minPaise = maxPaise
+        } else {
+            maxPaise = minPaise
+        }
+    }
+    return TransactionAmountRange(minimumPaise = minPaise, maximumPaise = maxPaise)
 }
 
 fun validateCustomAmountRange(minText: String, maxText: String): AmountRangeValidationResult {
@@ -335,6 +477,10 @@ data class SpendingFilterState(
             selectedCategoryId = if (shouldClearCategory) null else selectedCategoryId,
         )
     }
+
+    fun resetPeriod(): SpendingFilterState = copy(
+        period = SpendingPeriodFilter.default(),
+    )
 
     fun resetSecondaryFilters(): SpendingFilterState = copy(
         selectedAccountIds = emptySet(),
@@ -435,6 +581,7 @@ data class SpendingDerivedPresentation(
     val summaryIsTransferOnly: Boolean,
     val summaryHasExcludedTransactions: Boolean,
     val accountMatchCounts: Map<Long, Int>,
+    val expenseScopeCount: Int = 0,
     val hasRoundOffs: Boolean,
     val activeChips: List<SpendingActiveChip>,
     val showClearAllChip: Boolean,
@@ -542,6 +689,17 @@ fun deriveSpendingPresentation(
 
     val sharedFiltered = baseBeforeAccount.filter { tx ->
         transactionMatchesAccountSelection(tx, filterState.selectedAccountIds)
+    }
+    val expenseScopeCount = if (filterState.kindMode == SpendingKindMode.EXPENSE) {
+        sharedFiltered.size
+    } else {
+        transactions.count { tx ->
+            tx.type == TransactionType.EXPENSE &&
+                (periodRange == null || tx.dateEpochDay in periodRange) &&
+                filterState.amountRange.matches(tx.amountPaise) &&
+                transactionMatchesAccountSelection(tx, filterState.selectedAccountIds) &&
+                transactionMatchesQueryWithMaps(tx, trimmedQuery, categoryMap, accountMap)
+        }
     }
 
     val donutInput = if (filterState.kindMode == SpendingKindMode.EXPENSE || filterState.kindMode == SpendingKindMode.INCOME) {
@@ -699,6 +857,7 @@ fun deriveSpendingPresentation(
         summaryIsTransferOnly = summaryAllTransfers,
         summaryHasExcludedTransactions = summaryHasExcluded,
         accountMatchCounts = accountCounts,
+        expenseScopeCount = expenseScopeCount,
         hasRoundOffs = hasRoundOffs,
         activeChips = chips,
         showClearAllChip = chips.size >= 2,
@@ -806,6 +965,18 @@ fun buildSpendingPeriodOptions(
     }
 
     presets.add(Triple("All Dates", "Complete history", SpendingPeriodFilter.AllDates))
+
+    val activePeriod = filterState.period
+    if (activePeriod is SpendingPeriodFilter.ChartBucket && presets.none { it.third == activePeriod }) {
+        val activeSub = when (activePeriod.period) {
+            SpendingChartPeriod.WEEK -> "Weekly"
+            SpendingChartPeriod.MONTH -> "Monthly"
+            SpendingChartPeriod.YEAR -> "Financial year"
+        }
+        presets.add(1, Triple(activePeriod.headerTitle(today, locale), activeSub, activePeriod))
+    } else if (activePeriod is SpendingPeriodFilter.CustomRange) {
+        presets.add(0, Triple(activePeriod.headerTitle(today, locale), "Custom range", activePeriod))
+    }
 
     return presets.mapIndexed { idx, (label, subtitle, periodFilter) ->
         val (count, total) = summarizeFor(periodFilter)

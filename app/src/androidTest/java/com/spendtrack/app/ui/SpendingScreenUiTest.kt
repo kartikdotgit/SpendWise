@@ -19,9 +19,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -37,6 +40,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,12 +52,15 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.charts.CategorySplitSide
+import com.spendtrack.app.ui.charts.SpendingChartPeriod
 import com.spendtrack.app.ui.screens.Spending
 import com.spendtrack.app.ui.spending.SpendingKindMode
 import com.spendtrack.app.ui.spending.SpendingPeriodFilter
+import com.spendtrack.app.ui.spending.SpendingPeriodSheetContent
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.TransactionDateFilter
 import com.spendtrack.app.ui.spending.TransactionKindFilter
+import com.spendtrack.app.ui.spending.buildSpendingPeriodOptions
 import com.spendtrack.app.ui.theme.SpendTrackTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -145,6 +153,7 @@ class SpendingScreenUiTest {
         isLoading: Boolean = false,
         dataReadErrorMessage: String? = null,
         amountsHidden: Boolean = false,
+        todayOverride: LocalDate? = null,
         onEdit: (TransactionEntity) -> Unit = {},
         onDelete: (Long, Boolean) -> Unit = { _, _ -> },
     ) {
@@ -201,6 +210,7 @@ class SpendingScreenUiTest {
                         isLoading = isLoading,
                         dataReadErrorMessage = dataReadErrorMessage,
                         amountsHiddenOverride = amountsHidden,
+                        todayOverride = todayOverride,
                     )
                 }
             }
@@ -404,10 +414,14 @@ class SpendingScreenUiTest {
         compose.onNode(
             hasText("₹••••") and hasAnyAncestor(hasTestTag("DonutCenterReadout")),
         ).assertIsDisplayed()
-        scrollSpendingToTag("SpendingSummaryAmount")
+        scrollSpendingToTag("SpendingSummaryRow")
+        compose.onNodeWithText("Transactions").assertIsDisplayed()
+        compose.onNodeWithTag("SpendingSummaryAmount").assertDoesNotExist()
+        scrollSpendingToTag("SpendingTxCard_101")
         compose.onNode(
-            hasTestTag("SpendingSummaryAmount") and hasText("₹••••", substring = true),
+            hasText("−₹••••") and hasAnyAncestor(hasTestTag("SpendingTxCard_101")),
         ).assertIsDisplayed()
+        compose.onNodeWithText("₹320.00").assertDoesNotExist()
 
         // Unmatched query shows empty filter state with quick-clear action
         compose.runOnIdle { hidden.value = false }
@@ -585,5 +599,288 @@ class SpendingScreenUiTest {
         compose.onNodeWithTag("SpendingTxCard_1001").assertIsDisplayed()
         compose.onNodeWithTag("SpendingLazyColumn").performScrollToIndex(0)
         compose.onNodeWithTag("CategoryDonutChart").assertIsDisplayed()
+    }
+
+    @Test
+    fun spendingSimplification_hidesPeriodPills_removesSummaryBadgeAndSubtotals_andShowsSharedWith() {
+        val multiShared = TransactionEntity(
+            id = 201L,
+            dateEpochDay = todayEpoch,
+            description = "Group Dinner",
+            amountPaise = 150_000L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isShared = true,
+            mySharePaise = 50_000L,
+            sharedWith = "Person A, Person B",
+        )
+        val missingMetaShared = TransactionEntity(
+            id = 202L,
+            dateEpochDay = todayEpoch - 2L,
+            description = "Shared Cab",
+            amountPaise = 40_000L,
+            categoryId = 2L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isShared = true,
+            mySharePaise = 20_000L,
+            sharedWith = "",
+        )
+        compose.setContent {
+            TestSpendingHost(
+                txList = transactions + listOf(multiShared, missingMetaShared),
+                initialPeriod = SpendingPeriodFilter.AllDates,
+            )
+        }
+
+        // #01: Week / Month / Year buttons removed on Spending screen
+        compose.onNodeWithText("Week").assertDoesNotExist()
+        compose.onNodeWithText("Month").assertDoesNotExist()
+        compose.onNodeWithText("Year").assertDoesNotExist()
+
+        // #04: Transactions header retains only heading (no count badge, no aggregate amount)
+        scrollSpendingToTag("SpendingSummaryRow")
+        compose.onNodeWithText("Transactions").assertIsDisplayed()
+        compose.onNodeWithTag("SpendingSummaryAmount").assertDoesNotExist()
+        compose.onNode(
+            hasText("5") and hasAnyAncestor(hasTestTag("SpendingSummaryRow")),
+        ).assertDoesNotExist()
+
+        // #09: Daily headers show Today / Yesterday without daily subtotal amounts
+        scrollSpendingToTag("SpendingDateHeader_$todayEpoch")
+        compose.onNodeWithText("Today").assertIsDisplayed()
+        compose.onNode(
+            hasText("−₹", substring = true) and hasAnyAncestor(hasTestTag("SpendingDateHeader_$todayEpoch")),
+        ).assertDoesNotExist()
+
+        // #10: Shared transaction badges show Shared Transaction with name(s), never My share badge on card
+        scrollSpendingToTag("SpendingTxCard_102")
+        compose.onNodeWithText("Shared Transaction with Aman").assertIsDisplayed()
+        compose.onNodeWithText("My share", substring = true).assertDoesNotExist()
+
+        scrollSpendingToTag("SpendingTxCard_201")
+        compose.onNodeWithText("Shared Transaction with Person A, Person B").assertIsDisplayed()
+
+        scrollSpendingToTag("SpendingTxCard_202")
+        compose.onNodeWithText("Shared Transaction").assertIsDisplayed()
+
+        // Viewer details retain complete share breakdown & amounts
+        compose.onNodeWithTag("SpendingTxCard_201").performClick()
+        compose.onNodeWithTag("TransactionViewerSheet").assertIsDisplayed()
+        compose.onNodeWithText("Your share: ₹500.00").assertIsDisplayed()
+        compose.onNodeWithText("Person A, Person B").assertIsDisplayed()
+    }
+
+    @Test
+    fun currentMonthDefault_leapYearAndResetRestoresCurrentCalendarMonth() {
+        val leapToday = LocalDate.of(2024, 2, 15)
+        val feb29Epoch = LocalDate.of(2024, 2, 29).toEpochDay()
+        val jan10Epoch = LocalDate.of(2024, 1, 10).toEpochDay()
+        val leapTxs = listOf(
+            TransactionEntity(
+                id = 301L,
+                dateEpochDay = feb29Epoch,
+                description = "Leap Day Lunch",
+                amountPaise = 25_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            ),
+            TransactionEntity(
+                id = 302L,
+                dateEpochDay = jan10Epoch,
+                description = "Jan Groceries",
+                amountPaise = 90_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            ),
+        )
+        compose.setContent {
+            TestSpendingHost(
+                txList = leapTxs,
+                initialPeriod = SpendingPeriodFilter.default(),
+                todayOverride = leapToday,
+            )
+        }
+
+        // #02: Fresh default resolves dynamically to February 2024 (includes Feb 29, excludes Jan)
+        compose.onNodeWithText("February 2024").assertIsDisplayed()
+        scrollSpendingToTag("SpendingTxCard_301")
+        compose.onNodeWithTag("SpendingTxCard_301").assertIsDisplayed()
+        compose.onNodeWithTag("SpendingTxCard_302").assertDoesNotExist()
+
+        // Step backward to January 2024 -> shows Jan Groceries, then step forward / reset restores February 2024
+        scrollSpendingToTag("CategoryDonutChart")
+        compose.onNodeWithContentDescription("Previous").performClick()
+        compose.onNodeWithText("January 2024").assertIsDisplayed()
+        scrollSpendingToTag("SpendingTxCard_302")
+        compose.onNodeWithTag("SpendingTxCard_302").assertIsDisplayed()
+
+        // Step back even further to empty month -> This Month button restores current calendar month
+        scrollSpendingToTag("CategoryDonutChart")
+        compose.onNodeWithContentDescription("Previous").performClick()
+        scrollSpendingToText("This Month")
+        compose.onNodeWithText("This Month").performClick()
+        compose.onNodeWithText("February 2024").assertIsDisplayed()
+    }
+
+    @Test
+    fun filtersSheet_bentoScopes_accountsMorph_sliderAndCustomSync_andResetApply() {
+        compose.setContent {
+            TestSpendingHost(
+                initialPeriod = SpendingPeriodFilter.AllDates,
+                darkTheme = false,
+                trueBlack = false,
+            )
+        }
+
+        compose.onNodeWithTag("SpendingFiltersButton").performClick()
+        compose.onNodeWithTag("SpendingFiltersBottomSheet").assertIsDisplayed()
+
+        // A: Header starburst live badge & 48dp close button
+        compose.onNodeWithTag("FilterLiveCountBadge").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close filters")
+            .assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(48.dp)
+
+        // B: Bento scopes preserve single selection and 48dp touch targets
+        for (mode in SpendingKindMode.entries) {
+            compose.onNodeWithTag("FilterScope_${mode.name}")
+                .performScrollTo()
+                .assertHeightIsAtLeast(48.dp)
+        }
+        compose.onNodeWithTag("FilterScope_EXPENSE").assertIsSelected()
+        compose.onNodeWithTag("FilterScope_INCOME").performScrollTo().performClick()
+        compose.onNodeWithTag("FilterScope_INCOME").assertIsSelected()
+        compose.onNodeWithTag("FilterScope_EXPENSE").assertIsNotSelected()
+        compose.onNodeWithTag("FilterScope_EXPENSE").performScrollTo().performClick()
+
+        // C: Multi-account selection updates badge & Apply count
+        compose.onNodeWithTag("FilterAccount_1").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithTag("FilterAccount_1").assertIsSelected()
+        compose.onNodeWithTag("FilterAccount_2").performScrollTo().performClick()
+        compose.onNodeWithTag("FilterAccount_2").assertIsSelected()
+
+        // D: Preset selection, typing clears preset, clearing both restores Any, slider accessible
+        compose.onNodeWithTag("FilterAmountPreset_BETWEEN_100_500").performScrollTo().performClick()
+        compose.onNodeWithTag("FilterAmountPreset_BETWEEN_100_500").assertIsSelected()
+
+        val minInput = compose.onNode(hasAnyAncestor(hasTestTag("FilterMinAmountInput")) and hasSetTextAction())
+        val maxInput = compose.onNode(hasAnyAncestor(hasTestTag("FilterMaxAmountInput")) and hasSetTextAction())
+        minInput.performScrollTo().performTextReplacement("100")
+        compose.onNodeWithTag("FilterAmountPreset_BETWEEN_100_500").assertIsNotSelected()
+
+        minInput.performTextReplacement("")
+        maxInput.performTextReplacement("")
+        compose.onNodeWithTag("FilterAmountPreset_ANY").performScrollTo().assertIsSelected()
+
+        compose.onNodeWithTag("FilterAmountRangeSlider").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("FilterAmountRangeSlider").performTouchInput { swipeRight() }
+
+        // E: Sticky 56dp Reset clears secondary filters without dismissing; 56dp Apply dismisses
+        compose.onNodeWithTag("SpendingFiltersReset")
+            .assertHeightIsAtLeast(56.dp)
+            .assertWidthIsAtLeast(56.dp)
+            .performClick()
+        compose.onNodeWithTag("SpendingFiltersBottomSheet").assertIsDisplayed()
+        compose.onNodeWithTag("FilterAccount_1").performScrollTo().assertIsNotSelected()
+        compose.onNodeWithTag("FilterAmountPreset_ANY").performScrollTo().assertIsSelected()
+
+        compose.onNodeWithTag("SpendingFiltersApply")
+            .assertHeightIsAtLeast(56.dp)
+            .performClick()
+        compose.onNodeWithTag("SpendingFiltersBottomSheet").assertDoesNotExist()
+    }
+
+    @Test
+    fun periodSheet_snapDeck_quickSwitch_spendDistribution_bidirectionalSyncAndPrivacy() {
+        val hiddenState = mutableStateOf(false)
+        val periodState = mutableStateOf<SpendingPeriodFilter>(SpendingPeriodFilter.default())
+        val today = LocalDate.now()
+
+        compose.setContent {
+            val options = buildSpendingPeriodOptions(
+                filterState = com.spendtrack.app.ui.spending.SpendingFilterState(
+                    kindMode = SpendingKindMode.EXPENSE,
+                    period = periodState.value,
+                ),
+                transactions = transactions,
+                categories = categories,
+                accounts = accounts,
+                today = today,
+            )
+            SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    SpendingPeriodSheetContent(
+                        options = options,
+                        currentPeriod = periodState.value,
+                        kindMode = SpendingKindMode.EXPENSE,
+                        hasActiveSecondaryOrSearchFilters = false,
+                        amountsHidden = hiddenState.value,
+                        today = today,
+                        onSelectPeriod = { periodState.value = it },
+                        onOpenCustomRange = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        // Zones A, B, C, D all visible and synchronized
+        compose.onNodeWithText("Select Time Period").assertIsDisplayed()
+        compose.onNodeWithText("Expense totals for each period").assertIsDisplayed()
+        compose.onNodeWithText("QUICK SWITCH").assertIsDisplayed()
+        compose.onNodeWithText("Spend Distribution").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("SpendingCustomRangeButton").performScrollTo().assertIsDisplayed()
+
+        // Clicking Quick Switch Last 7d updates authoritative period and syncs carousel & spark bar
+        compose.onNodeWithTag("PeriodQuickChip_LAST_7_DAYS").performScrollTo().performClick()
+        assertEquals(SpendingPeriodFilter.Last7Days, periodState.value)
+        compose.onNodeWithTag("PeriodQuickChip_LAST_7_DAYS").assertIsSelected()
+        compose.onNodeWithTag("PeriodSparkBar_LAST_7_DAYS").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("SpendingPeriodList").performScrollToNode(hasTestTag("PeriodDeckCard_LAST_7_DAYS"))
+        compose.onNodeWithTag("PeriodDeckCard_LAST_7_DAYS").assertIsSelected()
+
+        // Clicking Spend Distribution spark bar for All Dates updates everything cleanly
+        compose.onNodeWithTag("PeriodSparkBar_ALL_DATES").performScrollTo().performClick()
+        assertEquals(SpendingPeriodFilter.AllDates, periodState.value)
+        compose.onNodeWithTag("SpendingPeriodList").performScrollToNode(hasTestTag("PeriodDeckCard_ALL_DATES"))
+        compose.onNodeWithTag("PeriodDeckCard_ALL_DATES").assertIsSelected()
+
+        // Privacy Hide Amounts masks totals and spark bar accessible descriptions
+        compose.runOnIdle { hiddenState.value = true }
+        compose.onNode(
+            hasTestTag("PeriodSparkBar_ALL_DATES") and hasContentDescription("hidden amount", substring = true),
+        ).assertIsDisplayed()
+        compose.onNodeWithText("₹5,320.00").assertDoesNotExist()
+    }
+
+    @Test
+    fun largeDataset_1600Transactions_rendersAndFiltersDeterministically() {
+        val bulk = (1..1_600).map { idx ->
+            TransactionEntity(
+                id = 2_000L + idx,
+                dateEpochDay = todayEpoch - (idx % 20).toLong(),
+                description = "Large Batch #$idx",
+                amountPaise = 10_000L + (idx * 100L),
+                categoryId = if (idx % 2 == 0) 1L else 2L,
+                accountId = if (idx % 3 == 0) 2L else 1L,
+                type = if (idx % 5 == 0) TransactionType.INCOME else TransactionType.EXPENSE,
+            )
+        }
+        compose.setContent {
+            TestSpendingHost(
+                txList = bulk,
+                initialPeriod = SpendingPeriodFilter.AllDates,
+            )
+        }
+
+        compose.onNodeWithText("Spending").assertIsDisplayed()
+        compose.onNodeWithTag("SpendingFiltersButton").performClick()
+        compose.onNodeWithTag("FilterScope_INCOME").performScrollTo().performClick()
+        compose.onNodeWithTag("SpendingFiltersApply").performClick()
+        compose.onNodeWithText("Total Income").assertIsDisplayed()
     }
 }

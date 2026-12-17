@@ -79,6 +79,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
@@ -169,6 +172,7 @@ internal fun Spending(
     isLoading: Boolean = false,
     dataReadErrorMessage: String? = null,
     amountsHiddenOverride: Boolean? = null,
+    todayOverride: LocalDate? = null,
 ) {
     val context = LocalContext.current
     val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
@@ -207,7 +211,27 @@ internal fun Spending(
     var localLastChartSide by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES) }
     var localIncludeRoundOffs by rememberSaveable { mutableStateOf(true) }
 
-    val today = remember { LocalDate.now() }
+    var liveToday by remember { mutableStateOf(todayOverride ?: LocalDate.now()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, todayOverride) {
+        if (todayOverride != null) {
+            liveToday = todayOverride
+            onDispose { }
+        } else {
+            liveToday = LocalDate.now()
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val nowDate = LocalDate.now()
+                    if (liveToday != nowDate) {
+                        liveToday = nowDate
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+    }
+    val today = todayOverride ?: liveToday
     val activeAccountIds = remember(accountFilters, accountFilter) {
         accountFilters ?: accountFilter?.let(::setOf).orEmpty()
     }
@@ -266,7 +290,7 @@ internal fun Spending(
         if (onPeriodFilterOverrideChange != null) {
             onPeriodFilterOverrideChange(nextPeriod)
         } else {
-            onDateFilterChange(nextPeriod.toTransactionDateFilter())
+            onDateFilterChange(nextPeriod.toTransactionDateFilter(today))
         }
     }
     val applyAccountIds: (Set<Long>) -> Unit = { nextIds ->
@@ -286,6 +310,10 @@ internal fun Spending(
 
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
+    val owedBySourceTxId = remember(owed) {
+        owed.filter { it.deletedAt == null && it.sourceTransactionId != null }
+            .groupBy { it.sourceTransactionId!! }
+    }
     val linkedSettlementByTxId by produceState(
         initialValue = emptyMap<Long, String>(),
         owed, settlementAllocations, transactions, people
@@ -363,16 +391,28 @@ internal fun Spending(
         }
     }
 
-    val periodOptions by produceState(
-        initialValue = emptyList(),
-        showPeriodSheet,
-        unifiedState,
-        transactions,
-        categories,
-        accounts,
-        today,
-    ) {
-        if (showPeriodSheet) {
+    val periodOptions = if (!showPeriodSheet) {
+        emptyList()
+    } else if (transactions.size <= 1_500) {
+        remember(unifiedState, transactions, categories, accounts, today) {
+            buildSpendingPeriodOptions(
+                filterState = unifiedState,
+                transactions = transactions,
+                categories = categories,
+                accounts = accounts,
+                today = today,
+            )
+        }
+    } else {
+        val asyncPeriodOptions by produceState(
+            initialValue = emptyList(),
+            showPeriodSheet,
+            unifiedState,
+            transactions,
+            categories,
+            accounts,
+            today,
+        ) {
             value = withContext(Dispatchers.Default) {
                 buildSpendingPeriodOptions(
                     filterState = unifiedState,
@@ -383,6 +423,7 @@ internal fun Spending(
                 )
             }
         }
+        asyncPeriodOptions
     }
 
     val visible = presentation.finalTransactions
@@ -422,6 +463,7 @@ internal fun Spending(
             kindMode = activeKindMode,
             hasActiveSecondaryOrSearchFilters = unifiedState.activeSecondaryFilterCount > 0 || query.isNotBlank(),
             amountsHidden = amountsHidden,
+            today = today,
             onSelectPeriod = { applyPeriodFilter(it) },
             onOpenCustomRange = { showCustomDateRangeDialog = true },
             onDismiss = { showPeriodSheet = false },
@@ -434,6 +476,7 @@ internal fun Spending(
             accounts = accounts,
             accountMatchCounts = presentation.accountMatchCounts,
             matchingTransactionCount = presentation.summaryCount,
+            expenseScopeCount = presentation.expenseScopeCount,
             hasRoundOffs = presentation.hasRoundOffs,
             onSelectKindMode = { applyKindMode(it) },
             onToggleAccount = { accId ->
@@ -638,6 +681,7 @@ internal fun Spending(
                 transactions = transactions,
                 categories = categories,
                 showModeSwitcher = false,
+                showPeriodSelector = false,
                 amountsHidden = amountsHidden,
                 modifier = Modifier.padding(bottom = 12.dp),
                 externalDonutConfig = ExternalCategoryDonutConfig(
@@ -768,6 +812,14 @@ internal fun Spending(
                                     Text("Reset Filters", maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            if (activePeriod != SpendingPeriodFilter.default()) {
+                                FilledTonalButton(
+                                    onClick = { applyPeriodFilter(SpendingPeriodFilter.default()) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("This Month", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                             if (activePeriod != SpendingPeriodFilter.AllDates) {
                                 FilledTonalButton(
                                     onClick = { applyPeriodFilter(SpendingPeriodFilter.AllDates) },
@@ -829,6 +881,7 @@ internal fun Spending(
                         modifier = Modifier.padding(
                             bottom = if (txIdx < group.transactions.lastIndex) 3.dp else 0.dp,
                         ),
+                        linkedOwedEntries = owedBySourceTxId[t.id].orEmpty(),
                     )
                 }
             }
