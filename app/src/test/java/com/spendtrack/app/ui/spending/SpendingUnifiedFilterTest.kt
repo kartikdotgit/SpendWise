@@ -263,5 +263,176 @@ class SpendingUnifiedFilterTest {
         assertNotNull(novOption)
         assertEquals(1, novOption!!.transactionCount)
         assertEquals(800_00L, novOption.totalAmountPaise)
+        assertEquals(4, basePres.expenseScopeCount)
+        assertEquals(4, transferModePres.expenseScopeCount)
+    }
+
+    @Test
+    fun currentMonthDefault_handlesRolloverLeapYearsAndResetPeriod() {
+        val defaultFilter = SpendingFilterState()
+        assertEquals(SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, 0), defaultFilter.period)
+        assertEquals("BUCKET:MONTH:0", SpendingPeriodFilter.default().toPersistedString())
+        assertEquals(SpendingPeriodFilter.default(), SpendingPeriodFilter.fromPersistedString(null))
+        assertEquals(SpendingPeriodFilter.default(), SpendingPeriodFilter.fromPersistedString(""))
+
+        // Month rollover & year rollover
+        val jan31 = LocalDate.of(2027, 1, 31)
+        val feb01 = LocalDate.of(2027, 2, 1)
+        val dec31 = LocalDate.of(2026, 12, 31)
+        assertEquals(
+            LocalDate.of(2027, 1, 1).toEpochDay()..LocalDate.of(2027, 1, 31).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(jan31),
+        )
+        assertEquals("January 2027", SpendingPeriodFilter.default().headerTitle(jan31, Locale.ENGLISH))
+        assertEquals(
+            LocalDate.of(2027, 2, 1).toEpochDay()..LocalDate.of(2027, 2, 28).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(feb01),
+        )
+        assertEquals(
+            LocalDate.of(2026, 12, 1).toEpochDay()..LocalDate.of(2026, 12, 31).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(dec31),
+        )
+        assertEquals("December 2026", SpendingPeriodFilter.default().step(-1).headerTitle(jan31, Locale.ENGLISH))
+
+        // Leap vs non-leap February boundaries (2024 leap, 2025 non-leap, 2000 leap, 2100 non-leap)
+        assertEquals(
+            LocalDate.of(2024, 2, 1).toEpochDay()..LocalDate.of(2024, 2, 29).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(LocalDate.of(2024, 2, 15)),
+        )
+        assertEquals(
+            LocalDate.of(2025, 2, 1).toEpochDay()..LocalDate.of(2025, 2, 28).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(LocalDate.of(2025, 2, 15)),
+        )
+        assertEquals(
+            LocalDate.of(2000, 2, 1).toEpochDay()..LocalDate.of(2000, 2, 29).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(LocalDate.of(2000, 2, 10)),
+        )
+        assertEquals(
+            LocalDate.of(2100, 2, 1).toEpochDay()..LocalDate.of(2100, 2, 28).toEpochDay(),
+            SpendingPeriodFilter.default().epochRange(LocalDate.of(2100, 2, 10)),
+        )
+
+        // Resetting period restores current calendar month without altering secondary filters
+        val modified = defaultFilter.copy(
+            period = SpendingPeriodFilter.AllDates,
+            selectedAccountIds = setOf(1L),
+            query = "coffee",
+        )
+        val reset = modified.resetPeriod()
+        assertEquals(SpendingPeriodFilter.default(), reset.period)
+        assertEquals(setOf(1L), reset.selectedAccountIds)
+        assertEquals("coffee", reset.query)
+    }
+
+    @Test
+    fun sliderMapping_preservesUnboundedMaxLargeCustomBoundsAndPresetsWithoutLoss() {
+        // Any -> 0f..1f
+        val anyPos = spendingAmountRangeToSliderBounds(SpendingAmountPreset.ANY.range)
+        assertEquals(0f, anyPos.start, 0.001f)
+        assertEquals(1f, anyPos.endInclusive, 0.001f)
+
+        // Presets map to well-separated visual segments
+        val under100Pos = spendingAmountRangeToSliderBounds(SpendingAmountPreset.UNDER_100.range)
+        assertEquals(0f, under100Pos.start, 0.001f)
+        assertTrue(under100Pos.endInclusive in 0.24f..0.26f)
+
+        val midPos = spendingAmountRangeToSliderBounds(SpendingAmountPreset.BETWEEN_100_500.range)
+        assertEquals(0.25f, midPos.start, 0.001f)
+        assertEquals(0.50f, midPos.endInclusive, 0.001f)
+
+        val upperPos = spendingAmountRangeToSliderBounds(SpendingAmountPreset.BETWEEN_500_2000.range)
+        assertEquals(0.50f, upperPos.start, 0.001f)
+        assertEquals(0.75f, upperPos.endInclusive, 0.001f)
+
+        val over2000Pos = spendingAmountRangeToSliderBounds(SpendingAmountPreset.OVER_2000.range)
+        assertEquals(0.75f, over2000Pos.start, 0.001f)
+        assertEquals(1f, over2000Pos.endInclusive, 0.001f)
+
+        // Unbounded max and huge custom bounds (> slider ceiling ₹10,000) do not clamp persisted paise
+        val hugeRange = TransactionAmountRange(minimumPaise = 2_00_000L, maximumPaise = 25_00_000L)
+        val hugeVisual = spendingAmountRangeToSliderBounds(hugeRange)
+        assertEquals(0.75f, hugeVisual.start, 0.001f)
+        assertEquals(1f, hugeVisual.endInclusive, 0.001f)
+
+        // Dragging only the start thumb while end remains at ceiling preserves hugeRange.maximumPaise
+        val draggedStartOnly = sliderBoundsToAmountRange(
+            startPos = 0.50f,
+            endPos = 1.0f,
+            previousRange = hugeRange,
+            startMoved = true,
+            endMoved = false,
+        )
+        assertEquals(TransactionAmountRange(50_000L, 25_00_000L), draggedStartOnly)
+
+        // Dragging end thumb back down to ceiling updates max to unbounded when user moved end thumb
+        val draggedEndToMax = sliderBoundsToAmountRange(
+            startPos = 0.75f,
+            endPos = 1.0f,
+            previousRange = TransactionAmountRange(2_00_000L, 5_00_000L),
+            startMoved = false,
+            endMoved = true,
+        )
+        assertEquals(TransactionAmountRange(2_00_000L, null), draggedEndToMax)
+
+        // Dragging both back to 0..1 restores Any (null, null)
+        val restoredAny = sliderBoundsToAmountRange(
+            startPos = 0f,
+            endPos = 1f,
+            previousRange = TransactionAmountRange(50_000L, 2_00_000L),
+            startMoved = true,
+            endMoved = true,
+        )
+        assertEquals(TransactionAmountRange(null, null), restoredAny)
+    }
+
+    @Test
+    fun periodOptions_andLargeDataset_1600Transactions_remainDeterministic() {
+        val customRange = SpendingPeriodFilter.CustomRange(dec15, dec16)
+        val steppedWeek = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.WEEK, -2)
+        assertEquals("CUSTOM RANGE", customRange.classificationKicker())
+        assertEquals("WEEKLY", steppedWeek.classificationKicker())
+        assertEquals("7d", SpendingPeriodFilter.Last7Days.shortChartLabel(today, Locale.ENGLISH))
+        assertEquals("30d", SpendingPeriodFilter.Last30Days.shortChartLabel(today, Locale.ENGLISH))
+        assertEquals("All", SpendingPeriodFilter.AllDates.shortChartLabel(today, Locale.ENGLISH))
+        assertEquals("15 Dec – 16 Dec 2026", customRange.dateBoundsLabel(today, Locale.ENGLISH))
+
+        val bulk = (1..1_600).map { idx ->
+            TestFixtures.tx(
+                id = idx.toLong(),
+                accountId = if (idx % 5 == 0) 0L else (1L + (idx % 3)),
+                categoryId = if (idx % 4 == 0) 20L else 10L + (idx % 2),
+                type = when {
+                    idx % 10 == 0 -> TransactionType.TRANSFER
+                    idx % 4 == 0 -> TransactionType.INCOME
+                    else -> TransactionType.EXPENSE
+                },
+                amountPaise = ((idx % 100) + 1) * 2_500L,
+                isSettlementRoundoff = (idx % 5 == 0),
+                affectsWalletBalance = (idx % 5 != 0),
+                dateEpochDay = dec16 - (idx % 45),
+            )
+        }
+        val state = SpendingFilterState(
+            kindMode = SpendingKindMode.ALL,
+            period = customRange,
+            selectedAccountIds = setOf(NON_CASH_ACCOUNT_FILTER_ID),
+        )
+        val p1 = deriveSpendingPresentation(state, bulk, categories, accounts, today = today, locale = Locale.ENGLISH)
+        val p2 = deriveSpendingPresentation(state, bulk, categories, accounts, today = today, locale = Locale.ENGLISH)
+        assertEquals(p1, p2)
+        assertTrue(p1.finalTransactions.isNotEmpty())
+        assertTrue(p1.finalTransactions.all { it.isSettlementRoundoff || !it.affectsWalletBalance || it.accountId <= 0L })
+
+        val opts = buildSpendingPeriodOptions(state, bulk, categories, accounts, today = today, locale = Locale.ENGLISH)
+        assertTrue(opts.any { it.filter == customRange && it.isSelected })
+        val steppedOpts = buildSpendingPeriodOptions(
+            state.copy(period = steppedWeek),
+            bulk,
+            categories,
+            accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+        )
+        assertTrue(steppedOpts.any { it.filter == steppedWeek && it.isSelected })
     }
 }

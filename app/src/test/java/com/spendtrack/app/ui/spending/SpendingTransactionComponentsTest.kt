@@ -1,6 +1,11 @@
 package com.spendtrack.app.ui.spending
 
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
+import com.spendtrack.app.data.local.SplitDetails
+import com.spendtrack.app.data.local.SplitMethod
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.testutil.TestFixtures
 import org.junit.Assert.assertEquals
@@ -56,5 +61,74 @@ class SpendingTransactionComponentsTest {
 
         val salary = CategoryEntity(id = 3L, name = "Salary", isIncomeCategory = true)
         assertEquals(SpendingCategoryVisualKey.SALARY, resolveCategoryVisualKey(salary, TestFixtures.tx(type = TransactionType.INCOME)))
+    }
+
+    @Test
+    fun sharedTransactionBadge_resolvesParticipantsGracefullyWithoutInventingNames() {
+        val singleTx = TestFixtures.tx(
+            id = 10L,
+            isShared = true,
+            mySharePaise = 400_00L,
+            sharedWith = "Person A",
+        )
+        assertEquals(listOf("Person A"), resolveSharedTransactionParticipants(singleTx))
+        assertEquals("Shared Transaction with Person A", formatSharedTransactionBadgeLabel(singleTx))
+
+        val multiTx = TestFixtures.tx(
+            id = 11L,
+            isShared = true,
+            mySharePaise = 300_00L,
+            sharedWith = " Person A , You , person a , Person B , Me , ",
+        )
+        assertEquals(listOf("Person A", "Person B"), resolveSharedTransactionParticipants(multiTx))
+        assertEquals("Shared Transaction with Person A, Person B", formatSharedTransactionBadgeLabel(multiTx))
+
+        val splitOnlyTx = TestFixtures.tx(
+            id = 12L,
+            isShared = true,
+            sharedWith = "",
+            splitDetails = SharedExpenseHelper.serialize(
+                SplitDetails(
+                    payer = "You",
+                    splitMethod = SplitMethod.EQUAL,
+                    participants = listOf("You", "Ananya", "Rohan"),
+                    shares = mapOf("You" to 300_00L, "Ananya" to 300_00L, "Rohan" to 300_00L),
+                ),
+            ),
+        )
+        assertEquals(listOf("Ananya", "Rohan"), resolveSharedTransactionParticipants(splitOnlyTx))
+        assertEquals("Shared Transaction with Ananya, Rohan", formatSharedTransactionBadgeLabel(splitOnlyTx))
+
+        val owedFallbackTx = TestFixtures.tx(id = 13L, isShared = true, sharedWith = "", splitDetails = "")
+        val owedRows = listOf(
+            OwedEntity(id = 1L, personName = "Vikram", amountPaise = 200_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 13L),
+            OwedEntity(id = 2L, personName = "Deleted Person", amountPaise = 100_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 13L, deletedAt = 12345L),
+            OwedEntity(id = 3L, personName = "Other Tx", amountPaise = 100_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 99L),
+        )
+        assertEquals(listOf("Vikram"), resolveSharedTransactionParticipants(owedFallbackTx, owedRows))
+        assertEquals("Shared Transaction with Vikram", formatSharedTransactionBadgeLabel(owedFallbackTx, owedRows))
+
+        val missingMetaTx = TestFixtures.tx(id = 14L, isShared = true, sharedWith = "", splitDetails = "")
+        assertEquals(emptyList<String>(), resolveSharedTransactionParticipants(missingMetaTx))
+        assertEquals("Shared Transaction", formatSharedTransactionBadgeLabel(missingMetaTx))
+
+        val longNamesTx = TestFixtures.tx(
+            id = 15L,
+            isShared = true,
+            sharedWith = "Alexandria Montgomery-Fitzgerald, Bartholomew Kensington",
+        )
+        assertEquals(
+            "Shared Transaction with Alexandria Montgomery-Fitzgerald, Bartholomew Kensington",
+            formatSharedTransactionBadgeLabel(longNamesTx),
+        )
+    }
+
+    @Test
+    fun periodOptionAmountFormatter_respectsPrivacyMaskingAndScopes() {
+        assertEquals("₹••••", formatPeriodOptionAmount(12_500_00L, SpendingKindMode.EXPENSE, amountsHidden = true))
+        assertEquals("₹••••", formatPeriodOptionAmount(-4_500_00L, SpendingKindMode.ALL, amountsHidden = true))
+        assertEquals("₹12,500.00", formatPeriodOptionAmount(12_500_00L, SpendingKindMode.EXPENSE, amountsHidden = false))
+        assertEquals("−₹4,500.00", formatPeriodOptionAmount(-4_500_00L, SpendingKindMode.ALL, amountsHidden = false))
+        assertEquals("+₹4,500.00", formatPeriodOptionAmount(4_500_00L, SpendingKindMode.ALL, amountsHidden = false))
     }
 }
