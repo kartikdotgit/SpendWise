@@ -114,7 +114,8 @@ import kotlin.math.abs
 private fun CreditCardBillAlertSection(
     pendingBills: List<PendingBill>,
     onPayCard: (PendingBill) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    amountsHidden: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
@@ -231,7 +232,7 @@ private fun CreditCardBillAlertSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = money(bill.statementAmountPaise),
+                                text = com.spendtrack.app.domain.formatMaskedMoney(bill.statementAmountPaise, amountsHidden),
                                 style = MaterialTheme.typography.titleLarge.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
@@ -512,7 +513,7 @@ private fun DashboardContent(
                 title = "Net Worth",
                 value = if (amountsHidden) "₹••••" else money(state.netWorthBreakdown.netWorthPaise),
                 sub = "",
-                trend = state.netWorthBreakdown.trend,
+                trend = if (amountsHidden) null else state.netWorthBreakdown.trend,
                 onClick = onOpenNetWorthBreakdown
             )
         }
@@ -526,21 +527,42 @@ private fun DashboardContent(
         }
         item {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric(if (isCurrentMonth) "This Month" else "Spending", if (amountsHidden) "₹••••" else money(state.monthSpendingPaise), Modifier.weight(1f).fillMaxHeight(), state.spendingTrend)
-                SmallMetric("Income", if (amountsHidden) "₹••••" else money(state.monthIncomePaise), Modifier.weight(1f).fillMaxHeight(), state.incomeTrend)
+                SmallMetric(
+                    if (isCurrentMonth) "This Month" else "Spending",
+                    if (amountsHidden) "₹••••" else money(state.monthSpendingPaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.spendingTrend,
+                )
+                SmallMetric(
+                    "Income",
+                    if (amountsHidden) "₹••••" else money(state.monthIncomePaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.incomeTrend,
+                )
             }
         }
         item {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric("Savings", if (amountsHidden) "₹••••" else money(state.availableSavingsPaise), Modifier.weight(1f).fillMaxHeight(), state.savingsTrend)
-                SmallMetric("Card Dues", if (amountsHidden) "₹••••" else money(state.cardDuesPaise), Modifier.weight(1f).fillMaxHeight(), state.cardDuesTrend)
+                SmallMetric(
+                    "Savings",
+                    if (amountsHidden) "₹••••" else money(state.availableSavingsPaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.savingsTrend,
+                )
+                SmallMetric(
+                    "Card Dues",
+                    if (amountsHidden) "₹••••" else money(state.cardDuesPaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.cardDuesTrend,
+                )
             }
         }
         if (state.pendingBills.isNotEmpty()) {
             item {
                 CreditCardBillAlertSection(
                     pendingBills = state.pendingBills,
-                    onPayCard = onPayCard
+                    onPayCard = onPayCard,
+                    amountsHidden = amountsHidden,
                 )
             }
         }
@@ -549,7 +571,8 @@ private fun DashboardContent(
                 transactions = state.allTransactions,
                 selectedMonth = selectedMonth,
                 precomputedSeries = state.dailySpendingSeries,
-                reducedMotion = reducedMotion
+                reducedMotion = reducedMotion,
+                amountsHidden = amountsHidden,
             )
         }
         item {
@@ -562,7 +585,7 @@ private fun DashboardContent(
             item { TopBudgetCategoriesEmptyCard() }
         } else {
             items(state.topBudgets, key = { "top_budget_${it.categoryId}" }) { item ->
-                TopBudgetCategoryCard(item)
+                TopBudgetCategoryCard(item, amountsHidden = amountsHidden)
             }
         }
         item {
@@ -586,7 +609,8 @@ private fun DashboardContent(
                     accounts = state.accounts,
                     categories = state.categories,
                     accountMap = state.accountMap,
-                    categoryMap = state.categoryMap
+                    categoryMap = state.categoryMap,
+                    amountsHidden = amountsHidden,
                 )
             }
         }

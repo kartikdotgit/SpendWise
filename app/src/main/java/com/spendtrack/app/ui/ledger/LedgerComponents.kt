@@ -618,12 +618,24 @@ private fun LoanCarouselCard(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = if (isSettled) colors.secondaryContainer else colors.primaryContainer,
+                        color = when {
+                            amountsHidden -> colors.surfaceContainerHighest
+                            isSettled -> colors.secondaryContainer
+                            else -> colors.primaryContainer
+                        },
                     ) {
                         Text(
-                            text = if (isSettled) "Settled" else "${(repaid * 100).toInt()}% Paid",
+                            text = when {
+                                amountsHidden -> "••% Paid"
+                                isSettled -> "Settled"
+                                else -> "${(repaid * 100).toInt()}% Paid"
+                            },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).tabular(),
-                            color = if (isSettled) colors.onSecondaryContainer else colors.onPrimaryContainer,
+                            color = when {
+                                amountsHidden -> colors.onSurfaceVariant
+                                isSettled -> colors.onSecondaryContainer
+                                else -> colors.onPrimaryContainer
+                            },
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             maxLines = 1,
                             softWrap = false,
@@ -666,9 +678,14 @@ private fun LoanCarouselCard(
             )
 
             ExpressiveWavyProgressBar(
-                progress = repaid,
-                color = colors.primary,
+                progress = if (amountsHidden) 0f else repaid,
+                color = if (amountsHidden) colors.onSurfaceVariant.copy(alpha = 0.45f) else colors.primary,
                 trackColor = colors.surfaceContainerHighest,
+                modifier = Modifier.semantics {
+                    if (amountsHidden) {
+                        stateDescription = "Loan repayment progress hidden"
+                    }
+                },
             )
 
             val footerContent: @Composable () -> Unit = {

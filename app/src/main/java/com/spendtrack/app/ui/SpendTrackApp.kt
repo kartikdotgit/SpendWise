@@ -1870,6 +1870,7 @@ fun TransactionCard(
     categoryMap: Map<Long, CategoryEntity>? = null,
     isHighlighted: Boolean = false,
     linkedSettlementPersonName: String? = null,
+    amountsHidden: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
@@ -1977,10 +1978,11 @@ fun TransactionCard(
                             .padding(end = 10.dp)
                     )
                     val absPaise = Math.abs(transaction.amountPaise)
+                    val maskedOrAmount = if (amountsHidden) com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK else money(absPaise)
                     val amountText = when {
-                        isTransfer -> money(absPaise)
-                        isIncome -> "+${money(absPaise)}"
-                        else -> "−${money(absPaise)}"
+                        isTransfer -> maskedOrAmount
+                        isIncome -> "+$maskedOrAmount"
+                        else -> "−$maskedOrAmount"
                     }
                     val amountColor = when {
                         isTransfer -> MaterialTheme.colorScheme.secondary

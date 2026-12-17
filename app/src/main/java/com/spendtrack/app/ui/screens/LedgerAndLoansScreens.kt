@@ -366,6 +366,7 @@ internal fun LoansOwed(
         SquareOffConfirmDialog(
             displayName = target.displayName,
             amountPaise = target.pendingOwedToMePaise,
+            amountsHidden = amountsHidden,
             onDismiss = { squaringOffSummary = null },
             onConfirm = {
                 onSquareOffPerson(target.normalizedName)
@@ -1052,6 +1053,7 @@ internal fun PersonLedgerDetailScreen(
         SquareOffConfirmDialog(
             displayName = summary.displayName,
             amountPaise = summary.pendingOwedToMePaise,
+            amountsHidden = amountsHidden,
             onDismiss = { confirmingSquareOff = false },
             onConfirm = {
                 onSquareOffPerson(summary.normalizedName)
@@ -1064,6 +1066,7 @@ internal fun PersonLedgerDetailScreen(
             displayName = summary.displayName,
             amountPaise = summary.netAmountPaise,
             isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
+            amountsHidden = amountsHidden,
             onDismiss = { confirmingQuickClose = false },
             onConfirm = {
                 onSettlePersonWithRoundOff(summary.normalizedName, 0L, null)
@@ -1172,12 +1175,14 @@ private fun QuickCloseConfirmDialog(
     displayName: String,
     amountPaise: Long,
     isIncoming: Boolean,
+    amountsHidden: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val entryTypeLabel = if (isIncoming) "Expense" else "Income"
     val previewNote = SettlementLedgerManager.buildZeroCashWriteOffNote(amountPaise, displayName)
     var confirmSubmitted by remember(displayName, amountPaise, isIncoming) { mutableStateOf(false) }
+    val displayAmt = formatLedgerAmount(amountPaise, amountsHidden)
     ExpressiveConfirmationDialog(
         title = "Round off & close balance?",
         confirmLabel = "Round off & Close",
@@ -1190,9 +1195,9 @@ private fun QuickCloseConfirmDialog(
         },
         isSubmitting = confirmSubmitted,
         message = if (isIncoming) {
-            "$displayName owes you ${money(amountPaise)}. Closing with ₹0 received will log:"
+            "$displayName owes you $displayAmt. Closing with ₹0 received will log:"
         } else {
-            "You owe $displayName ${money(amountPaise)}. Closing with ₹0 paid will log:"
+            "You owe $displayName $displayAmt. Closing with ₹0 paid will log:"
         },
         bodyContent = {
             Surface(
@@ -1205,16 +1210,18 @@ private fun QuickCloseConfirmDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "$entryTypeLabel ${money(amountPaise)} · ${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}",
+                        text = "$entryTypeLabel $displayAmt · ${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}",
                         style = MaterialTheme.typography.titleSmall.tabular(),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = previewNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (!amountsHidden) {
+                        Text(
+                            text = previewNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             Text(
@@ -1230,10 +1237,12 @@ private fun QuickCloseConfirmDialog(
 private fun SquareOffConfirmDialog(
     displayName: String,
     amountPaise: Long,
+    amountsHidden: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     var confirmSubmitted by remember(displayName, amountPaise) { mutableStateOf(false) }
+    val displayAmt = formatLedgerAmount(amountPaise, amountsHidden)
     ExpressiveConfirmationDialog(
         title = "Square off with $displayName?",
         confirmLabel = "Square Off",
@@ -1245,7 +1254,7 @@ private fun SquareOffConfirmDialog(
             }
         },
         isSubmitting = confirmSubmitted,
-        message = "You owe ${money(amountPaise)} and $displayName owes you ${money(amountPaise)}. " +
+        message = "You owe $displayAmt and $displayName owes you $displayAmt. " +
             "Squaring off will mark all pending entries for $displayName as settled with no bank transaction or balance change.",
     )
 }
@@ -1319,8 +1328,12 @@ internal fun SharedExpensesPeopleScreen(
     onCreate: (String) -> Unit,
     onRename: (Long, String) -> Unit,
     onSetActive: (Long, Boolean) -> Unit,
-    onDelete: (Long) -> Unit
+    onDelete: (Long) -> Unit,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     var name by remember { mutableStateOf("") }
     var managing by remember { mutableStateOf<PersonEntity?>(null) }
@@ -1420,7 +1433,7 @@ internal fun SharedExpensesPeopleScreen(
                             color = if (balance > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
                         ) {
                             Text(
-                                "${if (balance > 0) "Owed to you" else "You owe"}: ${money(abs(balance))}",
+                                "${if (balance > 0) "Owed to you" else "You owe"}: ${formatLedgerAmount(abs(balance), amountsHidden)}",
                                 style = MaterialTheme.typography.labelLarge.tabular(),
                                 color = if (balance > 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -1592,7 +1605,7 @@ private fun LoanHistoryDialog(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                "${(repaidRatio * 100).toInt()}% Paid",
+                                if (amountsHidden) "••% Paid" else "${(repaidRatio * 100).toInt()}% Paid",
                                 style = MaterialTheme.typography.labelMedium.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1712,7 +1725,9 @@ private fun LoanRepaySheet(
             onValueChange = { repayment = it },
             label = "Principal repayment",
             prefixText = "₹",
-            placeholder = if (loan.emiPaise > 0L) "EMI: ${formatPaiseInput(loan.emiPaise)}" else null,
+            placeholder = if (loan.emiPaise > 0L) {
+                if (amountsHidden) "EMI: ₹••••" else "EMI: ${formatPaiseInput(loan.emiPaise)}"
+            } else null,
             supportingText = if (invalidAmount) "Enter an amount greater than ₹0.00." else null,
             isError = invalidAmount,
             shape = LedgerInputShape,
@@ -2320,7 +2335,9 @@ private fun SettleBalanceBottomSheet(
     var accountMenuExpanded by remember { mutableStateOf(false) }
     val selectedAccount = eligibleAccounts.getOrNull(selectedAccountIndex)
 
-    var amountText by remember(itemKey) { mutableStateOf(formatPaiseInput(maxAmountPaise)) }
+    var amountText by remember(itemKey) {
+        mutableStateOf(if (amountsHidden) "" else formatPaiseInput(maxAmountPaise))
+    }
     var roundOffEnabled by remember(itemKey) { mutableStateOf(false) }
     var isSubmitting by remember(itemKey) { mutableStateOf(false) }
     val parsedEnteredPaise = parsePaise(amountText)
@@ -2351,17 +2368,17 @@ private fun SettleBalanceBottomSheet(
             linkedTransactionIds = linkedTransactionIds,
         )
     }
-    val filteredEligibleTransactions = remember(allEligibleTransactions, searchQuery, accountMap) {
+    val filteredEligibleTransactions = remember(allEligibleTransactions, searchQuery, accountMap, amountsHidden) {
         val q = searchQuery.trim()
         if (q.isBlank()) allEligibleTransactions
         else allEligibleTransactions.filter { candidate ->
             val tx = candidate.transaction
             val accName = accountMap[tx.accountId]?.name.orEmpty()
-            val formattedAmt = money(tx.amountPaise)
+            val formattedAmt = if (amountsHidden) "" else money(tx.amountPaise)
             val formattedDate = formatDdMmmYyyy(tx.dateEpochDay)
             tx.description.contains(q, ignoreCase = true) ||
                 accName.contains(q, ignoreCase = true) ||
-                formattedAmt.contains(q, ignoreCase = true) ||
+                (formattedAmt.isNotEmpty() && formattedAmt.contains(q, ignoreCase = true)) ||
                 formattedDate.contains(q, ignoreCase = true)
         }
     }
@@ -2408,7 +2425,7 @@ private fun SettleBalanceBottomSheet(
                     supportingText = if (invalidAmount) {
                         "Enter a valid amount greater than ₹0.00."
                     } else {
-                        "Exact pending balance: ${money(maxAmountPaise)}"
+                        "Exact pending balance: ${formatLedgerAmount(maxAmountPaise, amountsHidden)}"
                     },
                     isError = invalidAmount,
                     shape = LedgerInputShape,
@@ -2510,7 +2527,7 @@ private fun SettleBalanceBottomSheet(
                                         }
                                     }
                                     Text(
-                                        text = "Mark as fully settled (round off ${money(diffPaise)})",
+                                        text = "Mark as fully settled (round off ${formatLedgerAmount(diffPaise, amountsHidden)})",
                                         style = MaterialTheme.typography.titleSmall.tabular(),
                                         fontWeight = FontWeight.SemiBold,
                                         color = colors.onSurface,
@@ -2532,7 +2549,7 @@ private fun SettleBalanceBottomSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "Logs ${formatIndianTrimmedMoney(enteredPaise)} to $accountLabel + ${formatIndianTrimmedMoney(diffPaise)} $roundOffKind (${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}). Balance becomes ₹0.",
+                                        text = "Logs ${formatIndianTrimmedMoney(enteredPaise)} to $accountLabel + ${if (amountsHidden) com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK else formatIndianTrimmedMoney(diffPaise)} $roundOffKind (${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}). Balance becomes ₹0.",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = colors.onSurface,
                                         modifier = Modifier.padding(10.dp),
@@ -2556,7 +2573,7 @@ private fun SettleBalanceBottomSheet(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                             Text(
-                                                text = "Large difference (${money(diffPaise)}): verify you intend to write off this full balance rather than record a partial settlement.",
+                                                text = "Large difference (${formatLedgerAmount(diffPaise, amountsHidden)}): verify you intend to write off this full balance rather than record a partial settlement.",
                                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                                 color = colors.onErrorContainer,
                                             )
@@ -2619,10 +2636,10 @@ private fun SettleBalanceBottomSheet(
                     .defaultMinSize(minHeight = 52.dp),
             ) {
                 Text(
-                    if (differsFromPending && effectiveRoundOff) {
-                        "Confirm & Round off (${money(enteredPaise)})"
-                    } else {
-                        "Confirm (${money(enteredPaise)})"
+                    when {
+                        amountsHidden && amountText.isBlank() -> "Confirm"
+                        differsFromPending && effectiveRoundOff -> "Confirm & Round off (${money(enteredPaise)})"
+                        else -> "Confirm (${money(enteredPaise)})"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
@@ -2839,7 +2856,7 @@ private fun SettleBalanceBottomSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Warning: ${money(selectedCandidate.transaction.amountPaise)} exceeds the current owed balance of ${money(personOwedBalance)} by ${money(overPaise)}.",
+                            text = "Warning: ${formatLedgerAmount(selectedCandidate.transaction.amountPaise, amountsHidden)} exceeds the current owed balance of ${formatLedgerAmount(personOwedBalance, amountsHidden)} by ${formatLedgerAmount(overPaise, amountsHidden)}.",
                             style = MaterialTheme.typography.bodySmall.tabular(),
                             color = colors.onErrorContainer,
                         )
@@ -2865,7 +2882,7 @@ private fun SettleBalanceBottomSheet(
             ) {
                 Text(
                     if (selectedCandidate != null) {
-                        "Link & Settle ${money(selectedCandidate.transaction.amountPaise)}"
+                        "Link & Settle ${formatLedgerAmount(selectedCandidate.transaction.amountPaise, amountsHidden)}"
                     } else {
                         "Select a transaction to link"
                     },

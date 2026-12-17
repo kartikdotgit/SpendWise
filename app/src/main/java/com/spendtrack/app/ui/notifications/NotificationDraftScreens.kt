@@ -64,6 +64,7 @@ import com.spendtrack.app.ui.components.*
 import com.spendtrack.app.domain.EligibleSettlementPerson
 import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -216,7 +217,11 @@ fun TransactionDraftsScreen(
     bottomContentPadding: Dp = 0.dp,
     applySystemBarPadding: Boolean = true,
     showBackButton: Boolean = true,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
@@ -295,6 +300,7 @@ fun TransactionDraftsScreen(
                     fallbackAccount = fallbackAccount,
                     suggestedCategory = draft.suggestedCategoryId?.let { categoryMap[it] },
                     strongSettlementMatch = strongMatch,
+                    amountsHidden = amountsHidden,
                     onApprove = { linkPersonId ->
                         haptics.confirm()
                         onApprove(draft.id, linkPersonId)
@@ -338,6 +344,7 @@ private fun TransactionDraftCard(
     fallbackAccount: AccountEntity?,
     suggestedCategory: CategoryEntity?,
     strongSettlementMatch: EligibleSettlementPerson? = null,
+    amountsHidden: Boolean = false,
     onApprove: (Long?) -> Unit,
     onEdit: (Long?) -> Unit,
     onDismiss: () -> Unit,
@@ -374,9 +381,9 @@ private fun TransactionDraftCard(
         TransactionType.TRANSFER -> "Transfer"
     }
     val amountText = when (draft.type) {
-        TransactionType.INCOME -> "+${formatIndianMoney(draft.amountPaise)}"
-        TransactionType.TRANSFER -> formatIndianMoney(draft.amountPaise)
-        TransactionType.EXPENSE -> "−${formatIndianMoney(draft.amountPaise)}"
+        TransactionType.INCOME -> "+${formatMaskedMoney(draft.amountPaise, amountsHidden)}"
+        TransactionType.TRANSFER -> formatMaskedMoney(draft.amountPaise, amountsHidden)
+        TransactionType.EXPENSE -> "−${formatMaskedMoney(draft.amountPaise, amountsHidden)}"
     }
     val amountColor = when (draft.type) {
         TransactionType.INCOME -> colors.primary
@@ -648,7 +655,7 @@ private fun TransactionDraftCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Matches Personal Ledger: ${matchSummary.displayName} $directionHint ${formatIndianMoney(matchSummary.netAmountPaise)}",
+                            text = "Matches Personal Ledger: ${matchSummary.displayName} $directionHint ${formatMaskedMoney(matchSummary.netAmountPaise, amountsHidden)}",
                             style = MaterialTheme.typography.labelMedium.tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color = if (linkToSettlement) colors.onPrimaryContainer else colors.onSecondaryContainer
@@ -681,7 +688,7 @@ private fun TransactionDraftCard(
                         )
                         if (linkToSettlement && isOverSettled) {
                             Text(
-                                text = "Warning: ${formatIndianMoney(draft.amountPaise)} exceeds owed balance of ${formatIndianMoney(matchSummary.netAmountPaise)}",
+                                text = "Warning: ${formatMaskedMoney(draft.amountPaise, amountsHidden)} exceeds owed balance of ${formatMaskedMoney(matchSummary.netAmountPaise, amountsHidden)}",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = colors.error
                             )

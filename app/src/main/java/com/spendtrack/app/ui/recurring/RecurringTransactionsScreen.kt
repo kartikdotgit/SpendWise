@@ -39,7 +39,11 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatEpochDate
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.Instant
@@ -61,7 +65,11 @@ fun RecurringTransactionsScreen(
     bottomContentPadding: Dp = 16.dp,
     applyStatusBarPadding: Boolean = true,
     onSettings: (() -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Active, 1: Paused
     var editingSchedule by remember { mutableStateOf<RecurringTransactionEntity?>(null) }
@@ -215,7 +223,7 @@ fun RecurringTransactionsScreen(
                                 modifier = Modifier.weight(1f).padding(end = 10.dp)
                             )
                             Text(
-                                money(schedule.amountPaise),
+                                formatMaskedMoney(schedule.amountPaise, amountsHidden),
                                 style = MaterialTheme.typography.titleMedium.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = when (schedule.type) {

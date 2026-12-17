@@ -40,6 +40,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontSynthesis
@@ -170,6 +172,7 @@ fun SmoothLineAreaChart(
     reducedMotion: Boolean,
     modifier: Modifier = Modifier,
     chartHeight: Dp = 152.dp,
+    amountsHidden: Boolean = false,
 ) {
     if (values.isEmpty() || xLabels.size != values.size) return
 
@@ -221,12 +224,22 @@ fun SmoothLineAreaChart(
     val dashEffect = remember(density) {
         with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f) }
     }
-    val allZero = remember(values) { values.all { it <= 0L } }
-    val safeMax = remember(values, maxValuePaise) {
-        maxValuePaise.coerceAtLeast(values.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    val displayValues = remember(values, amountsHidden) {
+        if (amountsHidden) List(values.size) { 0L } else values
     }
-    val yLabels = remember(safeMax) {
-        listOf(safeMax, safeMax / 2L, 0L).map(SpendingChartsCalculator::formatCompactAxisMoney)
+    val allZero = remember(displayValues, amountsHidden) {
+        amountsHidden || displayValues.all { it <= 0L }
+    }
+    val safeMax = remember(displayValues, maxValuePaise, amountsHidden) {
+        if (amountsHidden) 1L
+        else maxValuePaise.coerceAtLeast(displayValues.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    }
+    val yLabels = remember(safeMax, amountsHidden) {
+        if (amountsHidden) {
+            listOf("••••", "••••", com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK)
+        } else {
+            listOf(safeMax, safeMax / 2L, 0L).map(SpendingChartsCalculator::formatCompactAxisMoney)
+        }
     }
 
 
@@ -239,7 +252,13 @@ fun SmoothLineAreaChart(
     val currentOnScrub by rememberUpdatedState(onScrubIndex)
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                if (amountsHidden) {
+                    stateDescription = "Chart amounts hidden"
+                }
+            },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
@@ -336,7 +355,7 @@ fun SmoothLineAreaChart(
                     val chartTop = 12.dp.toPx()
                     val baseline = size.height - 6.dp.toPx()
                     val plotHeight = (baseline - chartTop).coerceAtLeast(1f)
-                    val points = values.mapIndexed { index, value ->
+                    val points = displayValues.mapIndexed { index, value ->
                         val x = index * slotWidth + slotWidth / 2f
                         val fraction = (value.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
                         val y = (baseline - plotHeight * fraction * progress).coerceIn(chartTop, baseline)
@@ -350,6 +369,7 @@ fun SmoothLineAreaChart(
                     )
                     val lineStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     val yLevels = listOf(chartTop, chartTop + plotHeight / 2f, baseline)
+                    val resolvedLineColor = if (amountsHidden) colors.onSurfaceVariant.copy(alpha = 0.45f) else colors.primary
 
                     onDrawBehind {
                         yLevels.forEachIndexed { index, y ->
@@ -369,14 +389,14 @@ fun SmoothLineAreaChart(
 
                         if (points.size >= 2) {
                             if (!allZero) drawPath(areaPath, areaBrush)
-                            drawPath(linePath, if (allZero) colors.primary.copy(alpha = 0.5f) else colors.primary, style = lineStroke)
+                            drawPath(linePath, if (allZero) resolvedLineColor.copy(alpha = 0.5f) else resolvedLineColor, style = lineStroke)
                         }
                         drawLineAreaMarkers(
                             points = points,
-                            values = values,
+                            values = displayValues,
                             chartTop = chartTop,
                             baseline = baseline,
-                            lineColor = colors.primary,
+                            lineColor = resolvedLineColor,
                             surfaceColor = colors.surfaceContainer,
                             selectedIndex = validSelectedIndex,
                             anchorIndex = anchorIndex?.takeIf { it in values.indices },

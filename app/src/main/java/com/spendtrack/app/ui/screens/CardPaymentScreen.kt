@@ -38,11 +38,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -51,6 +54,7 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.domain.formatPaiseInput
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
@@ -67,7 +71,11 @@ internal fun CardPaymentScreen(
     initialAmountPaise: Long? = null,
     onBack: () -> Unit,
     onPay: (Long, Long, Long) -> Unit,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val cards = accounts.filter { it.isCreditCard && it.balancePaise > 0 }
     val sources = accounts.filterNot { it.isCreditCard || it.isSliceAtom }
@@ -138,7 +146,7 @@ internal fun CardPaymentScreen(
                 ExpressiveSelectionField(
                     label = "Credit card",
                     value = card?.name ?: "No card due",
-                    supportingText = card?.let { "Statement: ${money(statementAmountPaise)}" },
+                    supportingText = card?.let { "Statement: ${formatMaskedMoney(statementAmountPaise, amountsHidden)}" },
                     leadingIcon = Icons.Default.Payments,
                     leadingTint = MaterialTheme.colorScheme.error,
                     expanded = cardMenu,
@@ -152,7 +160,11 @@ internal fun CardPaymentScreen(
                             text = {
                                 Column {
                                     Text(item.name, fontWeight = FontWeight.Medium)
-                                    Text("Statement: ${money(billAmt)} · Total: ${money(item.balancePaise)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        "Statement: ${formatMaskedMoney(billAmt, amountsHidden)} · Total: ${formatMaskedMoney(item.balancePaise, amountsHidden)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             },
                             onClick = {
@@ -170,7 +182,7 @@ internal fun CardPaymentScreen(
                 ExpressiveSelectionField(
                     label = "Pay from",
                     value = source?.name ?: "No account",
-                    supportingText = source?.let { "Available: ${money(it.balancePaise)}" },
+                    supportingText = source?.let { "Available: ${formatMaskedMoney(it.balancePaise, amountsHidden)}" },
                     leadingIcon = Icons.Rounded.AccountBalance,
                     leadingTint = MaterialTheme.colorScheme.primary,
                     expanded = sourceMenu,
@@ -182,7 +194,7 @@ internal fun CardPaymentScreen(
                             text = {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(item.name)
-                                    Text(money(item.balancePaise), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(formatMaskedMoney(item.balancePaise, amountsHidden), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             },
                             onClick = {
@@ -227,7 +239,7 @@ internal fun CardPaymentScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    money(statementAmountPaise),
+                                    formatMaskedMoney(statementAmountPaise, amountsHidden),
                                     style = MaterialTheme.typography.headlineMedium.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.error
@@ -235,7 +247,7 @@ internal fun CardPaymentScreen(
                                 if (fullOutstandingPaise > statementAmountPaise) {
                                     val unbilled = fullOutstandingPaise - statementAmountPaise
                                     Text(
-                                        "Total card balance: ${money(fullOutstandingPaise)} (${money(unbilled)} unbilled post-statement charges)",
+                                        "Total card balance: ${formatMaskedMoney(fullOutstandingPaise, amountsHidden)} (${formatMaskedMoney(unbilled, amountsHidden)} unbilled post-statement charges)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -256,7 +268,7 @@ internal fun CardPaymentScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    money(fullOutstandingPaise),
+                                    formatMaskedMoney(fullOutstandingPaise, amountsHidden),
                                     style = MaterialTheme.typography.headlineMedium.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -306,8 +318,17 @@ internal fun CardPaymentScreen(
                 contentColor = MaterialTheme.colorScheme.onPrimary
             )
         ) {
+            val payLabel = when {
+                amountPaise <= 0 -> "Pay Bill"
+                amountsHidden && paymentMode != CardPaymentMode.CUSTOM -> when (paymentMode) {
+                    CardPaymentMode.STATEMENT -> "Pay Statement Bill"
+                    CardPaymentMode.FULL -> "Pay Full Balance"
+                    CardPaymentMode.CUSTOM -> "Pay ${money(amountPaise)}"
+                }
+                else -> "Pay ${money(amountPaise)}"
+            }
             Text(
-                if (amountPaise > 0) "Pay ${money(amountPaise)}" else "Pay Bill",
+                payLabel,
                 style = MaterialTheme.typography.titleMedium.tabular(),
                 fontWeight = FontWeight.SemiBold
             )

@@ -107,6 +107,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -127,9 +128,13 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -242,7 +247,11 @@ internal fun AnalyticsScreen(
     onSettings: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onOpenCategoryInSpending: ((Long) -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     LazyColumn(
         modifier = Modifier
@@ -284,6 +293,7 @@ internal fun AnalyticsScreen(
                 transactions = transactions,
                 categories = categories,
                 onApplyCategoryFilter = onOpenCategoryInSpending,
+                amountsHidden = amountsHidden,
             )
         }
     }
@@ -727,7 +737,7 @@ fun SpendingAnalyticsCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 AnimatedContent(
-                                    targetState = formatIndianMoney(displayAmount),
+                                    targetState = formatMaskedMoney(displayAmount, amountsHidden),
                                     transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                                     label = "SpendingPeriodTotalAmount",
                                 ) { targetMoney ->
@@ -807,6 +817,7 @@ fun SpendingAnalyticsCard(
                                 entranceAnimKey = animKey,
                                 reducedMotion = reducedMotion,
                                 chartHeight = 152.dp,
+                                amountsHidden = amountsHidden,
                             )
                         }
 
@@ -1271,10 +1282,10 @@ private fun CategoryBreakdownDonutSection(
             val wellClearance = 7.dp
             val preferredThickness = 21.dp
             // Budget for the total (the widest amount) so selection never resizes the ring.
-            val minimumDiameter = remember(totalAmountPaise, amountStyle, measurer, density) {
+            val minimumDiameter = remember(totalAmountPaise, amountStyle, measurer, density, amountsHidden) {
                 with(density) {
                     val width = measurer.measure(
-                        formatIndianMoney(totalAmountPaise),
+                        formatMaskedMoney(totalAmountPaise, amountsHidden),
                         style = amountStyle.copy(fontSize = 12.dp.toSp()),
                         softWrap = false,
                     ).size.width.toDp()
@@ -1297,23 +1308,42 @@ private fun CategoryBreakdownDonutSection(
             val safeRadius = (canvasSizeDp / 2 - safetyMarginDp - ringThicknessDp - wellClearance).coerceAtLeast(1.dp)
 
             val isEmptyState = splits.isEmpty() || totalAmountPaise <= 0L
-            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx) {
-                if (isEmptyState) emptyList()
-                else computeSquircleDonutArcs(
-                    splits = splits,
-                    innerRadiusPx = baseInnerRadiusPx,
-                    gapPx = gapPx,
-                )
+            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx, amountsHidden) {
+                if (isEmptyState) {
+                    emptyList()
+                } else {
+                    val arcSplits = if (amountsHidden) {
+                        splits.map { split ->
+                            split.copy(
+                                amountPaise = 100L,
+                                percentage = 100f / splits.size,
+                                percentageFormatted = "••%",
+                            )
+                        }
+                    } else {
+                        splits
+                    }
+                    computeSquircleDonutArcs(
+                        splits = arcSplits,
+                        innerRadiusPx = baseInnerRadiusPx,
+                        gapPx = gapPx,
+                    )
+                }
             }
 
-            val dominantSliceColor = arcs.firstOrNull()?.let { resolveCategoryColor(it.item.colorIndex, it.item.colorHex, palette) }
+            val dominantSliceColor = if (amountsHidden) {
+                null
+            } else {
+                arcs.firstOrNull()?.let { resolveCategoryColor(it.item.colorIndex, it.item.colorHex, palette) }
+            }
             val wellTopColor = MaterialTheme.colorScheme.surfaceContainerLow
             val wellBottomColor = MaterialTheme.colorScheme.surfaceContainerLowest
             val wellBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
             val ambientTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.22f)
             val emptyTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.52f)
             val animatedHaloTint by animateColorAsState(
-                targetValue = selectedColor ?: dominantSliceColor ?: MaterialTheme.colorScheme.primary,
+                targetValue = selectedColor ?: dominantSliceColor
+                    ?: if (amountsHidden) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary,
                 animationSpec = tween(
                     durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
                     easing = SpendTrackMotion.EaseOut,
@@ -1402,8 +1432,11 @@ private fun CategoryBreakdownDonutSection(
                 }
             }
             val donutA11yState = if (selectedItem != null) {
-                val selectedAmtText = if (amountsHidden) "hidden amount" else formatIndianMoney(selectedItem.amountPaise)
-                "Selected ${selectedItem.name}, $selectedAmtText, ${selectedItem.percentageFormatted}"
+                if (amountsHidden) {
+                    "Selected ${selectedItem.name}, hidden amount"
+                } else {
+                    "Selected ${selectedItem.name}, ${formatIndianMoney(selectedItem.amountPaise)}, ${selectedItem.percentageFormatted}"
+                }
             } else {
                 "No category selected"
             }
@@ -1463,8 +1496,13 @@ private fun CategoryBreakdownDonutSection(
                                         })
                                     }
                                     currentSplits.take(12).forEach { split ->
+                                        val actionLabel = if (amountsHidden) {
+                                            "Select ${split.name}"
+                                        } else {
+                                            "Select ${split.name}, ${split.percentageFormatted}"
+                                        }
                                         add(
-                                            CustomAccessibilityAction("Select ${split.name}, ${split.percentageFormatted}") {
+                                            CustomAccessibilityAction(actionLabel) {
                                                 currentOnSelectCategory(split.categoryId)
                                                 true
                                             },
@@ -1630,7 +1668,11 @@ private fun CategoryBreakdownDonutSection(
                     } else {
                         "Total Expense"
                     }
-                    val bottomPillStr = item?.percentageFormatted ?: state.compactScopeLabel
+                    val bottomPillStr = when {
+                        item == null -> state.compactScopeLabel
+                        state.amountsHidden -> "••%"
+                        else -> item.percentageFormatted
+                    }
 
                     // With radius r, the centred group is at most 1.26r high. At |y| <=
                     // 0.63r the chord is > 1.55r. Even with asymmetric label and badge
@@ -1763,7 +1805,7 @@ private fun CategoryBreakdownDonutSection(
                                     )
                                     Text(
                                         text = if (amountsHidden) {
-                                            "₹•••• · ${split.percentageFormatted}"
+                                            HIDDEN_AMOUNT_MASK
                                         } else {
                                             "${formatIndianMoney(split.amountPaise)} · ${split.percentageFormatted}"
                                         },

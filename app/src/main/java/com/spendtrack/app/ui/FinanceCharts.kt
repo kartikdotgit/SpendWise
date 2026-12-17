@@ -108,6 +108,7 @@ fun DailyTransactionBarChart(
     modifier: Modifier = Modifier,
     precomputedSeries: DailySpendingSeries? = null,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
+    amountsHidden: Boolean = false,
 ) {
     val chartData = precomputedSeries ?: remember(transactions, selectedMonth) {
         computeDailySpendingSeries(transactions, selectedMonth)
@@ -193,7 +194,7 @@ fun DailyTransactionBarChart(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AnimatedContent(
-                        targetState = formatIndianMoney(displayAmount),
+                        targetState = com.spendtrack.app.domain.formatMaskedMoney(displayAmount, amountsHidden),
                         transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                         label = "DailyChartAmount",
                     ) { targetMoney ->
@@ -278,6 +279,7 @@ fun DailyTransactionBarChart(
                     entranceAnimKey = animKey,
                     reducedMotion = reducedMotion,
                     chartHeight = 152.dp,
+                    amountsHidden = amountsHidden,
                 )
             }
         }

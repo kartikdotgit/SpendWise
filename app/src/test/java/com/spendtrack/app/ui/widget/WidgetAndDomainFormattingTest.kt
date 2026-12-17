@@ -3,6 +3,9 @@ package com.spendtrack.app.ui.widget
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.PendingTransactionStatus
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
+import com.spendtrack.app.domain.formatMaskedMoney
+import com.spendtrack.app.domain.formatMaskedTrimmedMoney
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
 import com.spendtrack.app.ui.TOP_LEVEL_PAGER_ROUTE
 import com.spendtrack.app.ui.TopLevelDestination
@@ -37,6 +40,19 @@ class WidgetAndDomainFormattingTest {
     @After
     fun tearDown() {
         ChartAnimationState.resetForTesting()
+    }
+
+    @Test
+    fun maskedFormatters_hideAmountsWhenRequested_andPreserveExactFormattingWhenVisible() {
+        assertEquals("₹••••", HIDDEN_AMOUNT_MASK)
+        assertEquals(HIDDEN_AMOUNT_MASK, formatMaskedMoney(8_76_543_21L, amountsHidden = true))
+        assertEquals(HIDDEN_AMOUNT_MASK, formatMaskedMoney(-54_321_10L, amountsHidden = true))
+        assertEquals("₹8,76,543.21", formatMaskedMoney(8_76_543_21L, amountsHidden = false))
+        assertEquals("−₹54,321.10", formatMaskedMoney(-54_321_10L, amountsHidden = false))
+
+        assertEquals(HIDDEN_AMOUNT_MASK, formatMaskedTrimmedMoney(12_345_00L, amountsHidden = true))
+        assertEquals("₹12,345", formatMaskedTrimmedMoney(12_345_00L, amountsHidden = false))
+        assertEquals("₹12,345.67", formatMaskedTrimmedMoney(12_345_67L, amountsHidden = false))
     }
 
     @Test

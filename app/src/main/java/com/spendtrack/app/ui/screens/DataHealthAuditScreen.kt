@@ -50,10 +50,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.data.repository.DataHealthReport
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.ui.FinanceViewModel
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -77,7 +81,11 @@ internal fun DataHealthAuditScreen(
     bottomContentPadding: Dp = 8.dp,
     applyStatusBarPadding: Boolean = true,
     onSettings: (() -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val scope = rememberCoroutineScope()
     val dateFmt = remember { DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH) }
@@ -219,7 +227,7 @@ internal fun DataHealthAuditScreen(
                                             statusMessage = buildString {
                                                 append("Repaired ${summary.totalRepairedItems} items: ")
                                                 val parts = listOfNotNull(
-                                                    summary.interestDaysBackfilled.takeIf { it > 0 }?.let { "$it interest days (+${money(summary.interestAddedPaise)})" },
+                                                    summary.interestDaysBackfilled.takeIf { it > 0 }?.let { "$it interest days (+${formatMaskedMoney(summary.interestAddedPaise, amountsHidden)})" },
                                                     summary.interestDatesAligned.takeIf { it > 0 }?.let { "$it date-shifted entries" },
                                                     summary.categoryMismatchesFixed.takeIf { it > 0 }?.let { "$it category mismatches" },
                                                     summary.orphanedCategoriesFixed.takeIf { it > 0 }?.let { "$it orphaned categories" },
@@ -314,20 +322,20 @@ internal fun DataHealthAuditScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Stored ${money(item.storedBalancePaise)} · Ledger ${money(item.ledgerNetPaise)} · Implied open ${money(item.impliedOpeningPaise)}",
+                                    text = "Stored ${formatMaskedMoney(item.storedBalancePaise, amountsHidden)} · Ledger ${formatMaskedMoney(item.ledgerNetPaise, amountsHidden)} · Implied open ${formatMaskedMoney(item.impliedOpeningPaise, amountsHidden)}",
                                     style = MaterialTheme.typography.bodySmall.tabular(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (item.missingInterestPaise > 0L) {
                                     Text(
-                                        text = "Missing daily interest: +${money(item.missingInterestPaise)}",
+                                        text = "Missing daily interest: +${formatMaskedMoney(item.missingInterestPaise, amountsHidden)}",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = MaterialTheme.colorScheme.error,
                                     )
                                 }
                                 if (item.unpairedCardPaymentPaise != 0L) {
                                     Text(
-                                        text = "Unpaired card payment delta: ${money(item.unpairedCardPaymentPaise)}",
+                                        text = "Unpaired card payment delta: ${formatMaskedMoney(item.unpairedCardPaymentPaise, amountsHidden)}",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -364,7 +372,7 @@ internal fun DataHealthAuditScreen(
                                         " (${issue.firstMissingDate.format(dateFmt)} to ${issue.lastMissingDate.format(dateFmt)})"
                                     } else ""
                                     Text(
-                                        text = "Missing ${issue.missingDaysCount} days$span · +${money(issue.missingInterestPaise)}",
+                                        text = "Missing ${issue.missingDaysCount} days$span · +${formatMaskedMoney(issue.missingInterestPaise, amountsHidden)}",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -403,7 +411,7 @@ internal fun DataHealthAuditScreen(
                                 "${it.name} (#${it.id}, ${if (it.isIncomeCategory) "Income" else "Expense"})"
                             } ?: "Re-categorize"
                             Text(
-                                text = "${mismatch.transaction.description} · $dateStr · ${money(mismatch.transaction.amountPaise)} -> remap '${mismatch.currentCategory.name}' (#${mismatch.currentCategory.id}) to $targetLabel",
+                                text = "${mismatch.transaction.description} · $dateStr · ${formatMaskedMoney(mismatch.transaction.amountPaise, amountsHidden)} -> remap '${mismatch.currentCategory.name}' (#${mismatch.currentCategory.id}) to $targetLabel",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.error,
                             )
@@ -480,7 +488,7 @@ internal fun DataHealthAuditScreen(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
-                                        text = "$payDate · ${money(cp.amountPaise)} · No matching transfer in ledger",
+                                        text = "$payDate · ${formatMaskedMoney(cp.amountPaise, amountsHidden)} · No matching transfer in ledger",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -498,7 +506,7 @@ internal fun DataHealthAuditScreen(
                                                     res.onSuccess { deleted ->
                                                         if (deleted) haptics.confirm() else haptics.click()
                                                         statusMessage = if (deleted) {
-                                                            "Deleted stale card payment #${cp.id} (${money(cp.amountPaise)} on $payDate)."
+                                                            "Deleted stale card payment #${cp.id} (${formatMaskedMoney(cp.amountPaise, amountsHidden)} on $payDate)."
                                                         } else {
                                                             "Card payment #${cp.id} was already removed."
                                                         }
@@ -529,7 +537,7 @@ internal fun DataHealthAuditScreen(
                                                         res.onSuccess { txId ->
                                                             if (txId != null) haptics.confirm() else haptics.click()
                                                             statusMessage = if (txId != null) {
-                                                                "Backfilled transfer #$txId for ${money(cp.amountPaise)} on $payDate."
+                                                                "Backfilled transfer #$txId for ${formatMaskedMoney(cp.amountPaise, amountsHidden)} on $payDate."
                                                             } else {
                                                                 "Card payment #${cp.id} was not found."
                                                             }
@@ -553,7 +561,7 @@ internal fun DataHealthAuditScreen(
                         }
                         currentReport.malformedOwedRows.forEach { malformed ->
                             Text(
-                                text = "Ledger '${malformed.owed.personName}' (#${malformed.owed.id}, ${money(malformed.owed.amountPaise)}): ${malformed.reason}",
+                                text = "Ledger '${malformed.owed.personName}' (#${malformed.owed.id}, ${formatMaskedMoney(malformed.owed.amountPaise, amountsHidden)}): ${malformed.reason}",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.error,
                             )

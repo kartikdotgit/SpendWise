@@ -44,7 +44,12 @@ import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatEpochDate
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.Instant
@@ -77,7 +82,11 @@ fun FixedDepositsScreen(
     applyStatusBarPadding: Boolean = true,
     onSettings: (() -> Unit)? = null,
     onFormVisibilityChange: (Boolean) -> Unit = {},
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     var isFormVisible by remember { mutableStateOf(false) }
     var editingFd by remember { mutableStateOf<FixedDepositEntity?>(null) }
@@ -96,6 +105,7 @@ fun FixedDepositsScreen(
         FixedDepositFormScreen(
             accounts = eligibleAccounts,
             initial = editingFd,
+            amountsHidden = amountsHidden,
             onBack = {
                 isFormVisible = false
                 editingFd = null
@@ -205,9 +215,9 @@ fun FixedDepositsScreen(
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Active principal", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(money(activePrincipalPaise), style = MaterialTheme.typography.titleLarge.tabular(), fontWeight = FontWeight.Bold)
+                            Text(formatMaskedMoney(activePrincipalPaise, amountsHidden), style = MaterialTheme.typography.titleLarge.tabular(), fontWeight = FontWeight.Bold)
                             Text(
-                                "${activeDeposits.size} Active · ${maturedDeposits.size} Matured · Maturity: ${formatMaturityAmount(activeMaturityPaise)}",
+                                "${activeDeposits.size} Active · ${maturedDeposits.size} Matured · Maturity: ${if (amountsHidden) HIDDEN_AMOUNT_MASK else formatMaturityAmount(activeMaturityPaise)}",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -321,7 +331,7 @@ fun FixedDepositsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1.25f)) {
                                 Text("Principal", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                Text(money(fd.principalPaise), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(formatMaskedMoney(fd.principalPaise, amountsHidden), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                             Column(modifier = Modifier.weight(0.95f)) {
                                 Text("Interest rate", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -330,7 +340,7 @@ fun FixedDepositsScreen(
                             }
                             Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
                                 Text("Maturity amount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, maxLines = 1)
-                                Text(formatMaturityAmount(fd.maturityAmountPaise), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End, maxLines = 1, softWrap = false)
+                                Text(if (amountsHidden) HIDDEN_AMOUNT_MASK else formatMaturityAmount(fd.maturityAmountPaise), style = MaterialTheme.typography.titleSmall.tabular(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -403,7 +413,8 @@ fun FixedDepositFormScreen(
     onBack: () -> Unit,
     onSave: (FixedDepositEntity) -> Unit,
     onDelete: ((FixedDepositEntity) -> Unit)? = null,
-    onMature: ((Long) -> Unit)? = null
+    onMature: ((Long) -> Unit)? = null,
+    amountsHidden: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val isEditing = initial != null
@@ -508,7 +519,7 @@ fun FixedDepositFormScreen(
             ExpressiveSelectionField(
                 label = "Linked account",
                 value = selectedAccount?.name ?: "Select account",
-                supportingText = selectedAccount?.let { "Available: ${money(availableBalance)}" },
+                supportingText = selectedAccount?.let { "Available: ${formatMaskedMoney(availableBalance, amountsHidden)}" },
                 expanded = accountMenuExpanded,
                 onClick = { if (!isMatured && accounts.isNotEmpty()) accountMenuExpanded = true }
             )
@@ -520,7 +531,7 @@ fun FixedDepositFormScreen(
                         account.balancePaise
                     }
                     DropdownMenuItem(
-                        text = { Text("${account.name} · ${money(accountAvail)}") },
+                        text = { Text("${account.name} · ${formatMaskedMoney(accountAvail, amountsHidden)}") },
                         onClick = {
                             haptics.selection()
                             accountIndex = index
@@ -573,7 +584,7 @@ fun FixedDepositFormScreen(
 
         if (!isBalanceSufficient && selectedAccount != null) {
             Text(
-                "Insufficient balance. Available: ${money(availableBalance)}",
+                "Insufficient balance. Available: ${formatMaskedMoney(availableBalance, amountsHidden)}",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -637,7 +648,7 @@ fun FixedDepositFormScreen(
         }
 
         OutlinedTextField(
-            value = formatMaturityAmount(calculatedMaturityAmountPaise),
+            value = if (amountsHidden) HIDDEN_AMOUNT_MASK else formatMaturityAmount(calculatedMaturityAmountPaise),
             onValueChange = {},
             label = { Text("Maturity amount") },
             shape = MaterialTheme.shapes.medium,
@@ -648,7 +659,7 @@ fun FixedDepositFormScreen(
             supportingText = {
                 val interestPaise = (calculatedMaturityAmountPaise - (principalPaise ?: 0L).coerceAtLeast(0L)).coerceAtLeast(0L)
                 Text(
-                    "Estimated interest: ${money(interestPaise)} · Compounded ${frequency.displayName.lowercase()}",
+                    "Estimated interest: ${formatMaskedMoney(interestPaise, amountsHidden)} · Compounded ${frequency.displayName.lowercase()}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
