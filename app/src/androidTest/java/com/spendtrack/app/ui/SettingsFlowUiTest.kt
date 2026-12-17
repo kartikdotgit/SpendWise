@@ -38,7 +38,6 @@ import com.spendtrack.app.ui.screens.AboutScreen
 import com.spendtrack.app.ui.screens.AppearanceScreen
 import com.spendtrack.app.ui.screens.RemindersScreen
 import com.spendtrack.app.ui.screens.Settings
-import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.SpendTrackTheme
 import org.junit.Assert.assertEquals
@@ -90,7 +89,6 @@ class SettingsFlowUiTest {
         val list = compose.onNodeWithTag("SettingsLazyColumn")
         val sectionHeaders = listOf(
             "Appearance & Personalisation",
-            "Navigation & Interactions",
             "Financial Preferences",
             "Notifications & Automation",
             "Security & Privacy",
@@ -101,6 +99,8 @@ class SettingsFlowUiTest {
             list.performScrollToNode(hasText(header))
             compose.onNodeWithText(header).assertIsDisplayed()
         }
+        compose.onNodeWithText("Navigation & Interactions").assertDoesNotExist()
+        compose.onNodeWithText("Navigation Bar & Tabs").assertDoesNotExist()
 
         // Scroll back to top filters & verify touch targets + search
         list.performScrollToNode(hasText("All"))
@@ -129,11 +129,9 @@ class SettingsFlowUiTest {
     }
 
     @Test
-    fun appearanceScreen_togglesThemeTrueBlackAndNavStyleAt360dpLargeFont() {
+    fun appearanceScreen_retainsThemeAndTrueBlack_withoutNavBarControlsAt360dpLargeFont() {
         var mode by mutableStateOf(AppThemeMode.DARK)
         var trueBlack by mutableStateOf(true)
-        var navStyle by mutableStateOf(AppNavBarStyle.FLOATING_PILL)
-        var navRoutes by mutableStateOf(defaultNavBarDestinationRoutes)
 
         compose.setContent {
             val baseDensity = LocalDensity.current
@@ -151,12 +149,8 @@ class SettingsFlowUiTest {
                             AppearanceScreen(
                                 themeMode = mode,
                                 trueBlack = trueBlack,
-                                navBarStyle = navStyle,
-                                navBarRoutes = navRoutes,
                                 onThemeModeChange = { mode = it },
                                 onTrueBlackChange = { trueBlack = it },
-                                onNavBarStyleChange = { navStyle = it },
-                                onNavBarRoutesChange = { navRoutes = it },
                                 onBack = {},
                             )
                         }
@@ -164,6 +158,11 @@ class SettingsFlowUiTest {
                 }
             }
         }
+
+        compose.onNodeWithText("Navigation bar").assertDoesNotExist()
+        compose.onNodeWithText("Floating pill").assertDoesNotExist()
+        compose.onNodeWithText("Material bar").assertDoesNotExist()
+        compose.onNodeWithText("Customize nav bar icons").assertDoesNotExist()
 
         val trueBlackSwitch = compose.onNode(
             SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch) and

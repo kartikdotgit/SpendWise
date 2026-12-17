@@ -4,19 +4,17 @@ import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.PendingTransactionStatus
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
-import com.spendtrack.app.ui.MAX_NAV_BAR_TABS
-import com.spendtrack.app.ui.MIN_NAV_BAR_TABS
 import com.spendtrack.app.ui.TOP_LEVEL_PAGER_ROUTE
 import com.spendtrack.app.ui.TopLevelDestination
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
-import com.spendtrack.app.ui.defaultNavBarDestinationRoutes
 import com.spendtrack.app.ui.destinationForRoute
+import com.spendtrack.app.ui.fixedNavBarDestinationRoutes
 import com.spendtrack.app.ui.isTopLevelTabRoute
-import com.spendtrack.app.ui.moveNavBarDestination
+import com.spendtrack.app.ui.normalizeNavBarDestinationRoutes
+import com.spendtrack.app.ui.normalizeRestoredRoute
 import com.spendtrack.app.ui.resolveNavBarDestinations
-import com.spendtrack.app.ui.sanitizeNavBarDestinationRoutes
-import com.spendtrack.app.ui.toggleNavBarDestination
+import com.spendtrack.app.ui.topLevelDestinations
 import com.spendtrack.app.ui.topLevelIndexForRoute
 import com.spendtrack.app.ui.topLevelRouteForIndex
 import com.spendtrack.app.widget.formatDraftAmount
@@ -77,55 +75,42 @@ class WidgetAndDomainFormattingTest {
     }
 
     @Test
-    fun navigationHelpers_sanitizeToggleMoveAndResolveTopLevelRoutes() {
-        // Empty/unknown inputs sanitize to home + defaults of length MIN_NAV_BAR_TABS (3)
-        val sanitizedEmpty = sanitizeNavBarDestinationRoutes(listOf("unknown", " ", TopLevelDestination.Spending.route))
-        assertEquals(MIN_NAV_BAR_TABS, sanitizedEmpty.size)
-        assertEquals(TopLevelDestination.Home.route, sanitizedEmpty.first())
-        assertTrue(TopLevelDestination.Spending.route in sanitizedEmpty)
-
-        // Caps at MAX_NAV_BAR_TABS (5) and deduplicates while anchoring Home first
-        val tooMany = listOf(
-            TopLevelDestination.Budgets.route,
-            TopLevelDestination.Accounts.route,
-            TopLevelDestination.Budgets.route,
-            TopLevelDestination.Analytics.route,
-            TopLevelDestination.Settings.route,
-            TopLevelDestination.Health.route,
+    fun navigationHelpers_enforceFixedTabsAndResolveTopLevelRoutes() {
+        val expected = listOf(
+            TopLevelDestination.Home.route,
+            TopLevelDestination.Spending.route,
+            TopLevelDestination.LoansOwed.route,
         )
-        val capped = sanitizeNavBarDestinationRoutes(tooMany)
-        assertEquals(MAX_NAV_BAR_TABS, capped.size)
-        assertEquals(TopLevelDestination.Home.route, capped.first())
-
-        val resolved = resolveNavBarDestinations(capped)
-        assertEquals(MAX_NAV_BAR_TABS, resolved.size)
+        assertEquals(expected, fixedNavBarDestinationRoutes)
+        assertEquals(expected, normalizeNavBarDestinationRoutes(listOf("unknown", " ", TopLevelDestination.Spending.route)))
+        assertEquals(
+            expected,
+            normalizeNavBarDestinationRoutes(
+                listOf(
+                    TopLevelDestination.Budgets.route,
+                    TopLevelDestination.Accounts.route,
+                    TopLevelDestination.Settings.route,
+                )
+            ),
+        )
+        assertEquals(topLevelDestinations, resolveNavBarDestinations(listOf("budgets", "drafts")))
         assertEquals(TopLevelDestination.Home, destinationForRoute("home"))
         assertNull(destinationForRoute("nonexistent"))
 
-        // Toggle protects anchored Home and respects MIN/MAX bounds
-        val current = defaultNavBarDestinationRoutes
-        assertEquals(current, toggleNavBarDestination(current, TopLevelDestination.Home.route))
-        assertEquals(current, toggleNavBarDestination(current, TopLevelDestination.Spending.route)) // already at MIN (3)
-
-        val added4 = toggleNavBarDestination(current, TopLevelDestination.Drafts.route)
-        assertEquals(4, added4.size)
-        val added5 = toggleNavBarDestination(added4, TopLevelDestination.Budgets.route)
-        assertEquals(MAX_NAV_BAR_TABS, added5.size)
-        // Refuses 6th tab
-        assertEquals(added5, toggleNavBarDestination(added5, TopLevelDestination.Accounts.route))
-
-        // Move cannot displace Home at index 0 and clamps cleanly within 1..lastIndex
-        val movedUp = moveNavBarDestination(added4, TopLevelDestination.Drafts.route, delta = -2)
-        assertEquals(TopLevelDestination.Home.route, movedUp[0])
-        assertEquals(TopLevelDestination.Drafts.route, movedUp[1])
-        assertEquals(movedUp, moveNavBarDestination(movedUp, TopLevelDestination.Home.route, delta = 1))
-
+        assertEquals(0, topLevelIndexForRoute("home"))
         assertEquals(1, topLevelIndexForRoute("spending"))
+        assertEquals(2, topLevelIndexForRoute("loans_owed"))
         assertNull(topLevelIndexForRoute("settings"))
+        assertNull(topLevelIndexForRoute("budgets"))
         assertEquals("home", topLevelRouteForIndex(-5))
         assertEquals("loans_owed", topLevelRouteForIndex(99))
         assertTrue(isTopLevelTabRoute("home"))
+        assertTrue(isTopLevelTabRoute("spending"))
+        assertTrue(isTopLevelTabRoute("loans_owed"))
         assertFalse(isTopLevelTabRoute("settings"))
+        assertFalse(isTopLevelTabRoute("budgets"))
+        assertEquals("settings", normalizeRestoredRoute("settings"))
+        assertEquals("home", normalizeRestoredRoute("analytics"))
     }
 
     @Test

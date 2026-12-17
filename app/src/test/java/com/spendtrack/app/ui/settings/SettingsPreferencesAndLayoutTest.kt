@@ -5,15 +5,17 @@ import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.UserProfile
 import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.reminders.ReminderLeadTimes
-import com.spendtrack.app.ui.MAX_NAV_BAR_TABS
-import com.spendtrack.app.ui.MIN_NAV_BAR_TABS
+import com.spendtrack.app.testutil.InMemorySharedPreferences
 import com.spendtrack.app.ui.TopLevelDestination
 import com.spendtrack.app.ui.components.expressiveSegmentShape
-import com.spendtrack.app.ui.moveNavBarDestination
-import com.spendtrack.app.ui.sanitizeNavBarDestinationRoutes
-import com.spendtrack.app.ui.theme.AppNavBarStyle
+import com.spendtrack.app.ui.fixedNavBarDestinationRoutes
+import com.spendtrack.app.ui.normalizeNavBarDestinationRoutes
+import com.spendtrack.app.ui.normalizeRestoredRoute
+import com.spendtrack.app.ui.resolveNavBarDestinations
+import com.spendtrack.app.ui.resolveSafeBackTarget
 import com.spendtrack.app.ui.theme.AppThemeMode
-import com.spendtrack.app.ui.toggleNavBarDestination
+import com.spendtrack.app.ui.theme.ThemePreferences
+import com.spendtrack.app.ui.topLevelDestinations
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,60 +23,84 @@ import org.junit.Test
 class SettingsPreferencesAndLayoutTest {
 
     @Test
-    fun sanitizeNavBarDestinationRoutes_keepsHomeAnchoredEnforcesBoundsAndDeduplicates() {
-        val sanitized = sanitizeNavBarDestinationRoutes(
-            listOf(
-                TopLevelDestination.Spending.route,
-                TopLevelDestination.Home.route,
-                TopLevelDestination.Spending.route,
-                "unknown_route",
-                TopLevelDestination.LoansOwed.route,
-                TopLevelDestination.Analytics.route,
-                TopLevelDestination.Budgets.route,
-                TopLevelDestination.Settings.route,
-            )
-        )
-        assertEquals(TopLevelDestination.Home.route, sanitized.first())
-        assertEquals(MAX_NAV_BAR_TABS, sanitized.size)
-        assertEquals(sanitized.distinct().size, sanitized.size)
-        assertTrue("unknown_route" !in sanitized)
-
-        val tooShort = sanitizeNavBarDestinationRoutes(listOf(TopLevelDestination.Home.route))
-        assertTrue(tooShort.size >= MIN_NAV_BAR_TABS)
-        assertEquals(TopLevelDestination.Home.route, tooShort.first())
-    }
-
-    @Test
-    fun toggleAndMoveNavBarDestination_preserveAnchorAndRespectLimits() {
-        val minList = listOf(
+    fun fixedNavigation_normalizesAllLegacyCustomRoutesToHomeSpendingLedger() {
+        val expectedRoutes = listOf(
             TopLevelDestination.Home.route,
             TopLevelDestination.Spending.route,
             TopLevelDestination.LoansOwed.route,
         )
+        assertEquals(expectedRoutes, fixedNavBarDestinationRoutes)
         assertEquals(
-            minList,
-            toggleNavBarDestination(minList, TopLevelDestination.Home.route),
-        )
-        assertEquals(
-            minList,
-            toggleNavBarDestination(minList, TopLevelDestination.Spending.route),
+            listOf(TopLevelDestination.Home, TopLevelDestination.Spending, TopLevelDestination.LoansOwed),
+            topLevelDestinations,
         )
 
-        val fourTabs = toggleNavBarDestination(minList, TopLevelDestination.Analytics.route)
-        assertEquals(4, fourTabs.size)
-        val movedUp = moveNavBarDestination(fourTabs, TopLevelDestination.Analytics.route, -2)
-        assertEquals(
-            listOf(
-                TopLevelDestination.Home.route,
-                TopLevelDestination.Analytics.route,
-                TopLevelDestination.Spending.route,
-                TopLevelDestination.LoansOwed.route,
-            ),
-            movedUp,
+        val legacyCustom = listOf(
+            TopLevelDestination.Budgets.route,
+            TopLevelDestination.Drafts.route,
+            TopLevelDestination.Analytics.route,
+            TopLevelDestination.Accounts.route,
+            TopLevelDestination.Settings.route,
         )
-        // Moving Home or pushing non-Home to index 0 must leave Home pinned first
-        assertEquals(movedUp, moveNavBarDestination(movedUp, TopLevelDestination.Home.route, +1))
-        assertEquals(movedUp, moveNavBarDestination(movedUp, TopLevelDestination.Analytics.route, -1))
+        assertEquals(expectedRoutes, normalizeNavBarDestinationRoutes(legacyCustom))
+        assertEquals(topLevelDestinations, resolveNavBarDestinations(legacyCustom))
+        assertEquals(expectedRoutes, normalizeNavBarDestinationRoutes(listOf("unknown_route")))
+        assertEquals(expectedRoutes, normalizeNavBarDestinationRoutes(emptyList()))
+    }
+
+    @Test
+    fun obsoleteNavigationPreferences_normalizeWithoutDestroyingUnrelatedSettings() {
+        val prefs = InMemorySharedPreferences()
+        prefs.edit()
+            .putString("theme_mode", AppThemeMode.DARK.name)
+            .putBoolean("true_black", true)
+            .putString(ThemePreferences.KEY_NAV_BAR_STYLE, "MATERIAL")
+            .putString(ThemePreferences.KEY_NAV_BAR_ITEMS, "home,budgets,drafts,accounts,settings")
+            .apply()
+
+        assertTrue(ThemePreferences.isFloatingPillNavigationActive(prefs))
+        assertEquals(fixedNavBarDestinationRoutes, ThemePreferences.navBarDestinationIds(prefs))
+        assertEquals(topLevelDestinations, ThemePreferences.navBarDestinations(prefs))
+
+        // Unrelated appearance preferences and legacy keys remain preserved (non-destructive).
+        assertEquals(AppThemeMode.DARK, ThemePreferences.mode(prefs))
+        assertTrue(ThemePreferences.isTrueBlackEnabled(prefs))
+        assertEquals("MATERIAL", prefs.getString(ThemePreferences.KEY_NAV_BAR_STYLE, null))
+        assertEquals(
+            "home,budgets,drafts,accounts,settings",
+            prefs.getString(ThemePreferences.KEY_NAV_BAR_ITEMS, null),
+        )
+
+        // Malformed or reordered legacy values also normalise cleanly.
+        assertTrue(ThemePreferences.normalizeNavBarStyleToFloatingPill("UNKNOWN_STYLE"))
+        assertEquals(
+            fixedNavBarDestinationRoutes,
+            ThemePreferences.parseNavBarDestinationIds("loans_owed,home,unknown"),
+        )
+    }
+
+    @Test
+    fun restoredRoutesAndBackTargets_fallBackSafelyForRetiredTabRoutes() {
+        assertEquals("home", normalizeRestoredRoute(null))
+        assertEquals("home", normalizeRestoredRoute(""))
+        assertEquals("home", normalizeRestoredRoute("home"))
+        assertEquals("spending", normalizeRestoredRoute("spending"))
+        assertEquals("loans_owed", normalizeRestoredRoute("loans_owed"))
+        assertEquals("settings", normalizeRestoredRoute("settings"))
+        assertEquals("accounts", normalizeRestoredRoute("accounts"))
+
+        // Legacy customizable tabs safely fall back to Home on restoration.
+        assertEquals("home", normalizeRestoredRoute("budgets"))
+        assertEquals("home", normalizeRestoredRoute("drafts"))
+        assertEquals("home", normalizeRestoredRoute("analytics"))
+        assertEquals("home", normalizeRestoredRoute("fixed_deposits"))
+        assertEquals("home", normalizeRestoredRoute("data_health"))
+
+        assertEquals("home", resolveSafeBackTarget("settings"))
+        assertEquals("home", resolveSafeBackTarget("budgets"))
+        assertEquals("spending", resolveSafeBackTarget("spending"))
+        assertEquals("loans_owed", resolveSafeBackTarget("loans_owed"))
+        assertEquals("accounts", resolveSafeBackTarget("accounts"))
     }
 
     @Test
@@ -98,6 +124,5 @@ class SettingsPreferencesAndLayoutTest {
         assertEquals("Local Profile", UserProfile(displayName = "").resolvedDisplayName)
         assertEquals("Meera Nair", UserProfile(displayName = "  Meera Nair ").resolvedDisplayName)
         assertEquals(3, AppThemeMode.entries.size)
-        assertEquals(2, AppNavBarStyle.entries.size)
     }
 }

@@ -59,7 +59,6 @@ import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Sync
@@ -124,10 +123,8 @@ import com.spendtrack.app.ui.components.expressiveSegmentShape
 import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
-import com.spendtrack.app.ui.theme.ThemePreferences
 
 private enum class SettingsFilterChip(val label: String) {
     ALL("All"),
@@ -413,8 +410,6 @@ internal fun Settings(
     onOpenLogin: () -> Unit = {},
     onOpenSignUp: () -> Unit = {},
     showBackButton: Boolean = true,
-    navBarStyle: AppNavBarStyle? = null,
-    navBarRoutes: List<String>? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
@@ -439,23 +434,17 @@ internal fun Settings(
     var remindersEnabled by remember {
         mutableStateOf(ReminderPreferences.isNotificationsEnabled(context))
     }
-    var persistedNavStyle by remember { mutableStateOf(ThemePreferences.navBarStyle(context)) }
-    var persistedNavRoutes by remember { mutableStateOf(ThemePreferences.navBarDestinationIds(context)) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
                 autoDraftEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(context)
                 remindersEnabled = ReminderPreferences.isNotificationsEnabled(context)
-                persistedNavStyle = ThemePreferences.navBarStyle(context)
-                persistedNavRoutes = ThemePreferences.navBarDestinationIds(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val resolvedNavStyle = navBarStyle ?: persistedNavStyle
-    val resolvedNavRoutes = navBarRoutes ?: persistedNavRoutes
 
     val appVersion = remember(context) {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
@@ -508,11 +497,6 @@ internal fun Settings(
         "Display Name & Identity",
         userProfile.resolvedDisplayName,
         "profile personalisation",
-    )
-    val showNavigationRow = matches(
-        "Navigation Bar & Tabs",
-        "${resolvedNavStyle.label} floating pill material bar tabs shortcuts",
-        "interactions",
     )
 
     val showAccountsHero = matches("Accounts", "Bank accounts, wallets & cards", "default account financial")
@@ -593,7 +577,6 @@ internal fun Settings(
     val isBackupChip = isAll || effectiveChip == SettingsFilterChip.BACKUP_SYNC
 
     val hasAppearanceSection = isPreferencesChip && (showAppearanceRow || showDisplayNameRow)
-    val hasNavigationSection = isPreferencesChip && showNavigationRow
     val hasFinancialSection = isFinancialChip && (showAccountsHero || showCategoriesHero || showFdBanner || utilityItems.isNotEmpty())
     val hasNotificationsSection = isPreferencesChip && (showAutoDraftRow || showRemindersRow)
     val hasSecuritySection = isPreferencesChip && (showBiometricRow || showHideAmountsRow)
@@ -773,7 +756,6 @@ internal fun Settings(
 
         if (!showHeroCard &&
             !hasAppearanceSection &&
-            !hasNavigationSection &&
             !hasFinancialSection &&
             !hasNotificationsSection &&
             !hasSecuritySection &&
@@ -1092,30 +1074,7 @@ internal fun Settings(
                 }
             }
 
-            // 2. Navigation and interactions
-            if (hasNavigationSection) {
-                item(key = "header_navigation") {
-                    ExpressiveSettingsSectionHeader("Navigation & Interactions")
-                }
-                item(key = "group_navigation") {
-                    ExpressiveSettingsGroupCard {
-                        ExpressiveSettingsRow(
-                            title = "Navigation Bar & Tabs",
-                            sub = "${resolvedNavStyle.label} · ${resolvedNavRoutes.size} pinned tabs",
-                            icon = Icons.Outlined.ViewCarousel,
-                            iconContainerColor = colors.tertiaryContainer,
-                            iconTintColor = colors.onTertiaryContainer,
-                            shape = expressiveSegmentShape(0, 1),
-                            trailing = {
-                                ExpressiveCountBadge("${resolvedNavRoutes.size} tabs")
-                            },
-                            onClick = { haptics.click(); onAppearance() },
-                        )
-                    }
-                }
-            }
-
-            // 3. Financial preferences
+            // 2. Financial preferences
             if (hasFinancialSection) {
                 item(key = "header_financial") {
                     ExpressiveSettingsSectionHeader("Financial Preferences")
