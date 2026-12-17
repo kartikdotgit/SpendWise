@@ -78,45 +78,51 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
         fixedDeposits: List<FixedDepositEntity> = emptyList(),
     ): List<AccountEntity> {
-        val settlementTxIds = settlementAllocations
-            .filter { it.affectedAccountBalance }
-            .mapTo(HashSet()) { it.settlementTransactionId }
-        val postComparisonTxns = transactions.filter {
-            it.dateEpochDay > compareCutoffEpoch && affectsAccountBalance(it, settlementTxIds)
+        val settlementTxIds = if (settlementAllocations.isEmpty()) {
+            emptySet()
+        } else {
+            HashSet<Long>(settlementAllocations.size * 2).apply {
+                for (alloc in settlementAllocations) {
+                    if (alloc.affectedAccountBalance) add(alloc.settlementTransactionId)
+                }
+            }
         }
         val hasPostComparisonFds = fixedDeposits.any {
             (!it.isExisting && it.startDateEpochDay > compareCutoffEpoch) ||
                 (it.status == FixedDepositStatus.MATURED && it.maturityDateEpochDay > compareCutoffEpoch)
         }
-        if (postComparisonTxns.isEmpty() && !hasPostComparisonFds) return accounts
+        if (accounts.isEmpty()) return accounts
 
-        return accounts.map { acc ->
-            var historicalBalance = acc.balancePaise
-            for (tx in postComparisonTxns) {
-                if (acc.isCreditCard) {
-                    if (tx.accountId == acc.id) {
-                        when (tx.type) {
-                            TransactionType.EXPENSE -> historicalBalance -= tx.amountPaise
-                            TransactionType.INCOME -> historicalBalance += tx.amountPaise
-                            TransactionType.TRANSFER -> historicalBalance -= tx.amountPaise
-                        }
-                    }
-                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
-                        historicalBalance += tx.amountPaise
-                    }
-                } else {
-                    if (tx.accountId == acc.id) {
-                        when (tx.type) {
-                            TransactionType.EXPENSE -> historicalBalance += tx.amountPaise
-                            TransactionType.INCOME -> historicalBalance -= tx.amountPaise
-                            TransactionType.TRANSFER -> historicalBalance += tx.amountPaise
-                        }
-                    }
-                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
-                        historicalBalance -= tx.amountPaise
-                    }
+        val indexByAccountId = HashMap<Long, Int>(accounts.size * 2)
+        for (i in accounts.indices) {
+            indexByAccountId[accounts[i].id] = i
+        }
+        // Positive cashDelta follows non-credit-card sign (+exp, -inc, +transferOut, -transferIn); credit cards negate it.
+        val cashSignDelta = LongArray(accounts.size)
+        var anyPostComparisonTx = false
+        for (tx in transactions) {
+            if (tx.dateEpochDay <= compareCutoffEpoch || !affectsAccountBalance(tx, settlementTxIds)) continue
+            anyPostComparisonTx = true
+            val srcIdx = indexByAccountId[tx.accountId]
+            if (srcIdx != null) {
+                cashSignDelta[srcIdx] += when (tx.type) {
+                    TransactionType.EXPENSE -> tx.amountPaise
+                    TransactionType.INCOME -> -tx.amountPaise
+                    TransactionType.TRANSFER -> tx.amountPaise
                 }
             }
+            if (tx.type == TransactionType.TRANSFER) {
+                val dstId = tx.destinationAccountId
+                val dstIdx = if (dstId != null) indexByAccountId[dstId] else null
+                if (dstIdx != null) {
+                    cashSignDelta[dstIdx] -= tx.amountPaise
+                }
+            }
+        }
+        if (!anyPostComparisonTx && !hasPostComparisonFds) return accounts
+
+        return accounts.mapIndexed { idx, acc ->
+            var historicalBalance = acc.balancePaise + if (acc.isCreditCard) -cashSignDelta[idx] else cashSignDelta[idx]
             if (!acc.isCreditCard) {
                 for (fd in fixedDeposits) {
                     if (fd.linkedAccountId != acc.id) continue
@@ -317,6 +323,21 @@ object NetWorthCalculator {
         return adjustedLoans to (adjustedLoans.sumOf { it.currentOutstandingPaise } + unattributedRepaid)
     }
 
+    private fun collectNeededSourceTxIds(
+        owed: List<OwedEntity>,
+        allocatedTxIds: Set<Long>,
+    ): Set<Long> {
+        if (owed.isEmpty() || allocatedTxIds.isEmpty()) return emptySet()
+        var needed: HashSet<Long>? = null
+        for (entry in owed) {
+            val srcId = entry.sourceTransactionId
+            if (!entry.isSettlement && entry.linkedTransactionId == null && srcId != null && srcId in allocatedTxIds) {
+                (needed ?: HashSet<Long>().also { needed = it }).add(srcId)
+            }
+        }
+        return needed ?: emptySet()
+    }
+
     private fun reconstructNetOwedAtCutoff(
         liveNetOwedPaise: Long,
         transactions: List<TransactionEntity>,
@@ -324,19 +345,26 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity>,
         cutoffEpoch: Long,
     ): Long {
-        val txMap = transactions.associateBy { it.id }
-        val allocatedTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        val allocatedTxIds = if (settlementAllocations.isEmpty()) {
+            emptySet()
+        } else {
+            settlementAllocations.mapTo(HashSet(settlementAllocations.size * 2)) { it.settlementTransactionId }
+        }
+        val neededSourceTxIds = collectNeededSourceTxIds(owed, allocatedTxIds)
+        val sourceEpochById = if (neededSourceTxIds.isEmpty()) null else HashMap<Long, Long>(neededSourceTxIds.size * 2)
 
-        val sharedOwedCreatedAfterCutoff = transactions.sumOf { tx ->
-            if (tx.dateEpochDay <= cutoffEpoch ||
-                tx.type != TransactionType.EXPENSE ||
-                !tx.isShared ||
-                tx.isExcludedFromCalculations ||
-                tx.id in allocatedTxIds
+        var sharedOwedCreatedAfterCutoff = 0L
+        for (tx in transactions) {
+            if (sourceEpochById != null && tx.id in neededSourceTxIds) {
+                sourceEpochById[tx.id] = tx.dateEpochDay
+            }
+            if (tx.dateEpochDay > cutoffEpoch &&
+                tx.type == TransactionType.EXPENSE &&
+                tx.isShared &&
+                !tx.isExcludedFromCalculations &&
+                tx.id !in allocatedTxIds
             ) {
-                0L
-            } else {
-                estimateNetOwedCreatedBySharedExpense(tx)
+                sharedOwedCreatedAfterCutoff += estimateNetOwedCreatedBySharedExpense(tx)
             }
         }
         val carryOverOwedCreatedAfterCutoff = owed.sumOf { entry ->
@@ -344,7 +372,7 @@ object NetWorthCalculator {
             if (entry.isSettlement || entry.linkedTransactionId != null || srcId == null || srcId !in allocatedTxIds) {
                 0L
             } else {
-                val effectiveEpoch = txMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
+                val effectiveEpoch = sourceEpochById?.get(srcId) ?: entry.dateEpochDay ?: 0L
                 if (effectiveEpoch <= cutoffEpoch) {
                     0L
                 } else {
@@ -388,8 +416,13 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity>,
         cutoffEpoch: Long,
     ): List<PersonLedgerSummary> {
-        val txMap = transactions.associateBy { it.id }
-        val allocatedTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        val allocatedTxIds = if (settlementAllocations.isEmpty()) {
+            emptySet()
+        } else {
+            settlementAllocations.mapTo(HashSet(settlementAllocations.size * 2)) { it.settlementTransactionId }
+        }
+        val neededSourceTxIds = collectNeededSourceTxIds(owed, allocatedTxIds)
+        val sourceEpochById = if (neededSourceTxIds.isEmpty()) null else HashMap<Long, Long>(neededSourceTxIds.size * 2)
         val deltaByKey = HashMap<String, Long>()
         val displayNameByKey = HashMap<String, String>()
 
@@ -403,6 +436,9 @@ object NetWorthCalculator {
         }
 
         for (tx in transactions) {
+            if (sourceEpochById != null && tx.id in neededSourceTxIds) {
+                sourceEpochById[tx.id] = tx.dateEpochDay
+            }
             if (tx.dateEpochDay <= cutoffEpoch ||
                 tx.type != TransactionType.EXPENSE ||
                 !tx.isShared ||
@@ -416,7 +452,7 @@ object NetWorthCalculator {
         for (entry in owed) {
             val srcId = entry.sourceTransactionId
             if (entry.isSettlement || entry.linkedTransactionId != null || srcId == null || srcId !in allocatedTxIds) continue
-            val effectiveEpoch = txMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
+            val effectiveEpoch = sourceEpochById?.get(srcId) ?: entry.dateEpochDay ?: 0L
             if (effectiveEpoch <= cutoffEpoch) continue
             val createdPaise = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise + entry.repaidAmountPaise
             val createdDelta = if (entry.direction == OwedDirection.OWED_TO_ME) createdPaise else -createdPaise

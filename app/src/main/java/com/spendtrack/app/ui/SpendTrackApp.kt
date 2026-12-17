@@ -1790,60 +1790,138 @@ private fun NavBarDestinationIcon(
     }
 }
 
+private fun hasLegacyTier2SettlementPrefix(description: String, type: TransactionType): Boolean {
+    var start = 0
+    val len = description.length
+    while (start < len && description[start] <= ' ') start++
+    if (start >= len) return false
+    return when (type) {
+        TransactionType.INCOME ->
+            description.startsWith("Net Settlement from ", startIndex = start, ignoreCase = true) ||
+                description.startsWith("Settlement from ", startIndex = start, ignoreCase = true)
+        TransactionType.EXPENSE ->
+            description.startsWith("Net Settlement to ", startIndex = start, ignoreCase = true) ||
+                description.startsWith("Settlement to ", startIndex = start, ignoreCase = true)
+        TransactionType.TRANSFER -> false
+    }
+}
+
 internal fun resolveLinkedSettlementPersonByTxId(
     owed: List<OwedEntity>,
     settlementAllocations: List<SettlementAllocationEntity>,
     transactions: List<TransactionEntity> = emptyList(),
     people: List<PersonEntity> = emptyList(),
 ): Map<Long, String> = buildMap {
-    val activeAllocations = settlementAllocations.filter { it.deletedAt == null }
-    val activeOwed = owed.filter { it.deletedAt == null }
-    val activePeople = people.filter { it.deletedAt == null }
-
-    activeAllocations.forEach { alloc ->
+    var blockedTxIds: HashSet<Long>? = null
+    for (alloc in settlementAllocations) {
+        if (alloc.deletedAt != null) continue
         if (alloc.personName.isNotBlank()) {
             putIfAbsent(alloc.settlementTransactionId, alloc.personName)
+        } else {
+            (blockedTxIds ?: HashSet<Long>().also { blockedTxIds = it }).add(alloc.settlementTransactionId)
         }
     }
-    activeOwed.forEach { entry ->
-        val txId = entry.linkedTransactionId ?: return@forEach
-        if (entry.personName.isNotBlank()) {
-            putIfAbsent(txId, entry.personName)
-        }
-    }
-    if (transactions.isNotEmpty()) {
-        val allocsByTxId = activeAllocations.groupBy { it.settlementTransactionId }
-        val owedByLinkedTxId = activeOwed
-            .filter { it.linkedTransactionId != null }
-            .associateBy { it.linkedTransactionId!! }
-        transactions.forEach { tx ->
-            if (tx.id !in this) {
-                val fallback = LegacySettlementFallbackResolver.resolve(
-                    tx = tx,
-                    allocationsForTx = allocsByTxId[tx.id].orEmpty(),
-                    linkedOwedForTx = owedByLinkedTxId[tx.id],
-                    owed = activeOwed,
-                    people = activePeople,
-                    normalizePersonName = PersonalLedgerCalculator::normalizePersonKey,
-                )
-                if (fallback != null && fallback.personName.isNotBlank()) {
-                    putIfAbsent(tx.id, fallback.personName)
-                }
+
+    var hasSettledOwedToMe = false
+    var hasSettledIOwe = false
+    var settledSourceIds: HashSet<Long>? = null
+    for (entry in owed) {
+        if (entry.deletedAt != null) continue
+        val txId = entry.linkedTransactionId
+        if (txId != null) {
+            if (entry.personName.isNotBlank()) {
+                putIfAbsent(txId, entry.personName)
+            } else {
+                (blockedTxIds ?: HashSet<Long>().also { blockedTxIds = it }).add(txId)
             }
         }
+        if (!entry.isSettlement && entry.repaidAmountPaise > 0L) {
+            if (entry.direction == OwedDirection.OWED_TO_ME) {
+                hasSettledOwedToMe = true
+            } else {
+                hasSettledIOwe = true
+            }
+            val srcId = entry.sourceTransactionId
+            if (srcId != null) {
+                (settledSourceIds ?: HashSet<Long>().also { settledSourceIds = it }).add(srcId)
+            }
+        }
+    }
 
+    if (transactions.isEmpty()) return@buildMap
+
+    val canResolveFallback = hasSettledOwedToMe || hasSettledIOwe
+    var lazyActiveOwed: List<OwedEntity>? = null
+    var lazyActivePeople: List<PersonEntity>? = null
+    var lazySettledOwedBySource: HashMap<Long, MutableList<OwedEntity>>? = null
+    var groupTxs: ArrayList<TransactionEntity>? = null
+
+    for (tx in transactions) {
+        if (!tx.settlementGroupId.isNullOrBlank()) {
+            (groupTxs ?: ArrayList<TransactionEntity>().also { groupTxs = it }).add(tx)
+        }
+        if (!canResolveFallback) continue
+        if (tx.id in this || blockedTxIds?.contains(tx.id) == true) continue
+        if (!tx.isExcludedFromCalculations || tx.isLoanRepayment || tx.isSettlementRoundoff || tx.amountPaise <= 0L) {
+            continue
+        }
+        val expectedMatchesSettled = when (tx.type) {
+            TransactionType.INCOME -> hasSettledOwedToMe
+            TransactionType.EXPENSE -> hasSettledIOwe
+            TransactionType.TRANSFER -> false
+        }
+        if (!expectedMatchesSettled) continue
+
+        val srcId = tx.originalExpenseId
+        val maybeTier1 = srcId != null && settledSourceIds?.contains(srcId) == true
+        val maybeTier2 = hasLegacyTier2SettlementPrefix(tx.description, tx.type)
+        if (!maybeTier1 && !maybeTier2) continue
+
+        val activeOwed = lazyActiveOwed ?: owed.filter { it.deletedAt == null }.also { lazyActiveOwed = it }
+        val activePeople = lazyActivePeople ?: people.filter { it.deletedAt == null }.also { lazyActivePeople = it }
+        val narrowedOwed = if (maybeTier1 && !maybeTier2 && srcId != null) {
+            val map = lazySettledOwedBySource ?: HashMap<Long, MutableList<OwedEntity>>().also { map ->
+                for (entry in activeOwed) {
+                    val sId = entry.sourceTransactionId
+                    if (!entry.isSettlement && sId != null && entry.repaidAmountPaise > 0L) {
+                        map.getOrPut(sId) { ArrayList(2) }.add(entry)
+                    }
+                }
+                lazySettledOwedBySource = map
+            }
+            map[srcId].orEmpty()
+        } else {
+            activeOwed
+        }
+
+        val fallback = LegacySettlementFallbackResolver.resolve(
+            tx = tx,
+            allocationsForTx = emptyList(),
+            linkedOwedForTx = null,
+            owed = narrowedOwed,
+            people = activePeople,
+            normalizePersonName = PersonalLedgerCalculator::normalizePersonKey,
+        )
+        if (fallback != null && fallback.personName.isNotBlank()) {
+            putIfAbsent(tx.id, fallback.personName)
+        }
+    }
+
+    val grouped = groupTxs
+    if (!grouped.isNullOrEmpty() && isNotEmpty()) {
         val personByGroup = HashMap<String, String>()
-        transactions.forEach { tx ->
-            val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach
+        for (tx in grouped) {
+            val groupId = tx.settlementGroupId!!
             val resolvedPerson = this[tx.id]
             if (!resolvedPerson.isNullOrBlank()) {
                 personByGroup.putIfAbsent(groupId, resolvedPerson)
             }
         }
-        transactions.forEach { tx ->
-            val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach
-            val groupPerson = personByGroup[groupId] ?: return@forEach
-            putIfAbsent(tx.id, groupPerson)
+        if (personByGroup.isNotEmpty()) {
+            for (tx in grouped) {
+                val groupPerson = personByGroup[tx.settlementGroupId!!] ?: continue
+                putIfAbsent(tx.id, groupPerson)
+            }
         }
     }
 }

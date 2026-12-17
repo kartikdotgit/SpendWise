@@ -73,14 +73,22 @@ fun computeDailySpendingSeries(
             (6 downTo 0).map { lastDay.minusDays(it.toLong()) }
         }
     }
-    val epochDayToAmount = HashMap<Long, Long>()
-    val dateSet = dates.mapTo(HashSet()) { it.toEpochDay() }
-    for (t in transactions) {
-        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-            epochDayToAmount[t.dateEpochDay] = (epochDayToAmount[t.dateEpochDay] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
+    val values: List<Long>
+    if (dates.isEmpty()) {
+        values = emptyList()
+    } else {
+        val startEpoch = dates.first().toEpochDay()
+        val numDays = dates.size
+        val bucketTotals = LongArray(numDays)
+        for (t in transactions) {
+            if (t.type != TransactionType.EXPENSE || t.isExcludedFromCalculations) continue
+            val dayOffset = t.dateEpochDay - startEpoch
+            if (dayOffset in 0 until numDays) {
+                bucketTotals[dayOffset.toInt()] += (t.mySharePaise ?: t.amountPaise)
+            }
         }
+        values = bucketTotals.asList()
     }
-    val values = dates.map { date -> epochDayToAmount[date.toEpochDay()] ?: 0L }
     val maxValue = max(values.maxOrNull() ?: 0L, 1L)
     val totalPaise = values.sum()
     val dailyAveragePaise = if (values.isNotEmpty() && totalPaise > 0L) {
