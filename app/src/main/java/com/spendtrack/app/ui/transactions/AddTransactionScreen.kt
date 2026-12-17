@@ -797,12 +797,21 @@ fun AddTransactionScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .clickable { haptics.selection(); shared = !shared }
+                            .toggleable(
+                                value = shared,
+                                role = Role.Checkbox,
+                                onValueChange = { next ->
+                                    haptics.selection()
+                                    shared = next
+                                },
+                            )
                             .padding(vertical = 4.dp)
                     ) {
-                        Checkbox(checked = shared, onCheckedChange = { haptics.selection(); shared = it })
+                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            Checkbox(checked = shared, onCheckedChange = null)
+                        }
                         Spacer(Modifier.width(8.dp))
-                        Text("Shared expense", style = MaterialTheme.typography.bodyLarge)
+                        Text("Is Shared?", style = MaterialTheme.typography.bodyLarge)
                     }
                     AnimatedVisibility(
                         visible = shared,
@@ -934,7 +943,7 @@ fun AddTransactionScreen(
 
         if (canMakeRecurring && !isRoundOffTx) {
             TransactionToggleCard(
-                title = "Make Recurring",
+                title = "Is Recurring?",
                 description = if (isSettlementLinked) {
                     "Disabled while linked to a settlement"
                 } else {
@@ -1718,15 +1727,24 @@ private fun ExcludeFromCalculationsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
-                .clickable { haptics.selection(); onToggle(!checked) }
+                .toggleable(
+                    value = checked,
+                    role = Role.Checkbox,
+                    onValueChange = { next ->
+                        haptics.selection()
+                        onToggle(next)
+                    },
+                )
                 .padding(vertical = 4.dp)
         ) {
-            Checkbox(
-                checked = checked,
-                onCheckedChange = { haptics.selection(); onToggle(it) }
-            )
+            Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = null
+                )
+            }
             Spacer(Modifier.width(8.dp))
-            Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
+            Text("Is Excluded?", style = MaterialTheme.typography.bodyLarge)
         }
         if (isSettlementLinked && checked) {
             Text(

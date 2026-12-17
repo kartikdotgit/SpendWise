@@ -10,12 +10,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -124,6 +130,21 @@ class AddEditTransactionUiTest {
         compose.onNodeWithText("Category", useUnmergedTree = true).performScrollTo().performClick()
         compose.onNode(hasAnyAncestor(isPopup()) and hasText("Dining Out")).performClick()
         compose.onNodeWithText("Dining Out").assertIsDisplayed()
+
+        // Add Transaction controls use Phase 2.7 labels with accessible roles & checked-state semantics
+        val isSharedNode = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox) and hasText("Is Shared?"),
+        )
+        isSharedNode.performScrollTo().assertIsDisplayed().assertIsOff().assertHeightIsAtLeast(48.dp)
+        val isExcludedNode = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox) and hasText("Is Excluded?"),
+        )
+        isExcludedNode.performScrollTo().assertIsDisplayed().assertIsOff().assertHeightIsAtLeast(48.dp)
+        val isRecurringNode = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch) and hasText("Is Recurring?"),
+        )
+        isRecurringNode.performScrollTo().assertIsDisplayed().assertIsOff().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Automatically creates transactions on schedule").performScrollTo().assertIsDisplayed()
 
         // Switch to Income -> shows "Credit to" and keeps "Save Transaction"
         compose.onNodeWithText("Income").performScrollTo().performClick()
@@ -250,17 +271,29 @@ class AddEditTransactionUiTest {
         compose.onNodeWithText("Edit Transaction").assertIsDisplayed()
         compose.onNodeWithText("Save Changes").performScrollTo().assertIsDisplayed().assertIsEnabled()
 
-        // Enable Shared expense and verify Equal & Custom split validation
-        compose.onNodeWithText("Shared expense").performScrollTo().performClick()
+        // Enable Is Shared? and verify Equal & Custom split validation
+        val editSharedNode = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox) and hasText("Is Shared?"),
+        )
+        editSharedNode.performScrollTo().assertIsOff().performClick()
+        editSharedNode.assertIsOn()
         compose.onNodeWithText("Calculated Shares (2 people):").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Custom Split").performScrollTo().performClick()
         compose.onNode(hasSetTextAction() and hasText("You's share (₹)")).performScrollTo().performTextInput("1000")
         compose.onNode(hasSetTextAction() and hasText("Vikram's share (₹)")).performScrollTo().performTextInput("480")
         compose.onNodeWithText("Shares must equal the transaction amount.").assertDoesNotExist()
 
-        // Toggle Exclude and Make Recurring
-        compose.onNodeWithText("Exclude from calculations").performScrollTo().performClick()
-        compose.onNodeWithText("Make Recurring").performScrollTo().performClick()
+        // Toggle Is Excluded? and Is Recurring?
+        val editExcludedNode = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox) and hasText("Is Excluded?"),
+        )
+        editExcludedNode.performScrollTo().assertIsOff().performClick()
+        editExcludedNode.assertIsOn()
+        val editRecurringNode = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch) and hasText("Is Recurring?"),
+        )
+        editRecurringNode.performScrollTo().assertIsOff().performClick()
+        editRecurringNode.assertIsOn()
         compose.onNodeWithText("Set End Date").performScrollTo().performClick()
         compose.onNodeWithText("End Date", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
 

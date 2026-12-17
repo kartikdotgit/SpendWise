@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlin.math.abs
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.StandardCategories
 import com.spendtrack.app.ui.animation.LocalReducedMotion
@@ -268,5 +269,135 @@ class CategoriesFlowUiTest {
                 assertTrue(resolved.getLineRight(lineIdx) <= resolved.size.width + 1f)
             }
         }
+    }
+
+    @Test
+    fun categoryDialogs_ordinaryAndProtectedAlignmentAcrossThemesAnd200FontScale() {
+        val protectedCategory = CategoryEntity(
+            id = 900L,
+            name = "Net Settlement Round-off",
+            isIncomeCategory = false,
+            isSystemCategory = true,
+            isSystemFallback = true,
+        )
+        val editableIncomeCategory = CategoryEntity(
+            id = 901L,
+            name = "Consulting Income",
+            isIncomeCategory = true,
+            recordAsIncome = true,
+        )
+        val categoriesState = mutableStateOf(listOf(editableIncomeCategory, protectedCategory))
+        val darkState = mutableStateOf(false)
+        val oledState = mutableStateOf(false)
+        val fontScaleState = mutableStateOf(1.0f)
+
+        compose.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalReducedMotion provides true,
+                LocalDensity provides Density(baseDensity.density, fontScaleState.value),
+            ) {
+                SpendTrackTheme(
+                    darkTheme = darkState.value,
+                    dynamicColor = false,
+                    trueBlack = oledState.value,
+                ) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
+                            CategoriesScreen(
+                                categories = categoriesState.value,
+                                onBack = {},
+                                onAdd = { _, _, _ -> },
+                                onUpdate = {},
+                                onDelete = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val themeAndScaleMatrix = listOf(
+            Triple(false, false, 1.0f), // Light 100%
+            Triple(true, false, 1.5f),  // Dark 150%
+            Triple(true, true, 2.0f),   // OLED 200%
+        )
+        for ((dark, oled, scale) in themeAndScaleMatrix) {
+            compose.runOnIdle {
+                darkState.value = dark
+                oledState.value = oled
+                fontScaleState.value = scale
+            }
+            compose.waitForIdle()
+
+            // Verify Add Category sheet Record as income alignment
+            compose.onNodeWithTag("CategoriesAddFab").performClick()
+            compose.onNodeWithTag("AddCategorySheet").assertIsDisplayed()
+            compose.onNodeWithText("Income").performClick()
+            val addRecordRow = compose.onNodeWithTag("AddCategoryRecordAsIncomeRow")
+            addRecordRow.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            val addTitleBounds = compose.onNodeWithText("Record as income", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val addSupportBounds = compose.onNodeWithText(
+                "Count towards monthly income (turn off for returns or refunds)",
+                useUnmergedTree = true,
+            ).getUnclippedBoundsInRoot()
+            assertTrue(
+                "Supporting text left (${addSupportBounds.left}) must align with label (${addTitleBounds.left})",
+                abs(addTitleBounds.left.value - addSupportBounds.left.value) <= 1f,
+            )
+            compose.onNodeWithContentDescription("Cancel").performClick()
+
+            // Verify ordinary Income category Manage dialog alignment across all 3 rows + supporting text
+            compose.onNodeWithTag("CategoriesTabIncome").performClick()
+            compose.onNodeWithTag("CategoryDeckCard_901").performClick()
+            compose.onNodeWithText("Manage category").assertIsDisplayed()
+            compose.onNodeWithTag("ManageCategoryIncomeRow").assertHeightIsAtLeast(48.dp)
+            compose.onNodeWithTag("ManageCategoryRecordAsIncomeRow").assertHeightIsAtLeast(48.dp)
+            compose.onNodeWithTag("ManageCategoryDisableRow").assertHeightIsAtLeast(48.dp)
+            val incomeLabelBounds = compose.onNodeWithText("Income category", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val recordLabelBounds = compose.onNodeWithText("Record as income", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val recordSupportBounds = compose.onNodeWithText(
+                "Count towards monthly income (turn off for returns or refunds)",
+                useUnmergedTree = true,
+            ).getUnclippedBoundsInRoot()
+            val disableLabelBounds = compose.onNodeWithText(
+                "Disable category (hide from new transactions)",
+                useUnmergedTree = true,
+            ).getUnclippedBoundsInRoot()
+            assertTrue(abs(incomeLabelBounds.left.value - recordLabelBounds.left.value) <= 1f)
+            assertTrue(abs(recordLabelBounds.left.value - recordSupportBounds.left.value) <= 1f)
+            assertTrue(abs(incomeLabelBounds.left.value - disableLabelBounds.left.value) <= 1f)
+            compose.onNodeWithText("Cancel").performClick()
+        }
+
+        // Verify protected system category dialog (disabled controls + aligned checkboxes & explanatory text)
+        compose.runOnIdle {
+            categoriesState.value = listOf(
+                protectedCategory.copy(isIncomeCategory = true, recordAsIncome = true),
+            )
+        }
+        compose.onNodeWithTag("CategoryDeckCard_900").performClick()
+        compose.onNodeWithText("Manage category").assertIsDisplayed()
+        compose.onNodeWithTag("ManageCategoryIncomeRow").assertIsNotEnabled()
+        compose.onNodeWithTag("ManageCategoryRecordAsIncomeRow").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithTag("ManageCategoryDisableRow").assertIsNotEnabled()
+        val sysIncomeBounds = compose.onNodeWithText("Income category", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val sysRecordBounds = compose.onNodeWithText("Record as income", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val sysSupportBounds = compose.onNodeWithText(
+            "Count towards monthly income (turn off for returns or refunds)",
+            useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot()
+        val sysDisableBounds = compose.onNodeWithText(
+            "Disable category (hide from new transactions)",
+            useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot()
+        assertTrue(abs(sysIncomeBounds.left.value - sysRecordBounds.left.value) <= 1f)
+        assertTrue(abs(sysRecordBounds.left.value - sysSupportBounds.left.value) <= 1f)
+        assertTrue(abs(sysIncomeBounds.left.value - sysDisableBounds.left.value) <= 1f)
+        val protectedText = compose.onNodeWithTag("ManageCategoryExplanatoryText")
+        protectedText.assertIsDisplayed()
+        val protectedBounds = protectedText.getUnclippedBoundsInRoot()
+        assertTrue("Protected note fits 360dp at 200%", protectedBounds.right <= 360.dp)
+        compose.onNodeWithText("Done").performClick()
     }
 }

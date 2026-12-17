@@ -904,7 +904,6 @@ internal fun CategoriesScreen(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SpendTrackTonalConnectedSelector(
                     options = listOf(false, true),
@@ -913,6 +912,7 @@ internal fun CategoriesScreen(
                     label = { if (it) "Income" else "Expense" },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(12.dp))
                 SpendTrackTonalTextField(
                     value = addName,
                     onValueChange = { addName = it },
@@ -925,32 +925,14 @@ internal fun CategoriesScreen(
                     enter = SpendTrackMotion.expandEnter(reducedMotion),
                     exit = SpendTrackMotion.expandExit(reducedMotion),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .toggleable(
-                                value = addRecordAsIncome,
-                                role = Role.Checkbox,
-                                onValueChange = { next ->
-                                    haptics.selection()
-                                    addRecordAsIncome = next
-                                },
-                            )
-                            .padding(vertical = 4.dp),
-                    ) {
-                        Checkbox(checked = addRecordAsIncome, onCheckedChange = null)
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("Record as income", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Count towards monthly income (turn off for returns or refunds)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    CategoryCheckboxOptionRow(
+                        label = "Record as income",
+                        checked = addRecordAsIncome,
+                        onCheckedChange = { addRecordAsIncome = it },
+                        supportingText = "Count towards monthly income (turn off for returns or refunds)",
+                        testTag = "AddCategoryRecordAsIncomeRow",
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
             }
             Button(
@@ -981,6 +963,77 @@ internal fun CategoriesScreen(
             onSave = { updated -> onUpdate(updated); managing = null },
             onDelete = { onDelete(it); managing = null },
         )
+    }
+}
+
+@Composable
+private fun CategoryCheckboxOptionRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    supportingText: String? = null,
+    testTag: String? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = rememberSpendTrackHaptics()
+    val firstLineHeightDp = with(LocalDensity.current) {
+        MaterialTheme.typography.bodyMedium.lineHeight.toDp()
+    }
+    val checkboxTopOffset = ((firstLineHeightDp - 24.dp) / 2f).coerceAtLeast(0.dp)
+    val textTopOffset = ((24.dp - firstLineHeightDp) / 2f).coerceAtLeast(0.dp)
+    val labelColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.6f)
+    val supportingColor = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.7f)
+    Row(
+        verticalAlignment = Alignment.Top,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = { next ->
+                    haptics.selection()
+                    onCheckedChange(next)
+                },
+            )
+            .padding(vertical = 12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = checkboxTopOffset)
+                .size(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = textTopOffset),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = labelColor,
+            )
+            if (!supportingText.isNullOrBlank()) {
+                Text(
+                    text = supportingText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = supportingColor,
+                )
+            }
+        }
     }
 }
 
@@ -2133,7 +2186,11 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text("Manage category", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { if (!isSystemProtected) name = it },
@@ -2141,82 +2198,49 @@ private fun CategoryManageDialog(category: CategoryEntity, onDismiss: () -> Unit
                     enabled = !isSystemProtected,
                     label = { Text("Category name") },
                     shape = MaterialTheme.shapes.medium,
-                    singleLine = true
+                    singleLine = true,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .toggleable(
-                            value = income,
-                            enabled = !isSystemProtected,
-                            role = Role.Checkbox,
-                            onValueChange = { next ->
-                                haptics.selection()
-                                income = next
-                            },
-                        ),
-                ) {
-                    Checkbox(checked = income, onCheckedChange = null, enabled = !isSystemProtected)
-                    Text("Income category")
-                }
+                Spacer(Modifier.height(8.dp))
+                CategoryCheckboxOptionRow(
+                    label = "Income category",
+                    checked = income,
+                    onCheckedChange = { income = it },
+                    enabled = !isSystemProtected,
+                    testTag = "ManageCategoryIncomeRow",
+                )
                 AnimatedVisibility(
                     visible = income,
                     enter = SpendTrackMotion.expandEnter(reducedMotion),
                     exit = SpendTrackMotion.expandExit(reducedMotion),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .toggleable(
-                                value = recordAsIncome,
-                                enabled = !isSystemProtected,
-                                role = Role.Checkbox,
-                                onValueChange = { next ->
-                                    haptics.selection()
-                                    recordAsIncome = next
-                                },
-                            )
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Checkbox(checked = recordAsIncome, onCheckedChange = null, enabled = !isSystemProtected)
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("Record as income", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Count towards monthly income (turn off for returns or refunds)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    CategoryCheckboxOptionRow(
+                        label = "Record as income",
+                        checked = recordAsIncome,
+                        onCheckedChange = { recordAsIncome = it },
+                        enabled = !isSystemProtected,
+                        supportingText = "Count towards monthly income (turn off for returns or refunds)",
+                        testTag = "ManageCategoryRecordAsIncomeRow",
+                    )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                CategoryCheckboxOptionRow(
+                    label = "Disable category (hide from new transactions)",
+                    checked = disabled,
+                    onCheckedChange = { disabled = it },
+                    enabled = !isSystemProtected,
+                    testTag = "ManageCategoryDisableRow",
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (isSystemProtected) {
+                        "System category used automatically for settlement round-offs and cannot be deleted."
+                    } else {
+                        "Default categories and categories used by transactions or budgets cannot be deleted."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .toggleable(
-                            value = disabled,
-                            enabled = !isSystemProtected,
-                            role = Role.Checkbox,
-                            onValueChange = { next ->
-                                haptics.selection()
-                                disabled = next
-                            },
-                        ),
-                ) {
-                    Checkbox(checked = disabled, onCheckedChange = null, enabled = !isSystemProtected)
-                    Text("Disable category (hide from new transactions)")
-                }
-                Text(
-                    if (isSystemProtected) "System category used automatically for settlement round-offs and cannot be deleted."
-                    else "Default categories and categories used by transactions or budgets cannot be deleted.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        .testTag("ManageCategoryExplanatoryText"),
                 )
             }
         },
