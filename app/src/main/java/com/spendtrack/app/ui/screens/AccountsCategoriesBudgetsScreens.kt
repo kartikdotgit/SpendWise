@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -102,6 +103,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -663,7 +665,7 @@ internal fun CategoriesScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            item(key = "categories_header") {
+            item(key = "categories_header", contentType = "categories_header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -731,7 +733,7 @@ internal fun CategoriesScreen(
                 }
             }
             if (visibleCategories.isEmpty()) {
-                item(key = "categories_empty") {
+                item(key = "categories_empty", contentType = "categories_empty") {
                     ExpressiveEmptyStateCard(
                         title = if (showIncomeTab) "No Income Categories" else "No Expense Categories",
                         message = "Tap + to add a custom ${if (showIncomeTab) "income" else "expense"} category.",
@@ -745,6 +747,7 @@ internal fun CategoriesScreen(
                 itemsIndexed(
                     items = visibleCategories,
                     key = { _, category -> "category_${category.id}" },
+                    contentType = { _, _ -> "category_deck_card" },
                 ) { index, category ->
                     CategoryConnectedDeckCard(
                         category = category,
@@ -1193,6 +1196,9 @@ private fun CategoryMorphBackButton(
     }
 }
 
+private val CategoryEditIdleShape = RoundedCornerShape(19.dp)
+private val CategoryEditPressedShape = RoundedCornerShape(12.dp)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CategoryConnectedDeckCard(
@@ -1207,27 +1213,40 @@ private fun CategoryConnectedDeckCard(
     val isDark = colors.background.luminance() < 0.5f
     val cardInteraction = remember { MutableInteractionSource() }
     val isPressed by cardInteraction.collectIsPressedAsState()
-    val targetRadii = resolveCategoryDeckRadii(
-        index = index,
-        count = totalCount,
-        isPressed = isPressed && !reducedMotion,
+    val pressProgress by animateFloatAsState(
+        targetValue = if (isPressed && !reducedMotion) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "DeckCardPress",
     )
-    val cornerSpec = if (reducedMotion) snap<Dp>() else MaterialTheme.motionScheme.fastSpatialSpec()
-    val topStart by animateDpAsState(targetRadii.topStart, animationSpec = cornerSpec, label = "DeckTopStart")
-    val topEnd by animateDpAsState(targetRadii.topEnd, animationSpec = cornerSpec, label = "DeckTopEnd")
-    val bottomStart by animateDpAsState(targetRadii.bottomStart, animationSpec = cornerSpec, label = "DeckBottomStart")
-    val bottomEnd by animateDpAsState(targetRadii.bottomEnd, animationSpec = cornerSpec, label = "DeckBottomEnd")
-    val shape = RoundedCornerShape(
-        topStart = topStart,
-        topEnd = topEnd,
-        bottomStart = bottomStart,
-        bottomEnd = bottomEnd,
-    )
-    val containerColor by animateColorAsState(
-        targetValue = if (isPressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
-        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationPress, easing = SpendTrackMotion.EaseOut),
-        label = "DeckCardColor",
-    )
+    val idleShape = remember(index, totalCount) {
+        val radii = resolveCategoryDeckRadii(index = index, count = totalCount, isPressed = false)
+        RoundedCornerShape(
+            topStart = radii.topStart,
+            topEnd = radii.topEnd,
+            bottomStart = radii.bottomStart,
+            bottomEnd = radii.bottomEnd,
+        )
+    }
+    val shape = when {
+        pressProgress <= 0.001f -> idleShape
+        else -> {
+            val idleRadii = resolveCategoryDeckRadii(index = index, count = totalCount, isPressed = false)
+            val pressedRadii = resolveCategoryDeckRadii(index = index, count = totalCount, isPressed = true)
+            RoundedCornerShape(
+                topStart = idleRadii.topStart + (pressedRadii.topStart - idleRadii.topStart) * pressProgress,
+                topEnd = idleRadii.topEnd + (pressedRadii.topEnd - idleRadii.topEnd) * pressProgress,
+                bottomStart = idleRadii.bottomStart + (pressedRadii.bottomStart - idleRadii.bottomStart) * pressProgress,
+                bottomEnd = idleRadii.bottomEnd + (pressedRadii.bottomEnd - idleRadii.bottomEnd) * pressProgress,
+            )
+        }
+    }
+    val containerColor = if (isPressed && reducedMotion) {
+        colors.surfaceContainerHigh
+    } else if (pressProgress <= 0.001f) {
+        colors.surfaceContainerLow
+    } else {
+        lerp(colors.surfaceContainerLow, colors.surfaceContainerHigh, pressProgress.coerceIn(0f, 1f))
+    }
 
     val palette = expressiveCategoryPalette(isDark)
     val resolvedAccent = resolveCategoryColor(index, category.colorHex, palette)
@@ -1248,11 +1267,16 @@ private fun CategoryConnectedDeckCard(
 
     val editInteraction = remember { MutableInteractionSource() }
     val editPressed by editInteraction.collectIsPressedAsState()
-    val editCorner by animateDpAsState(
-        targetValue = if (editPressed && !reducedMotion) 12.dp else 19.dp,
-        animationSpec = cornerSpec,
-        label = "CategoryEditCorner",
+    val editPressProgress by animateFloatAsState(
+        targetValue = if (editPressed && !reducedMotion) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "CategoryEditPress",
     )
+    val editShape = when {
+        editPressProgress <= 0.001f -> CategoryEditIdleShape
+        editPressProgress >= 0.999f -> CategoryEditPressedShape
+        else -> RoundedCornerShape(19.dp - 7.dp * editPressProgress)
+    }
 
     Surface(
         modifier = Modifier
@@ -1326,7 +1350,7 @@ private fun CategoryConnectedDeckCard(
                     modifier = Modifier
                         .size(38.dp)
                         .pressScale(editInteraction, targetScale = 0.92f),
-                    shape = RoundedCornerShape(editCorner),
+                    shape = editShape,
                     color = colors.surfaceContainerHigh,
                     border = spendTrackTonalBorder(),
                 ) {

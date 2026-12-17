@@ -134,11 +134,16 @@ internal fun connectedCardPosition(index: Int, size: Int): ConnectedCardPosition
     else -> ConnectedCardPosition.MIDDLE
 }
 
+private val ConnectedCardShapeSingle = RoundedCornerShape(22.dp)
+private val ConnectedCardShapeFirst = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+private val ConnectedCardShapeMiddle = RoundedCornerShape(6.dp)
+private val ConnectedCardShapeLast = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+
 internal fun connectedCardShape(position: ConnectedCardPosition): RoundedCornerShape = when (position) {
-    ConnectedCardPosition.SINGLE -> RoundedCornerShape(22.dp)
-    ConnectedCardPosition.FIRST -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-    ConnectedCardPosition.MIDDLE -> RoundedCornerShape(6.dp)
-    ConnectedCardPosition.LAST -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+    ConnectedCardPosition.SINGLE -> ConnectedCardShapeSingle
+    ConnectedCardPosition.FIRST -> ConnectedCardShapeFirst
+    ConnectedCardPosition.MIDDLE -> ConnectedCardShapeMiddle
+    ConnectedCardPosition.LAST -> ConnectedCardShapeLast
 }
 
 internal fun formatSpendingDateHeading(
@@ -507,15 +512,23 @@ internal fun ConnectedTransactionCard(
         resolveCategoryVisualKey(category, transaction).toIcon()
     }
 
-    val cardContainer by animateColorAsState(
-        targetValue = if (isHighlighted) {
-            colors.primaryContainer.copy(alpha = 0.35f)
-        } else {
-            colors.surfaceContainerLow
-        },
-        animationSpec = tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
-        label = "ConnectedTxHighlight",
-    )
+    var hasBeenHighlighted by remember { mutableStateOf(isHighlighted) }
+    if (isHighlighted && !hasBeenHighlighted) {
+        hasBeenHighlighted = true
+    }
+    val cardContainer = if (!hasBeenHighlighted) {
+        colors.surfaceContainerLow
+    } else {
+        animateColorAsState(
+            targetValue = if (isHighlighted) {
+                colors.primaryContainer.copy(alpha = 0.35f)
+            } else {
+                colors.surfaceContainerLow
+            },
+            animationSpec = tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
+            label = "ConnectedTxHighlight",
+        ).value
+    }
     val border = when {
         isHighlighted -> BorderStroke(2.dp, colors.primary)
         isOled -> BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.30f))

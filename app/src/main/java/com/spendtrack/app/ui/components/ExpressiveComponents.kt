@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -355,9 +356,10 @@ fun ExpressiveTonalIconBadge(
     size: Dp = 44.dp,
     iconSize: Dp = 20.dp
 ) {
+    val badgeShape = if (polygon === MaterialShapes.Circle) CircleShape else polygon.toShape()
     Surface(
         modifier = modifier.size(size),
-        shape = polygon.toShape(),
+        shape = badgeShape,
         color = containerColor
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {

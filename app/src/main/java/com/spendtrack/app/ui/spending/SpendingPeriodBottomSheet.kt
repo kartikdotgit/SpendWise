@@ -274,7 +274,7 @@ internal fun SpendingPeriodSheetContent(
                     .selectableGroup()
                     .testTag("SpendingPeriodList"),
             ) {
-                itemsIndexed(options, key = { _, option -> option.id }) { index, option ->
+                itemsIndexed(options, key = { _, option -> option.id }, contentType = { _, _ -> "period_deck_card" }) { index, option ->
                     PeriodSnapDeckCard(
                         option = option,
                         index = index,
@@ -469,6 +469,14 @@ internal fun SpendingPeriodSheetContent(
     }
 }
 
+private val PeriodDeckUnselectedShape = RoundedCornerShape(30.dp)
+private val PeriodDeckSelectedShape = RoundedCornerShape(
+    topStart = 36.dp,
+    topEnd = 20.dp,
+    bottomStart = 20.dp,
+    bottomEnd = 36.dp,
+)
+
 @Composable
 private fun PeriodSnapDeckCard(
     option: PeriodOptionSummary,
@@ -485,27 +493,14 @@ private fun PeriodSnapDeckCard(
     val colors = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
 
-    val cornerOuter by animateDpAsState(
-        targetValue = if (selected) 36.dp else 30.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = 500f),
-        label = "DeckCornerOuter",
-    )
-    val cornerInner by animateDpAsState(
-        targetValue = if (selected) 20.dp else 30.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = 500f),
-        label = "DeckCornerInner",
+    val selectionProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 480f),
+        label = "PeriodDeckSelection",
     )
     val liftPx = with(LocalDensity.current) { (-4).dp.toPx() }
-    val animScale by animateFloatAsState(
-        targetValue = if (selected && !reducedMotion) 1.02f else 1f,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 480f),
-        label = "DeckCardScale",
-    )
-    val animLift by animateFloatAsState(
-        targetValue = if (selected && !reducedMotion) liftPx else 0f,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 480f),
-        label = "DeckCardLift",
-    )
+    val animScale = if (reducedMotion) 1f else 1f + 0.02f * selectionProgress
+    val animLift = if (reducedMotion) 0f else liftPx * selectionProgress
 
     val containerColor: Color
     val contentColor: Color
@@ -528,12 +523,20 @@ private fun PeriodSnapDeckCard(
         }
     }
 
-    val shape = RoundedCornerShape(
-        topStart = cornerOuter,
-        topEnd = cornerInner,
-        bottomStart = cornerInner,
-        bottomEnd = cornerOuter,
-    )
+    val shape = when {
+        selectionProgress <= 0.001f -> PeriodDeckUnselectedShape
+        selectionProgress >= 0.999f -> PeriodDeckSelectedShape
+        else -> {
+            val outer = 30.dp + 6.dp * selectionProgress
+            val inner = 30.dp - 10.dp * selectionProgress
+            RoundedCornerShape(
+                topStart = outer,
+                topEnd = inner,
+                bottomStart = inner,
+                bottomEnd = outer,
+            )
+        }
+    }
     val amountFormatted = formatPeriodOptionAmount(option.totalAmountPaise, kindMode, amountsHidden)
     val countNoun = if (option.transactionCount == 1) "1 transaction" else "${option.transactionCount} transactions"
     val dateBounds = remember(option.filter, today) { option.filter.dateBoundsLabel(today) }
@@ -803,7 +806,7 @@ private fun SpendDistributionCard(
                             horizontalArrangement = Arrangement.spacedBy(gap),
                             verticalAlignment = Alignment.Bottom,
                         ) {
-                            itemsIndexed(options, key = { _, o -> "bar_${o.id}" }) { _, option ->
+                            itemsIndexed(options, key = { _, o -> "bar_${o.id}" }, contentType = { _, _ -> "period_bar_item" }) { _, option ->
                                 DistributionBarItem(
                                     option = option,
                                     selected = option.filter == currentPeriod || option.isSelected,

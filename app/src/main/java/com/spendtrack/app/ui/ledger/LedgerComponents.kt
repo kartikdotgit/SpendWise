@@ -514,7 +514,7 @@ internal fun <T> ExpressiveSnapCarouselSection(
                 .fillMaxWidth()
                 .let { if (carouselTestTag != null) it.testTag(carouselTestTag) else it },
         ) {
-            items(items, key = itemKey) { item ->
+            items(items, key = itemKey, contentType = { "snap_carousel_card" }) { item ->
                 itemContent(item, Modifier.width(cardWidth))
             }
         }

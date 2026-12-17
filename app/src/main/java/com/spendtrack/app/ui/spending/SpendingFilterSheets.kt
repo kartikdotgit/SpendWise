@@ -506,7 +506,7 @@ internal fun SpendingFiltersSheetContent(
                     hasTypedCustomBounds = false
                     minText = resolved.minimumPaise?.let(::formatSliderPaiseText).orEmpty()
                     maxText = resolved.maximumPaise?.let(::formatSliderPaiseText).orEmpty()
-                    rangeValidation = validateCustomAmountRange(minText, maxText)
+                    rangeValidation = AmountRangeValidationResult(isValid = true, range = resolved)
                 },
                 onSliderValueChangeFinished = {
                     val pending = draftAmountRange

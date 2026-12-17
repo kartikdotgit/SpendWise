@@ -122,8 +122,10 @@ import com.spendtrack.app.ui.spending.TransactionViewerBottomSheet
 import com.spendtrack.app.ui.spending.buildSpendingPeriodOptions
 import com.spendtrack.app.ui.spending.connectedCardPosition
 import com.spendtrack.app.ui.spending.deriveSpendingPresentation
+import com.spendtrack.app.ui.spending.deriveSpendingPresentationCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -366,15 +368,18 @@ internal fun Spending(
             initialValue = largeInitial,
             derivationKey,
         ) {
-            value = withContext(Dispatchers.Default) {
-                derivationKey to deriveSpendingPresentation(
-                    filterState = unifiedState,
-                    transactions = transactions,
-                    categories = categories,
-                    accounts = accounts,
-                    isLoading = isLoading,
-                    today = today,
-                )
+            if (value.first != derivationKey) {
+                value = withContext(Dispatchers.Default) {
+                    derivationKey to deriveSpendingPresentationCancellable(
+                        filterState = unifiedState,
+                        transactions = transactions,
+                        categories = categories,
+                        accounts = accounts,
+                        isLoading = isLoading,
+                        today = today,
+                        isActive = { isActive },
+                    )
+                }
             }
         }
         asyncDerived
@@ -413,14 +418,18 @@ internal fun Spending(
             accounts,
             today,
         ) {
-            value = withContext(Dispatchers.Default) {
-                buildSpendingPeriodOptions(
-                    filterState = unifiedState,
-                    transactions = transactions,
-                    categories = categories,
-                    accounts = accounts,
-                    today = today,
-                )
+            if (!showPeriodSheet) {
+                value = emptyList()
+            } else {
+                value = withContext(Dispatchers.Default) {
+                    buildSpendingPeriodOptions(
+                        filterState = unifiedState,
+                        transactions = transactions,
+                        categories = categories,
+                        accounts = accounts,
+                        today = today,
+                    )
+                }
             }
         }
         asyncPeriodOptions
@@ -570,7 +579,7 @@ internal fun Spending(
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        item(key = "spending_header") {
+        item(key = "spending_header", contentType = "spending_header") {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -614,7 +623,7 @@ internal fun Spending(
             }
         }
         if (pendingDraftCount > 0) {
-            item(key = "spending_drafts_banner") {
+            item(key = "spending_drafts_banner", contentType = "spending_drafts_banner") {
                 Box(modifier = Modifier.padding(bottom = 12.dp)) {
                     PendingDraftsBanner(
                         pendingCount = pendingDraftCount,
@@ -623,7 +632,7 @@ internal fun Spending(
                 }
             }
         }
-        item(key = "spending_search_filters_row") {
+        item(key = "spending_search_filters_row", contentType = "spending_search_filters") {
             SpendingSearchAndFiltersRow(
                 query = query,
                 onQueryChange = onQueryChange,
@@ -636,7 +645,7 @@ internal fun Spending(
             )
         }
         if (hasActiveChipsStrip) {
-            item(key = "spending_active_chips") {
+            item(key = "spending_active_chips", contentType = "spending_active_chips") {
                 SpendingActiveFilterChipsRow(
                     chips = presentation.activeChips,
                     showClearAll = presentation.showClearAllChip,
@@ -676,7 +685,7 @@ internal fun Spending(
                 )
             }
         }
-        item(key = "spending_category_breakdown") {
+        item(key = "spending_category_breakdown", contentType = "spending_category_breakdown") {
             SpendingAnalyticsCard(
                 transactions = transactions,
                 categories = categories,
@@ -727,11 +736,11 @@ internal fun Spending(
             )
         }
         if (isLoading && dataReadErrorMessage == null) {
-            item(key = "spending_loading_skeleton") {
+            item(key = "spending_loading_skeleton", contentType = "spending_loading") {
                 SpendingLoadingSkeleton()
             }
         } else if (dataReadErrorMessage != null) {
-            item(key = "spending_read_error_state") {
+            item(key = "spending_read_error_state", contentType = "spending_error") {
                 ExpressiveEmptyStateCard(
                     title = "Unable to Load Transactions",
                     message = dataReadErrorMessage,
@@ -740,7 +749,7 @@ internal fun Spending(
                 )
             }
         } else if (visible.isEmpty()) {
-            item(key = "spending_empty_state") {
+            item(key = "spending_empty_state", contentType = "spending_empty") {
                 val emptyTitle = if (transactions.isEmpty()) {
                     "No Transactions Yet"
                 } else {
@@ -833,7 +842,7 @@ internal fun Spending(
                 }
             }
         } else {
-            item(key = "spending_summary_row") {
+            item(key = "spending_summary_row", contentType = "spending_summary") {
                 SpendingSummaryRow(
                     count = presentation.summaryCount,
                     netPaise = presentation.summaryNetPaise,
@@ -886,7 +895,7 @@ internal fun Spending(
                 }
             }
         }
-        item(key = "spending_bottom_spacer") {
+        item(key = "spending_bottom_spacer", contentType = "spending_spacer") {
             Spacer(modifier = Modifier.height(4.dp))
         }
     }

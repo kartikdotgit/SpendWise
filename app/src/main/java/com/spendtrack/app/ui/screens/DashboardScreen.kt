@@ -109,6 +109,9 @@ import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.abs
 
+private val DashboardDayMonthYearFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+private val DashboardDayMonthFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CreditCardBillAlertSection(
@@ -406,7 +409,7 @@ private fun DashboardContent(
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "dashboard_header", contentType = "dashboard_header") {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -447,10 +450,10 @@ private fun DashboardContent(
                         ) {
                             val dayOfWeek = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
                             val dateText = if (isCurrentMonthBadge) {
-                                "$dayOfWeek, ${today.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))}"
+                                "$dayOfWeek, ${today.format(DashboardDayMonthYearFormatter)}"
                             } else {
                                 val shortDay = today.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-                                "${displayMonth(selectedMonth)} ($shortDay, ${today.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))})"
+                                "${displayMonth(selectedMonth)} ($shortDay, ${today.format(DashboardDayMonthFormatter)})"
                             }
                             Text(
                                 text = dateText,
@@ -508,7 +511,7 @@ private fun DashboardContent(
                 }
             }
         }
-        item {
+        item(key = "dashboard_net_worth", contentType = "dashboard_summary_card") {
             SummaryCard(
                 title = "Net Worth",
                 value = if (amountsHidden) "₹••••" else money(state.netWorthBreakdown.netWorthPaise),
@@ -518,14 +521,14 @@ private fun DashboardContent(
             )
         }
         if (state.pendingDraftCount > 0) {
-            item {
+            item(key = "dashboard_drafts_banner", contentType = "dashboard_drafts_banner") {
                 PendingDraftsBanner(
                     pendingCount = state.pendingDraftCount,
                     onClick = onOpenDrafts
                 )
             }
         }
-        item {
+        item(key = "dashboard_metrics_row_1", contentType = "dashboard_metrics_row") {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SmallMetric(
                     if (isCurrentMonth) "This Month" else "Spending",
@@ -541,7 +544,7 @@ private fun DashboardContent(
                 )
             }
         }
-        item {
+        item(key = "dashboard_metrics_row_2", contentType = "dashboard_metrics_row") {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SmallMetric(
                     "Savings",
@@ -558,7 +561,7 @@ private fun DashboardContent(
             }
         }
         if (state.pendingBills.isNotEmpty()) {
-            item {
+            item(key = "dashboard_cc_bills", contentType = "dashboard_cc_bills") {
                 CreditCardBillAlertSection(
                     pendingBills = state.pendingBills,
                     onPayCard = onPayCard,
@@ -566,7 +569,7 @@ private fun DashboardContent(
                 )
             }
         }
-        item {
+        item(key = "dashboard_daily_chart", contentType = "dashboard_daily_chart") {
             DailyTransactionBarChart(
                 transactions = state.allTransactions,
                 selectedMonth = selectedMonth,
@@ -575,27 +578,27 @@ private fun DashboardContent(
                 amountsHidden = amountsHidden,
             )
         }
-        item {
+        item(key = "dashboard_budgets_title", contentType = "dashboard_section_title") {
             ExpressiveSectionTitle(
                 title = "Top Budgets",
                 badgeText = if (state.topBudgets.isNotEmpty()) "${state.topBudgets.size}" else null
             )
         }
         if (state.topBudgets.isEmpty()) {
-            item { TopBudgetCategoriesEmptyCard() }
+            item(key = "dashboard_budgets_empty", contentType = "dashboard_empty_card") { TopBudgetCategoriesEmptyCard() }
         } else {
-            items(state.topBudgets, key = { "top_budget_${it.categoryId}" }) { item ->
+            items(state.topBudgets, key = { "top_budget_${it.categoryId}" }, contentType = { "dashboard_top_budget" }) { item ->
                 TopBudgetCategoryCard(item, amountsHidden = amountsHidden)
             }
         }
-        item {
+        item(key = "dashboard_recent_title", contentType = "dashboard_section_title") {
             ExpressiveSectionTitle(
                 title = "Recent Activity",
                 badgeText = if (state.totalTransactionCount > 0) "${minOf(state.totalTransactionCount, 5)}" else null
             )
         }
         if (state.recentTransactions.isEmpty()) {
-            item {
+            item(key = "dashboard_recent_empty", contentType = "dashboard_empty_card") {
                 ExpressiveEmptyStateCard(
                     title = "No Transactions Yet",
                     message = "Tap + to record your first transaction",
@@ -603,7 +606,7 @@ private fun DashboardContent(
                 )
             }
         } else {
-            items(state.recentTransactions, key = { "recent_tx_${it.id}" }) { t ->
+            items(state.recentTransactions, key = { "recent_tx_${it.id}" }, contentType = { "dashboard_recent_tx" }) { t ->
                 TransactionCard(
                     transaction = t,
                     accounts = state.accounts,

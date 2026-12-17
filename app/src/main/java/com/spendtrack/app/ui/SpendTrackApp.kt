@@ -480,28 +480,7 @@ fun SpendTrackApp(
     var dashboardModalOpen by remember { mutableStateOf(false) }
     var spendingModalOpen by remember { mutableStateOf(false) }
     var ledgerModalOpen by remember { mutableStateOf(false) }
-    var spendingQuery by rememberSaveable { mutableStateOf("") }
-    var spendingCategoryFilter by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingAccountFiltersRaw by rememberSaveable { mutableStateOf("") }
-    var spendingKindModeStr by rememberSaveable { mutableStateOf(SpendingKindMode.EXPENSE.name) }
-    var spendingLastChartSideStr by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
-    var spendingMinimumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingMaximumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingPeriodStr by rememberSaveable { mutableStateOf(SpendingPeriodFilter.default().toPersistedString()) }
-    var spendingIncludeRoundOffs by rememberSaveable { mutableStateOf(true) }
-
-    val spendingAccountIds = remember(spendingAccountFiltersRaw) {
-        spendingAccountFiltersRaw.split(",")
-            .mapNotNull { it.trim().takeIf(String::isNotEmpty)?.toLongOrNull() }
-            .toSet()
-    }
-    val updateSpendingAccountIds: (Set<Long>) -> Unit = { ids ->
-        spendingAccountFiltersRaw = ids.sorted().joinToString(",")
-    }
-    val currentSpendingKindMode = SpendingKindMode.fromPersistedString(spendingKindModeStr)
-    val currentSpendingChartSide = runCatching { CategorySplitSide.valueOf(spendingLastChartSideStr) }
-        .getOrDefault(CategorySplitSide.EXPENSES)
-    val currentSpendingPeriod = SpendingPeriodFilter.fromPersistedString(spendingPeriodStr)
+    val spendingFilters = rememberSpendingTabFilterHandles()
 
     var floatingControlsHeightPx by remember { mutableIntStateOf(0) }
     val measuredControlsHeight = with(LocalDensity.current) { floatingControlsHeightPx.toDp() }
@@ -533,13 +512,7 @@ fun SpendTrackApp(
     val recurringTransactions by viewModel.recurringTransactions.collectAsStateWithLifecycle()
     val people by viewModel.people.collectAsStateWithLifecycle()
     val activePeople by viewModel.activePeople.collectAsStateWithLifecycle()
-    val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
-    val pendingDraftsLoaded = pendingDraftsState != null
-    val pendingDrafts = pendingDraftsState.orEmpty()
     val pendingDraftCount by viewModel.pendingDraftCount.collectAsStateWithLifecycle()
-    val mutedSenderRules by viewModel.mutedSenderRules.collectAsStateWithLifecycle()
-    val merchantRules by viewModel.merchantRules.collectAsStateWithLifecycle()
-    val recentListenerEvents by viewModel.recentListenerEvents.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -964,32 +937,15 @@ fun SpendTrackApp(
                                 onNavigateToOriginalTransaction = { txId ->
                                     val targetTx = transactions.firstOrNull { it.id == txId }
                                     if (targetTx != null) {
-                                        val activeState = SpendingFilterState(
-                                            kindMode = currentSpendingKindMode,
-                                            lastChartSide = currentSpendingChartSide,
-                                            period = currentSpendingPeriod,
-                                            selectedCategoryId = spendingCategoryFilter,
-                                            selectedAccountIds = spendingAccountIds,
-                                            amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                            query = spendingQuery,
-                                            includeRoundOffs = spendingIncludeRoundOffs,
-                                        )
                                         val currentlyVisible = deriveSpendingPresentation(
-                                            filterState = activeState,
+                                            filterState = spendingFilters.toFilterState(),
                                             transactions = transactions,
                                             categories = categories,
                                             accounts = accounts,
                                             isLoading = isSpendingLoading,
                                         ).finalTransactions.any { it.id == txId }
                                         if (!currentlyVisible) {
-                                            spendingQuery = ""
-                                            spendingCategoryFilter = null
-                                            updateSpendingAccountIds(emptySet())
-                                            spendingKindModeStr = SpendingKindMode.ALL.name
-                                            spendingMinimumPaise = null
-                                            spendingMaximumPaise = null
-                                            spendingPeriodStr = SpendingPeriodFilter.AllDates.toPersistedString()
-                                            spendingIncludeRoundOffs = true
+                                            spendingFilters.resetToAll()
                                         }
                                         focusedTransactionId = txId
                                         overlay = Overlay.NONE
@@ -1023,41 +979,48 @@ fun SpendTrackApp(
                             onBack = { overlay = Overlay.NONE }
                         )
                     }
-                    Overlay.TRANSACTION_DRAFTS -> TransactionDraftsScreen(
-                        drafts = pendingDrafts,
-                        accounts = accounts,
-                        categories = categories,
-                        defaultAccountId = defaultAccountId,
-                        people = people,
-                        owed = owed,
-                        onBack = { overlay = Overlay.NONE },
-                        onOpenSettings = {
-                            autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
-                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                        },
-                        onApprove = { draftId, linkPersonId ->
-                            val target = pendingDrafts.find { it.id == draftId }
-                            if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
-                                editingDraftId = target.id
-                                editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
+                    Overlay.TRANSACTION_DRAFTS -> {
+                        val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
+                        val pendingDrafts = pendingDraftsState.orEmpty()
+                        TransactionDraftsScreen(
+                            drafts = pendingDrafts,
+                            accounts = accounts,
+                            categories = categories,
+                            defaultAccountId = defaultAccountId,
+                            people = people,
+                            owed = owed,
+                            onBack = { overlay = Overlay.NONE },
+                            onOpenSettings = {
+                                autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                            },
+                            onApprove = { draftId, linkPersonId ->
+                                val target = pendingDrafts.find { it.id == draftId }
+                                if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
+                                    editingDraftId = target.id
+                                    editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
+                                    editingDraftHasExplicitLinkChoice = true
+                                    draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                    overlay = Overlay.EDIT_DRAFT
+                                } else {
+                                    viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
+                                }
+                            },
+                            onEdit = { draft, linkPersonId ->
+                                editingDraftId = draft.id
+                                editingDraftLinkPersonId = linkPersonId
                                 editingDraftHasExplicitLinkChoice = true
                                 draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                                 overlay = Overlay.EDIT_DRAFT
-                            } else {
-                                viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
-                            }
-                        },
-                        onEdit = { draft, linkPersonId ->
-                            editingDraftId = draft.id
-                            editingDraftLinkPersonId = linkPersonId
-                            editingDraftHasExplicitLinkChoice = true
-                            draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
-                            overlay = Overlay.EDIT_DRAFT
-                        },
-                        onDismiss = viewModel::dismissDraft,
-                        onIgnoreSimilar = viewModel::ignoreSimilarAlerts
-                    )
+                            },
+                            onDismiss = viewModel::dismissDraft,
+                            onIgnoreSimilar = viewModel::ignoreSimilarAlerts
+                        )
+                    }
                     Overlay.EDIT_DRAFT -> {
+                        val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
+                        val pendingDraftsLoaded = pendingDraftsState != null
+                        val pendingDrafts = pendingDraftsState.orEmpty()
                         val draft = pendingDrafts.find { it.id == editingDraftId }
                         if (draft != null) {
                             val prefillAccountId = if (draft.type == TransactionType.TRANSFER) {
@@ -1139,32 +1102,39 @@ fun SpendTrackApp(
                             }
                         }
                     }
-                    Overlay.NOTIFICATION_AUTO_DRAFT -> NotificationAutoDraftSettingsScreen(
-                        pendingDraftCount = pendingDraftCount,
-                        mutedRules = mutedSenderRules,
-                        merchantRules = merchantRules,
-                        categories = categories,
-                        onBack = { overlay = autoDraftReturnOverlay },
-                        onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
-                        onOpenTestParser = { overlay = Overlay.TEST_PARSER_SANDBOX },
-                        onDeleteMutedRule = viewModel::deleteMutedRule,
-                        onDeleteMerchantRule = viewModel::deleteMerchantRule
-                    )
-                    Overlay.TEST_PARSER_SANDBOX -> TestParserSandboxScreen(
-                        recentListenerEvents = recentListenerEvents,
-                        onRefreshListenerEvents = viewModel::refreshRecentListenerEvents,
-                        onClearListenerEvents = viewModel::clearRecentListenerEvents,
-                        onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
-                        onEvaluate = { input, checkAllowlist, pkgEnabled, customSet, selfNames ->
-                            viewModel.evaluateSandbox(
-                                input = input,
-                                checkPackageAllowlist = checkAllowlist,
-                                isPackageEnabledInSettings = pkgEnabled,
-                                customAllowlistedPackages = customSet,
-                                selfTransferNames = selfNames
-                            )
-                        }
-                    )
+                    Overlay.NOTIFICATION_AUTO_DRAFT -> {
+                        val mutedSenderRules by viewModel.mutedSenderRules.collectAsStateWithLifecycle()
+                        val merchantRules by viewModel.merchantRules.collectAsStateWithLifecycle()
+                        NotificationAutoDraftSettingsScreen(
+                            pendingDraftCount = pendingDraftCount,
+                            mutedRules = mutedSenderRules,
+                            merchantRules = merchantRules,
+                            categories = categories,
+                            onBack = { overlay = autoDraftReturnOverlay },
+                            onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                            onOpenTestParser = { overlay = Overlay.TEST_PARSER_SANDBOX },
+                            onDeleteMutedRule = viewModel::deleteMutedRule,
+                            onDeleteMerchantRule = viewModel::deleteMerchantRule
+                        )
+                    }
+                    Overlay.TEST_PARSER_SANDBOX -> {
+                        val recentListenerEvents by viewModel.recentListenerEvents.collectAsStateWithLifecycle()
+                        TestParserSandboxScreen(
+                            recentListenerEvents = recentListenerEvents,
+                            onRefreshListenerEvents = viewModel::refreshRecentListenerEvents,
+                            onClearListenerEvents = viewModel::clearRecentListenerEvents,
+                            onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
+                            onEvaluate = { input, checkAllowlist, pkgEnabled, customSet, selfNames ->
+                                viewModel.evaluateSandbox(
+                                    input = input,
+                                    checkPackageAllowlist = checkAllowlist,
+                                    isPackageEnabledInSettings = pkgEnabled,
+                                    customAllowlistedPackages = customSet,
+                                    selfTransferNames = selfNames
+                                )
+                            }
+                        )
+                    }
                     else -> {
                         val isCurrentRoutePinnedTab = isTopLevelTabRoute(route, activeNavDestinations)
                         val showBottomNav = isCurrentRoutePinnedTab && overlay == Overlay.NONE
@@ -1208,10 +1178,8 @@ fun SpendTrackApp(
                                 val transitionRoute = if (isCurrentRoutePinnedTab) TOP_LEVEL_PAGER_ROUTE else route
                                 val orderedRoutes = remember(activeNavDestinations) { activeNavDestinations.map { it.route } }
                                 val spendingContent: @Composable (Dp) -> Unit = { bottomPadding ->
-                                    val currentAmountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise)
-                                    val compatDateFilter = currentSpendingPeriod.toTransactionDateFilter()
-                                    val compatKindFilter = currentSpendingKindMode.toLegacyKindFilter()
-                                    Spending(
+                                    SpendingTabRoute(
+                                        filters = spendingFilters,
                                         transactions = transactions,
                                         categories = categories,
                                         accounts = accounts,
@@ -1221,31 +1189,6 @@ fun SpendTrackApp(
                                         remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
                                         bottomContentPadding = bottomPadding,
                                         listState = spendingListState,
-                                        query = spendingQuery,
-                                        onQueryChange = { spendingQuery = it },
-                                        categoryFilter = spendingCategoryFilter,
-                                        onCategoryFilterChange = { spendingCategoryFilter = it },
-                                        accountFilter = spendingAccountIds.firstOrNull(),
-                                        onAccountFilterChange = { accId ->
-                                            updateSpendingAccountIds(accId?.let(::setOf).orEmpty())
-                                        },
-                                        kindFilter = compatKindFilter,
-                                        onKindFilterChange = { newKind ->
-                                            spendingKindModeStr = when (newKind) {
-                                                TransactionKindFilter.EXPENSE -> SpendingKindMode.EXPENSE.name
-                                                TransactionKindFilter.INCOME -> SpendingKindMode.INCOME.name
-                                                TransactionKindFilter.ALL -> SpendingKindMode.ALL.name
-                                            }
-                                        },
-                                        amountRange = currentAmountRange,
-                                        onAmountRangeChange = {
-                                            spendingMinimumPaise = it.minimumPaise
-                                            spendingMaximumPaise = it.maximumPaise
-                                        },
-                                        dateFilter = compatDateFilter,
-                                        onDateFilterChange = { newFilter ->
-                                            spendingPeriodStr = SpendingPeriodFilter.fromTransactionDateFilter(newFilter).toPersistedString()
-                                        },
                                         onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
                                         onSettings = { openSettingsFromRoute(TopLevelDestination.Spending.route) },
                                         focusedTransactionId = focusedTransactionId,
@@ -1253,23 +1196,6 @@ fun SpendTrackApp(
                                         pendingDraftCount = pendingDraftCount,
                                         onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
                                         onModalVisibilityChange = { spendingModalOpen = it },
-                                        accountFilters = spendingAccountIds,
-                                        onAccountFiltersChange = updateSpendingAccountIds,
-                                        kindModeOverride = currentSpendingKindMode,
-                                        onKindModeOverrideChange = { newMode ->
-                                            spendingKindModeStr = newMode.name
-                                            newMode.primaryChartSide?.let { side ->
-                                                spendingLastChartSideStr = side.name
-                                            }
-                                        },
-                                        lastChartSideOverride = currentSpendingChartSide,
-                                        onLastChartSideChange = { side -> spendingLastChartSideStr = side.name },
-                                        periodFilterOverride = currentSpendingPeriod,
-                                        onPeriodFilterOverrideChange = { nextPeriod ->
-                                            spendingPeriodStr = nextPeriod.toPersistedString()
-                                        },
-                                        includeRoundOffsOverride = spendingIncludeRoundOffs,
-                                        onIncludeRoundOffsChange = { spendingIncludeRoundOffs = it },
                                         isLoading = isSpendingLoading,
                                         dataReadErrorMessage = transactionsReadError,
                                     )
@@ -1293,7 +1219,7 @@ fun SpendTrackApp(
                                             HorizontalPager(
                                                 state = topLevelPagerState,
                                                 modifier = Modifier.fillMaxSize(),
-                                                beyondViewportPageCount = 1,
+                                                beyondViewportPageCount = 0,
                                                 userScrollEnabled = canSwipeTabs,
                                             ) { page ->
                                                 val pageDestination = activeNavDestinations.getOrElse(page) { TopLevelDestination.Home }
@@ -1873,13 +1799,13 @@ internal fun resolveLinkedSettlementPersonByTxId(
         if (!expectedMatchesSettled) continue
 
         val srcId = tx.originalExpenseId
-        val maybeTier1 = srcId != null && settledSourceIds?.contains(srcId) == true
+        val hasTier1Candidate = srcId != null && settledSourceIds?.contains(srcId) == true
         val maybeTier2 = hasLegacyTier2SettlementPrefix(tx.description, tx.type)
-        if (!maybeTier1 && !maybeTier2) continue
+        if (!hasTier1Candidate && !maybeTier2) continue
 
         val activeOwed = lazyActiveOwed ?: owed.filter { it.deletedAt == null }.also { lazyActiveOwed = it }
         val activePeople = lazyActivePeople ?: people.filter { it.deletedAt == null }.also { lazyActivePeople = it }
-        val narrowedOwed = if (maybeTier1 && !maybeTier2 && srcId != null) {
+        val narrowedOwed = if (!maybeTier2 && srcId != null) {
             val map = lazySettledOwedBySource ?: HashMap<Long, MutableList<OwedEntity>>().also { map ->
                 for (entry in activeOwed) {
                     val sId = entry.sourceTransactionId
@@ -2319,3 +2245,169 @@ private val TrendTriangleDownVector: ImageVector by lazy {
 internal fun displayMonth(ym: YearMonth): String = "${ym.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault())} ${ym.year}"
 internal fun displayMonth(ymString: String): String = runCatching { displayMonth(YearMonth.parse(ymString)) }.getOrDefault(ymString)
 internal fun formatDate(epochDay: Long): String = formatEpochDate(epochDay)
+
+@Stable
+private class SpendingTabFilterHandles(
+    val query: MutableState<String>,
+    val categoryFilter: MutableState<Long?>,
+    val accountFiltersRaw: MutableState<String>,
+    val kindModeStr: MutableState<String>,
+    val lastChartSideStr: MutableState<String>,
+    val minimumPaise: MutableState<Long?>,
+    val maximumPaise: MutableState<Long?>,
+    val periodStr: MutableState<String>,
+    val includeRoundOffs: MutableState<Boolean>,
+) {
+    fun parsedAccountIds(raw: String = accountFiltersRaw.value): Set<Long> =
+        if (raw.isBlank()) emptySet()
+        else raw.split(",")
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty)?.toLongOrNull() }
+            .toSet()
+
+    fun updateAccountIds(ids: Set<Long>) {
+        accountFiltersRaw.value = ids.sorted().joinToString(",")
+    }
+
+    fun toFilterState(): SpendingFilterState = SpendingFilterState(
+        kindMode = SpendingKindMode.fromPersistedString(kindModeStr.value),
+        lastChartSide = runCatching { CategorySplitSide.valueOf(lastChartSideStr.value) }
+            .getOrDefault(CategorySplitSide.EXPENSES),
+        period = SpendingPeriodFilter.fromPersistedString(periodStr.value),
+        selectedCategoryId = categoryFilter.value,
+        selectedAccountIds = parsedAccountIds(),
+        amountRange = TransactionAmountRange(minimumPaise.value, maximumPaise.value),
+        query = query.value,
+        includeRoundOffs = includeRoundOffs.value,
+    )
+
+    fun resetToAll() {
+        query.value = ""
+        categoryFilter.value = null
+        accountFiltersRaw.value = ""
+        kindModeStr.value = SpendingKindMode.ALL.name
+        minimumPaise.value = null
+        maximumPaise.value = null
+        periodStr.value = SpendingPeriodFilter.AllDates.toPersistedString()
+        includeRoundOffs.value = true
+    }
+}
+
+@Composable
+private fun rememberSpendingTabFilterHandles(): SpendingTabFilterHandles {
+    val query = rememberSaveable { mutableStateOf("") }
+    val categoryFilter = rememberSaveable { mutableStateOf<Long?>(null) }
+    val accountFiltersRaw = rememberSaveable { mutableStateOf("") }
+    val kindModeStr = rememberSaveable { mutableStateOf(SpendingKindMode.EXPENSE.name) }
+    val lastChartSideStr = rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
+    val minimumPaise = rememberSaveable { mutableStateOf<Long?>(null) }
+    val maximumPaise = rememberSaveable { mutableStateOf<Long?>(null) }
+    val periodStr = rememberSaveable { mutableStateOf(SpendingPeriodFilter.default().toPersistedString()) }
+    val includeRoundOffs = rememberSaveable { mutableStateOf(true) }
+    return remember {
+        SpendingTabFilterHandles(
+            query = query,
+            categoryFilter = categoryFilter,
+            accountFiltersRaw = accountFiltersRaw,
+            kindModeStr = kindModeStr,
+            lastChartSideStr = lastChartSideStr,
+            minimumPaise = minimumPaise,
+            maximumPaise = maximumPaise,
+            periodStr = periodStr,
+            includeRoundOffs = includeRoundOffs,
+        )
+    }
+}
+
+@Composable
+private fun SpendingTabRoute(
+    filters: SpendingTabFilterHandles,
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    owed: List<OwedEntity>,
+    settlementAllocations: List<SettlementAllocationEntity>,
+    people: List<PersonEntity>,
+    remove: (Long, Boolean) -> Unit,
+    bottomContentPadding: Dp,
+    listState: LazyListState,
+    onEdit: (TransactionEntity) -> Unit,
+    onSettings: () -> Unit,
+    focusedTransactionId: Long?,
+    onFocusedTransactionConsumed: () -> Unit,
+    pendingDraftCount: Int,
+    onOpenDrafts: () -> Unit,
+    onModalVisibilityChange: (Boolean) -> Unit,
+    isLoading: Boolean,
+    dataReadErrorMessage: String?,
+) {
+    val rawAccs = filters.accountFiltersRaw.value
+    val accountIds = remember(rawAccs) { filters.parsedAccountIds(rawAccs) }
+    val currentKindMode = SpendingKindMode.fromPersistedString(filters.kindModeStr.value)
+    val currentChartSide = runCatching { CategorySplitSide.valueOf(filters.lastChartSideStr.value) }
+        .getOrDefault(CategorySplitSide.EXPENSES)
+    val currentPeriod = SpendingPeriodFilter.fromPersistedString(filters.periodStr.value)
+    val currentAmountRange = TransactionAmountRange(filters.minimumPaise.value, filters.maximumPaise.value)
+
+    Spending(
+        transactions = transactions,
+        categories = categories,
+        accounts = accounts,
+        owed = owed,
+        settlementAllocations = settlementAllocations,
+        people = people,
+        remove = remove,
+        bottomContentPadding = bottomContentPadding,
+        listState = listState,
+        query = filters.query.value,
+        onQueryChange = { filters.query.value = it },
+        categoryFilter = filters.categoryFilter.value,
+        onCategoryFilterChange = { filters.categoryFilter.value = it },
+        accountFilter = accountIds.firstOrNull(),
+        onAccountFilterChange = { accId ->
+            filters.updateAccountIds(accId?.let(::setOf).orEmpty())
+        },
+        kindFilter = currentKindMode.toLegacyKindFilter(),
+        onKindFilterChange = { newKind ->
+            filters.kindModeStr.value = when (newKind) {
+                TransactionKindFilter.EXPENSE -> SpendingKindMode.EXPENSE.name
+                TransactionKindFilter.INCOME -> SpendingKindMode.INCOME.name
+                TransactionKindFilter.ALL -> SpendingKindMode.ALL.name
+            }
+        },
+        amountRange = currentAmountRange,
+        onAmountRangeChange = {
+            filters.minimumPaise.value = it.minimumPaise
+            filters.maximumPaise.value = it.maximumPaise
+        },
+        dateFilter = currentPeriod.toTransactionDateFilter(),
+        onDateFilterChange = { newFilter ->
+            filters.periodStr.value = SpendingPeriodFilter.fromTransactionDateFilter(newFilter).toPersistedString()
+        },
+        onEdit = onEdit,
+        onSettings = onSettings,
+        focusedTransactionId = focusedTransactionId,
+        onFocusedTransactionConsumed = onFocusedTransactionConsumed,
+        pendingDraftCount = pendingDraftCount,
+        onOpenDrafts = onOpenDrafts,
+        onModalVisibilityChange = onModalVisibilityChange,
+        accountFilters = accountIds,
+        onAccountFiltersChange = filters::updateAccountIds,
+        kindModeOverride = currentKindMode,
+        onKindModeOverrideChange = { newMode ->
+            filters.kindModeStr.value = newMode.name
+            newMode.primaryChartSide?.let { side ->
+                filters.lastChartSideStr.value = side.name
+            }
+        },
+        lastChartSideOverride = currentChartSide,
+        onLastChartSideChange = { side -> filters.lastChartSideStr.value = side.name },
+        periodFilterOverride = currentPeriod,
+        onPeriodFilterOverrideChange = { nextPeriod ->
+            filters.periodStr.value = nextPeriod.toPersistedString()
+        },
+        includeRoundOffsOverride = filters.includeRoundOffs.value,
+        onIncludeRoundOffsChange = { filters.includeRoundOffs.value = it },
+        isLoading = isLoading,
+        dataReadErrorMessage = dataReadErrorMessage,
+    )
+}
