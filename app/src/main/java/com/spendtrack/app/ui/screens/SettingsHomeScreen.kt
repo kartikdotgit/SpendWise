@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,7 +47,6 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Info
@@ -59,8 +59,6 @@ import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.ViewCarousel
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
@@ -124,16 +122,14 @@ import com.spendtrack.app.ui.components.expressiveSegmentShape
 import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
-import com.spendtrack.app.ui.theme.ThemePreferences
 
 private enum class SettingsFilterChip(val label: String) {
     ALL("All"),
     FINANCIAL("Financial"),
     PREFERENCES("Preferences"),
-    BACKUP_SYNC("Backup & Sync"),
+    BACKUP_DATA("Backup & Data"),
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -413,14 +409,11 @@ internal fun Settings(
     onOpenLogin: () -> Unit = {},
     onOpenSignUp: () -> Unit = {},
     showBackButton: Boolean = true,
-    navBarStyle: AppNavBarStyle? = null,
-    navBarRoutes: List<String>? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val userProfile by UserProfilePreferences.observe(context).collectAsStateWithLifecycle()
-    val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
     val authManager = remember(context) { CloudAuthManagerProvider.get(context.applicationContext) }
     val authState by authManager.authState.collectAsStateWithLifecycle()
     val syncUiState by remember(context) {
@@ -439,23 +432,17 @@ internal fun Settings(
     var remindersEnabled by remember {
         mutableStateOf(ReminderPreferences.isNotificationsEnabled(context))
     }
-    var persistedNavStyle by remember { mutableStateOf(ThemePreferences.navBarStyle(context)) }
-    var persistedNavRoutes by remember { mutableStateOf(ThemePreferences.navBarDestinationIds(context)) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
                 autoDraftEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(context)
                 remindersEnabled = ReminderPreferences.isNotificationsEnabled(context)
-                persistedNavStyle = ThemePreferences.navBarStyle(context)
-                persistedNavRoutes = ThemePreferences.navBarDestinationIds(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val resolvedNavStyle = navBarStyle ?: persistedNavStyle
-    val resolvedNavRoutes = navBarRoutes ?: persistedNavRoutes
 
     val appVersion = remember(context) {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
@@ -495,9 +482,9 @@ internal fun Settings(
 
     // Group visibility checks
     val showProfileCard = matches(
-        "Profile & Sync",
-        "Account identity display name cloud sync offline email sign in",
-        "appearance personalisation backup",
+        "Local Profile",
+        "Account identity display name offline email sign in",
+        "appearance personalisation",
     )
     val showAppearanceRow = matches(
         "Theme & True Black",
@@ -508,11 +495,6 @@ internal fun Settings(
         "Display Name & Identity",
         userProfile.resolvedDisplayName,
         "profile personalisation",
-    )
-    val showNavigationRow = matches(
-        "Navigation Bar & Tabs",
-        "${resolvedNavStyle.label} floating pill material bar tabs shortcuts",
-        "interactions",
     )
 
     val showAccountsHero = matches("Accounts", "Bank accounts, wallets & cards", "default account financial")
@@ -561,25 +543,15 @@ internal fun Settings(
         "Require biometrics fingerprint face lock security",
         "privacy",
     )
-    val showHideAmountsRow = matches(
-        "Hide Amounts",
-        "Mask rupee balances across Ledger Dashboard Spending privacy",
-        "security",
-    )
-    val showCloudSyncRow = matches(
-        "Cloud Sync",
-        "Optional Supabase account sync backup",
-        "synchronisation",
-    )
     val showDataCard = matches(
         "Data, Import & Backups",
         "Statement PDF import JSON backup restore",
-        "synchronisation",
+        "data management",
     )
     val showDataHealthCard = matches(
         "Data Health & Balance Audit",
         "Ledger balance daily interest category direction orphan repair",
-        "backup synchronisation",
+        "backup data management",
     )
     val showAboutCard = matches(
         "About SpendWise",
@@ -590,16 +562,15 @@ internal fun Settings(
     val isAll = effectiveChip == SettingsFilterChip.ALL
     val isPreferencesChip = isAll || effectiveChip == SettingsFilterChip.PREFERENCES
     val isFinancialChip = isAll || effectiveChip == SettingsFilterChip.FINANCIAL
-    val isBackupChip = isAll || effectiveChip == SettingsFilterChip.BACKUP_SYNC
+    val isBackupChip = isAll || effectiveChip == SettingsFilterChip.BACKUP_DATA
 
     val hasAppearanceSection = isPreferencesChip && (showAppearanceRow || showDisplayNameRow)
-    val hasNavigationSection = isPreferencesChip && showNavigationRow
     val hasFinancialSection = isFinancialChip && (showAccountsHero || showCategoriesHero || showFdBanner || utilityItems.isNotEmpty())
     val hasNotificationsSection = isPreferencesChip && (showAutoDraftRow || showRemindersRow)
-    val hasSecuritySection = isPreferencesChip && (showBiometricRow || showHideAmountsRow)
-    val hasBackupSection = isBackupChip && (showCloudSyncRow || showDataCard || showDataHealthCard)
+    val hasSecuritySection = isPreferencesChip && showBiometricRow
+    val hasBackupSection = isBackupChip && (showDataCard || showDataHealthCard)
     val hasAppInfoSection = isBackupChip && showAboutCard
-    val showHeroCard = (isAll || effectiveChip == SettingsFilterChip.BACKUP_SYNC) && showProfileCard
+    val showHeroCard = (isAll || effectiveChip == SettingsFilterChip.PREFERENCES) && showProfileCard
 
     LazyColumn(
         Modifier
@@ -773,7 +744,6 @@ internal fun Settings(
 
         if (!showHeroCard &&
             !hasAppearanceSection &&
-            !hasNavigationSection &&
             !hasFinancialSection &&
             !hasNotificationsSection &&
             !hasSecuritySection &&
@@ -815,14 +785,14 @@ internal fun Settings(
                     }
                     val metaText = when (authState) {
                         is CloudAuthState.SignedIn -> when {
-                            syncUiState.isSyncing -> "· Syncing…"
-                            syncUiState.pendingCount > 0 -> "· ${syncUiState.pendingCount} pending"
-                            else -> "· Just now"
+                            syncUiState.isSyncing -> "Syncing…"
+                            syncUiState.pendingCount > 0 -> "${syncUiState.pendingCount} pending"
+                            else -> "Just now"
                         }
-                        is CloudAuthState.CrossAccountConflict -> "· Action needed"
+                        is CloudAuthState.CrossAccountConflict -> "Action needed"
                         CloudAuthState.SignedOut,
                         CloudAuthState.Disabled,
-                        CloudAuthState.Unconfigured -> "· Raw PDFs on-device"
+                        CloudAuthState.Unconfigured -> "On-device PDFs"
                     }
                     val profileInteraction = remember { MutableInteractionSource() }
                     Surface(
@@ -912,10 +882,11 @@ internal fun Settings(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Surface(
                                             shape = CircleShape,
@@ -934,8 +905,8 @@ internal fun Settings(
                                             text = metaText,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            softWrap = true,
+                                            maxLines = 2,
                                         )
                                     }
                                     when (authState) {
@@ -1092,30 +1063,7 @@ internal fun Settings(
                 }
             }
 
-            // 2. Navigation and interactions
-            if (hasNavigationSection) {
-                item(key = "header_navigation") {
-                    ExpressiveSettingsSectionHeader("Navigation & Interactions")
-                }
-                item(key = "group_navigation") {
-                    ExpressiveSettingsGroupCard {
-                        ExpressiveSettingsRow(
-                            title = "Navigation Bar & Tabs",
-                            sub = "${resolvedNavStyle.label} · ${resolvedNavRoutes.size} pinned tabs",
-                            icon = Icons.Outlined.ViewCarousel,
-                            iconContainerColor = colors.tertiaryContainer,
-                            iconTintColor = colors.onTertiaryContainer,
-                            shape = expressiveSegmentShape(0, 1),
-                            trailing = {
-                                ExpressiveCountBadge("${resolvedNavRoutes.size} tabs")
-                            },
-                            onClick = { haptics.click(); onAppearance() },
-                        )
-                    }
-                }
-            }
-
-            // 3. Financial preferences
+            // 2. Financial preferences
             if (hasFinancialSection) {
                 item(key = "header_financial") {
                     ExpressiveSettingsSectionHeader("Financial Preferences")
@@ -1279,14 +1227,12 @@ internal fun Settings(
                 }
             }
 
-            // 5. Security and privacy
+            // 4. Security and privacy
             if (hasSecuritySection) {
                 item(key = "header_security") {
                     ExpressiveSettingsSectionHeader("Security & Privacy")
                 }
                 item(key = "group_security") {
-                    val count = (if (showBiometricRow) 1 else 0) + (if (showHideAmountsRow) 1 else 0)
-                    var idx = 0
                     ExpressiveSettingsGroupCard {
                         if (showBiometricRow) {
                             ExpressiveSettingsSwitchRow(
@@ -1297,79 +1243,30 @@ internal fun Settings(
                                 icon = Icons.Outlined.Fingerprint,
                                 iconContainerColor = colors.secondaryContainer,
                                 iconTintColor = colors.onSecondaryContainer,
-                                shape = expressiveSegmentShape(idx++, count),
-                            )
-                        }
-                        if (showHideAmountsRow) {
-                            ExpressiveSettingsSwitchRow(
-                                title = "Hide Amounts",
-                                sub = "Mask rupee balances across Ledger, Dashboard & Spending",
-                                checked = amountsHidden,
-                                onCheckedChange = { hidden ->
-                                    UserProfilePreferences.setAmountsHidden(context, hidden)
-                                },
-                                icon = Icons.Outlined.VisibilityOff,
-                                iconContainerColor = colors.primaryContainer,
-                                iconTintColor = colors.onPrimaryContainer,
-                                shape = expressiveSegmentShape(idx, count),
+                                shape = expressiveSegmentShape(0, 1),
                             )
                         }
                     }
                 }
             }
 
-            // 6. Backup and synchronisation
+            // 5. Backup and data management
             if (hasBackupSection) {
-                item(key = "header_backup_sync") {
-                    ExpressiveSettingsSectionHeader("Backup & Synchronisation")
+                item(key = "header_backup_data") {
+                    ExpressiveSettingsSectionHeader("Backup & Data Management")
                 }
-                if (showCloudSyncRow || showDataHealthCard) {
-                    item(key = "group_backup_sync_rows") {
-                        val count = (if (showCloudSyncRow) 1 else 0) + (if (showDataHealthCard) 1 else 0)
-                        var idx = 0
+                if (showDataHealthCard) {
+                    item(key = "group_backup_data_rows") {
                         ExpressiveSettingsGroupCard {
-                            if (showCloudSyncRow) {
-                                val syncSub = when (val currentAuth = authState) {
-                                    is CloudAuthState.SignedIn -> if (syncUiState.isSyncing) {
-                                        "Syncing with Supabase…"
-                                    } else if (syncUiState.pendingCount > 0) {
-                                        "${syncUiState.pendingCount} pending cloud changes"
-                                    } else {
-                                        "Synced with ${currentAuth.email ?: "cloud account"}"
-                                    }
-                                    is CloudAuthState.CrossAccountConflict -> "Sync paused · Different account conflict"
-                                    CloudAuthState.SignedOut,
-                                    CloudAuthState.Disabled,
-                                    CloudAuthState.Unconfigured -> "Optional · Off by default (local-first)"
-                                }
-                                ExpressiveSettingsRow(
-                                    title = "Cloud Sync",
-                                    sub = syncSub,
-                                    icon = Icons.Outlined.CloudSync,
-                                    iconContainerColor = colors.primaryContainer,
-                                    iconTintColor = colors.onPrimaryContainer,
-                                    shape = expressiveSegmentShape(idx++, count),
-                                    trailing = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = colors.onSurfaceVariant,
-                                        )
-                                    },
-                                    onClick = { haptics.click(); onProfile() },
-                                )
-                            }
-                            if (showDataHealthCard) {
-                                ExpressiveSettingsRow(
-                                    title = "Data Health & Balance Audit",
-                                    sub = "Verify balances, interest gaps, categories & orphans",
-                                    icon = Icons.Outlined.HealthAndSafety,
-                                    iconContainerColor = colors.tertiaryContainer,
-                                    iconTintColor = colors.onTertiaryContainer,
-                                    shape = expressiveSegmentShape(idx, count),
-                                    onClick = { haptics.click(); onDataHealthAudit() },
-                                )
-                            }
+                            ExpressiveSettingsRow(
+                                title = "Data Health & Balance Audit",
+                                sub = "Verify balances, interest gaps, categories & orphans",
+                                icon = Icons.Outlined.HealthAndSafety,
+                                iconContainerColor = colors.tertiaryContainer,
+                                iconTintColor = colors.onTertiaryContainer,
+                                shape = expressiveSegmentShape(0, 1),
+                                onClick = { haptics.click(); onDataHealthAudit() },
+                            )
                         }
                     }
                 }

@@ -32,13 +32,14 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.screens.AboutScreen
 import com.spendtrack.app.ui.screens.AppearanceScreen
+import com.spendtrack.app.ui.screens.DataScreen
 import com.spendtrack.app.ui.screens.RemindersScreen
 import com.spendtrack.app.ui.screens.Settings
-import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.SpendTrackTheme
 import org.junit.Assert.assertEquals
@@ -53,48 +54,53 @@ class SettingsFlowUiTest {
     val compose = createComposeRule()
 
     @Test
-    fun settingsHome_displaysSevenExpressiveGroups_filtersAndSearchesCleanly() {
+    fun settingsHome_displaysSimplifiedGroups_filtersAndSearchesWithoutRemovedTiles() {
         var biometric by mutableStateOf(false)
         compose.setContent {
             SpendTrackTheme(darkTheme = true, trueBlack = true, dynamicColor = false) {
                 CompositionLocalProvider(LocalReducedMotion provides true) {
-                    Surface(color = MaterialTheme.colorScheme.background) {
-                        Settings(
-                            accounts = 3,
-                            categories = 8,
-                            activeFdCount = 2,
-                            activeRecurringCount = 4,
-                            bottomContentPadding = 24.dp,
-                            onBack = {},
-                            onAccounts = {},
-                            onCategories = {},
-                            onFixedDeposits = {},
-                            onRecurring = {},
-                            onBudgets = {},
-                            onData = {},
-                            onReminders = {},
-                            onAppearance = {},
-                            onAbout = {},
-                            onSharedExpenses = {},
-                            biometricEnabled = biometric,
-                            onBiometricPreferenceChange = { biometric = it },
-                            themeMode = AppThemeMode.DARK,
-                            trueBlack = true,
-                            pendingDraftCount = 1,
-                        )
+                    Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
+                        Surface(color = MaterialTheme.colorScheme.background) {
+                            Settings(
+                                accounts = 3,
+                                categories = 8,
+                                activeFdCount = 2,
+                                activeRecurringCount = 4,
+                                bottomContentPadding = 24.dp,
+                                onBack = {},
+                                onAccounts = {},
+                                onCategories = {},
+                                onFixedDeposits = {},
+                                onRecurring = {},
+                                onBudgets = {},
+                                onData = {},
+                                onReminders = {},
+                                onAppearance = {},
+                                onAbout = {},
+                                onSharedExpenses = {},
+                                biometricEnabled = biometric,
+                                onBiometricPreferenceChange = { biometric = it },
+                                themeMode = AppThemeMode.DARK,
+                                trueBlack = true,
+                                pendingDraftCount = 1,
+                            )
+                        }
                     }
                 }
             }
         }
 
+        // Hero footer renders cleanly at 360dp
+        compose.onNodeWithText("Offline-first").assertIsDisplayed()
+        compose.onNodeWithText("On-device PDFs").assertIsDisplayed()
+
         val list = compose.onNodeWithTag("SettingsLazyColumn")
         val sectionHeaders = listOf(
             "Appearance & Personalisation",
-            "Navigation & Interactions",
             "Financial Preferences",
             "Notifications & Automation",
             "Security & Privacy",
-            "Backup & Synchronisation",
+            "Backup & Data Management",
             "Application Information",
         )
         for (header in sectionHeaders) {
@@ -102,25 +108,45 @@ class SettingsFlowUiTest {
             compose.onNodeWithText(header).assertIsDisplayed()
         }
 
-        // Scroll back to top filters & verify touch targets + search
+        // Removed sections & tiles must be absent
+        compose.onNodeWithText("Navigation & Interactions").assertDoesNotExist()
+        compose.onNodeWithText("Navigation Bar & Tabs").assertDoesNotExist()
+        compose.onNodeWithText("Hide Amounts").assertDoesNotExist()
+        compose.onNodeWithText("Cloud Sync").assertDoesNotExist()
+        compose.onNodeWithText("Backup & Synchronisation").assertDoesNotExist()
+
+        // Retained controls remain accessible
+        list.performScrollToNode(hasText("Biometric Authentication"))
+        compose.onNodeWithText("Biometric Authentication").assertIsDisplayed()
+        list.performScrollToNode(hasText("Data Health & Balance Audit"))
+        compose.onNodeWithText("Data Health & Balance Audit").assertIsDisplayed()
+        list.performScrollToNode(hasText("Data, Import & Backups"))
+        compose.onNodeWithText("Data, Import & Backups").assertIsDisplayed()
+
+        // Filter chips work without removed Cloud Sync / Backup & Sync labels
         list.performScrollToNode(hasText("All"))
         compose.onNodeWithText("Financial").assertHeightIsAtLeast(48.dp).performClick()
         list.performScrollToNode(hasText("Financial Preferences"))
         compose.onNodeWithText("Financial Preferences").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("About SpendWise").fetchSemanticsNodes().size)
 
-        list.performScrollToNode(hasText("Backup & Sync"))
-        compose.onNodeWithText("Backup & Sync").performClick()
+        list.performScrollToNode(hasText("Backup & Data"))
+        compose.onNodeWithText("Backup & Data").performClick()
+        list.performScrollToNode(hasText("Backup & Data Management"))
+        compose.onNodeWithText("Backup & Data Management").assertIsDisplayed()
         list.performScrollToNode(hasText("Application Information"))
         compose.onNodeWithText("Application Information").assertIsDisplayed()
         list.performScrollToNode(hasText("About SpendWise"))
         compose.onNodeWithText("About SpendWise").assertIsDisplayed()
 
-        // Search keyword & empty state
-        list.performScrollToNode(hasSetTextAction())
-        compose.onNode(hasSetTextAction()).performTextInput("zzzz_unknown_setting")
-        compose.onNodeWithText("No settings found").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Clear").assertHeightIsAtLeast(48.dp).performClick()
+        // Removed controls must yield zero search results
+        for (obsoleteQuery in listOf("Navigation Bar", "Hide Amounts", "Cloud Sync")) {
+            list.performScrollToNode(hasSetTextAction())
+            compose.onNode(hasSetTextAction()).performTextInput(obsoleteQuery)
+            compose.onNodeWithText("No settings found").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Clear").assertHeightIsAtLeast(48.dp).performClick()
+        }
+
         list.performScrollToNode(hasTestTag("SettingsFilterChipsRow"))
         compose.onNodeWithTag("SettingsFilterChipsRow").performScrollToNode(hasText("All"))
         compose.onNodeWithText("All").performClick()
@@ -129,11 +155,9 @@ class SettingsFlowUiTest {
     }
 
     @Test
-    fun appearanceScreen_togglesThemeTrueBlackAndNavStyleAt360dpLargeFont() {
+    fun appearanceScreen_retainsThemeAndTrueBlack_withoutNavBarControlsAt360dpLargeFont() {
         var mode by mutableStateOf(AppThemeMode.DARK)
         var trueBlack by mutableStateOf(true)
-        var navStyle by mutableStateOf(AppNavBarStyle.FLOATING_PILL)
-        var navRoutes by mutableStateOf(defaultNavBarDestinationRoutes)
 
         compose.setContent {
             val baseDensity = LocalDensity.current
@@ -151,12 +175,8 @@ class SettingsFlowUiTest {
                             AppearanceScreen(
                                 themeMode = mode,
                                 trueBlack = trueBlack,
-                                navBarStyle = navStyle,
-                                navBarRoutes = navRoutes,
                                 onThemeModeChange = { mode = it },
                                 onTrueBlackChange = { trueBlack = it },
-                                onNavBarStyleChange = { navStyle = it },
-                                onNavBarRoutesChange = { navRoutes = it },
                                 onBack = {},
                             )
                         }
@@ -164,6 +184,11 @@ class SettingsFlowUiTest {
                 }
             }
         }
+
+        compose.onNodeWithText("Navigation bar").assertDoesNotExist()
+        compose.onNodeWithText("Floating pill").assertDoesNotExist()
+        compose.onNodeWithText("Material bar").assertDoesNotExist()
+        compose.onNodeWithText("Customize nav bar icons").assertDoesNotExist()
 
         val trueBlackSwitch = compose.onNode(
             SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch) and
@@ -177,7 +202,34 @@ class SettingsFlowUiTest {
     }
 
     @Test
-    fun remindersAndAboutScreens_renderExpressiveRowsAndAccessibleButtons() {
+    fun dataScreen_retainsImportBackupRestore_withoutDuplicateDataHealthEntry() {
+        compose.setContent {
+            SpendTrackTheme(darkTheme = true, trueBlack = true, dynamicColor = false) {
+                CompositionLocalProvider(LocalReducedMotion provides true) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        DataScreen(
+                            viewModel = viewModel(),
+                            restoreBackupUri = null,
+                            onRestoreBackupUriConsumed = {},
+                            onPickRestoreBackup = {},
+                            onCreateBackup = {},
+                            onBack = {},
+                            onImportStatement = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Data & backup").assertIsDisplayed()
+        compose.onNodeWithText("Import statement").assertIsDisplayed()
+        compose.onNodeWithText("Create backup").assertIsDisplayed()
+        compose.onNodeWithText("Restore backup").assertIsDisplayed()
+        compose.onNodeWithText("Data Health & Balance Audit").assertDoesNotExist()
+    }
+
+    @Test
+    fun remindersAndAboutScreens_renderExpressiveRowsLauncherIconAndAccessibleButtons() {
         var showAbout by mutableStateOf(false)
         compose.setContent {
             SpendTrackTheme(darkTheme = true, trueBlack = true, dynamicColor = false) {
@@ -200,7 +252,54 @@ class SettingsFlowUiTest {
 
         showAbout = true
         compose.onNodeWithText("About").assertIsDisplayed()
+        compose.onNodeWithTag("AboutLauncherIcon").assertIsDisplayed()
         compose.onNodeWithText("SpendWise").assertIsDisplayed()
         compose.onAllNodesWithText("Copy").onFirst().assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsHome_lightTheme360dpLargeFont_rendersHeroFooterAndSectionsWithoutErrors() {
+        compose.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = 2.0f),
+                LocalReducedMotion provides true,
+            ) {
+                SpendTrackTheme(darkTheme = false, trueBlack = false, dynamicColor = false) {
+                    Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
+                        Surface(color = MaterialTheme.colorScheme.background) {
+                            Settings(
+                                accounts = 2,
+                                categories = 6,
+                                activeFdCount = 1,
+                                activeRecurringCount = 2,
+                                bottomContentPadding = 24.dp,
+                                onBack = {},
+                                onAccounts = {},
+                                onCategories = {},
+                                onFixedDeposits = {},
+                                onRecurring = {},
+                                onBudgets = {},
+                                onData = {},
+                                onReminders = {},
+                                onAppearance = {},
+                                onAbout = {},
+                                onSharedExpenses = {},
+                                biometricEnabled = false,
+                                onBiometricPreferenceChange = {},
+                                themeMode = AppThemeMode.LIGHT,
+                                trueBlack = false,
+                                pendingDraftCount = 0,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Local Profile").assertIsDisplayed()
+        compose.onNodeWithText("Offline-first").assertIsDisplayed()
+        compose.onNodeWithText("On-device PDFs").assertIsDisplayed()
+        compose.onNodeWithText("Log In").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
     }
 }
