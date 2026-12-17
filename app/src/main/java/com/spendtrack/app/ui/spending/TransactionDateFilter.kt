@@ -5,10 +5,13 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.Month
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.abs
 
 enum class TransactionKindFilter { ALL, INCOME, EXPENSE }
 
@@ -106,6 +109,69 @@ data class TransactionDateFilter(
         private val DD_MM_YYYY_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH)
         private val D_MMM_YYYY_FORMATTER = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
 
+        private val FULL_MONTH_AND_DAY_NAMES: List<String> = buildList(19) {
+            Month.entries.forEach { add(it.getDisplayName(TextStyle.FULL, Locale.ENGLISH)) }
+            DayOfWeek.entries.forEach { add(it.getDisplayName(TextStyle.FULL, Locale.ENGLISH)) }
+        }
+
+        internal fun appendPaiseDecimal(out: StringBuilder, paise: Long): Boolean {
+            if (paise == Long.MIN_VALUE) return false
+            if (paise < 0L) out.append('-')
+            val absP = abs(paise)
+            val whole = absP / 100L
+            val frac = (absP % 100L).toInt()
+            out.append(whole).append('.').append((frac / 10)).append((frac % 10))
+            return true
+        }
+
+        internal fun checkDateQueryEligibility(q: String): Boolean {
+            if (q.isEmpty()) return false
+            var runStart = -1
+            for (i in q.indices) {
+                val c = q[i]
+                val isLetter = (c in 'a'..'z') || (c in 'A'..'Z')
+                val isDigitOrPunct = (c in '0'..'9') || c == '-' || c == '/' || c == ' '
+                if (!isLetter && !isDigitOrPunct) {
+                    // Date strings in ISO, dd/MM/yyyy, d MMM yyyy, Month, DayOfWeek never contain other ASCII chars.
+                    // Allow '+' only in case of hypothetical extreme years > 9999.
+                    if (c != '+') return false
+                }
+                if (isLetter) {
+                    if (q.length < 3) return false
+                    if (runStart < 0) runStart = i
+                } else if (runStart >= 0) {
+                    val run = q.substring(runStart, i)
+                    if (FULL_MONTH_AND_DAY_NAMES.none { it.contains(run, ignoreCase = true) }) {
+                        return false
+                    }
+                    runStart = -1
+                }
+            }
+            if (runStart >= 0) {
+                val run = q.substring(runStart)
+                if (FULL_MONTH_AND_DAY_NAMES.none { it.contains(run, ignoreCase = true) }) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        internal fun matchesDateFormatted(epochDay: Long, q: String): Boolean {
+            val date = dateFromEpochDay(epochDay) ?: return false
+            if (date.toString().contains(q, ignoreCase = true)) return true
+            val ddMmYyyy = date.format(DD_MM_YYYY_FORMATTER)
+            if (ddMmYyyy.contains(q, ignoreCase = true)) return true
+            if (q.length >= 3) {
+                val dMmmYyyy = date.format(D_MMM_YYYY_FORMATTER)
+                val monthName = date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                if (dMmmYyyy.contains(q, ignoreCase = true) ||
+                    monthName.contains(q, ignoreCase = true) ||
+                    dayOfWeek.contains(q, ignoreCase = true)) return true
+            }
+            return false
+        }
+
         fun isValidCustomRange(startEpochDay: Long?, endEpochDay: Long?): Boolean {
             return startEpochDay != null && endEpochDay != null &&
                 startEpochDay in VALID_EPOCH_DAYS && endEpochDay in VALID_EPOCH_DAYS && startEpochDay <= endEpochDay
@@ -199,8 +265,16 @@ data class TransactionDateFilter(
             val range = dateFilter.dateRangeEpochDays(today)
             val isCustomRange = dateFilter.type == DateFilterType.CUSTOM_RANGE
             val trimmedQuery = query.trim()
-            val categoryById = if (trimmedQuery.isEmpty() || categories.isEmpty()) null else categories.associateBy { it.id }
-            val accountById = if (trimmedQuery.isEmpty() || accounts.isEmpty()) null else accounts.associateBy { it.id }
+            val queryMatcher = if (trimmedQuery.isEmpty()) {
+                null
+            } else {
+                PreparedTransactionQueryMatcher(
+                    rawQuery = trimmedQuery,
+                    categoryById = if (categories.isEmpty()) null else categories.associateBy { it.id },
+                    accountById = if (accounts.isEmpty()) null else accounts.associateBy { it.id },
+                    nonCashOnZeroOrNonPositive = false,
+                )
+            }
 
             return transactions.filter { t ->
                 val matchesCategory = categoryFilter == null || (t.type != TransactionType.TRANSFER && t.categoryId == categoryFilter)
@@ -222,28 +296,7 @@ data class TransactionDateFilter(
                 }
                 if (!matchesDate) return@filter false
 
-                if (trimmedQuery.isEmpty()) {
-                    true
-                } else {
-                    val catName = categoryById?.get(t.categoryId)?.name
-                    val accNames = if (accountById != null) {
-                        buildList(2) {
-                            accountById[t.accountId]?.name?.let(::add)
-                            t.destinationAccountId?.let { dst -> accountById[dst]?.name?.let(::add) }
-                            if (t.isSettlementRoundoff || !t.affectsWalletBalance || t.accountId == 0L) {
-                                add("Non-cash")
-                            }
-                        }
-                    } else {
-                        emptyList()
-                    }
-                    matchesTransactionQueryWithMeta(
-                        t = t,
-                        query = trimmedQuery,
-                        categoryName = catName,
-                        accountNames = accNames,
-                    )
-                }
+                queryMatcher == null || queryMatcher.matches(t)
             }
         }
 
@@ -279,6 +332,123 @@ data class TransactionDateFilter(
                 }
             }
         }
+    }
+}
+
+internal class PreparedTransactionQueryMatcher(
+    rawQuery: String,
+    private val categoryById: Map<Long, CategoryEntity>? = null,
+    private val accountById: Map<Long, AccountEntity>? = null,
+    private val nonCashOnZeroOrNonPositive: Boolean = false,
+) {
+    private val q = rawQuery.trim()
+    val isEmpty: Boolean = q.isEmpty()
+
+    private val couldMatchNumeric: Boolean = q.isNotEmpty() && q.all { it in '0'..'9' || it == '.' || it == '-' }
+    private val canonicalExactLong: Long? = if (couldMatchNumeric) {
+        q.toLongOrNull()?.takeIf { it.toString() == q }
+    } else null
+
+    private val couldMatchDate: Boolean = TransactionDateFilter.checkDateQueryEligibility(q)
+    private val dateCache: HashMap<Long, Boolean>? = if (couldMatchDate) HashMap() else null
+    private val scratchBuf = StringBuilder(24)
+
+    private val matchesNonCashLiteral: Boolean = "Non-cash".contains(q, ignoreCase = true)
+    private val matchesExpenseLiteral: Boolean = q.equals(TransactionType.EXPENSE.name, ignoreCase = true) ||
+        (q.length >= 4 && TransactionType.EXPENSE.name.startsWith(q, ignoreCase = true))
+    private val matchesIncomeLiteral: Boolean = q.equals(TransactionType.INCOME.name, ignoreCase = true) ||
+        (q.length >= 4 && TransactionType.INCOME.name.startsWith(q, ignoreCase = true))
+    private val matchesTransferLiteral: Boolean = q.equals(TransactionType.TRANSFER.name, ignoreCase = true) ||
+        (q.length >= 4 && TransactionType.TRANSFER.name.startsWith(q, ignoreCase = true))
+    private val matchesSharedLiteral: Boolean = q.equals("shared", ignoreCase = true) ||
+        (q.length >= 4 && "shared".startsWith(q, ignoreCase = true))
+    private val matchesRoundoffLiteral: Boolean =
+        q.equals("round-off", ignoreCase = true) ||
+            q.equals("roundoff", ignoreCase = true) ||
+            q.equals("write-off", ignoreCase = true) ||
+            q.equals("writeoff", ignoreCase = true) ||
+            (q.length >= 4 && ("round-off".startsWith(q, ignoreCase = true) || "write-off".startsWith(q, ignoreCase = true)))
+    private val matchesLoanLiteral: Boolean =
+        q.equals("loan", ignoreCase = true) ||
+            q.equals("repayment", ignoreCase = true) ||
+            (q.length >= 4 && ("loan".startsWith(q, ignoreCase = true) || "repayment".startsWith(q, ignoreCase = true)))
+
+    private fun matchesPaise(paise: Long): Boolean {
+        if (canonicalExactLong != null) {
+            if (paise / 100L == canonicalExactLong || paise == canonicalExactLong) return true
+        }
+        scratchBuf.setLength(0)
+        if (TransactionDateFilter.appendPaiseDecimal(scratchBuf, paise)) {
+            return scratchBuf.contains(q)
+        }
+        val rupeesDecimal = "%.2f".format(Locale.US, paise / 100.0)
+        return rupeesDecimal.contains(q)
+    }
+
+    fun matches(t: TransactionEntity): Boolean {
+        if (isEmpty) return true
+
+        // 1. Description, category name, account / payment method names
+        if (t.description.contains(q, ignoreCase = true)) return true
+        val catName = categoryById?.get(t.categoryId)?.name
+        if (!catName.isNullOrBlank() && catName.contains(q, ignoreCase = true)) return true
+        if (accountById != null) {
+            val srcName = accountById[t.accountId]?.name
+            if (srcName != null && srcName.contains(q, ignoreCase = true)) return true
+            val dstId = t.destinationAccountId
+            if (dstId != null) {
+                val dstName = accountById[dstId]?.name
+                if (dstName != null && dstName.contains(q, ignoreCase = true)) return true
+            }
+            if (matchesNonCashLiteral) {
+                val accZeroOrNeg = if (nonCashOnZeroOrNonPositive) t.accountId <= 0L else t.accountId == 0L
+                if (t.isSettlementRoundoff || !t.affectsWalletBalance || accZeroOrNeg) return true
+            }
+        }
+
+        // 2. Amount & share
+        if (couldMatchNumeric) {
+            if (matchesPaise(t.amountPaise)) return true
+            val share = t.mySharePaise
+            if (share != null && matchesPaise(share)) return true
+        }
+
+        // 3. Shared with & split details (guard expensive JSON parse with raw substring check)
+        if (t.sharedWith.contains(q, ignoreCase = true)) return true
+        if (t.splitDetails.isNotBlank() &&
+            (t.splitDetails.contains(q, ignoreCase = true) || t.splitDetails.indexOf('\\') >= 0)
+        ) {
+            val split = SharedExpenseHelper.deserialize(t.splitDetails)
+            if (split != null) {
+                if (split.payer.contains(q, ignoreCase = true)) return true
+                if (split.participants.any { it.contains(q, ignoreCase = true) }) return true
+                if (split.shares.keys.any { it.contains(q, ignoreCase = true) }) return true
+            } else if (t.splitDetails.contains(q, ignoreCase = true)) {
+                return true
+            }
+        }
+
+        // 4. Date matching (cached by epochDay)
+        val cache = dateCache
+        if (cache != null) {
+            val cached = cache[t.dateEpochDay]
+            val dateMatched = cached ?: TransactionDateFilter.matchesDateFormatted(t.dateEpochDay, q).also {
+                cache[t.dateEpochDay] = it
+            }
+            if (dateMatched) return true
+        }
+
+        // 5. Type & metadata
+        val typeMatches = when (t.type) {
+            TransactionType.EXPENSE -> matchesExpenseLiteral
+            TransactionType.INCOME -> matchesIncomeLiteral
+            TransactionType.TRANSFER -> matchesTransferLiteral
+        }
+        if (typeMatches) return true
+        if (t.isShared && matchesSharedLiteral) return true
+        if (t.isSettlementRoundoff && matchesRoundoffLiteral) return true
+        if (t.isLoanRepayment && matchesLoanLiteral) return true
+        return false
     }
 }
 

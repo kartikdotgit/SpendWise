@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 
 internal const val NON_CASH_ACCOUNT_FILTER_ID = -100L
 private const val FALLBACK_EXPENSE_CATEGORY_ID = -1L
@@ -642,6 +643,9 @@ internal fun transactionFinancialContributionPaise(
     }
 }
 
+private val DESC_TX_COMPARATOR: Comparator<TransactionEntity> =
+    compareByDescending<TransactionEntity> { it.dateEpochDay }.thenByDescending { it.id }
+
 fun deriveSpendingPresentation(
     filterState: SpendingFilterState,
     transactions: List<TransactionEntity>,
@@ -650,83 +654,158 @@ fun deriveSpendingPresentation(
     isLoading: Boolean = false,
     today: LocalDate = LocalDate.now(),
     locale: Locale = Locale.getDefault(),
+): SpendingDerivedPresentation = deriveSpendingPresentationImpl(
+    filterState = filterState,
+    transactions = transactions,
+    categories = categories,
+    accounts = accounts,
+    isLoading = isLoading,
+    today = today,
+    locale = locale,
+    isActive = null,
+)
+
+internal fun deriveSpendingPresentationCancellable(
+    filterState: SpendingFilterState,
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    isLoading: Boolean = false,
+    today: LocalDate = LocalDate.now(),
+    locale: Locale = Locale.getDefault(),
+    isActive: () -> Boolean,
+): SpendingDerivedPresentation = deriveSpendingPresentationImpl(
+    filterState = filterState,
+    transactions = transactions,
+    categories = categories,
+    accounts = accounts,
+    isLoading = isLoading,
+    today = today,
+    locale = locale,
+    isActive = isActive,
+)
+
+private fun deriveSpendingPresentationImpl(
+    filterState: SpendingFilterState,
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    isLoading: Boolean,
+    today: LocalDate,
+    locale: Locale,
+    isActive: (() -> Boolean)?,
 ): SpendingDerivedPresentation {
+    if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
+
     val categoryMap = categories.associateBy { it.id }
     val accountMap = accounts.associateBy { it.id }
     val periodRange = filterState.period.epochRange(today)
     val trimmedQuery = filterState.query.trim()
-    val hasRoundOffs = transactions.any { it.isSettlementRoundoff }
-    val effectiveIncludeRoundOffs = if (hasRoundOffs) filterState.includeRoundOffs else true
+    val queryMatcher = if (trimmedQuery.isEmpty()) {
+        null
+    } else {
+        PreparedTransactionQueryMatcher(
+            rawQuery = trimmedQuery,
+            categoryById = categoryMap,
+            accountById = accountMap,
+            nonCashOnZeroOrNonPositive = true,
+        )
+    }
 
-    // Base matches before account and category selection (tracks period, search, amount, kindMode)
-    val baseBeforeAccount = transactions.filter { tx ->
-        val matchesType = when (filterState.kindMode) {
+    val kindMode = filterState.kindMode
+    val chartIsIncome = filterState.activeChartSide == CategorySplitSide.INCOME
+    val includeRoundOffsFlag = filterState.includeRoundOffs
+    val amountRange = filterState.amountRange
+    val selectedAccountIds = filterState.selectedAccountIds
+
+    var hasRoundOffs = false
+    var expenseScopeCount = 0
+    val accountCounts = PrimitiveLongIntCounterMap()
+    val sharedFiltered = ArrayList<TransactionEntity>()
+    var isSharedSortedDesc = true
+    var prevSharedEpoch = Long.MAX_VALUE
+    var prevSharedId = Long.MAX_VALUE
+    val donutTotals = LinkedHashMap<Long, SpendingChartsCalculator.CategoryTotalsAccumulator>()
+
+    for (index in transactions.indices) {
+        if (isActive != null && (index and 255) == 0 && !isActive()) {
+            throw CancellationException("Spending derivation superseded")
+        }
+        val tx = transactions[index]
+        if (tx.isSettlementRoundoff) hasRoundOffs = true
+        if (periodRange != null && tx.dateEpochDay !in periodRange) continue
+        if (!amountRange.matches(tx.amountPaise)) continue
+
+        val matchesSelectedKind = when (kindMode) {
             SpendingKindMode.EXPENSE -> tx.type == TransactionType.EXPENSE
             SpendingKindMode.INCOME -> tx.type == TransactionType.INCOME
             SpendingKindMode.ALL -> true
             SpendingKindMode.TRANSFER -> tx.type == TransactionType.TRANSFER
         }
-        if (!matchesType) return@filter false
-        if (periodRange != null && tx.dateEpochDay !in periodRange) return@filter false
-        if (!filterState.amountRange.matches(tx.amountPaise)) return@filter false
-        transactionMatchesQueryWithMaps(tx, trimmedQuery, categoryMap, accountMap)
+        val neededForExpenseCount = kindMode != SpendingKindMode.EXPENSE && tx.type == TransactionType.EXPENSE
+        val eligibleForDonut = !tx.isExcludedFromCalculations &&
+            (includeRoundOffsFlag || !tx.isSettlementRoundoff) &&
+            if (chartIsIncome) {
+                tx.type == TransactionType.INCOME && tx.recordAsIncome
+            } else {
+                tx.type == TransactionType.EXPENSE
+            }
+        if (!matchesSelectedKind && !neededForExpenseCount && !eligibleForDonut) continue
+
+        if (queryMatcher != null && !queryMatcher.matches(tx)) continue
+
+        val matchesAccount = transactionMatchesAccountSelection(tx, selectedAccountIds)
+
+        if (matchesSelectedKind) {
+            val isNonCash = tx.isSettlementRoundoff || !tx.affectsWalletBalance || tx.accountId <= 0L
+            if (isNonCash) {
+                accountCounts.increment(NON_CASH_ACCOUNT_FILTER_ID)
+            }
+            if (tx.accountId > 0L) {
+                accountCounts.increment(tx.accountId)
+            }
+            val dst = tx.destinationAccountId
+            if (dst != null && dst > 0L && dst != tx.accountId) {
+                accountCounts.increment(dst)
+            }
+
+            if (matchesAccount) {
+                val epoch = tx.dateEpochDay
+                val id = tx.id
+                if (sharedFiltered.isNotEmpty()) {
+                    if (epoch > prevSharedEpoch || (epoch == prevSharedEpoch && id > prevSharedId)) {
+                        isSharedSortedDesc = false
+                    }
+                }
+                prevSharedEpoch = epoch
+                prevSharedId = id
+                sharedFiltered.add(tx)
+            }
+        }
+
+        if (matchesAccount) {
+            if (neededForExpenseCount) {
+                expenseScopeCount += 1
+            }
+            if (eligibleForDonut) {
+                SpendingChartsCalculator.accumulateTransactionForCategoryTotals(
+                    tx = tx,
+                    categoryMap = categoryMap,
+                    isIncome = chartIsIncome,
+                    totals = donutTotals,
+                )
+            }
+        }
     }
 
-    val accountCounts = HashMap<Long, Int>()
-    for (tx in baseBeforeAccount) {
-        val isNonCash = tx.isSettlementRoundoff || !tx.affectsWalletBalance || tx.accountId <= 0L
-        if (isNonCash) {
-            accountCounts[NON_CASH_ACCOUNT_FILTER_ID] = (accountCounts[NON_CASH_ACCOUNT_FILTER_ID] ?: 0) + 1
-        }
-        if (tx.accountId > 0L) {
-            accountCounts[tx.accountId] = (accountCounts[tx.accountId] ?: 0) + 1
-        }
-        val dst = tx.destinationAccountId
-        if (dst != null && dst > 0L && dst != tx.accountId) {
-            accountCounts[dst] = (accountCounts[dst] ?: 0) + 1
-        }
+    if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
+
+    val effectiveIncludeRoundOffs = if (hasRoundOffs) includeRoundOffsFlag else true
+    if (kindMode == SpendingKindMode.EXPENSE) {
+        expenseScopeCount = sharedFiltered.size
     }
 
-    val sharedFiltered = baseBeforeAccount.filter { tx ->
-        transactionMatchesAccountSelection(tx, filterState.selectedAccountIds)
-    }
-    val expenseScopeCount = if (filterState.kindMode == SpendingKindMode.EXPENSE) {
-        sharedFiltered.size
-    } else {
-        transactions.count { tx ->
-            tx.type == TransactionType.EXPENSE &&
-                (periodRange == null || tx.dateEpochDay in periodRange) &&
-                filterState.amountRange.matches(tx.amountPaise) &&
-                transactionMatchesAccountSelection(tx, filterState.selectedAccountIds) &&
-                transactionMatchesQueryWithMaps(tx, trimmedQuery, categoryMap, accountMap)
-        }
-    }
-
-    val donutInput = if (filterState.kindMode == SpendingKindMode.EXPENSE || filterState.kindMode == SpendingKindMode.INCOME) {
-        sharedFiltered
-    } else {
-        // When secondary scope ALL/TRANSFER is active, derive the chart from shared period/search/amount/account
-        // filters without blocking Expense/Income rows or mixing Transfers into category slices.
-        transactions.filter { tx ->
-            tx.type != TransactionType.TRANSFER &&
-                (periodRange == null || tx.dateEpochDay in periodRange) &&
-                filterState.amountRange.matches(tx.amountPaise) &&
-                transactionMatchesAccountSelection(tx, filterState.selectedAccountIds) &&
-                transactionMatchesQueryWithMaps(tx, trimmedQuery, categoryMap, accountMap)
-        }
-    }
-
-    val startEpoch = periodRange?.first ?: Long.MIN_VALUE
-    val endEpoch = periodRange?.last ?: Long.MAX_VALUE
-    val chartIsIncome = filterState.activeChartSide == CategorySplitSide.INCOME
-    val donutSplits = SpendingChartsCalculator.computeCategorySplitsForRange(
-        transactions = donutInput,
-        categories = categories,
-        startEpochDay = startEpoch,
-        endEpochDay = endEpoch,
-        isIncome = chartIsIncome,
-        includeRoundOffs = effectiveIncludeRoundOffs,
-    )
+    val donutSplits = SpendingChartsCalculator.toSplitItems(donutTotals, colorAssignment = null)
     val donutTotalPaise = donutSplits.sumOf { it.amountPaise }
 
     val requestedCatId = filterState.selectedCategoryId
@@ -737,7 +816,7 @@ fun deriveSpendingPresentation(
         else -> null
     }
 
-    val categoryFiltered = if (resolvedCategoryId == null) {
+    val unorderedOrFiltered = if (resolvedCategoryId == null) {
         sharedFiltered
     } else {
         sharedFiltered.filter { tx ->
@@ -746,12 +825,18 @@ fun deriveSpendingPresentation(
         }
     }
 
-    val finalTransactions = categoryFiltered.sortedWith(
-        compareByDescending<TransactionEntity> { it.dateEpochDay }
-            .thenByDescending { it.id },
-    )
+    val finalTransactions = if (isSharedSortedDesc) {
+        unorderedOrFiltered
+    } else {
+        unorderedOrFiltered.sortedWith(DESC_TX_COMPARATOR)
+    }
 
     val dateGroups = ArrayList<SpendingDateGroup>()
+    var summaryNet = 0L
+    var summaryTransfers = 0L
+    var summaryAllTransfers = finalTransactions.isNotEmpty()
+    var summaryHasExcluded = false
+
     var currentEpoch: Long? = null
     var bucket = ArrayList<TransactionEntity>()
     fun flushBucket(day: Long, items: List<TransactionEntity>) {
@@ -768,6 +853,10 @@ fun deriveSpendingPresentation(
             }
             net += transactionFinancialContributionPaise(item, effectiveIncludeRoundOffs)
         }
+        if (hasExcluded) summaryHasExcluded = true
+        if (!allTransfers) summaryAllTransfers = false
+        summaryTransfers += transfers
+        summaryNet += net
         dateGroups.add(
             SpendingDateGroup(
                 epochDay = day,
@@ -789,20 +878,6 @@ fun deriveSpendingPresentation(
     }
     if (currentEpoch != null && bucket.isNotEmpty()) {
         flushBucket(currentEpoch, bucket)
-    }
-
-    var summaryNet = 0L
-    var summaryTransfers = 0L
-    var summaryAllTransfers = finalTransactions.isNotEmpty()
-    var summaryHasExcluded = false
-    for (tx in finalTransactions) {
-        if (tx.isExcludedFromCalculations) summaryHasExcluded = true
-        if (tx.type == TransactionType.TRANSFER) {
-            summaryTransfers += abs(tx.amountPaise)
-        } else {
-            summaryAllTransfers = false
-        }
-        summaryNet += transactionFinancialContributionPaise(tx, effectiveIncludeRoundOffs)
     }
 
     val chips = buildList {
@@ -856,7 +931,7 @@ fun deriveSpendingPresentation(
         summaryTransferPaise = summaryTransfers,
         summaryIsTransferOnly = summaryAllTransfers,
         summaryHasExcludedTransactions = summaryHasExcluded,
-        accountMatchCounts = accountCounts,
+        accountMatchCounts = accountCounts.toMap(),
         expenseScopeCount = expenseScopeCount,
         hasRoundOffs = hasRoundOffs,
         activeChips = chips,
@@ -876,6 +951,129 @@ internal fun formatAmountRangeChipLabel(range: TransactionAmountRange): String {
     }
 }
 
+private fun mixLongKeyHash(k: Long): Int =
+    (k.toInt() xor (k ushr 32).toInt()) * -1640531527
+
+/** Open-addressed primitive `Long -> Int` counter map to avoid boxing in tight loops. */
+private class PrimitiveLongIntCounterMap(initialCapacity: Int = 32) {
+    private var keys = LongArray(initialCapacity)
+    private var values = IntArray(initialCapacity)
+    private var used = BooleanArray(initialCapacity)
+    private var size = 0
+
+    fun increment(key: Long) {
+        if (size * 2 >= keys.size) rehash()
+        val mask = keys.size - 1
+        var idx = mixLongKeyHash(key) and mask
+        while (used[idx]) {
+            if (keys[idx] == key) {
+                values[idx] += 1
+                return
+            }
+            idx = (idx + 1) and mask
+        }
+        used[idx] = true
+        keys[idx] = key
+        values[idx] = 1
+        size += 1
+    }
+
+    private fun rehash() {
+        val oldKeys = keys
+        val oldValues = values
+        val oldUsed = used
+        val newCap = oldKeys.size * 2
+        keys = LongArray(newCap)
+        values = IntArray(newCap)
+        used = BooleanArray(newCap)
+        val mask = newCap - 1
+        for (i in oldKeys.indices) {
+            if (oldUsed[i]) {
+                val k = oldKeys[i]
+                var idx = mixLongKeyHash(k) and mask
+                while (used[idx]) idx = (idx + 1) and mask
+                used[idx] = true
+                keys[idx] = k
+                values[idx] = oldValues[i]
+            }
+        }
+    }
+
+    fun toMap(): Map<Long, Int> {
+        if (size == 0) return emptyMap()
+        val out = HashMap<Long, Int>(size * 2)
+        for (i in keys.indices) {
+            if (used[i]) out[keys[i]] = values[i]
+        }
+        return out
+    }
+}
+
+/** Open-addressed primitive table accumulating per-month (`year * 12 + monthIndex`) counts and totals. */
+private class PrimitiveMonthAccumTable(initialCapacity: Int = 32) {
+    private var keys = LongArray(initialCapacity)
+    private var counts = IntArray(initialCapacity)
+    private var totals = LongArray(initialCapacity)
+    private var used = BooleanArray(initialCapacity)
+    private var size = 0
+
+    fun add(ymKey: Long, count: Int, total: Long) {
+        if (size * 2 >= keys.size) rehash()
+        val mask = keys.size - 1
+        var idx = mixLongKeyHash(ymKey) and mask
+        while (used[idx]) {
+            if (keys[idx] == ymKey) {
+                counts[idx] += count
+                totals[idx] += total
+                return
+            }
+            idx = (idx + 1) and mask
+        }
+        used[idx] = true
+        keys[idx] = ymKey
+        counts[idx] = count
+        totals[idx] = total
+        size += 1
+    }
+
+    fun findSlot(ymKey: Long): Int {
+        val mask = keys.size - 1
+        var idx = mixLongKeyHash(ymKey) and mask
+        while (used[idx]) {
+            if (keys[idx] == ymKey) return idx
+            idx = (idx + 1) and mask
+        }
+        return -1
+    }
+
+    fun countAt(slot: Int): Int = counts[slot]
+    fun totalAt(slot: Int): Long = totals[slot]
+
+    private fun rehash() {
+        val oldKeys = keys
+        val oldCounts = counts
+        val oldTotals = totals
+        val oldUsed = used
+        val newCap = oldKeys.size * 2
+        keys = LongArray(newCap)
+        counts = IntArray(newCap)
+        totals = LongArray(newCap)
+        used = BooleanArray(newCap)
+        val mask = newCap - 1
+        for (i in oldKeys.indices) {
+            if (oldUsed[i]) {
+                val k = oldKeys[i]
+                var idx = mixLongKeyHash(k) and mask
+                while (used[idx]) idx = (idx + 1) and mask
+                used[idx] = true
+                keys[idx] = k
+                counts[idx] = oldCounts[i]
+                totals[idx] = oldTotals[i]
+            }
+        }
+    }
+}
+
 fun buildSpendingPeriodOptions(
     filterState: SpendingFilterState,
     transactions: List<TransactionEntity>,
@@ -887,107 +1085,271 @@ fun buildSpendingPeriodOptions(
     val categoryMap = categories.associateBy { it.id }
     val accountMap = accounts.associateBy { it.id }
     val trimmedQuery = filterState.query.trim()
-    val hasRoundOffs = transactions.any { it.isSettlementRoundoff }
-    val effectiveIncludeRoundOffs = if (hasRoundOffs) filterState.includeRoundOffs else true
+    val queryMatcher = if (trimmedQuery.isEmpty()) {
+        null
+    } else {
+        PreparedTransactionQueryMatcher(
+            rawQuery = trimmedQuery,
+            categoryById = categoryMap,
+            accountById = accountMap,
+            nonCashOnZeroOrNonPositive = true,
+        )
+    }
+    val includeRoundOffs = filterState.includeRoundOffs
+    val kindMode = filterState.kindMode
+    val amountRange = filterState.amountRange
+    val selectedAccountIds = filterState.selectedAccountIds
 
-    // Apply all active non-period filters so each period summary stays truthful to the current view.
-    val prePeriodScoped = transactions.filter { tx ->
-        val matchesType = when (filterState.kindMode) {
+    val currentMonthYm = YearMonth.from(today)
+    val currentMonthYmKey = currentMonthYm.year.toLong() * 12L + (currentMonthYm.monthValue - 1).toLong()
+    val currentMonthStartEpoch = currentMonthYm.atDay(1).toEpochDay()
+
+    val currentMonthFilter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, 0)
+    val currentWeekFilter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.WEEK, 0)
+    val currentYearFilter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.YEAR, 0)
+    val curMonthRange = currentMonthFilter.epochRange(today)
+    val curMonthStart = curMonthRange?.first ?: 1L
+    val curMonthEnd = curMonthRange?.last ?: 0L
+    val last7Range = SpendingPeriodFilter.Last7Days.epochRange(today)
+    val last7Start = last7Range?.first ?: 1L
+    val last7End = last7Range?.last ?: 0L
+    val last30Range = SpendingPeriodFilter.Last30Days.epochRange(today)
+    val last30Start = last30Range?.first ?: 1L
+    val last30End = last30Range?.last ?: 0L
+    val thisWeekRange = currentWeekFilter.epochRange(today)
+    val thisWeekStart = thisWeekRange?.first ?: 1L
+    val thisWeekEnd = thisWeekRange?.last ?: 0L
+    val thisYearRange = currentYearFilter.epochRange(today)
+    val thisYearStart = thisYearRange?.first ?: 1L
+    val thisYearEnd = thisYearRange?.last ?: 0L
+
+    val activePeriod = filterState.period
+    val activePeriodRange = activePeriod.epochRange(today)
+    val trackCustomActive = activePeriod is SpendingPeriodFilter.CustomRange ||
+        (activePeriod is SpendingPeriodFilter.ChartBucket &&
+            (activePeriod.period != SpendingChartPeriod.MONTH || activePeriod.offset > 0 || activePeriod.offset < -12) &&
+            activePeriod != currentMonthFilter &&
+            activePeriod != currentWeekFilter &&
+            activePeriod != currentYearFilter)
+    val activeStart = if (trackCustomActive && activePeriodRange != null) activePeriodRange.first else 1L
+    val activeEnd = if (trackCustomActive && activePeriodRange != null) activePeriodRange.last else 0L
+
+    var curMonthCount = 0; var curMonthTotal = 0L
+    var last7Count = 0; var last7Total = 0L
+    var last30Count = 0; var last30Total = 0L
+    var thisWeekCount = 0; var thisWeekTotal = 0L
+    var thisYearCount = 0; var thisYearTotal = 0L
+    var activeCount = 0; var activeTotal = 0L
+    var totalMatchingCount = 0; var totalMatchingSum = 0L
+
+    val topHistYms = LongArray(12)
+    var topHistSize = 0
+    var topHistMin = Long.MAX_VALUE
+
+    var cachedHistStart = 1L
+    var cachedHistEnd = 0L
+    var cachedHistYmKey = Long.MIN_VALUE
+
+    val monthAccumTable = PrimitiveMonthAccumTable(initialCapacity = 32)
+    var batchYmKey = Long.MIN_VALUE
+    var batchYmCount = 0
+    var batchYmTotal = 0L
+
+    for (tx in transactions) {
+        val day = tx.dateEpochDay
+        var txHistYmKey = Long.MIN_VALUE
+        if (day < currentMonthStartEpoch && day in VALID_EPOCH_DAYS) {
+            if (day !in cachedHistStart..cachedHistEnd) {
+                val ld = LocalDate.ofEpochDay(day)
+                cachedHistStart = ld.withDayOfMonth(1).toEpochDay()
+                cachedHistEnd = ld.withDayOfMonth(ld.lengthOfMonth()).toEpochDay()
+                cachedHistYmKey = ld.year.toLong() * 12L + (ld.monthValue - 1).toLong()
+            }
+            txHistYmKey = cachedHistYmKey
+            if (txHistYmKey < currentMonthYmKey && !(topHistSize == 12 && txHistYmKey <= topHistMin)) {
+                var dup = false
+                for (i in 0 until topHistSize) {
+                    if (topHistYms[i] == txHistYmKey) {
+                        dup = true
+                        break
+                    }
+                }
+                if (!dup) {
+                    if (topHistSize < 12) {
+                        topHistYms[topHistSize] = txHistYmKey
+                        topHistSize += 1
+                        if (txHistYmKey < topHistMin) topHistMin = txHistYmKey
+                    } else {
+                        var minIdx = 0
+                        for (i in 1 until 12) {
+                            if (topHistYms[i] < topHistYms[minIdx]) minIdx = i
+                        }
+                        topHistYms[minIdx] = txHistYmKey
+                        var newMin = topHistYms[0]
+                        for (i in 1 until 12) {
+                            if (topHistYms[i] < newMin) newMin = topHistYms[i]
+                        }
+                        topHistMin = newMin
+                    }
+                }
+            }
+        }
+
+        val matchesType = when (kindMode) {
             SpendingKindMode.EXPENSE -> tx.type == TransactionType.EXPENSE
             SpendingKindMode.INCOME -> tx.type == TransactionType.INCOME
             SpendingKindMode.ALL -> true
             SpendingKindMode.TRANSFER -> tx.type == TransactionType.TRANSFER
         }
-        if (!matchesType) return@filter false
-        if (!filterState.amountRange.matches(tx.amountPaise)) return@filter false
-        if (!transactionMatchesAccountSelection(tx, filterState.selectedAccountIds)) return@filter false
-        transactionMatchesQueryWithMaps(tx, trimmedQuery, categoryMap, accountMap)
-    }
+        if (!matchesType) continue
+        if (!amountRange.matches(tx.amountPaise)) continue
+        if (!transactionMatchesAccountSelection(tx, selectedAccountIds)) continue
+        if (queryMatcher != null && !queryMatcher.matches(tx)) continue
 
-    fun summarizeFor(optionFilter: SpendingPeriodFilter): Pair<Int, Long> {
-        val range = optionFilter.epochRange(today)
-        var count = 0
-        var total = 0L
-        for (tx in prePeriodScoped) {
-            if (range != null && tx.dateEpochDay !in range) continue
-            count += 1
-            total += when (filterState.kindMode) {
-                SpendingKindMode.EXPENSE -> {
-                    if (!tx.isExcludedFromCalculations && (effectiveIncludeRoundOffs || !tx.isSettlementRoundoff)) {
-                        (tx.mySharePaise ?: tx.amountPaise).coerceAtLeast(0L)
-                    } else 0L
-                }
-                SpendingKindMode.INCOME -> {
-                    if (!tx.isExcludedFromCalculations && (effectiveIncludeRoundOffs || !tx.isSettlementRoundoff) && tx.recordAsIncome) {
-                        tx.amountPaise.coerceAtLeast(0L)
-                    } else 0L
-                }
-                SpendingKindMode.TRANSFER -> abs(tx.amountPaise)
-                SpendingKindMode.ALL -> transactionFinancialContributionPaise(tx, effectiveIncludeRoundOffs)
+        val contrib = when (kindMode) {
+            SpendingKindMode.EXPENSE -> {
+                if (!tx.isExcludedFromCalculations && (includeRoundOffs || !tx.isSettlementRoundoff)) {
+                    (tx.mySharePaise ?: tx.amountPaise).coerceAtLeast(0L)
+                } else 0L
             }
+            SpendingKindMode.INCOME -> {
+                if (!tx.isExcludedFromCalculations && (includeRoundOffs || !tx.isSettlementRoundoff) && tx.recordAsIncome) {
+                    tx.amountPaise.coerceAtLeast(0L)
+                } else 0L
+            }
+            SpendingKindMode.TRANSFER -> abs(tx.amountPaise)
+            SpendingKindMode.ALL -> transactionFinancialContributionPaise(tx, includeRoundOffs)
         }
-        return count to total
-    }
 
-    val currentMonthYm = YearMonth.from(today)
-    val monthFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
-    val currentMonthFilter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, 0)
-    val currentWeekFilter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.WEEK, 0)
-    val currentYearFilter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.YEAR, 0)
+        totalMatchingCount += 1
+        totalMatchingSum += contrib
 
-    val presets = mutableListOf<Triple<String, String?, SpendingPeriodFilter>>(
-        Triple(currentMonthFilter.headerTitle(today, locale), "This month", currentMonthFilter),
-        Triple("Last 7 Days", currentWeekFilter.headerTitle(today, locale).let { "7 days to today" }, SpendingPeriodFilter.Last7Days),
-        Triple("Last 30 Days", "Rolling 30 days", SpendingPeriodFilter.Last30Days),
-        Triple("This Week", currentWeekFilter.headerTitle(today, locale), currentWeekFilter),
-        Triple(currentYearFilter.headerTitle(today, locale), "Financial year", currentYearFilter),
-    )
-
-    // Dynamically generate recent historical months present in transactions (no hardcoded dates).
-    val historicalMonths = transactions.asSequence()
-        .mapNotNull { tx ->
-            if (tx.dateEpochDay in VALID_EPOCH_DAYS) {
-                YearMonth.from(LocalDate.ofEpochDay(tx.dateEpochDay))
+        if (day in curMonthStart..curMonthEnd) { curMonthCount++; curMonthTotal += contrib }
+        if (day in last7Start..last7End) { last7Count++; last7Total += contrib }
+        if (day in last30Start..last30End) { last30Count++; last30Total += contrib }
+        if (day in thisWeekStart..thisWeekEnd) { thisWeekCount++; thisWeekTotal += contrib }
+        if (day in thisYearStart..thisYearEnd) { thisYearCount++; thisYearTotal += contrib }
+        if (trackCustomActive && (activePeriodRange == null || day in activeStart..activeEnd)) {
+            activeCount++
+            activeTotal += contrib
+        }
+        if (txHistYmKey != Long.MIN_VALUE) {
+            if (txHistYmKey == batchYmKey) {
+                batchYmCount += 1
+                batchYmTotal += contrib
             } else {
-                null
+                if (batchYmCount > 0) {
+                    monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal)
+                }
+                batchYmKey = txHistYmKey
+                batchYmCount = 1
+                batchYmTotal = contrib
             }
         }
-        .filter { it < currentMonthYm }
-        .distinct()
-        .sortedDescending()
-        .take(12)
-        .toList()
-
-    historicalMonths.forEach { ym ->
-        val offset = ((ym.year - currentMonthYm.year) * 12) + (ym.monthValue - currentMonthYm.monthValue)
-        val filter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, offset)
-        presets.add(Triple(ym.format(monthFormatter), "Monthly", filter))
+    }
+    if (batchYmCount > 0) {
+        monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal)
     }
 
-    presets.add(Triple("All Dates", "Complete history", SpendingPeriodFilter.AllDates))
-
-    val activePeriod = filterState.period
-    if (activePeriod is SpendingPeriodFilter.ChartBucket && presets.none { it.third == activePeriod }) {
-        val activeSub = when (activePeriod.period) {
-            SpendingChartPeriod.WEEK -> "Weekly"
-            SpendingChartPeriod.MONTH -> "Monthly"
-            SpendingChartPeriod.YEAR -> "Financial year"
+    // Sort topHistYms[0 until topHistSize] descending via insertion sort.
+    for (i in 1 until topHistSize) {
+        val v = topHistYms[i]
+        var j = i - 1
+        while (j >= 0 && topHistYms[j] < v) {
+            topHistYms[j + 1] = topHistYms[j]
+            j--
         }
-        presets.add(1, Triple(activePeriod.headerTitle(today, locale), activeSub, activePeriod))
-    } else if (activePeriod is SpendingPeriodFilter.CustomRange) {
-        presets.add(0, Triple(activePeriod.headerTitle(today, locale), "Custom range", activePeriod))
+        topHistYms[j + 1] = v
     }
 
-    return presets.mapIndexed { idx, (label, subtitle, periodFilter) ->
-        val (count, total) = summarizeFor(periodFilter)
-        PeriodOptionSummary(
-            id = "period_${idx}_${periodFilter.toPersistedString()}",
+    val monthFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
+    val result = ArrayList<PeriodOptionSummary>(topHistSize + 7)
+    var nextId = 0
+
+    fun appendOption(
+        label: String,
+        subtitle: String?,
+        periodFilter: SpendingPeriodFilter,
+        count: Int,
+        total: Long,
+        insertAt: Int = -1,
+    ) {
+        val item = PeriodOptionSummary(
+            id = "period_${nextId}_${periodFilter.toPersistedString()}",
             label = label,
             subtitle = subtitle,
             filter = periodFilter,
             transactionCount = count,
             totalAmountPaise = total,
-            isSelected = filterState.period == periodFilter,
+            isSelected = activePeriod == periodFilter,
         )
+        nextId += 1
+        if (insertAt >= 0) result.add(insertAt, item) else result.add(item)
     }
+
+    appendOption(currentMonthFilter.headerTitle(today, locale), "This month", currentMonthFilter, curMonthCount, curMonthTotal)
+    appendOption("Last 7 Days", "7 days to today", SpendingPeriodFilter.Last7Days, last7Count, last7Total)
+    appendOption("Last 30 Days", "Rolling 30 days", SpendingPeriodFilter.Last30Days, last30Count, last30Total)
+    appendOption("This Week", currentWeekFilter.headerTitle(today, locale), currentWeekFilter, thisWeekCount, thisWeekTotal)
+    appendOption(currentYearFilter.headerTitle(today, locale), "Financial year", currentYearFilter, thisYearCount, thisYearTotal)
+
+    var activeInPresets = activePeriod == currentMonthFilter ||
+        activePeriod == SpendingPeriodFilter.Last7Days ||
+        activePeriod == SpendingPeriodFilter.Last30Days ||
+        activePeriod == currentWeekFilter ||
+        activePeriod == currentYearFilter ||
+        activePeriod == SpendingPeriodFilter.AllDates
+
+    for (i in 0 until topHistSize) {
+        val ymKey = topHistYms[i]
+        val ym = YearMonth.of(ymKey.floorDiv(12).toInt(), ymKey.mod(12) + 1)
+        val offset = ((ym.year - currentMonthYm.year) * 12) + (ym.monthValue - currentMonthYm.monthValue)
+        val filter = SpendingPeriodFilter.ChartBucket(SpendingChartPeriod.MONTH, offset)
+        if (filter == activePeriod) activeInPresets = true
+        val slot = monthAccumTable.findSlot(ymKey)
+        val c = if (slot >= 0) monthAccumTable.countAt(slot) else 0
+        val t = if (slot >= 0) monthAccumTable.totalAt(slot) else 0L
+        appendOption(ym.format(monthFormatter), "Monthly", filter, c, t)
+    }
+
+    appendOption("All Dates", "Complete history", SpendingPeriodFilter.AllDates, totalMatchingCount, totalMatchingSum)
+
+    if (!activeInPresets) {
+        if (activePeriod is SpendingPeriodFilter.ChartBucket) {
+            val activeSub = when (activePeriod.period) {
+                SpendingChartPeriod.WEEK -> "Weekly"
+                SpendingChartPeriod.MONTH -> "Monthly"
+                SpendingChartPeriod.YEAR -> "Financial year"
+            }
+            val (c, t) = if (trackCustomActive) {
+                activeCount to activeTotal
+            } else {
+                val activeYm = currentMonthYm.plusMonths(activePeriod.offset.toLong())
+                val activeYmKey = activeYm.year.toLong() * 12L + (activeYm.monthValue - 1).toLong()
+                val slot = monthAccumTable.findSlot(activeYmKey)
+                if (slot >= 0) monthAccumTable.countAt(slot) to monthAccumTable.totalAt(slot) else 0 to 0L
+            }
+            // Match historical ID indexing order where CustomRange/activeBucket was inserted before mapping indices
+            result.add(1, PeriodOptionSummary(
+                id = "period_active_${activePeriod.toPersistedString()}",
+                label = activePeriod.headerTitle(today, locale),
+                subtitle = activeSub,
+                filter = activePeriod,
+                transactionCount = c,
+                totalAmountPaise = t,
+                isSelected = true,
+            ))
+        } else if (activePeriod is SpendingPeriodFilter.CustomRange) {
+            result.add(0, PeriodOptionSummary(
+                id = "period_active_${activePeriod.toPersistedString()}",
+                label = activePeriod.headerTitle(today, locale),
+                subtitle = "Custom range",
+                filter = activePeriod,
+                transactionCount = activeCount,
+                totalAmountPaise = activeTotal,
+                isSelected = true,
+            ))
+        }
+    }
+    return result
 }

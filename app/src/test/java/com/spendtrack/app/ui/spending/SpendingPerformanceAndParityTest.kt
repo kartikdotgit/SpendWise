@@ -13,6 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 
 class SpendingPerformanceAndParityTest {
 
@@ -279,6 +282,182 @@ class SpendingPerformanceAndParityTest {
 
         measureScenario("MEDIUM", 1_000)
         measureScenario("LARGE", 5_000)
+    }
+
+    @Test
+    fun preparedQueryMatcher_edgeCases_matchLegacySemantics() {
+        val unicodeSplitJson =
+            """{"payer":"An\u0061nd","participants":["An\u0061nd","Meera"],"shares":{"An\u0061nd":25000,"Meera":25000}}"""
+        val edgeTxs = buildParityDataset() + listOf(
+            TestFixtures.tx(
+                id = 201L,
+                dateEpochDay = todayEpoch,
+                description = "Extreme Boundary",
+                amountPaise = Long.MIN_VALUE,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            ),
+            TestFixtures.tx(
+                id = 202L,
+                dateEpochDay = todayEpoch - 3L,
+                description = "Group Trip",
+                amountPaise = 50_000L,
+                mySharePaise = 25_000L,
+                isShared = true,
+                splitDetails = unicodeSplitJson,
+                categoryId = 1L,
+                accountId = 0L,
+                affectsWalletBalance = false,
+                type = TransactionType.EXPENSE,
+            ),
+            TestFixtures.tx(
+                id = 203L,
+                dateEpochDay = todayEpoch - 5L,
+                description = "Friend Loan",
+                amountPaise = 123_456L,
+                categoryId = 2L,
+                accountId = -1L,
+                affectsWalletBalance = false,
+                isLoanRepayment = true,
+                type = TransactionType.EXPENSE,
+            ),
+        )
+        val catMap = categories.associateBy { it.id }
+        val accMap = accounts.associateBy { it.id }
+        val queries = listOf(
+            "", "   ", "Anand", "Meera", "Non-cash", "non-ca", "cash",
+            "825.50", "825", "82550", "250.00", "00450", "123456", "1234.56",
+            Long.MIN_VALUE.toString(), "-92233720368547758",
+            "2026-12-18", "18/12/2026", "18 Dec", "December", "Friday", "de",
+            "round-off", "roundoff", "write-off", "shar", "loan", "repay", "expen", "trans",
+        )
+
+        for (rawQ in queries) {
+            val matcher = PreparedTransactionQueryMatcher(
+                rawQuery = rawQ,
+                categoryById = catMap,
+                accountById = accMap,
+                nonCashOnZeroOrNonPositive = true,
+            )
+            val matcherEmptyAccounts = PreparedTransactionQueryMatcher(
+                rawQuery = rawQ,
+                categoryById = catMap,
+                accountById = emptyMap(),
+                nonCashOnZeroOrNonPositive = true,
+            )
+            for (tx in edgeTxs) {
+                val expectedPopulated = transactionMatchesQueryWithMaps(tx, rawQ.trim(), catMap, accMap)
+                assertEquals("Query '$rawQ' mismatch on tx#${tx.id}", expectedPopulated, matcher.matches(tx))
+
+                val expectedEmptyAcc = transactionMatchesQueryWithMaps(tx, rawQ.trim(), catMap, emptyMap())
+                assertEquals("Query '$rawQ' (empty accounts) mismatch on tx#${tx.id}", expectedEmptyAcc, matcherEmptyAccounts.matches(tx))
+            }
+        }
+    }
+
+    @Test
+    fun primitiveAggregation_periodOptionsAndAccountCounts_matchBruteForce() {
+        val mixedDays = listOf(-400L, -31L, -10L, -2L, 0L, -10L, -2L, -365L, 0L, -5L, -31L)
+        val txs = (0 until 220).map { i ->
+            val dayOffset = mixedDays[i % mixedDays.size]
+            val isRound = i % 19 == 0
+            TestFixtures.tx(
+                id = i.toLong() + 1L,
+                dateEpochDay = todayEpoch + dayOffset,
+                description = "Tx $i",
+                amountPaise = ((i % 40) + 1) * 1_000L,
+                categoryId = 1L + (i % 6),
+                accountId = if (isRound) 0L else 1L + (i % 2),
+                destinationAccountId = if (i % 13 == 0) 2L else null,
+                type = when {
+                    i % 13 == 0 -> TransactionType.TRANSFER
+                    i % 4 == 0 -> TransactionType.INCOME
+                    else -> TransactionType.EXPENSE
+                },
+                recordAsIncome = i % 8 != 0,
+                isSettlementRoundoff = isRound,
+                affectsWalletBalance = !isRound,
+                isExcludedFromCalculations = i % 23 == 0,
+            )
+        }.shuffled(java.util.Random(42L))
+
+        val filter = SpendingFilterState(kindMode = SpendingKindMode.ALL, period = SpendingPeriodFilter.AllDates)
+        val derived = deriveSpendingPresentation(filter, txs, categories, accounts, today = today, locale = Locale.ROOT)
+
+        val expectedNonCashCount = txs.count { it.isSettlementRoundoff || !it.affectsWalletBalance || it.accountId <= 0L }
+        val expectedAcc1Count = txs.count { it.accountId == 1L || it.destinationAccountId == 1L }
+        val expectedAcc2Count = txs.count { it.accountId == 2L || it.destinationAccountId == 2L }
+        assertEquals(expectedNonCashCount, derived.accountMatchCounts[NON_CASH_ACCOUNT_FILTER_ID] ?: 0)
+        assertEquals(expectedAcc1Count, derived.accountMatchCounts[1L] ?: 0)
+        assertEquals(expectedAcc2Count, derived.accountMatchCounts[2L] ?: 0)
+
+        val periodOptions = buildSpendingPeriodOptions(filter, txs, categories, accounts, today = today, locale = Locale.ROOT)
+        for (option in periodOptions) {
+            val range = option.filter.epochRange(today)
+            val matching = txs.filter { range == null || it.dateEpochDay in range }
+            val expectedSum = matching.sumOf { transactionFinancialContributionPaise(it, filter.includeRoundOffs) }
+            assertEquals("Count mismatch for ${option.label}", matching.size, option.transactionCount)
+            assertEquals("Total mismatch for ${option.label}", expectedSum, option.totalAmountPaise)
+        }
+    }
+
+    @Test
+    fun deriveSpendingPresentationCancellable_abortsMidScanWhenSupersededAt1501Plus() {
+        val count = 1_501
+        val txs = List(count) { i ->
+            TestFixtures.tx(
+                id = i.toLong() + 1L,
+                dateEpochDay = todayEpoch - (i % 60),
+                description = "Tx $i",
+                amountPaise = 1_000L * ((i % 20) + 1),
+                categoryId = 1L + (i % 3),
+                accountId = 1L + (i % 2),
+                type = TransactionType.EXPENSE,
+            )
+        }
+        val filter = SpendingFilterState(kindMode = SpendingKindMode.EXPENSE, period = SpendingPeriodFilter.AllDates)
+        val activeChecks = AtomicInteger(0)
+        val activeResult = deriveSpendingPresentationCancellable(
+            filterState = filter,
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ROOT,
+            isActive = {
+                activeChecks.incrementAndGet()
+                true
+            },
+        )
+        val standardResult = deriveSpendingPresentation(filter, txs, categories, accounts, today = today, locale = Locale.ROOT)
+        assertEquals(standardResult.finalTransactions.size, activeResult.finalTransactions.size)
+        assertEquals(standardResult.donutTotalPaise, activeResult.donutTotalPaise)
+        assertTrue(activeChecks.get() >= 2)
+
+        val stillActive = AtomicBoolean(true)
+        val cancelledChecks = AtomicInteger(0)
+        var cancelled = false
+        try {
+            deriveSpendingPresentationCancellable(
+                filterState = filter,
+                transactions = txs,
+                categories = categories,
+                accounts = accounts,
+                today = today,
+                locale = Locale.ROOT,
+                isActive = {
+                    if (cancelledChecks.incrementAndGet() >= 3) {
+                        stillActive.set(false)
+                    }
+                    stillActive.get()
+                },
+            )
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue("Expected superseded scan of $count txs to cancel early", cancelled)
+        assertEquals("Expected scan to abort on 3rd check (< 600 items)", 3, cancelledChecks.get())
     }
 }
 
