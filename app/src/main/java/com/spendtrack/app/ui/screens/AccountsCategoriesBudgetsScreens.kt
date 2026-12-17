@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -105,6 +106,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -113,7 +115,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -590,6 +595,20 @@ internal data class CategoriesPresentation(
     fun incomeTabLabel(): String = "Income (${incomeCategories.size})"
 }
 
+internal fun shouldStackCategoriesToolbar(
+    requiredSingleLineWidthPx: Int,
+    maxDockContentWidth: Dp,
+    density: Density,
+): Boolean {
+    val safetyMarginPx = with(density) { 4.dp.toPx() }
+    val availableHorizontalTabTextWidthPx = with(density) {
+        val toolbarWidth = (maxDockContentWidth - 12.dp - 56.dp).coerceAtLeast(0.dp)
+        val tabWidth = ((toolbarWidth - 16.dp) / 2f).coerceAtLeast(0.dp)
+        (tabWidth - 20.dp).coerceAtLeast(0.dp).toPx()
+    }
+    return requiredSingleLineWidthPx + safetyMarginPx > availableHorizontalTabTextWidthPx
+}
+
 internal fun deriveCategoriesPresentation(categories: List<CategoryEntity>): CategoriesPresentation =
     CategoriesPresentation(
         totalCount = categories.size,
@@ -757,7 +776,38 @@ internal fun CategoriesScreen(
                 ),
         )
 
-        Row(
+        val textMeasurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val expenseTabLabel = presentation.expenseTabLabel()
+        val incomeTabLabel = presentation.incomeTabLabel()
+        val tabTextStyle = MaterialTheme.typography.labelLarge
+            .copy(fontWeight = FontWeight.Bold)
+            .tabular()
+        val requiredSingleLineWidthPx = remember(
+            expenseTabLabel,
+            incomeTabLabel,
+            tabTextStyle,
+            density,
+            layoutDirection,
+        ) {
+            maxOf(
+                textMeasurer.measure(
+                    text = expenseTabLabel,
+                    style = tabTextStyle,
+                    softWrap = false,
+                    maxLines = 1,
+                ).size.width,
+                textMeasurer.measure(
+                    text = incomeTabLabel,
+                    style = tabTextStyle,
+                    softWrap = false,
+                    maxLines = 1,
+                ).size.width,
+            )
+        }
+
+        BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -765,127 +815,118 @@ internal fun CategoriesScreen(
                 .onSizeChanged { dockHeightPx = it.height }
                 .padding(horizontal = 18.dp, vertical = 16.dp)
                 .testTag("CategoriesFloatingDock"),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("CategoriesFloatingToolbar"),
-                shape = CircleShape,
-                color = colors.surfaceContainerHighest,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
-                border = if (rememberIsTrueBlackOled()) {
-                    BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.40f))
-                } else null,
+            val useStackedToolbar = shouldStackCategoriesToolbar(
+                requiredSingleLineWidthPx = requiredSingleLineWidthPx,
+                maxDockContentWidth = maxWidth,
+                density = density,
+            )
+            val toolbarShape = if (useStackedToolbar) RoundedCornerShape(28.dp) else CircleShape
+            val dockTabs = listOf(
+                false to expenseTabLabel,
+                true to incomeTabLabel,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
+                Surface(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(6.dp)
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .weight(1f)
+                        .testTag("CategoriesFloatingToolbar"),
+                    shape = toolbarShape,
+                    color = colors.surfaceContainerHighest,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    border = if (rememberIsTrueBlackOled()) {
+                        BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.40f))
+                    } else null,
                 ) {
-                    listOf(
-                        false to presentation.expenseTabLabel(),
-                        true to presentation.incomeTabLabel(),
-                    ).forEach { (isIncomeTab, tabLabel) ->
-                        val isSelected = showIncomeTab == isIncomeTab
-                        val tabInteraction = remember { MutableInteractionSource() }
-                        val tabContainer by animateColorAsState(
-                            targetValue = if (isSelected) colors.primaryContainer else Color.Transparent,
-                            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
-                            label = "CategoryDockTabBg",
-                        )
-                        val tabContent by animateColorAsState(
-                            targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
-                            label = "CategoryDockTabFg",
-                        )
-                        Surface(
+                    if (useStackedToolbar) {
+                        Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .pressScale(tabInteraction, targetScale = SpendTrackMotion.ScaleButton)
-                                .clip(CircleShape)
-                                .selectable(
-                                    selected = isSelected,
-                                    interactionSource = tabInteraction,
-                                    indication = LocalIndication.current,
-                                    role = Role.Tab,
-                                    onClick = {
-                                        if (!isSelected) {
-                                            haptics.selection()
-                                            showIncomeTab = isIncomeTab
-                                        }
-                                    },
-                                )
-                                .testTag(if (isIncomeTab) "CategoriesTabIncome" else "CategoriesTabExpense"),
-                            shape = CircleShape,
-                            color = tabContainer,
+                                .fillMaxWidth()
+                                .padding(6.dp)
+                                .selectableGroup(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            val dockFontScale = LocalDensity.current.fontScale
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = if (dockFontScale >= 1.5f) 6.dp else 10.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = tabLabel,
-                                    style = MaterialTheme.typography.labelLarge
-                                        .copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold)
-                                        .tabular(),
-                                    color = tabContent,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    autoSize = TextAutoSize.StepBased(
-                                        minFontSize = 5.sp,
-                                        maxFontSize = 14.sp,
-                                        stepSize = 0.5.sp,
-                                    ),
+                            dockTabs.forEach { (isIncomeTab, tabLabel) ->
+                                CategoriesDockTabPill(
+                                    label = tabLabel,
+                                    isSelected = showIncomeTab == isIncomeTab,
+                                    reducedMotion = reducedMotion,
+                                    isStacked = true,
+                                    testTag = if (isIncomeTab) "CategoriesTabIncome" else "CategoriesTabExpense",
+                                    onSelect = {
+                                        haptics.selection()
+                                        showIncomeTab = isIncomeTab
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(6.dp)
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            dockTabs.forEach { (isIncomeTab, tabLabel) ->
+                                CategoriesDockTabPill(
+                                    label = tabLabel,
+                                    isSelected = showIncomeTab == isIncomeTab,
+                                    reducedMotion = reducedMotion,
+                                    isStacked = false,
+                                    testTag = if (isIncomeTab) "CategoriesTabIncome" else "CategoriesTabExpense",
+                                    onSelect = {
+                                        haptics.selection()
+                                        showIncomeTab = isIncomeTab
+                                    },
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            val fabInteraction = remember { MutableInteractionSource() }
-            val fabPressed by fabInteraction.collectIsPressedAsState()
-            val fabCorner by animateDpAsState(
-                targetValue = if (fabPressed && !reducedMotion) 14.dp else 20.dp,
-                animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-                label = "CategoryAddFabCorner",
-            )
-            Surface(
-                onClick = {
-                    haptics.click()
-                    addIncome = showIncomeTab
-                    addName = ""
-                    addRecordAsIncome = true
-                    adding = true
-                },
-                interactionSource = fabInteraction,
-                shape = RoundedCornerShape(fabCorner),
-                color = colors.primary,
-                contentColor = colors.onPrimary,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .size(56.dp)
-                    .pressScale(fabInteraction, targetScale = 0.92f)
-                    .testTag("CategoriesAddFab"),
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Add category",
-                        modifier = Modifier.size(26.dp),
-                    )
+                val fabInteraction = remember { MutableInteractionSource() }
+                val fabPressed by fabInteraction.collectIsPressedAsState()
+                val fabCorner by animateDpAsState(
+                    targetValue = if (fabPressed && !reducedMotion) 14.dp else 20.dp,
+                    animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                    label = "CategoryAddFabCorner",
+                )
+                Surface(
+                    onClick = {
+                        haptics.click()
+                        addIncome = showIncomeTab
+                        addName = ""
+                        addRecordAsIncome = true
+                        adding = true
+                    },
+                    interactionSource = fabInteraction,
+                    shape = RoundedCornerShape(fabCorner),
+                    color = colors.primary,
+                    contentColor = colors.onPrimary,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .pressScale(fabInteraction, targetScale = 0.92f)
+                        .testTag("CategoriesAddFab"),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add category",
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
                 }
             }
         }
@@ -963,6 +1004,67 @@ internal fun CategoriesScreen(
             onSave = { updated -> onUpdate(updated); managing = null },
             onDelete = { onDelete(it); managing = null },
         )
+    }
+}
+
+@Composable
+private fun CategoriesDockTabPill(
+    label: String,
+    isSelected: Boolean,
+    reducedMotion: Boolean,
+    isStacked: Boolean,
+    testTag: String,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tabInteraction = remember { MutableInteractionSource() }
+    val tabContainer by animateColorAsState(
+        targetValue = if (isSelected) colors.primaryContainer else Color.Transparent,
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+        label = "CategoryDockTabBg",
+    )
+    val tabContent by animateColorAsState(
+        targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+        label = "CategoryDockTabFg",
+    )
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .pressScale(tabInteraction, targetScale = SpendTrackMotion.ScaleButton)
+            .clip(CircleShape)
+            .selectable(
+                selected = isSelected,
+                interactionSource = tabInteraction,
+                indication = LocalIndication.current,
+                role = Role.Tab,
+                onClick = {
+                    if (!isSelected) onSelect()
+                },
+            )
+            .testTag(testTag),
+        shape = CircleShape,
+        color = tabContainer,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isStacked) 14.dp else 10.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge
+                    .copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold)
+                    .tabular(),
+                color = tabContent,
+                textAlign = TextAlign.Center,
+                maxLines = if (isStacked) 2 else 1,
+                softWrap = isStacked,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

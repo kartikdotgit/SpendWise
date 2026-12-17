@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui.accounts
 
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
@@ -8,7 +9,9 @@ import com.spendtrack.app.ui.screens.CategoryDeckRadii
 import com.spendtrack.app.ui.screens.deriveCategoriesPresentation
 import com.spendtrack.app.ui.screens.partitionAccountsForCarousels
 import com.spendtrack.app.ui.screens.resolveCategoryDeckRadii
+import com.spendtrack.app.ui.screens.shouldStackCategoriesToolbar
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,5 +78,21 @@ class AccountsAndCategoriesPresentationTest {
         assertEquals(pressed, resolveCategoryDeckRadii(0, 4, isPressed = true))
         assertEquals(pressed, resolveCategoryDeckRadii(1, 4, isPressed = true))
         assertEquals(pressed, resolveCategoryDeckRadii(3, 4, isPressed = true))
+    }
+
+    @Test
+    fun shouldStackCategoriesToolbar_adaptsWhenHorizontalTabWidthIsInsufficient() {
+        val density100 = Density(density = 1f, fontScale = 1f)
+        val dock360 = 324.dp // 360dp viewport minus 36dp horizontal dock padding
+        val dock412 = 376.dp
+        val dock600 = 564.dp
+
+        // Normal 100% font label width (~86px at 1x) fits side-by-side on 360dp (available ~96px)
+        assertFalse(shouldStackCategoriesToolbar(requiredSingleLineWidthPx = 86, maxDockContentWidth = dock360, density = density100))
+        // Large 150%/200% font label width (~140-180px at 1x) stacks on 360dp and 412dp without shrinking text
+        assertTrue(shouldStackCategoriesToolbar(requiredSingleLineWidthPx = 140, maxDockContentWidth = dock360, density = density100))
+        assertTrue(shouldStackCategoriesToolbar(requiredSingleLineWidthPx = 140, maxDockContentWidth = dock412, density = density100))
+        // Wide 600dp layout fits 180px side-by-side cleanly
+        assertFalse(shouldStackCategoriesToolbar(requiredSingleLineWidthPx = 180, maxDockContentWidth = dock600, density = density100))
     }
 }

@@ -38,6 +38,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
 import com.spendtrack.app.data.local.CategoryEntity
@@ -188,6 +189,7 @@ class CategoriesFlowUiTest {
         }
 
         val categoriesState = mutableStateOf<List<CategoryEntity>>(emptyList())
+        val widthState = mutableStateOf(360.dp)
         val darkState = mutableStateOf(true)
         val oledState = mutableStateOf(true)
         val dynamicState = mutableStateOf(false)
@@ -205,7 +207,7 @@ class CategoriesFlowUiTest {
                     trueBlack = oledState.value,
                 ) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                        Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
+                        Box(Modifier.requiredWidth(widthState.value).fillMaxSize()) {
                             CategoriesScreen(
                                 categories = categoriesState.value,
                                 onBack = {},
@@ -245,29 +247,50 @@ class CategoriesFlowUiTest {
             lastCardBounds.bottom <= dockBounds.top + 1.dp,
         )
 
-        // Light, Dynamic, and 200% font scale on 360dp viewport without text clipping
-        compose.onNodeWithTag("CategoriesLazyColumn").performScrollToIndex(0)
-        compose.runOnIdle {
-            darkState.value = false
-            oledState.value = false
-            dynamicState.value = true
-            fontScaleState.value = 2.0f
-        }
-        compose.waitForIdle()
-        for (text in listOf("Categories", "28 configured", "Expense (18)", "Income (9)")) {
-            val node = compose.onNodeWithText(text, useUnmergedTree = true)
-            node.assertIsDisplayed()
-            val bounds = node.getUnclippedBoundsInRoot()
-            assertTrue("$text fits 360dp at 200% font scale", bounds.right <= 361.dp)
-            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            val resolved = layouts.firstOrNull()
-            assertNotNull(resolved)
-            assertFalse("$text exceeded maxLines at 200%", resolved!!.multiParagraph.didExceedMaxLines)
-            for (lineIdx in 0 until resolved.lineCount) {
-                assertFalse("$text ellipsized at line $lineIdx", resolved.isLineEllipsized(lineIdx))
-                assertTrue(resolved.getLineRight(lineIdx) <= resolved.size.width + 1f)
+        // Responsive toolbar across 360dp, 412dp, and 600dp at 100%, 150%, and 200% font scales
+        // without shrinking labels below readable labelLarge size (14sp)
+        val layoutMatrix = listOf(
+            Triple(360.dp, 1.0f, false to false),
+            Triple(360.dp, 1.5f, true to false),
+            Triple(360.dp, 2.0f, false to false),
+            Triple(412.dp, 1.5f, true to true),
+            Triple(412.dp, 2.0f, true to false),
+            Triple(600.dp, 2.0f, true to true),
+        )
+        for ((viewportWidth, scale, themeFlags) in layoutMatrix) {
+            compose.onNodeWithTag("CategoriesLazyColumn").performScrollToIndex(0)
+            compose.runOnIdle {
+                widthState.value = viewportWidth
+                fontScaleState.value = scale
+                darkState.value = themeFlags.first
+                oledState.value = themeFlags.second
+                dynamicState.value = !themeFlags.first
             }
+            compose.waitForIdle()
+            for (text in listOf("Categories", "28 configured", "Expense (18)", "Income (9)")) {
+                val node = compose.onNodeWithText(text, useUnmergedTree = true)
+                node.assertIsDisplayed()
+                val bounds = node.getUnclippedBoundsInRoot()
+                assertTrue("$text fits $viewportWidth at ${scale}x", bounds.right <= viewportWidth + 1.dp)
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val resolved = layouts.firstOrNull()
+                assertNotNull(resolved)
+                assertFalse("$text exceeded maxLines at $viewportWidth/${scale}x", resolved!!.multiParagraph.didExceedMaxLines)
+                for (lineIdx in 0 until resolved.lineCount) {
+                    assertFalse("$text ellipsized at line $lineIdx ($viewportWidth/${scale}x)", resolved.isLineEllipsized(lineIdx))
+                    assertTrue(resolved.getLineRight(lineIdx) <= resolved.size.width + 1f)
+                }
+                if (text.startsWith("Expense") || text.startsWith("Income")) {
+                    assertTrue(
+                        "$text fontSize=${resolved.layoutInput.style.fontSize} must remain readable (>= 13.5sp)",
+                        resolved.layoutInput.style.fontSize >= 13.5.sp,
+                    )
+                }
+            }
+            compose.onNodeWithTag("CategoriesTabExpense").assertHeightIsAtLeast(48.dp)
+            compose.onNodeWithTag("CategoriesTabIncome").assertHeightIsAtLeast(48.dp)
+            compose.onNodeWithTag("CategoriesAddFab").assertIsDisplayed().assertHeightIsAtLeast(56.dp)
         }
     }
 
