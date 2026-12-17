@@ -1,19 +1,28 @@
 package com.spendtrack.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,9 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,18 +39,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Settings
@@ -61,6 +75,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -68,11 +83,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,16 +98,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.BudgetEntity
@@ -107,6 +133,8 @@ import com.spendtrack.app.ui.ActionIcon
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
+import com.spendtrack.app.ui.charts.expressiveCategoryPalette
+import com.spendtrack.app.ui.charts.resolveCategoryColor
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
 import com.spendtrack.app.ui.components.ExpressiveDialogShape
@@ -115,11 +143,13 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
+import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.SpendTrackFormBottomBar
 import com.spendtrack.app.ui.components.SpendTrackTonalConnectedSelector
 import com.spendtrack.app.ui.components.SpendTrackTonalSwitchCard
 import com.spendtrack.app.ui.components.SpendTrackTonalTextField
+import com.spendtrack.app.ui.components.rememberIsTrueBlackOled
 import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.CreditCardUsageCalculator
@@ -129,12 +159,21 @@ import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.domain.parsePercentBps
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.ledger.ExpressiveSnapCarouselSection
+import com.spendtrack.app.ui.ledger.LedgerExpressiveModalSheet
+import com.spendtrack.app.ui.ledger.LedgerHeroShape
+import com.spendtrack.app.ui.spending.resolveCategoryVisualKey
 import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+
+internal fun partitionAccountsForCarousels(
+    accounts: List<AccountEntity>,
+): Pair<List<AccountEntity>, List<AccountEntity>> =
+    accounts.filterNot { it.isCreditCard } to accounts.filter { it.isCreditCard }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -166,8 +205,7 @@ internal fun AccountsScreen(
     var due by remember { mutableStateOf("") }
     var addAsSliceAtom by remember { mutableStateOf(false) }
 
-    val cashAccounts = remember(accounts) { accounts.filterNot { it.isCreditCard } }
-    val creditCards = remember(accounts) { accounts.filter { it.isCreditCard } }
+    val (cashAccounts, creditCards) = remember(accounts) { partitionAccountsForCarousels(accounts) }
     val assetsTotalPaise = remember(cashAccounts) { cashAccounts.sumOf { it.balancePaise } }
     val cardsTotalPaise = remember(creditCards) { creditCards.sumOf { it.balancePaise.coerceAtLeast(0L) } }
     val subtitleText = if (amountsHidden) {
@@ -181,12 +219,15 @@ internal fun AccountsScreen(
             .fillMaxSize()
             .then(if (onSettings == null) Modifier.statusBarsPadding() else Modifier)
             .windowInsetsPadding(WindowInsets.ime)
-            .padding(horizontal = 20.dp),
+            .testTag("AccountsLazyColumn"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(key = "accounts_header") {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 ExpressiveScreenHeader(
                     title = "Accounts",
                     subtitle = subtitleText,
@@ -262,11 +303,12 @@ internal fun AccountsScreen(
                 }
             }
         }
-        if (adding) item {
+        if (adding) item(key = "accounts_add_form") {
             val reducedMotion = rememberReducedMotionEnabled()
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
                     .animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -423,55 +465,84 @@ internal fun AccountsScreen(
             }
         }
         if (accounts.isEmpty()) {
-            item {
+            item(key = "accounts_empty") {
                 ExpressiveEmptyStateCard(
                     title = "No Accounts Yet",
                     message = "Add a bank account, wallet, or credit card to start tracking balances.",
                     icon = Icons.Outlined.AccountBalance,
+                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
             }
         }
         if (cashAccounts.isNotEmpty()) {
-            item {
-                ExpressiveSectionTitle(title = "Cash & Bank")
-            }
-            items(cashAccounts, key = { it.id }) { account ->
-                val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
-                val ambText = if (account.minimumBalancePaise > 0L) {
-                    val minStr = if (amountsHidden) "₹••••" else money(account.minimumBalancePaise)
-                    "Min: $minStr"
-                } else {
-                    "Zero AMB"
-                }
-                val kindLabel = if (account.isSliceAtom) {
-                    val parentName = accounts.firstOrNull { it.id == account.parentAccountId }?.name
-                    if (parentName != null) "Slice Atom · $parentName" else "Slice Atom"
-                } else {
-                    "Savings"
-                }
-                val maskedTag = account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" }
-                val subtitle = listOfNotNull(kindLabel, maskedTag, rateText, ambText).joinToString(" · ")
-                CashBankAccountCard(
-                    name = account.name,
-                    subtitle = subtitle,
-                    balanceText = if (amountsHidden) "₹••••" else money(account.balancePaise),
-                    isDefault = defaultAccountId == account.id,
-                    onClick = { onEditAccount(account) },
+            item(key = "cash_bank_header") {
+                ExpressiveSectionTitle(
+                    title = "Cash & Bank",
+                    badgeText = "${cashAccounts.size}",
+                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
+            }
+            item(key = "cash_bank_carousel") {
+                ExpressiveSnapCarouselSection(
+                    items = cashAccounts,
+                    itemKey = { "cash_${it.id}" },
+                    containerTestTag = "CashBankCarouselContainer",
+                    carouselTestTag = "CashBankCarousel",
+                ) { account, itemModifier ->
+                    val rateText = if (account.interestRateBps > 0) "${"%.2f".format(Locale.US, account.interestRateBps / 100.0)}% p.a." else null
+                    val ambText = if (account.minimumBalancePaise > 0L) {
+                        val minStr = if (amountsHidden) "₹••••" else money(account.minimumBalancePaise)
+                        "Min: $minStr"
+                    } else {
+                        "Zero AMB"
+                    }
+                    val kindLabel = if (account.isSliceAtom) {
+                        val parentName = accounts.firstOrNull { it.id == account.parentAccountId }?.name
+                        if (parentName != null) "Slice Atom · $parentName" else "Slice Atom"
+                    } else {
+                        "Savings"
+                    }
+                    val maskedTag = account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" }
+                    val subtitle = listOfNotNull(kindLabel, maskedTag, rateText, ambText).joinToString(" · ")
+                    CashBankAccountCard(
+                        name = account.name,
+                        subtitle = subtitle,
+                        balanceText = if (amountsHidden) "₹••••" else money(account.balancePaise),
+                        isDefault = defaultAccountId == account.id,
+                        onClick = { onEditAccount(account) },
+                        modifier = itemModifier.let {
+                            if (cashAccounts.size > 1) it.testTag("CashBankCard_${account.id}") else it
+                        },
+                    )
+                }
             }
         }
         if (creditCards.isNotEmpty()) {
-            item {
-                ExpressiveSectionTitle(title = "Credit Cards")
-            }
-            items(creditCards, key = { it.id }) { account ->
-                CreditCardAccountCard(
-                    account = account,
-                    isDefault = defaultAccountId == account.id,
-                    amountsHidden = amountsHidden,
-                    onManage = { onEditAccount(account) },
-                    onPayBill = onPayCard?.let { payCallback -> { payCallback(account) } },
+            item(key = "credit_cards_header") {
+                ExpressiveSectionTitle(
+                    title = "Credit Cards",
+                    badgeText = "${creditCards.size}",
+                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
+            }
+            item(key = "credit_cards_carousel") {
+                ExpressiveSnapCarouselSection(
+                    items = creditCards,
+                    itemKey = { "card_${it.id}" },
+                    containerTestTag = "CreditCardsCarouselContainer",
+                    carouselTestTag = "CreditCardsCarousel",
+                ) { account, itemModifier ->
+                    CreditCardAccountCard(
+                        account = account,
+                        isDefault = defaultAccountId == account.id,
+                        amountsHidden = amountsHidden,
+                        onManage = { onEditAccount(account) },
+                        onPayBill = onPayCard?.let { payCallback -> { payCallback(account) } },
+                        modifier = itemModifier.let {
+                            if (creditCards.size > 1) it.testTag("CreditCardCard_${account.id}") else it
+                        },
+                    )
+                }
             }
         }
     }
@@ -662,6 +733,7 @@ private fun ManageableCard(title: String, value: String, subtitle: String, onMan
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CashBankAccountCard(
     name: String,
@@ -669,17 +741,18 @@ private fun CashBankAccountCard(
     balanceText: String,
     isDefault: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
     val cardInteraction = remember { MutableInteractionSource() }
     val stackedForLargeFont = LocalDensity.current.fontScale >= 1.5f
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = LedgerHeroShape
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
+            .defaultMinSize(minHeight = 128.dp)
             .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
             .clip(cardShape)
             .clickable(
@@ -695,16 +768,35 @@ private fun CashBankAccountCard(
         color = colors.surfaceContainerLow,
         border = spendTrackTonalBorder(),
     ) {
-        if (stackedForLargeFont) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (stackedForLargeFont) {
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isDefault) {
+                        DefaultAccountBadge()
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = name,
@@ -719,68 +811,27 @@ private fun CashBankAccountCard(
                         DefaultAccountBadge()
                     }
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = balanceText,
-                    style = MaterialTheme.typography.titleMedium.tabular(),
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                )
             }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (isDefault) {
-                            DefaultAccountBadge()
-                        }
-                    }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = balanceText,
-                    style = MaterialTheme.typography.titleMedium.tabular(),
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            Text(
+                text = balanceText,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                color = colors.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(
+                    minFontSize = 14.sp,
+                    maxFontSize = 24.sp,
+                    stepSize = 0.5.sp,
+                ),
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = colors.onSurfaceVariant,
+                maxLines = if (stackedForLargeFont) 5 else 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -802,12 +853,14 @@ private fun DefaultAccountBadge() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CreditCardAccountCard(
     account: AccountEntity,
     isDefault: Boolean,
     amountsHidden: Boolean,
     onManage: () -> Unit,
+    modifier: Modifier = Modifier,
     onPayBill: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -852,7 +905,7 @@ private fun CreditCardAccountCard(
     val trackColor = colors.surfaceContainerHighest
     val safeZoneTint = colors.primary.copy(alpha = 0.14f)
     val stopColor = colors.onSurface
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = LedgerHeroShape
 
     val balanceDisplay = if (amountsHidden) "₹••••" else money(summary.usedPaise)
     val limitDisplay = if (amountsHidden) "₹••••" else money(summary.limitPaise)
@@ -864,7 +917,7 @@ private fun CreditCardAccountCard(
     ).joinToString(" · ")
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
             .clip(cardShape)
@@ -884,99 +937,92 @@ private fun CreditCardAccountCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (stackedForLargeFont) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = account.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (isDefault) DefaultAccountBadge()
-                    }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = cardSubtitle,
-                        style = MaterialTheme.typography.bodySmall.tabular(),
-                        color = colors.onSurfaceVariant,
+                        text = account.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = balanceDisplay,
-                            style = MaterialTheme.typography.titleMedium.tabular(),
-                            fontWeight = FontWeight.Bold,
-                            color = amountColor,
-                        )
-                        if (onPayBill != null && account.balancePaise > 0L) {
-                            Spacer(Modifier.height(4.dp))
-                            PayBillActionPill(onClick = onPayBill)
-                        }
-                    }
+                    if (isDefault) DefaultAccountBadge()
+                }
+                Text(
+                    text = balanceDisplay,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                    color = amountColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = TextAutoSize.StepBased(
+                        minFontSize = 14.sp,
+                        maxFontSize = 24.sp,
+                        stepSize = 0.5.sp,
+                    ),
+                )
+                if (onPayBill != null && account.balancePaise > 0L) {
+                    PayBillActionPill(onClick = onPayBill)
                 }
             } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = account.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isDefault) DefaultAccountBadge()
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
+                    Text(
+                        text = balanceDisplay,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                        color = amountColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 14.sp,
+                            maxFontSize = 24.sp,
+                            stepSize = 0.5.sp,
+                        ),
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = account.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (isDefault) DefaultAccountBadge()
-                        }
-                        Text(
-                            text = cardSubtitle,
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = colors.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = balanceDisplay,
-                            style = MaterialTheme.typography.titleMedium.tabular(),
-                            fontWeight = FontWeight.Bold,
-                            color = amountColor,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        if (onPayBill != null && account.balancePaise > 0L) {
-                            Spacer(Modifier.height(4.dp))
-                            PayBillActionPill(onClick = onPayBill)
-                        }
+                            .padding(end = 8.dp),
+                    )
+                    if (onPayBill != null && account.balancePaise > 0L) {
+                        PayBillActionPill(onClick = onPayBill)
                     }
                 }
             }
+
+            Text(
+                text = cardSubtitle,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = colors.onSurfaceVariant,
+                maxLines = if (stackedForLargeFont) 4 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
 
             if (summary.hasConfiguredLimit) {
                 Canvas(
@@ -1026,10 +1072,11 @@ private fun CreditCardAccountCard(
                     )
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
                         shape = RoundedCornerShape(100),
@@ -1040,10 +1087,11 @@ private fun CreditCardAccountCard(
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color = badgeFg,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (summary.isOverRecommended) {
                             "Above 30% recommended · Stop $recommendedStopDisplay"
@@ -1055,7 +1103,6 @@ private fun CreditCardAccountCard(
                         color = if (isDanger) colors.error else if (isWarning) semantic.warning else colors.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
             }
@@ -1075,7 +1122,7 @@ private fun PayBillActionPill(onClick: () -> Unit) {
                 haptics.click()
                 onClick()
             },
-        contentAlignment = Alignment.TopEnd,
+        contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = RoundedCornerShape(100),
