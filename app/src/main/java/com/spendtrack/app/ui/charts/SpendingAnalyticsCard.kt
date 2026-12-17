@@ -74,6 +74,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -196,34 +197,43 @@ private val TabularStyle = TextStyle(fontFeatureSettings = "tnum")
 @Composable
 internal fun expressiveCategoryPalette(isDark: Boolean): List<Color> {
     val primary = MaterialTheme.colorScheme.primary
-    return if (isDark) {
-        listOf(
-            primary,
-            Color(0xFF7AD896),
-            Color(0xFFFFB77C),
-            Color(0xFFF28B82),
-            Color(0xFFCBB6FF),
-            Color(0xFF78D9EC),
-            Color(0xFFFDD663),
-            Color(0xFFF48FB1),
-            Color(0xFFA5D6A7),
-            Color(0xFF90CAF9),
-        )
-    } else {
-        listOf(
-            primary,
-            Color(0xFF1E8E4E),
-            Color(0xFFD96B16),
-            Color(0xFFD93025),
-            Color(0xFF6E45D2),
-            Color(0xFF008394),
-            Color(0xFFB06E00),
-            Color(0xFFC2185B),
-            Color(0xFF3E7B3A),
-            Color(0xFF1967D2),
-        )
+    return remember(isDark, primary) {
+        if (isDark) {
+            listOf(
+                primary,
+                Color(0xFF7AD896),
+                Color(0xFFFFB77C),
+                Color(0xFFF28B82),
+                Color(0xFFCBB6FF),
+                Color(0xFF78D9EC),
+                Color(0xFFFDD663),
+                Color(0xFFF48FB1),
+                Color(0xFFA5D6A7),
+                Color(0xFF90CAF9),
+            )
+        } else {
+            listOf(
+                primary,
+                Color(0xFF1E8E4E),
+                Color(0xFFD96B16),
+                Color(0xFFD93025),
+                Color(0xFF6E45D2),
+                Color(0xFF008394),
+                Color(0xFFB06E00),
+                Color(0xFFC2185B),
+                Color(0xFF3E7B3A),
+                Color(0xFF1967D2),
+            )
+        }
     }
 }
+
+private data class DonutSliceAnimHandle(
+    val arc: DonutSliceArc,
+    val baseColor: Color,
+    val scaleState: State<Float>,
+    val alphaState: State<Float>,
+)
 
 internal fun resolveCategoryColor(
     colorIndex: Int,
@@ -356,7 +366,7 @@ fun SpendingAnalyticsCard(
         mutableStateOf<Long?>(null)
     }
     var includeRoundOffs by rememberSaveable { mutableStateOf(true) }
-    val hasInternalRoundOffs = remember(transactions) { transactions.any { it.isSettlementRoundoff } }
+    val hasInternalRoundOffs = if (externalDonutConfig != null) false else remember(transactions) { transactions.any { it.isSettlementRoundoff } }
     val effectiveIncludeRoundOffs = if (hasInternalRoundOffs) includeRoundOffs else true
 
     val requestedMode = runCatching { SpendingChartMode.valueOf(modeName) }.getOrDefault(SpendingChartMode.EXPENSES)
@@ -1341,7 +1351,7 @@ private fun CategoryBreakdownDonutSection(
             val wellBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
             val ambientTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.22f)
             val emptyTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.52f)
-            val animatedHaloTint by animateColorAsState(
+            val haloTintState = animateColorAsState(
                 targetValue = selectedColor ?: dominantSliceColor
                     ?: if (amountsHidden) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary,
                 animationSpec = tween(
@@ -1366,17 +1376,15 @@ private fun CategoryBreakdownDonutSection(
                     )
                 }
             }
-            val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
 
             val orderedArcs = remember(arcs, selectedCategoryId) {
                 arcs.sortedBy { if (it.item.categoryId == selectedCategoryId) 1 else 0 }
             }
-            val sectorPaths = remember(arcs) { arcs.associate { it.item.categoryId to Path() } }
-            val sliceVisuals = orderedArcs.map { arc ->
+            val sliceHandles = orderedArcs.map { arc ->
                 key(arc.item.categoryId) {
                     val isSelected = selectedCategoryId == arc.item.categoryId
                     val isDimmed = selectedCategoryId != null && !isSelected
-                    val animatedScale by animateFloatAsState(
+                    val scaleState = animateFloatAsState(
                         targetValue = if (isSelected) activeScale else 1f,
                         animationSpec = if (reducedMotion) snap() else spring(
                             dampingRatio = 0.85f,
@@ -1384,7 +1392,7 @@ private fun CategoryBreakdownDonutSection(
                         ),
                         label = "DonutSliceScale_${arc.item.categoryId}",
                     )
-                    val animatedAlpha by animateFloatAsState(
+                    val alphaState = animateFloatAsState(
                         targetValue = if (isDimmed) 0.32f else 1f,
                         animationSpec = tween(
                             durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
@@ -1393,7 +1401,12 @@ private fun CategoryBreakdownDonutSection(
                         label = "DonutSliceAlpha_${arc.item.categoryId}",
                     )
                     val baseColor = resolveCategoryColor(arc.item.colorIndex, arc.item.colorHex, palette)
-                    Triple(arc, animatedScale, animatedAlpha to baseColor)
+                    DonutSliceAnimHandle(
+                        arc = arc,
+                        baseColor = baseColor,
+                        scaleState = scaleState,
+                        alphaState = alphaState,
+                    )
                 }
             }
 
@@ -1568,26 +1581,24 @@ private fun CategoryBreakdownDonutSection(
                             )
                             val haloOuterRadius = (rOuter * activeScale + 8.dp.toPx())
                                 .coerceAtMost(minOf(size.width, size.height) / 2f)
-                            val haloAlpha = (0.09f * sweepProgress).coerceIn(0f, 0.09f)
-                            val haloBrush = if (sliceVisuals.isNotEmpty() && haloOuterRadius > rInner && haloAlpha > 0f) {
-                                Brush.radialGradient(
-                                    0f to Color.Transparent,
-                                    ((rInner * 0.85f) / haloOuterRadius).coerceIn(0f, 0.88f) to animatedHaloTint.copy(alpha = haloAlpha * 0.45f),
-                                    (rMid / haloOuterRadius).coerceIn(0f, 0.94f) to animatedHaloTint.copy(alpha = haloAlpha),
-                                    1f to Color.Transparent,
-                                    center = center,
-                                    radius = haloOuterRadius,
-                                )
-                            } else null
+                            val haloStop1 = ((rInner * 0.85f) / haloOuterRadius).coerceIn(0f, 0.88f)
+                            val haloStop2 = (rMid / haloOuterRadius).coerceIn(0f, 0.94f)
+                            val canDrawHalo = sliceHandles.isNotEmpty() && haloOuterRadius > rInner
+
+                            var cachedHaloTint = Color.Unspecified
+                            var cachedHaloAlpha = -1f
+                            var cachedHaloBrush: Brush? = null
 
                             val gap = radialGapDp.toPx()
                             val cornerRadius = cornerRadiusDp.toPx()
-                            val sliceCount = sliceVisuals.size
-                            val visibleSlices = sliceVisuals.mapNotNull { (arc, sliceScale, alphaAndColor) ->
-                                val visibleSweep = if (sweepProgress >= 0.999f) arc.sweepDeg
-                                    else (360f * sweepProgress - arc.startDeg).coerceIn(0f, arc.sweepDeg)
-                                if (visibleSweep <= 0.1f) return@mapNotNull null
-                                val path = if (sliceCount == 1 && visibleSweep >= 359.99f) null else {
+                            val sliceCount = sliceHandles.size
+
+                            // Prebuild steady-state geometry once; during entrance frames reuse animPaths without reallocating.
+                            val fullPaths = Array<Path?>(sliceCount) { i ->
+                                val arc = sliceHandles[i].arc
+                                if (sliceCount == 1 && arc.sweepDeg >= 359.99f) {
+                                    null
+                                } else {
                                     val geom = computeSquircleSectorGeometry(
                                         arc = arc,
                                         sliceCount = sliceCount,
@@ -1597,24 +1608,81 @@ private fun CategoryBreakdownDonutSection(
                                         outerRadius = rOuter,
                                         gapPx = gap,
                                         cornerRadiusPx = cornerRadius,
-                                        visibleSlotSweepDeg = visibleSweep,
-                                    ) ?: return@mapNotNull null
-                                    sectorPaths.getValue(arc.item.categoryId).also { updateSquircleSectorPath(it, geom) }
+                                        visibleSlotSweepDeg = arc.sweepDeg,
+                                    )
+                                    geom?.let { g -> Path().also { updateSquircleSectorPath(it, g) } }
                                 }
-                                val (alpha, color) = alphaAndColor
-                                Triple(path, sliceScale, color.copy(alpha = alpha))
                             }
+                            val animPaths = Array(sliceCount) { Path() }
 
                             onDrawBehind {
-                                if (haloBrush != null) drawCircle(haloBrush, haloOuterRadius, center)
+                                val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
+                                val haloAlpha = (0.09f * sweepProgress).coerceIn(0f, 0.09f)
+                                if (canDrawHalo && haloAlpha > 0f) {
+                                    val haloTint = haloTintState.value
+                                    val existingBrush = cachedHaloBrush
+                                    val haloBrush = if (existingBrush != null && haloTint == cachedHaloTint && haloAlpha == cachedHaloAlpha) {
+                                        existingBrush
+                                    } else {
+                                        cachedHaloTint = haloTint
+                                        cachedHaloAlpha = haloAlpha
+                                        Brush.radialGradient(
+                                            0f to Color.Transparent,
+                                            haloStop1 to haloTint.copy(alpha = haloAlpha * 0.45f),
+                                            haloStop2 to haloTint.copy(alpha = haloAlpha),
+                                            1f to Color.Transparent,
+                                            center = center,
+                                            radius = haloOuterRadius,
+                                        ).also { cachedHaloBrush = it }
+                                    }
+                                    drawCircle(haloBrush, haloOuterRadius, center)
+                                }
+
                                 drawCircle(wellBrush, wellRadius, center)
                                 drawCircle(wellBorderColor, wellRadius, center, style = borderStroke)
                                 drawCircle(ambientTrackColor, rMid, center, style = ringStroke)
                                 if (sliceCount == 0) drawCircle(emptyTrackColor, rMid, center, style = ringStroke)
-                                for ((path, scale, color) in visibleSlices) {
-                                    withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
-                                        if (path == null) drawCircle(color, rMid, center, style = ringStroke)
-                                        else drawPath(path, color)
+
+                                if (sweepProgress >= 0.999f) {
+                                    for (i in 0 until sliceCount) {
+                                        val handle = sliceHandles[i]
+                                        val path = fullPaths[i]
+                                        if (path == null && sliceCount > 1) continue
+                                        val scale = handle.scaleState.value
+                                        val color = handle.baseColor.copy(alpha = handle.alphaState.value)
+                                        withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
+                                            if (path == null) drawCircle(color, rMid, center, style = ringStroke)
+                                            else drawPath(path, color)
+                                        }
+                                    }
+                                } else {
+                                    for (i in 0 until sliceCount) {
+                                        val handle = sliceHandles[i]
+                                        val arc = handle.arc
+                                        val visibleSweep = (360f * sweepProgress - arc.startDeg).coerceIn(0f, arc.sweepDeg)
+                                        if (visibleSweep <= 0.1f) continue
+                                        val drawPath: Path? = if (sliceCount == 1 && visibleSweep >= 359.99f) {
+                                            null
+                                        } else {
+                                            val geom = computeSquircleSectorGeometry(
+                                                arc = arc,
+                                                sliceCount = sliceCount,
+                                                centerX = center.x,
+                                                centerY = center.y,
+                                                innerRadius = rInner,
+                                                outerRadius = rOuter,
+                                                gapPx = gap,
+                                                cornerRadiusPx = cornerRadius,
+                                                visibleSlotSweepDeg = visibleSweep,
+                                            ) ?: continue
+                                            animPaths[i].also { updateSquircleSectorPath(it, geom) }
+                                        }
+                                        val scale = handle.scaleState.value
+                                        val color = handle.baseColor.copy(alpha = handle.alphaState.value)
+                                        withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
+                                            if (drawPath == null) drawCircle(color, rMid, center, style = ringStroke)
+                                            else drawPath(drawPath, color)
+                                        }
                                     }
                                 }
                             }

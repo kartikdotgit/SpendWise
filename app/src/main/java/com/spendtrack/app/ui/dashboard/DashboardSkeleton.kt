@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,7 +53,7 @@ import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.buildLineAreaPaths
 import com.spendtrack.app.ui.components.ExpressiveSkeletonDefaults
-import com.spendtrack.app.ui.components.LocalSkeletonShimmerProgress
+import com.spendtrack.app.ui.components.LocalSkeletonShimmerState
 import com.spendtrack.app.ui.components.ProvideSkeletonShimmer
 import com.spendtrack.app.ui.components.SkeletonPlaceholder
 import com.spendtrack.app.ui.components.SkeletonTextLine
@@ -338,7 +339,7 @@ private fun Trailing7DaysChartSkeleton(modifier: Modifier = Modifier) {
     val dateRangePillHeight = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() } + 8.dp
     val neutralColors = ExpressiveSkeletonDefaults.neutralColors()
     val outlineVariant = MaterialTheme.colorScheme.outlineVariant
-    val shimmerProgress = LocalSkeletonShimmerProgress.current
+    val shimmerState = LocalSkeletonShimmerState.current
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -374,81 +375,86 @@ private fun Trailing7DaysChartSkeleton(modifier: Modifier = Modifier) {
             )
 
             // Matches DailyTransactionBarChart's smooth cubic Line-Area Canvas + Y-axis ticks
-            Canvas(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(152.dp),
-            ) {
-                if (size.width <= 0f || size.height <= 0f) return@Canvas
-                val yAxisWidth = 36.dp.toPx()
-                val chartWidth = (size.width - yAxisWidth).coerceAtLeast(1f)
-                val chartTop = 12.dp.toPx()
-                val baseline = size.height - 6.dp.toPx()
-                val chartHeight = (baseline - chartTop).coerceAtLeast(1f)
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
+                    .height(152.dp)
+                    .drawWithCache {
+                        if (size.width <= 0f || size.height <= 0f) {
+                            return@drawWithCache onDrawBehind {}
+                        }
+                        val yAxisWidth = 36.dp.toPx()
+                        val chartWidth = (size.width - yAxisWidth).coerceAtLeast(1f)
+                        val chartTop = 12.dp.toPx()
+                        val baseline = size.height - 6.dp.toPx()
+                        val chartHeight = (baseline - chartTop).coerceAtLeast(1f)
+                        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
+                        val gridStrokePx = 1.dp.toPx()
+                        val gridColor = outlineVariant.copy(alpha = 0.28f)
+                        val tickW = 24.dp.toPx()
+                        val tickH = 8.dp.toPx()
+                        val tickCorner = CornerRadius(tickH / 2f, tickH / 2f)
+                        val tickX = size.width - tickW
+                        val tickSize = Size(tickW, tickH)
+                        val y0 = chartTop
+                        val y1 = chartTop + chartHeight / 2f
+                        val y2 = baseline
 
-                listOf(chartTop, chartTop + chartHeight / 2f, baseline).forEach { y ->
-                    drawLine(
-                        color = outlineVariant.copy(alpha = 0.28f),
-                        start = Offset(0f, y),
-                        end = Offset(chartWidth, y),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = dashEffect,
-                    )
-                    val tickW = 24.dp.toPx()
-                    val tickH = 8.dp.toPx()
-                    drawRoundRect(
-                        color = neutralColors.base,
-                        topLeft = Offset(size.width - tickW, y - tickH / 2f),
-                        size = Size(tickW, tickH),
-                        cornerRadius = CornerRadius(tickH / 2f, tickH / 2f),
-                    )
-                }
-
-                val waveFractions = listOf(0.24f, 0.48f, 0.32f, 0.72f, 0.50f, 0.84f, 0.42f)
-                val slotWidth = chartWidth / waveFractions.size
-                val points = waveFractions.mapIndexed { idx, frac ->
-                    Offset(
-                        x = idx * slotWidth + slotWidth / 2f,
-                        y = baseline - chartHeight * frac,
-                    )
-                }
-                val (linePath, areaPath) = buildLineAreaPaths(points, baseline)
-
-                val waveBrush = if (shimmerProgress < 0f) {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            neutralColors.base.copy(alpha = 0.55f),
-                            neutralColors.base.copy(alpha = 0.04f),
-                        ),
-                        startY = chartTop,
-                        endY = baseline,
-                    )
-                } else {
-                    val shimmerSpan = maxOf(chartWidth * 0.75f, 160.dp.toPx())
-                    val startX = -shimmerSpan + (chartWidth + shimmerSpan * 2f) * shimmerProgress
-                    Brush.linearGradient(
-                        colors = listOf(
+                        val waveFractions = floatArrayOf(0.24f, 0.48f, 0.32f, 0.72f, 0.50f, 0.84f, 0.42f)
+                        val slotWidth = chartWidth / waveFractions.size
+                        val points = List(waveFractions.size) { idx ->
+                            Offset(
+                                x = idx * slotWidth + slotWidth / 2f,
+                                y = baseline - chartHeight * waveFractions[idx],
+                            )
+                        }
+                        val (linePath, areaPath) = buildLineAreaPaths(points, baseline)
+                        val staticWaveBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                neutralColors.base.copy(alpha = 0.55f),
+                                neutralColors.base.copy(alpha = 0.04f),
+                            ),
+                            startY = chartTop,
+                            endY = baseline,
+                        )
+                        val shimmerSpan = maxOf(chartWidth * 0.75f, 160.dp.toPx())
+                        val shimmerTravel = chartWidth + shimmerSpan * 2f
+                        val shimmerColors = listOf(
                             neutralColors.base.copy(alpha = 0.38f),
                             neutralColors.highlight.copy(alpha = 0.62f),
                             neutralColors.base.copy(alpha = 0.38f),
-                        ),
-                        start = Offset(startX, chartTop),
-                        end = Offset(startX + shimmerSpan, baseline),
-                    )
-                }
+                        )
+                        val lineStroke = Stroke(
+                            width = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        )
+                        val lineColor = neutralColors.highlight.copy(alpha = 0.85f)
 
-                drawPath(path = areaPath, brush = waveBrush)
-                drawPath(
-                    path = linePath,
-                    color = neutralColors.highlight.copy(alpha = 0.85f),
-                    style = Stroke(
-                        width = 2.5.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                )
-            }
+                        onDrawBehind {
+                            drawLine(gridColor, Offset(0f, y0), Offset(chartWidth, y0), strokeWidth = gridStrokePx, pathEffect = dashEffect)
+                            drawRoundRect(neutralColors.base, Offset(tickX, y0 - tickH / 2f), tickSize, tickCorner)
+                            drawLine(gridColor, Offset(0f, y1), Offset(chartWidth, y1), strokeWidth = gridStrokePx, pathEffect = dashEffect)
+                            drawRoundRect(neutralColors.base, Offset(tickX, y1 - tickH / 2f), tickSize, tickCorner)
+                            drawLine(gridColor, Offset(0f, y2), Offset(chartWidth, y2), strokeWidth = gridStrokePx, pathEffect = dashEffect)
+                            drawRoundRect(neutralColors.base, Offset(tickX, y2 - tickH / 2f), tickSize, tickCorner)
+
+                            val shimmerProgress = shimmerState.value
+                            val waveBrush = if (shimmerProgress < 0f) {
+                                staticWaveBrush
+                            } else {
+                                val startX = -shimmerSpan + shimmerTravel * shimmerProgress
+                                Brush.linearGradient(
+                                    colors = shimmerColors,
+                                    start = Offset(startX, chartTop),
+                                    end = Offset(startX + shimmerSpan, baseline),
+                                )
+                            }
+                            drawPath(path = areaPath, brush = waveBrush)
+                            drawPath(path = linePath, color = lineColor, style = lineStroke)
+                        }
+                    },
+            )
 
             Row(
                 modifier = Modifier

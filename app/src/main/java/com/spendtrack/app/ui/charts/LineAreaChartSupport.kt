@@ -68,37 +68,46 @@ internal fun buildLineAreaPaths(
 ): Pair<Path, Path> {
     val linePath = Path()
     val areaPath = Path()
-    updateLineAreaPaths(points, baseline, linePath, areaPath)
+    if (points.isNotEmpty()) {
+        val xs = FloatArray(points.size) { points[it].x }
+        val ys = FloatArray(points.size) { points[it].y }
+        updateLineAreaPathsFromCoords(xs, ys, baseline, linePath, areaPath)
+    }
     return linePath to areaPath
 }
 
-private fun updateLineAreaPaths(points: List<Offset>, baseline: Float, linePath: Path, areaPath: Path) {
+private fun updateLineAreaPathsFromCoords(
+    xs: FloatArray,
+    ys: FloatArray,
+    baseline: Float,
+    linePath: Path,
+    areaPath: Path,
+) {
     linePath.rewind()
     areaPath.rewind()
-    if (points.isEmpty()) return
+    if (xs.isEmpty()) return
 
-    linePath.moveTo(points.first().x, points.first().y)
-    areaPath.moveTo(points.first().x, baseline)
-    areaPath.lineTo(points.first().x, points.first().y)
+    linePath.moveTo(xs[0], ys[0])
+    areaPath.moveTo(xs[0], baseline)
+    areaPath.lineTo(xs[0], ys[0])
 
-    for (i in 1 until points.size) {
-        val prev = points[i - 1]
-        val curr = points[i]
-        val midX = (prev.x + curr.x) / 2f
-        linePath.cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
-        areaPath.cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+    for (i in 1 until xs.size) {
+        val prevX = xs[i - 1]
+        val prevY = ys[i - 1]
+        val currX = xs[i]
+        val currY = ys[i]
+        val midX = (prevX + currX) / 2f
+        linePath.cubicTo(midX, prevY, midX, currY, currX, currY)
+        areaPath.cubicTo(midX, prevY, midX, currY, currX, currY)
     }
 
-    areaPath.lineTo(points.last().x, baseline)
+    areaPath.lineTo(xs[xs.lastIndex], baseline)
     areaPath.close()
 }
 
-/**
- * Renders a smooth cubic spline line-area series with soft vertical gradient fill fading
- * to transparent at [baseline], slim active vertical hairline, and highlighted circular dot.
- */
-private fun DrawScope.drawLineAreaMarkers(
-    points: List<Offset>,
+private fun DrawScope.drawLineAreaMarkersFromCoords(
+    xs: FloatArray,
+    ys: FloatArray,
     values: List<Long>,
     chartTop: Float,
     baseline: Float,
@@ -108,7 +117,8 @@ private fun DrawScope.drawLineAreaMarkers(
     anchorIndex: Int?,
 ) {
     val activeIdx = selectedIndex ?: anchorIndex
-    points.forEachIndexed { index, pt ->
+    for (index in xs.indices) {
+        val pt = Offset(xs[index], ys[index])
         val isSelected = selectedIndex == index
         val isAnchor = selectedIndex == null && anchorIndex == index
         val hasValue = values[index] > 0L
@@ -135,7 +145,7 @@ private fun DrawScope.drawLineAreaMarkers(
                 radius = 3.2.dp.toPx(),
                 center = pt,
             )
-        } else if (isAnchor || (activeIdx == null && hasValue) || points.size == 1) {
+        } else if (isAnchor || (activeIdx == null && hasValue) || xs.size == 1) {
             drawCircle(
                 color = surfaceColor,
                 radius = if (isAnchor) 4.4.dp.toPx() else 3.2.dp.toPx(),
@@ -208,9 +218,10 @@ fun SmoothLineAreaChart(
             animatable.snapTo(1f)
         }
     }
-    val progress = if (reducedMotion) 1f else animatable.value
     val linePath = remember { Path() }
     val areaPath = remember { Path() }
+    val steadyLinePath = remember { Path() }
+    val steadyAreaPath = remember { Path() }
     val axisColor = colors.onSurfaceVariant.copy(alpha = 0.72f)
     val yAxisPaint = remember(density, axisColor, axisTypeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -244,9 +255,12 @@ fun SmoothLineAreaChart(
 
 
     val validSelectedIndex = selectedIndex?.takeIf { it in values.indices }
-    val activeHighlightIndex = validSelectedIndex ?: anchorIndex?.takeIf { it in values.indices }
+    val validAnchorIndex = anchorIndex?.takeIf { it in values.indices }
+    val activeHighlightIndex = validSelectedIndex ?: validAnchorIndex
 
-    val currentSelected by rememberUpdatedState(validSelectedIndex)
+    val currentSelectedIndexState = rememberUpdatedState(validSelectedIndex)
+    val currentAnchorIndexState = rememberUpdatedState(validAnchorIndex)
+    val currentSelected by currentSelectedIndexState
     val currentCount by rememberUpdatedState(values.size)
     val currentOnTap by rememberUpdatedState(onTapIndex)
     val currentOnScrub by rememberUpdatedState(onScrubIndex)
@@ -355,51 +369,78 @@ fun SmoothLineAreaChart(
                     val chartTop = 12.dp.toPx()
                     val baseline = size.height - 6.dp.toPx()
                     val plotHeight = (baseline - chartTop).coerceAtLeast(1f)
-                    val points = displayValues.mapIndexed { index, value ->
-                        val x = index * slotWidth + slotWidth / 2f
-                        val fraction = (value.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
-                        val y = (baseline - plotHeight * fraction * progress).coerceIn(chartTop, baseline)
-                        Offset(x, y)
+                    val pointCount = displayValues.size
+                    val xs = FloatArray(pointCount)
+                    val targetYs = FloatArray(pointCount)
+                    val animYs = FloatArray(pointCount)
+                    val maxFloat = safeMax.toFloat()
+                    for (index in 0 until pointCount) {
+                        xs[index] = index * slotWidth + slotWidth / 2f
+                        val fraction = (displayValues[index].toFloat() / maxFloat).coerceIn(0f, 1f)
+                        targetYs[index] = (baseline - plotHeight * fraction).coerceIn(chartTop, baseline)
                     }
-                    updateLineAreaPaths(points, baseline, linePath, areaPath)
+                    updateLineAreaPathsFromCoords(xs, targetYs, baseline, steadyLinePath, steadyAreaPath)
+
                     val areaBrush = Brush.verticalGradient(
                         colors = listOf(colors.primary.copy(alpha = 0.28f), Color.Transparent),
                         startY = chartTop,
                         endY = baseline,
                     )
                     val lineStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val yLevels = listOf(chartTop, chartTop + plotHeight / 2f, baseline)
+                    val gridStrokePx = 1.dp.toPx()
+                    val axisTextOffsetPx = 3.5.dp.toPx()
+                    val gridColor = colors.outlineVariant.copy(alpha = 0.35f)
+                    val yLevel0 = chartTop
+                    val yLevel1 = chartTop + plotHeight / 2f
+                    val yLevel2 = baseline
                     val resolvedLineColor = if (amountsHidden) colors.onSurfaceVariant.copy(alpha = 0.45f) else colors.primary
+                    val resolvedStrokeColor = if (allZero) resolvedLineColor.copy(alpha = 0.5f) else resolvedLineColor
 
                     onDrawBehind {
-                        yLevels.forEachIndexed { index, y ->
-                            drawLine(
-                                color = colors.outlineVariant.copy(alpha = 0.35f),
-                                start = Offset(0f, y),
-                                end = Offset(chartWidth, y),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = dashEffect,
-                            )
-                            if (!allZero || index == 2) {
-                                drawContext.canvas.nativeCanvas.drawText(
-                                    yLabels[index], size.width, y + 3.5.dp.toPx(), yAxisPaint,
-                                )
+                        // Draw gridlines without allocating List<Float>
+                        drawLine(gridColor, Offset(0f, yLevel0), Offset(chartWidth, yLevel0), strokeWidth = gridStrokePx, pathEffect = dashEffect)
+                        if (!allZero) {
+                            drawContext.canvas.nativeCanvas.drawText(yLabels[0], size.width, yLevel0 + axisTextOffsetPx, yAxisPaint)
+                        }
+                        drawLine(gridColor, Offset(0f, yLevel1), Offset(chartWidth, yLevel1), strokeWidth = gridStrokePx, pathEffect = dashEffect)
+                        if (!allZero) {
+                            drawContext.canvas.nativeCanvas.drawText(yLabels[1], size.width, yLevel1 + axisTextOffsetPx, yAxisPaint)
+                        }
+                        drawLine(gridColor, Offset(0f, yLevel2), Offset(chartWidth, yLevel2), strokeWidth = gridStrokePx, pathEffect = dashEffect)
+                        drawContext.canvas.nativeCanvas.drawText(yLabels[2], size.width, yLevel2 + axisTextOffsetPx, yAxisPaint)
+
+                        val progress = if (reducedMotion) 1f else animatable.value
+                        val drawLinePath: Path
+                        val drawAreaPath: Path
+                        val drawYs: FloatArray
+                        if (progress >= 0.999f) {
+                            drawLinePath = steadyLinePath
+                            drawAreaPath = steadyAreaPath
+                            drawYs = targetYs
+                        } else {
+                            for (index in 0 until pointCount) {
+                                animYs[index] = (baseline - (baseline - targetYs[index]) * progress).coerceIn(chartTop, baseline)
                             }
+                            updateLineAreaPathsFromCoords(xs, animYs, baseline, linePath, areaPath)
+                            drawLinePath = linePath
+                            drawAreaPath = areaPath
+                            drawYs = animYs
                         }
 
-                        if (points.size >= 2) {
-                            if (!allZero) drawPath(areaPath, areaBrush)
-                            drawPath(linePath, if (allZero) resolvedLineColor.copy(alpha = 0.5f) else resolvedLineColor, style = lineStroke)
+                        if (pointCount >= 2) {
+                            if (!allZero) drawPath(drawAreaPath, areaBrush)
+                            drawPath(drawLinePath, resolvedStrokeColor, style = lineStroke)
                         }
-                        drawLineAreaMarkers(
-                            points = points,
+                        drawLineAreaMarkersFromCoords(
+                            xs = xs,
+                            ys = drawYs,
                             values = displayValues,
                             chartTop = chartTop,
                             baseline = baseline,
                             lineColor = resolvedLineColor,
                             surfaceColor = colors.surfaceContainer,
-                            selectedIndex = validSelectedIndex,
-                            anchorIndex = anchorIndex?.takeIf { it in values.indices },
+                            selectedIndex = currentSelectedIndexState.value,
+                            anchorIndex = currentAnchorIndexState.value,
                         )
                     }
                 },
