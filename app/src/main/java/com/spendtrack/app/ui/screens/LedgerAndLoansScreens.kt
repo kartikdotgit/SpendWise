@@ -207,7 +207,7 @@ internal fun LoansOwed(
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        item(key = "ledger_header") {
+        item(key = "ledger_header", contentType = "ledger_header") {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -249,7 +249,7 @@ internal fun LoansOwed(
                 }
             }
         }
-        item(key = "ledger_balance_hero") {
+        item(key = "ledger_balance_hero", contentType = "ledger_balance_hero") {
             LedgerBalanceHero(
                 owedToMePaise = owedToMe,
                 iOwePaise = iOwe,
@@ -259,7 +259,7 @@ internal fun LoansOwed(
                     .padding(bottom = 16.dp),
             )
         }
-        item(key = "ledger_loans_header") {
+        item(key = "ledger_loans_header", contentType = "ledger_section_title") {
             ExpressiveSectionTitle(
                 title = "Loans",
                 badgeText = if (loans.isNotEmpty()) "${loans.size}" else null,
@@ -269,7 +269,7 @@ internal fun LoansOwed(
             )
         }
         if (loans.isEmpty()) {
-            item(key = "ledger_loans_empty") {
+            item(key = "ledger_loans_empty", contentType = "ledger_empty_card") {
                 ExpressiveEmptyStateCard(
                     title = "No loans tracked yet",
                     message = "Tap + to add a loan.",
@@ -280,7 +280,7 @@ internal fun LoansOwed(
                 )
             }
         } else {
-            item(key = "ledger_loans_carousel") {
+            item(key = "ledger_loans_carousel", contentType = "ledger_loans_carousel") {
                 LoanCarouselSection(
                     loans = loans,
                     amountsHidden = amountsHidden,
@@ -291,7 +291,7 @@ internal fun LoansOwed(
                 )
             }
         }
-        item(key = "ledger_personal_header") {
+        item(key = "ledger_personal_header", contentType = "ledger_section_title") {
             ExpressiveSectionTitle(
                 title = "Personal Ledger",
                 badgeText = if (visiblePersonSummaries.isNotEmpty()) "${visiblePersonSummaries.size}" else null,
@@ -301,7 +301,7 @@ internal fun LoansOwed(
             )
         }
         if (visiblePersonSummaries.isEmpty()) {
-            item(key = "ledger_personal_empty") {
+            item(key = "ledger_personal_empty", contentType = "ledger_empty_card") {
                 ExpressiveEmptyStateCard(
                     title = "No Personal Ledger Entries",
                     message = "Tap + to log money owed to you or by you.",
@@ -313,6 +313,7 @@ internal fun LoansOwed(
             itemsIndexed(
                 items = visiblePersonSummaries,
                 key = { _, summary -> "person_${summary.normalizedName}" },
+                contentType = { _, _ -> "ledger_person_card" },
             ) { index, summary ->
                 val statusLabel = formatPersonLedgerStatus(summary, amountsHidden)
                 PersonLedgerContactCard(

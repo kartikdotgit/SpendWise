@@ -436,11 +436,15 @@ private fun LedgerBalanceHeroMetricCard(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        autoSize = TextAutoSize.StepBased(
-                            minFontSize = 12.sp,
-                            maxFontSize = 25.sp,
-                            stepSize = 0.5.sp,
-                        ),
+                        autoSize = if (amountsHidden) {
+                            null
+                        } else {
+                            TextAutoSize.StepBased(
+                                minFontSize = 12.sp,
+                                maxFontSize = 25.sp,
+                                stepSize = 1.sp,
+                            )
+                        },
                     )
                 }
             }
@@ -670,11 +674,15 @@ private fun LoanCarouselCard(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                autoSize = TextAutoSize.StepBased(
-                    minFontSize = 16.sp,
-                    maxFontSize = 24.sp,
-                    stepSize = 1.sp,
-                ),
+                autoSize = if (amountsHidden) {
+                    null
+                } else {
+                    TextAutoSize.StepBased(
+                        minFontSize = 16.sp,
+                        maxFontSize = 24.sp,
+                        stepSize = 1.sp,
+                    )
+                },
             )
 
             ExpressiveWavyProgressBar(

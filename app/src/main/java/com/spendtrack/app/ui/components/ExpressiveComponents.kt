@@ -383,7 +383,8 @@ fun ExpressiveWavyProgressBar(
     progress: Float,
     color: Color,
     trackColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateWave: Boolean = false,
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     val clamped = progress.coerceIn(0f, 1f)
@@ -398,7 +399,7 @@ fun ExpressiveWavyProgressBar(
         color = color,
         trackColor = trackColor,
         amplitude = { p -> if (p <= 0.01f || p >= 0.995f) 0f else 0.7f },
-        waveSpeed = if (reducedMotion) 0.dp else 12.dp,
+        waveSpeed = if (reducedMotion || !animateWave) 0.dp else 12.dp,
         gapSize = WavyProgressIndicatorDefaults.LinearIndicatorTrackGapSize
     )
 }

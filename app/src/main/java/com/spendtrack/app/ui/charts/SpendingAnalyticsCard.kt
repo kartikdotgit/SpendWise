@@ -1803,7 +1803,11 @@ private fun CategoryBreakdownDonutSection(
                                 Text(
                                     text = displayAmountStr,
                                     style = amountStyle,
-                                    autoSize = TextAutoSize.StepBased(amountFloor, 20.sp, 0.25.sp),
+                                    autoSize = if (displayAmountStr == "₹••••") {
+                                        null
+                                    } else {
+                                        TextAutoSize.StepBased(amountFloor, 20.sp, 0.25.sp)
+                                    },
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     softWrap = false,

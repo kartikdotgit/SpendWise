@@ -642,13 +642,15 @@ private fun SummaryCard(
     val gapPx = with(density) { 8.dp.roundToPx() }
     val pillArrowPx = with(density) { 10.dp.roundToPx() }
     val pillExtraPx = with(density) { 14.dp.roundToPx() }
-    val fullValuePx = remember(value, valueStyle, textMeasurer, density) {
-        textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
+    val fullValuePx = remember(value, valueStyle, textMeasurer, density, trend == null) {
+        if (trend == null) 0
+        else textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
     }
-    val pillPx = remember(trend, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
-        if (trend == null) 0 else {
+    val pillPctText = trend?.let { "${it.percentage}%" }
+    val pillPx = remember(pillPctText, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
+        if (pillPctText == null) 0 else {
             pillArrowPx +
-                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
+                textMeasurer.measure(pillPctText, style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
                 pillExtraPx
         }
     }
@@ -719,11 +721,15 @@ private fun SummaryCard(
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            autoSize = TextAutoSize.StepBased(
-                                minFontSize = 16.sp,
-                                maxFontSize = valueStyle.fontSize,
-                                stepSize = 0.5.sp
-                            )
+                            autoSize = if (targetVal == "₹••••") {
+                                null
+                            } else {
+                                TextAutoSize.StepBased(
+                                    minFontSize = 16.sp,
+                                    maxFontSize = valueStyle.fontSize,
+                                    stepSize = 1.sp
+                                )
+                            }
                         )
                     }
                     if (trend != null && !stackTrendBelow) {
@@ -832,11 +838,15 @@ internal fun SmallMetric(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
-                    autoSize = TextAutoSize.StepBased(
-                        minFontSize = 11.sp,
-                        maxFontSize = valueStyle.fontSize,
-                        stepSize = 0.25.sp
-                    )
+                    autoSize = if (targetVal == "₹••••") {
+                        null
+                    } else {
+                        TextAutoSize.StepBased(
+                            minFontSize = 11.sp,
+                            maxFontSize = valueStyle.fontSize,
+                            stepSize = 1.sp
+                        )
+                    }
                 )
             }
         }
