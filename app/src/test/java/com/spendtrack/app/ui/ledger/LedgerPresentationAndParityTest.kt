@@ -1,5 +1,6 @@
 package com.spendtrack.app.ui.ledger
 
+import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
@@ -12,6 +13,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LedgerPresentationAndParityTest {
+
+    @Test
+    fun ledgerHeroStateAndSnapCarouselWidth_coverZeroActiveHiddenAndViewportRatios() {
+        assertEquals(
+            "Owed to you, Incoming receivable, active balance",
+            resolveLedgerHeroStateDescription("Owed to you", isReceivable = true, isActive = true, amountsHidden = false),
+        )
+        assertEquals(
+            "You owe, Outgoing payable, zero balance",
+            resolveLedgerHeroStateDescription("You owe", isReceivable = false, isActive = false, amountsHidden = false),
+        )
+        assertEquals(
+            "Owed to you, Incoming receivable, amount hidden",
+            resolveLedgerHeroStateDescription("Owed to you", isReceivable = true, isActive = true, amountsHidden = true),
+        )
+
+        assertEquals(288.dp, resolveSnapCarouselCardWidth(360.dp))
+        val width412 = resolveSnapCarouselCardWidth(412.dp).value
+        assertTrue("Expected ~80% of 412dp, got $width412", width412 in 329.5f..329.7f)
+        assertEquals(228.dp, resolveSnapCarouselCardWidth(260.dp))
+    }
 
     @Test
     fun ledgerPersonInitials_handlesSingleMultiAndBlankNames() {
