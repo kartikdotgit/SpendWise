@@ -356,18 +356,25 @@ fun AddTransactionScreen(
         transferToAccounts.firstOrNull { it.id == selectedToAccountId }
     }
     val paise = parsePaise(amount) ?: 0L
-    val baseOwedEntries = remember(owedEntries, linkedSettlement) {
-        if (linkedSettlement != null) owedEntries.filterNot { it.id == linkedSettlement.id }
+    val canShowSettlementLinkCard = initial?.isLoanRepayment != true &&
+        (isEditExisting || isDraftReview || isSettlementLinked)
+    val baseOwedEntries = remember(owedEntries, linkedSettlement, canShowSettlementLinkCard) {
+        if (!canShowSettlementLinkCard) emptyList()
+        else if (linkedSettlement != null) owedEntries.filterNot { it.id == linkedSettlement.id }
         else owedEntries
     }
-    val matchingPeople = remember(transactionType, paise, description, people, baseOwedEntries) {
-        SettlementTransactionMatcher.findMatchingPeopleForTransaction(
-            transactionType = transactionType,
-            amountPaise = paise,
-            description = description,
-            people = people,
-            owedEntries = baseOwedEntries,
-        )
+    val matchingPeople = remember(canShowSettlementLinkCard, transactionType, paise, description, people, baseOwedEntries) {
+        if (!canShowSettlementLinkCard) {
+            emptyList()
+        } else {
+            SettlementTransactionMatcher.findMatchingPeopleForTransaction(
+                transactionType = transactionType,
+                amountPaise = paise,
+                description = description,
+                people = people,
+                owedEntries = baseOwedEntries,
+            )
+        }
     }
     val strongPersonMatch = remember(matchingPeople) {
         matchingPeople.firstOrNull { it.isBestMatch }
@@ -379,23 +386,31 @@ fun AddTransactionScreen(
             stageSettlementLink(strongPersonMatch.person.id)
         }
     }
-    val activeLinkedSummary = remember(activeLinkedPerson, baseOwedEntries) {
-        activeLinkedPerson?.let { person ->
+    val activeLinkedSummary = remember(canShowSettlementLinkCard, activeLinkedPerson, baseOwedEntries) {
+        if (!canShowSettlementLinkCard) null
+        else activeLinkedPerson?.let { person ->
             PersonalLedgerCalculator.consolidateByPerson(baseOwedEntries)
                 .firstOrNull { it.normalizedName == person.normalizedName }
         }
     }
-    val equalShares = remember(paise, selectedParticipants) {
-        SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
+    val equalShares = remember(shared, isIncome, isTransfer, paise, selectedParticipants) {
+        if (!shared || isIncome || isTransfer) emptyMap()
+        else SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
     }
-    val parsedCustomShares = selectedParticipants.associateWith { parsePaise(customShares[it].orEmpty()) }
+    val parsedCustomShares = if (shared && !isIncome && !isTransfer && splitMethod == SplitMethod.CUSTOM) {
+        selectedParticipants.associateWith { parsePaise(customShares[it].orEmpty()) }
+    } else {
+        emptyMap()
+    }
     var customSum: Long? = 0L
-    for (share in parsedCustomShares.values) {
-        val subtotal = customSum
-        customSum = if (share == null || subtotal == null || share < 0L || share > Long.MAX_VALUE - subtotal) {
-            null
-        } else {
-            subtotal + share
+    if (parsedCustomShares.isNotEmpty()) {
+        for (share in parsedCustomShares.values) {
+            val subtotal = customSum
+            customSum = if (share == null || subtotal == null || share < 0L || share > Long.MAX_VALUE - subtotal) {
+                null
+            } else {
+                subtotal + share
+            }
         }
     }
     val isSplitValid = !shared || (

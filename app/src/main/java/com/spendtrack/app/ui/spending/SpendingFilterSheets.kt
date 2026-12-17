@@ -68,6 +68,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SliderColors
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,11 +78,14 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,7 +93,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
@@ -338,6 +341,167 @@ internal fun SpendingFiltersBottomSheet(
     }
 }
 
+@Stable
+private class AmountRangeDraftState(
+    initialRange: TransactionAmountRange,
+    initialMinText: String = initialRange.minimumPaise?.let(::formatPaiseInput).orEmpty(),
+    initialMaxText: String = initialRange.maximumPaise?.let(::formatPaiseInput).orEmpty(),
+    initialHasTypedCustomBounds: Boolean = false,
+) {
+    var draftAmountRange by mutableStateOf(initialRange)
+    var draftSliderBounds by mutableStateOf(spendingAmountRangeToSliderBounds(initialRange))
+    var minText by mutableStateOf(initialMinText)
+    var maxText by mutableStateOf(initialMaxText)
+    var hasTypedCustomBounds by mutableStateOf(initialHasTypedCustomBounds)
+    var rangeValidation by mutableStateOf(validateCustomAmountRange(initialMinText, initialMaxText))
+    var isDraggingSlider by mutableStateOf(false)
+        private set
+
+    private var dragBaseRange: TransactionAmountRange? = null
+    private var dragBaseBounds: ClosedFloatingPointRange<Float> = 0f..1f
+    private var dragStartMoved = false
+    private var dragEndMoved = false
+
+    val hasDirtyOrActive by derivedStateOf {
+        draftAmountRange.isActive ||
+            hasTypedCustomBounds ||
+            minText.isNotBlank() ||
+            maxText.isNotBlank() ||
+            !rangeValidation.isValid
+    }
+
+    val selectedPreset by derivedStateOf {
+        if (hasTypedCustomBounds) null else SpendingAmountPreset.matchingPreset(draftAmountRange)
+    }
+
+    fun syncExternal(externalRange: TransactionAmountRange) {
+        draftAmountRange = externalRange
+        draftSliderBounds = spendingAmountRangeToSliderBounds(externalRange)
+        dragBaseRange = null
+        dragStartMoved = false
+        dragEndMoved = false
+        isDraggingSlider = false
+        val currentValid = validateCustomAmountRange(minText, maxText)
+        if (!currentValid.isValid || currentValid.range != externalRange) {
+            minText = externalRange.minimumPaise?.let(::formatPaiseInput).orEmpty()
+            maxText = externalRange.maximumPaise?.let(::formatPaiseInput).orEmpty()
+            rangeValidation = validateCustomAmountRange(minText, maxText)
+            if (!externalRange.isActive) {
+                hasTypedCustomBounds = false
+            }
+        }
+    }
+
+    fun selectPreset(preset: SpendingAmountPreset): TransactionAmountRange {
+        hasTypedCustomBounds = false
+        dragBaseRange = null
+        dragStartMoved = false
+        dragEndMoved = false
+        isDraggingSlider = false
+        val r = preset.range
+        draftAmountRange = r
+        draftSliderBounds = spendingAmountRangeToSliderBounds(r)
+        minText = r.minimumPaise?.let(::formatPaiseInput).orEmpty()
+        maxText = r.maximumPaise?.let(::formatPaiseInput).orEmpty()
+        rangeValidation = validateCustomAmountRange(minText, maxText)
+        return r
+    }
+
+    fun onSliderValueChange(nextRange: ClosedFloatingPointRange<Float>) {
+        val base = dragBaseRange ?: draftAmountRange.also {
+            dragBaseRange = it
+            dragBaseBounds = draftSliderBounds
+            dragStartMoved = false
+            dragEndMoved = false
+        }
+        isDraggingSlider = true
+        if (abs(nextRange.start - dragBaseBounds.start) > 0.004f) {
+            dragStartMoved = true
+        }
+        if (abs(nextRange.endInclusive - dragBaseBounds.endInclusive) > 0.004f) {
+            dragEndMoved = true
+        }
+        val resolved = sliderBoundsToAmountRange(
+            startPos = nextRange.start,
+            endPos = nextRange.endInclusive,
+            previousRange = base,
+            startMoved = dragStartMoved,
+            endMoved = dragEndMoved,
+        )
+        draftSliderBounds = nextRange
+        draftAmountRange = resolved
+        hasTypedCustomBounds = false
+    }
+
+    fun finishSliderDrag(): TransactionAmountRange {
+        val pending = draftAmountRange
+        dragBaseRange = null
+        dragStartMoved = false
+        dragEndMoved = false
+        isDraggingSlider = false
+        val nextMin = pending.minimumPaise?.let(::formatSliderPaiseText).orEmpty()
+        val nextMax = pending.maximumPaise?.let(::formatSliderPaiseText).orEmpty()
+        if (minText != nextMin) minText = nextMin
+        if (maxText != nextMax) maxText = nextMax
+        rangeValidation = AmountRangeValidationResult(isValid = true, range = pending)
+        return pending
+    }
+
+    fun onCustomTextChange(newMin: String, newMax: String): TransactionAmountRange? {
+        isDraggingSlider = false
+        dragBaseRange = null
+        minText = newMin
+        maxText = newMax
+        hasTypedCustomBounds = newMin.isNotBlank() || newMax.isNotBlank()
+        val validation = validateCustomAmountRange(newMin, newMax)
+        rangeValidation = validation
+        return if (validation.isValid) {
+            draftAmountRange = validation.range
+            draftSliderBounds = spendingAmountRangeToSliderBounds(validation.range)
+            validation.range
+        } else {
+            null
+        }
+    }
+
+    fun reset() {
+        isDraggingSlider = false
+        dragBaseRange = null
+        dragStartMoved = false
+        dragEndMoved = false
+        minText = ""
+        maxText = ""
+        hasTypedCustomBounds = false
+        draftAmountRange = TransactionAmountRange()
+        draftSliderBounds = 0f..1f
+        rangeValidation = validateCustomAmountRange("", "")
+    }
+
+    companion object {
+        val Saver = listSaver<AmountRangeDraftState, String>(
+            save = { state ->
+                listOf(
+                    state.draftAmountRange.minimumPaise?.toString().orEmpty(),
+                    state.draftAmountRange.maximumPaise?.toString().orEmpty(),
+                    state.minText,
+                    state.maxText,
+                    state.hasTypedCustomBounds.toString(),
+                )
+            },
+            restore = { saved ->
+                val minP = saved.getOrNull(0)?.toLongOrNull()
+                val maxP = saved.getOrNull(1)?.toLongOrNull()
+                AmountRangeDraftState(
+                    initialRange = TransactionAmountRange(minP, maxP),
+                    initialMinText = saved.getOrNull(2).orEmpty(),
+                    initialMaxText = saved.getOrNull(3).orEmpty(),
+                    initialHasTypedCustomBounds = saved.getOrNull(4)?.toBooleanStrictOrNull() ?: false,
+                )
+            },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SpendingFiltersSheetContent(
@@ -361,47 +525,17 @@ internal fun SpendingFiltersSheetContent(
     val fontScale = LocalDensity.current.fontScale
     val coroutineScope = rememberCoroutineScope()
 
-    var minText by rememberSaveable {
-        mutableStateOf(filterState.amountRange.minimumPaise?.let(::formatPaiseInput).orEmpty())
+    val amountDraft = rememberSaveable(saver = AmountRangeDraftState.Saver) {
+        AmountRangeDraftState(filterState.amountRange)
     }
-    var maxText by rememberSaveable {
-        mutableStateOf(filterState.amountRange.maximumPaise?.let(::formatPaiseInput).orEmpty())
-    }
-    var hasTypedCustomBounds by rememberSaveable { mutableStateOf(false) }
-    var rangeValidation by remember { mutableStateOf(validateCustomAmountRange(minText, maxText)) }
-    var draftAmountRange by remember { mutableStateOf(filterState.amountRange) }
-    var draftSliderBounds by remember {
-        mutableStateOf(spendingAmountRangeToSliderBounds(filterState.amountRange))
-    }
-    var dragBaseRange by remember { mutableStateOf<TransactionAmountRange?>(null) }
-    var dragStartMoved by remember { mutableStateOf(false) }
-    var dragEndMoved by remember { mutableStateOf(false) }
 
     // Synchronize local draft state only when external filterState.amountRange changes;
     // never emit onAmountRangeChange back from this sync effect.
     LaunchedEffect(filterState.amountRange) {
-        draftAmountRange = filterState.amountRange
-        draftSliderBounds = spendingAmountRangeToSliderBounds(filterState.amountRange)
-        dragBaseRange = null
-        dragStartMoved = false
-        dragEndMoved = false
-        val currentValid = validateCustomAmountRange(minText, maxText)
-        if (!currentValid.isValid || currentValid.range != filterState.amountRange) {
-            minText = filterState.amountRange.minimumPaise?.let(::formatPaiseInput).orEmpty()
-            maxText = filterState.amountRange.maximumPaise?.let(::formatPaiseInput).orEmpty()
-            rangeValidation = validateCustomAmountRange(minText, maxText)
-            if (!filterState.amountRange.isActive) {
-                hasTypedCustomBounds = false
-            }
-        }
+        amountDraft.syncExternal(filterState.amountRange)
     }
 
     val nonCashCount = accountMatchCounts[NON_CASH_ACCOUNT_FILTER_ID] ?: 0
-    val selectedPreset = if (hasTypedCustomBounds) {
-        null
-    } else {
-        SpendingAmountPreset.matchingPreset(draftAmountRange)
-    }
 
     Column(
         modifier = Modifier
@@ -458,12 +592,7 @@ internal fun SpendingFiltersSheetContent(
 
             // D. Amount Range Tonal Card
             AmountRangeCardSection(
-                selectedPreset = selectedPreset,
-                draftAmountRange = draftAmountRange,
-                draftSliderBounds = draftSliderBounds,
-                minText = minText,
-                maxText = maxText,
-                rangeValidation = rangeValidation,
+                amountDraft = amountDraft,
                 hasRoundOffs = hasRoundOffs,
                 includeRoundOffs = filterState.includeRoundOffs,
                 isOled = isOled,
@@ -471,64 +600,20 @@ internal fun SpendingFiltersSheetContent(
                 fontScale = fontScale,
                 onSelectPreset = { preset ->
                     haptics.selection()
-                    hasTypedCustomBounds = false
-                    dragBaseRange = null
-                    val r = preset.range
-                    draftAmountRange = r
-                    draftSliderBounds = spendingAmountRangeToSliderBounds(r)
-                    minText = r.minimumPaise?.let(::formatPaiseInput).orEmpty()
-                    maxText = r.maximumPaise?.let(::formatPaiseInput).orEmpty()
-                    rangeValidation = validateCustomAmountRange(minText, maxText)
-                    onAmountRangeChange(r)
+                    onAmountRangeChange(amountDraft.selectPreset(preset))
                 },
                 onSliderValueChange = { nextRange ->
-                    val base = dragBaseRange ?: draftAmountRange.also {
-                        dragBaseRange = it
-                        dragStartMoved = false
-                        dragEndMoved = false
-                    }
-                    val baseBounds = spendingAmountRangeToSliderBounds(base)
-                    if (abs(nextRange.start - baseBounds.start) > 0.004f) {
-                        dragStartMoved = true
-                    }
-                    if (abs(nextRange.endInclusive - baseBounds.endInclusive) > 0.004f) {
-                        dragEndMoved = true
-                    }
-                    val resolved = sliderBoundsToAmountRange(
-                        startPos = nextRange.start,
-                        endPos = nextRange.endInclusive,
-                        previousRange = base,
-                        startMoved = dragStartMoved,
-                        endMoved = dragEndMoved,
-                    )
-                    draftSliderBounds = nextRange
-                    draftAmountRange = resolved
-                    hasTypedCustomBounds = false
-                    minText = resolved.minimumPaise?.let(::formatSliderPaiseText).orEmpty()
-                    maxText = resolved.maximumPaise?.let(::formatSliderPaiseText).orEmpty()
-                    rangeValidation = AmountRangeValidationResult(isValid = true, range = resolved)
+                    amountDraft.onSliderValueChange(nextRange)
                 },
                 onSliderValueChangeFinished = {
-                    val pending = draftAmountRange
-                    dragBaseRange = null
-                    dragStartMoved = false
-                    dragEndMoved = false
-                    if (rangeValidation.isValid && pending != filterState.amountRange) {
+                    val pending = amountDraft.finishSliderDrag()
+                    if (pending != filterState.amountRange) {
                         haptics.selection()
                         onAmountRangeChange(pending)
                     }
                 },
                 onCustomTextChange = { newMin, newMax ->
-                    minText = newMin
-                    maxText = newMax
-                    hasTypedCustomBounds = newMin.isNotBlank() || newMax.isNotBlank()
-                    val validation = validateCustomAmountRange(newMin, newMax)
-                    rangeValidation = validation
-                    if (validation.isValid) {
-                        draftAmountRange = validation.range
-                        draftSliderBounds = spendingAmountRangeToSliderBounds(validation.range)
-                        onAmountRangeChange(validation.range)
-                    }
+                    amountDraft.onCustomTextChange(newMin, newMax)?.let(onAmountRangeChange)
                 },
                 onToggleRoundOffs = {
                     haptics.selection()
@@ -542,13 +627,16 @@ internal fun SpendingFiltersSheetContent(
         val resetSpin = remember { Animatable(0f) }
         val resetInteraction = remember { MutableInteractionSource() }
         val applyInteraction = remember { MutableInteractionSource() }
-        val hasSecondaryResettable = filterState.selectedAccountIds.isNotEmpty() ||
-            filterState.amountRange.isActive ||
-            draftAmountRange.isActive ||
-            hasTypedCustomBounds ||
-            minText.isNotBlank() ||
-            maxText.isNotBlank() ||
-            !rangeValidation.isValid
+        val hasSecondaryResettable by remember(filterState.selectedAccountIds, filterState.amountRange, amountDraft) {
+            derivedStateOf {
+                filterState.selectedAccountIds.isNotEmpty() ||
+                    filterState.amountRange.isActive ||
+                    amountDraft.hasDirtyOrActive
+            }
+        }
+        val isApplyEnabled by remember(amountDraft) {
+            derivedStateOf { amountDraft.rangeValidation.isValid }
+        }
 
         Row(
             modifier = Modifier
@@ -568,15 +656,7 @@ internal fun SpendingFiltersSheetContent(
                             )
                         }
                     }
-                    minText = ""
-                    maxText = ""
-                    hasTypedCustomBounds = false
-                    dragBaseRange = null
-                    dragStartMoved = false
-                    dragEndMoved = false
-                    draftAmountRange = TransactionAmountRange()
-                    draftSliderBounds = 0f..1f
-                    rangeValidation = validateCustomAmountRange("", "")
+                    amountDraft.reset()
                     onResetSecondaryFilters()
                 },
                 enabled = hasSecondaryResettable,
@@ -601,12 +681,15 @@ internal fun SpendingFiltersSheetContent(
             Button(
                 onClick = {
                     haptics.confirm()
-                    if (rangeValidation.isValid && draftAmountRange != filterState.amountRange) {
-                        onAmountRangeChange(draftAmountRange)
+                    if (amountDraft.isDraggingSlider) {
+                        amountDraft.finishSliderDrag()
+                    }
+                    if (amountDraft.rangeValidation.isValid && amountDraft.draftAmountRange != filterState.amountRange) {
+                        onAmountRangeChange(amountDraft.draftAmountRange)
                     }
                     onDismiss()
                 },
-                enabled = rangeValidation.isValid,
+                enabled = isApplyEnabled,
                 shapes = ButtonDefaults.shapes(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 interactionSource = applyInteraction,
@@ -719,7 +802,7 @@ private fun FiltersSheetHeader(
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         softWrap = false,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp, stepSize = 0.5.sp),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp, stepSize = 1.sp),
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
@@ -1091,7 +1174,7 @@ private fun ScopePillTile(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
-                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 13.sp, stepSize = 0.5.sp),
+                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 13.sp, stepSize = 1.sp),
                 )
             }
         }
@@ -1282,12 +1365,7 @@ private fun AccountFilterChip(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AmountRangeCardSection(
-    selectedPreset: SpendingAmountPreset?,
-    draftAmountRange: TransactionAmountRange,
-    draftSliderBounds: ClosedFloatingPointRange<Float>,
-    minText: String,
-    maxText: String,
-    rangeValidation: AmountRangeValidationResult,
+    amountDraft: AmountRangeDraftState,
     hasRoundOffs: Boolean,
     includeRoundOffs: Boolean,
     isOled: Boolean,
@@ -1329,35 +1407,15 @@ private fun AmountRangeCardSection(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
                 )
-                Text(
-                    text = formatAmountRangeChipLabel(draftAmountRange),
-                    style = MaterialTheme.typography.labelMedium.tabular(),
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                AmountRangeHeaderLabel(amountDraft = amountDraft)
             }
 
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                SpendingAmountPreset.entries.forEach { preset ->
-                    val selected = selectedPreset == preset && rangeValidation.isValid
-                    FilterPresetChip(
-                        label = preset.label,
-                        selected = selected,
-                        isOled = isOled,
-                        reducedMotion = reducedMotion,
-                        testTag = "FilterAmountPreset_${preset.name}",
-                        onClick = { onSelectPreset(preset) },
-                    )
-                }
-            }
+            AmountPresetChipsFlow(
+                amountDraft = amountDraft,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                onSelectPreset = onSelectPreset,
+            )
 
             // Thick Expressive RangeSlider
             val sliderColors = SliderDefaults.colors(
@@ -1368,54 +1426,13 @@ private fun AmountRangeCardSection(
                 inactiveTickColor = colors.onSurfaceVariant.copy(alpha = 0.35f),
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                RangeSlider(
-                    value = draftSliderBounds,
-                    onValueChange = { next: ClosedFloatingPointRange<Float> ->
-                        onSliderValueChange(next)
-                    },
-                    onValueChangeFinished = onSliderValueChangeFinished,
-                    valueRange = 0f..1f,
-                    colors = sliderColors,
-                    startThumbInteractionSource = startInteraction,
-                    endThumbInteractionSource = endInteraction,
-                    startThumb = {
-                        SliderDefaults.Thumb(
-                            interactionSource = startInteraction,
-                            colors = sliderColors,
-                            thumbSize = DpSize(width = 7.dp, height = 30.dp),
-                        )
-                    },
-                    endThumb = {
-                        SliderDefaults.Thumb(
-                            interactionSource = endInteraction,
-                            colors = sliderColors,
-                            thumbSize = DpSize(width = 7.dp, height = 30.dp),
-                        )
-                    },
-                    track = { rangeSliderState ->
-                        SliderDefaults.Track(
-                            rangeSliderState = rangeSliderState,
-                            trackCornerSize = 7.dp,
-                            modifier = Modifier.height(14.dp),
-                            colors = sliderColors,
-                            drawStopIndicator = { offset ->
-                                drawCircle(
-                                    color = colors.onSurfaceVariant.copy(alpha = 0.45f),
-                                    radius = 2.dp.toPx(),
-                                    center = offset,
-                                )
-                            },
-                            thumbTrackGapSize = 4.dp,
-                            trackInsideCornerSize = 3.dp,
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("FilterAmountRangeSlider")
-                        .semantics {
-                            contentDescription = "Amount range slider"
-                            stateDescription = formatAmountRangeChipLabel(draftAmountRange)
-                        },
+                AmountRangeSliderControl(
+                    amountDraft = amountDraft,
+                    sliderColors = sliderColors,
+                    startInteraction = startInteraction,
+                    endInteraction = endInteraction,
+                    onSliderValueChange = onSliderValueChange,
+                    onSliderValueChangeFinished = onSliderValueChangeFinished,
                 )
                 Row(
                     modifier = Modifier
@@ -1435,80 +1452,13 @@ private fun AmountRangeCardSection(
                 }
             }
 
-            // Custom Min / Max Inputs
-            if (fontScale >= 1.6f) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterAmountInputField(
-                        value = minText,
-                        onValueChange = { onCustomTextChange(it, maxText) },
-                        label = "Minimum (₹)",
-                        placeholder = "0",
-                        isError = rangeValidation.minError != null || rangeValidation.rangeError != null,
-                        isOled = isOled,
-                        reducedMotion = reducedMotion,
-                        modifier = Modifier.testTag("FilterMinAmountInput"),
-                    )
-                    FilterAmountInputField(
-                        value = maxText,
-                        onValueChange = { onCustomTextChange(minText, it) },
-                        label = "Maximum (₹)",
-                        placeholder = "Any",
-                        isError = rangeValidation.maxError != null || rangeValidation.rangeError != null,
-                        isOled = isOled,
-                        reducedMotion = reducedMotion,
-                        modifier = Modifier.testTag("FilterMaxAmountInput"),
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    FilterAmountInputField(
-                        value = minText,
-                        onValueChange = { onCustomTextChange(it, maxText) },
-                        label = "Minimum (₹)",
-                        placeholder = "0",
-                        isError = rangeValidation.minError != null || rangeValidation.rangeError != null,
-                        isOled = isOled,
-                        reducedMotion = reducedMotion,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("FilterMinAmountInput"),
-                    )
-                    FilterAmountInputField(
-                        value = maxText,
-                        onValueChange = { onCustomTextChange(minText, it) },
-                        label = "Maximum (₹)",
-                        placeholder = "Any",
-                        isError = rangeValidation.maxError != null || rangeValidation.rangeError != null,
-                        isOled = isOled,
-                        reducedMotion = reducedMotion,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("FilterMaxAmountInput"),
-                    )
-                }
-            }
-
-            // Inline validation placed right below inputs so it stays visible with IME open
-            AnimatedVisibility(
-                visible = rangeValidation.combinedError != null,
-                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(120)) + expandVertically(),
-                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(90)) + shrinkVertically(),
-            ) {
-                rangeValidation.combinedError?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.error,
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .testTag("FilterAmountValidationError"),
-                    )
-                }
-            }
+            AmountCustomRangeInputsSection(
+                amountDraft = amountDraft,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                fontScale = fontScale,
+                onCustomTextChange = onCustomTextChange,
+            )
 
             if (hasRoundOffs) {
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.30f))
@@ -1521,6 +1471,198 @@ private fun AmountRangeCardSection(
                     onClick = onToggleRoundOffs,
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AmountRangeHeaderLabel(amountDraft: AmountRangeDraftState) {
+    Text(
+        text = formatAmountRangeChipLabel(amountDraft.draftAmountRange),
+        style = MaterialTheme.typography.labelMedium.tabular(),
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AmountRangeSliderControl(
+    amountDraft: AmountRangeDraftState,
+    sliderColors: SliderColors,
+    startInteraction: MutableInteractionSource,
+    endInteraction: MutableInteractionSource,
+    onSliderValueChange: (ClosedFloatingPointRange<Float>) -> Unit,
+    onSliderValueChangeFinished: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    RangeSlider(
+        value = amountDraft.draftSliderBounds,
+        onValueChange = onSliderValueChange,
+        onValueChangeFinished = onSliderValueChangeFinished,
+        valueRange = 0f..1f,
+        colors = sliderColors,
+        startThumbInteractionSource = startInteraction,
+        endThumbInteractionSource = endInteraction,
+        startThumb = {
+            SliderDefaults.Thumb(
+                interactionSource = startInteraction,
+                colors = sliderColors,
+                thumbSize = DpSize(width = 7.dp, height = 30.dp),
+            )
+        },
+        endThumb = {
+            SliderDefaults.Thumb(
+                interactionSource = endInteraction,
+                colors = sliderColors,
+                thumbSize = DpSize(width = 7.dp, height = 30.dp),
+            )
+        },
+        track = { rangeSliderState ->
+            SliderDefaults.Track(
+                rangeSliderState = rangeSliderState,
+                trackCornerSize = 7.dp,
+                modifier = Modifier.height(14.dp),
+                colors = sliderColors,
+                drawStopIndicator = { offset ->
+                    drawCircle(
+                        color = colors.onSurfaceVariant.copy(alpha = 0.45f),
+                        radius = 2.dp.toPx(),
+                        center = offset,
+                    )
+                },
+                thumbTrackGapSize = 4.dp,
+                trackInsideCornerSize = 3.dp,
+            )
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("FilterAmountRangeSlider")
+            .semantics {
+                contentDescription = "Amount range slider"
+                stateDescription = formatAmountRangeChipLabel(amountDraft.draftAmountRange)
+            },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AmountPresetChipsFlow(
+    amountDraft: AmountRangeDraftState,
+    isOled: Boolean,
+    reducedMotion: Boolean,
+    onSelectPreset: (SpendingAmountPreset) -> Unit,
+) {
+    val selectedPreset = amountDraft.selectedPreset
+    val isValid = amountDraft.rangeValidation.isValid
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        SpendingAmountPreset.entries.forEach { preset ->
+            val selected = selectedPreset == preset && isValid
+            FilterPresetChip(
+                label = preset.label,
+                selected = selected,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                testTag = "FilterAmountPreset_${preset.name}",
+                onClick = { onSelectPreset(preset) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AmountCustomRangeInputsSection(
+    amountDraft: AmountRangeDraftState,
+    isOled: Boolean,
+    reducedMotion: Boolean,
+    fontScale: Float,
+    onCustomTextChange: (String, String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val minText = amountDraft.minText
+    val maxText = amountDraft.maxText
+    val rangeValidation = amountDraft.rangeValidation
+
+    if (fontScale >= 1.6f) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterAmountInputField(
+                value = minText,
+                onValueChange = { onCustomTextChange(it, maxText) },
+                label = "Minimum (₹)",
+                placeholder = "0",
+                isError = rangeValidation.minError != null || rangeValidation.rangeError != null,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                modifier = Modifier.testTag("FilterMinAmountInput"),
+            )
+            FilterAmountInputField(
+                value = maxText,
+                onValueChange = { onCustomTextChange(minText, it) },
+                label = "Maximum (₹)",
+                placeholder = "Any",
+                isError = rangeValidation.maxError != null || rangeValidation.rangeError != null,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                modifier = Modifier.testTag("FilterMaxAmountInput"),
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FilterAmountInputField(
+                value = minText,
+                onValueChange = { onCustomTextChange(it, maxText) },
+                label = "Minimum (₹)",
+                placeholder = "0",
+                isError = rangeValidation.minError != null || rangeValidation.rangeError != null,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("FilterMinAmountInput"),
+            )
+            FilterAmountInputField(
+                value = maxText,
+                onValueChange = { onCustomTextChange(minText, it) },
+                label = "Maximum (₹)",
+                placeholder = "Any",
+                isError = rangeValidation.maxError != null || rangeValidation.rangeError != null,
+                isOled = isOled,
+                reducedMotion = reducedMotion,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("FilterMaxAmountInput"),
+            )
+        }
+    }
+
+    // Inline validation placed right below inputs so it stays visible with IME open
+    AnimatedVisibility(
+        visible = rangeValidation.combinedError != null,
+        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(120)) + expandVertically(),
+        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(90)) + shrinkVertically(),
+    ) {
+        rangeValidation.combinedError?.let { err ->
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = colors.error,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .testTag("FilterAmountValidationError"),
+            )
         }
     }
 }
