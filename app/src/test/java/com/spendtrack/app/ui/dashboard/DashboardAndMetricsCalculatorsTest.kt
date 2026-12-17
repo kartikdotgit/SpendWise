@@ -14,6 +14,7 @@ import com.spendtrack.app.data.local.SplitDetails
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.computeDailySpendingSeries
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -710,6 +711,54 @@ class DashboardAndMetricsCalculatorsTest {
         assertFalse(ready.cardDuesTrend.isUp)
         assertTrue(ready.cardDuesTrend.isPositive)
         assertEquals(60, ready.cardDuesTrend.percentage)
+    }
+
+    @Test
+    fun computeDailySpendingSeries_buildsExactTrailingSevenDayWindowAndValues() {
+        val today = LocalDate.of(2026, 12, 17)
+        val dec11 = LocalDate.of(2026, 12, 11).toEpochDay()
+        val dec16 = LocalDate.of(2026, 12, 16).toEpochDay()
+        val dec17 = today.toEpochDay()
+        val dec10 = LocalDate.of(2026, 12, 10).toEpochDay()
+
+        val txns = listOf(
+            TestFixtures.tx(id = 1L, type = TransactionType.EXPENSE, amountPaise = 500_00L, dateEpochDay = dec11),
+            TestFixtures.tx(
+                id = 2L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 1_000_00L,
+                isShared = true,
+                mySharePaise = 400_00L,
+                dateEpochDay = dec16,
+            ),
+            TestFixtures.tx(
+                id = 3L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 999_00L,
+                dateEpochDay = dec16,
+                isExcludedFromCalculations = true,
+            ),
+            TestFixtures.tx(id = 4L, type = TransactionType.INCOME, amountPaise = 5_000_00L, dateEpochDay = dec17),
+            TestFixtures.tx(id = 5L, type = TransactionType.EXPENSE, amountPaise = 300_00L, dateEpochDay = dec10),
+        )
+
+        val currentSeries = computeDailySpendingSeries(txns, YearMonth.of(2026, 12), today = today)
+        assertTrue(currentSeries.isCurrentMonth)
+        assertFalse(currentSeries.isFutureMonth)
+        assertEquals(7, currentSeries.dates.size)
+        assertEquals(LocalDate.of(2026, 12, 11), currentSeries.dates.first())
+        assertEquals(LocalDate.of(2026, 12, 17), currentSeries.dates.last())
+        assertEquals(listOf(500_00L, 0L, 0L, 0L, 0L, 400_00L, 0L), currentSeries.values)
+        assertEquals(900_00L, currentSeries.totalPaise)
+
+        val pastSeries = computeDailySpendingSeries(txns, YearMonth.of(2026, 11), today = today)
+        assertFalse(pastSeries.isCurrentMonth)
+        assertEquals(LocalDate.of(2026, 11, 24), pastSeries.dates.first())
+        assertEquals(LocalDate.of(2026, 11, 30), pastSeries.dates.last())
+
+        val futureSeries = computeDailySpendingSeries(txns, YearMonth.of(2027, 1), today = today)
+        assertTrue(futureSeries.isFutureMonth)
+        assertTrue(futureSeries.dates.isEmpty())
     }
 
     private class FakeDashboardDataSource(

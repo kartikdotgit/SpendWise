@@ -18,28 +18,32 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.theme.SpendTrackTheme
 import com.spendtrack.app.ui.transactions.AddTransactionScreen
@@ -57,8 +61,9 @@ class AddEditTransactionUiTest {
     val compose = createComposeRule()
 
     @Test
-    fun stickySaveVisibleAboveFold_supportsExpenseIncomeTransfer_andPreservesSavedAmounts() {
+    fun restoredProductionLayout_supportsExpenseIncomeTransfer_andPreservesFieldOrderAndAmounts() {
         val savedTransactions = mutableListOf<TransactionEntity>()
+        var cancelledCount = 0
         compose.setContent {
             CompositionLocalProvider(LocalReducedMotion provides true) {
                 SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = false) {
@@ -69,7 +74,7 @@ class AddEditTransactionUiTest {
                             defaultAccountId = 1L,
                             owedParticipants = listOf("Vikram", "Priya"),
                             onSaved = { savedTransactions.add(it) },
-                            onCancel = {},
+                            onCancel = { cancelledCount++ },
                             onSaveRecurring = {},
                         )
                     }
@@ -77,62 +82,142 @@ class AddEditTransactionUiTest {
             }
         }
 
-        // Sticky Save CTA visible above the fold even before entering amount
-        val disabledSave = compose.onNodeWithText("Save Transaction")
-        disabledSave.assertIsDisplayed()
-        disabledSave.assertIsNotEnabled()
-        disabledSave.assertHeightIsAtLeast(48.dp)
-
-        // Touch targets on back button and connected type segments >= 48dp
+        // Restored original header & inline save button at bottom of form
+        compose.onNodeWithText("Add Transaction").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithText("Expense").assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithText("Income").assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithText("Transfer").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Expense").assertIsDisplayed()
+        compose.onNodeWithText("Income").assertIsDisplayed()
+        compose.onNodeWithText("Transfer").assertIsDisplayed()
 
-        // Enter amount & description, verify Save CTA stays sticky and shows exact amount
-        compose.onNode(hasSetTextAction() and hasContentDescription("Amount (₹)")).performTextInput("1250.50")
-        compose.onNode(hasSetTextAction() and hasText("Description")).performTextInput("Weekly Groceries")
+        // Verify original vertical field arrangement:
+        // Type -> Amount -> Date -> Description -> Account -> Category
+        val amountBounds = compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).getUnclippedBoundsInRoot()
+        val dateBounds = compose.onNodeWithText("Date", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val descBounds = compose.onNode(hasSetTextAction() and hasText("Description")).getUnclippedBoundsInRoot()
+        val accountBounds = compose.onNodeWithText("Account", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val categoryBounds = compose.onNodeWithText("Category", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(amountBounds.bottom <= dateBounds.top + 4.dp)
+        assertTrue(dateBounds.bottom <= descBounds.top + 4.dp)
+        assertTrue(descBounds.bottom <= accountBounds.top + 4.dp)
+        assertTrue(accountBounds.bottom <= categoryBounds.top + 4.dp)
 
-        val activeSave = compose.onNodeWithText("Save Expense · ₹1,250.50")
-        activeSave.assertIsDisplayed()
-        activeSave.assertIsEnabled()
+        // Inline Save CTA disabled before entering valid amount
+        val saveButton = compose.onNodeWithText("Save Transaction")
+        saveButton.performScrollTo().assertIsDisplayed().assertIsNotEnabled().assertHeightIsAtLeast(48.dp)
 
-        // Searchable Category sheet filters, clears, and selects
-        compose.onNodeWithText("Category").performClick()
-        compose.onNodeWithText("Choose Category").assertIsDisplayed()
-        compose.onNode(hasSetTextAction() and hasContentDescription("Search categories...")).performTextInput("Dining")
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Groceries")).assertDoesNotExist()
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Dining Out")).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Clear search").assertHeightIsAtLeast(48.dp).performClick()
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Groceries")).assertIsDisplayed()
-        compose.onNode(hasSetTextAction() and hasContentDescription("Search categories...")).performTextInput("Dining")
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Dining Out")).performClick()
-        compose.onNodeWithText("Choose Category").assertDoesNotExist()
+        // Back callback cancels cleanly
+        compose.onNodeWithContentDescription("Back").performScrollTo().performClick()
+        assertEquals(1, cancelledCount)
+
+        // Enter amount & description, open DatePickerDialog, and confirm OK
+        compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).performScrollTo().performTextInput("1250.50")
+        compose.onNode(hasSetTextAction() and hasText("Description")).performScrollTo().performTextInput("Weekly Groceries")
+        compose.onNodeWithText("Date", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isDialog()) and hasText("OK")).performClick()
+
+        // Account dropdown selection (Account before Category)
+        compose.onNodeWithText("Account", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("Slice Savings")).performClick()
+        compose.onNodeWithText("Slice Savings").assertIsDisplayed()
+
+        // Category dropdown selection
+        compose.onNodeWithText("Category", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("Dining Out")).performClick()
         compose.onNodeWithText("Dining Out").assertIsDisplayed()
 
-        // Searchable Account sheet shows balances and selects
-        compose.onNodeWithText("Account").performClick()
-        compose.onNodeWithText("Choose Account").assertIsDisplayed()
-        compose.onNode(hasSetTextAction() and hasContentDescription("Search accounts...")).performTextInput("Slice")
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText("HDFC Savings")).assertDoesNotExist()
-        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Slice Savings")).performClick()
+        // Switch to Income -> shows "Credit to" and keeps "Save Transaction"
+        compose.onNodeWithText("Income").performScrollTo().performClick()
+        compose.onNodeWithText("Credit to", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Save Transaction").performScrollTo().assertIsEnabled()
 
-        // Switch to Income, then back to Expense and save
-        compose.onNodeWithText("Income").performClick()
-        compose.onNodeWithText("Credit to").assertIsDisplayed()
-        compose.onNodeWithText("Save Income · ₹1,250.50").assertIsDisplayed()
+        // Switch to Transfer -> verifies From/To pickers, same-account validation, and Transfer save
+        compose.onNodeWithText("Transfer").performScrollTo().performClick()
+        compose.onNodeWithText("From account", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("To account", useUnmergedTree = true).assertIsDisplayed()
+        // Choosing same account triggers error & disables Save
+        compose.onNodeWithText("To account", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("HDFC Savings")).performClick()
+        compose.onNodeWithText("Source and destination must be different accounts.").assertIsDisplayed()
+        compose.onNodeWithText("Save Transaction").performScrollTo().assertIsNotEnabled()
 
-        // Switch to Transfer -> verifies From/To pickers & Transfer save
-        compose.onNodeWithText("Transfer").performClick()
-        compose.onNodeWithText("From account").assertIsDisplayed()
-        compose.onNodeWithText("To account").assertIsDisplayed()
-        compose.onNodeWithText("Save Transfer · ₹1,250.50").performClick()
+        // Select distinct destination account and save Transfer
+        compose.onNodeWithText("To account", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("Slice Savings")).performClick()
+        compose.onNodeWithText("Save Transaction").performScrollTo().assertIsEnabled().performClick()
 
         assertEquals(1, savedTransactions.size)
         val saved = savedTransactions.single()
         assertEquals(TransactionType.TRANSFER, saved.type)
         assertEquals(125_050L, saved.amountPaise)
         assertEquals("Weekly Groceries", saved.description)
+    }
+
+    @Test
+    fun expenseCreation_validatesZeroAmount_andGuardsDoubleSubmit() {
+        val savedExpenses = mutableListOf<TransactionEntity>()
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        AddTransactionScreen(
+                            accounts = UiScreenshotFixtures.accounts,
+                            categories = UiScreenshotFixtures.categories,
+                            defaultAccountId = 1L,
+                            onSaved = { savedExpenses.add(it) },
+                            onCancel = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        // Invalid 0 amount keeps Save disabled
+        compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).performTextInput("0")
+        compose.onNodeWithText("Save Transaction").performScrollTo().assertIsNotEnabled()
+
+        // Valid expense amount & description
+        compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).performScrollTo().performTextReplacement("425.75")
+        compose.onNode(hasSetTextAction() and hasText("Description")).performScrollTo().performTextInput("Coffee Beans")
+        val saveBtn = compose.onNodeWithText("Save Transaction")
+        saveBtn.performScrollTo().assertIsEnabled().performClick()
+        // Double-submit guard disables Save after first submission
+        saveBtn.assertIsNotEnabled()
+
+        assertEquals(1, savedExpenses.size)
+        assertEquals(TransactionType.EXPENSE, savedExpenses.single().type)
+        assertEquals(42_575L, savedExpenses.single().amountPaise)
+        assertEquals("Coffee Beans", savedExpenses.single().description)
+    }
+
+    @Test
+    fun incomeCreation_usesCreditToSelector_andPreservesAmount() {
+        val savedIncomes = mutableListOf<TransactionEntity>()
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        AddTransactionScreen(
+                            accounts = UiScreenshotFixtures.accounts,
+                            categories = UiScreenshotFixtures.categories,
+                            initialType = TransactionType.INCOME,
+                            defaultAccountId = 1L,
+                            onSaved = { savedIncomes.add(it) },
+                            onCancel = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Credit to", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).performTextInput("55000")
+        compose.onNode(hasSetTextAction() and hasText("Description")).performTextInput("Monthly Retainer")
+        compose.onNodeWithText("Save Transaction").performScrollTo().assertIsEnabled().performClick()
+
+        assertEquals(1, savedIncomes.size)
+        assertEquals(TransactionType.INCOME, savedIncomes.single().type)
+        assertEquals(5_500_000L, savedIncomes.single().amountPaise)
+        assertEquals("Monthly Retainer", savedIncomes.single().description)
     }
 
     @Test
@@ -162,30 +247,30 @@ class AddEditTransactionUiTest {
         }
 
         compose.onNodeWithText("Edit Transaction").assertIsDisplayed()
-        compose.onNodeWithText("Save Changes").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Save Changes").performScrollTo().assertIsDisplayed().assertIsEnabled()
 
         // Enable Shared expense and verify Equal & Custom split validation
         compose.onNodeWithText("Shared expense").performScrollTo().performClick()
         compose.onNodeWithText("Calculated Shares (2 people):").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Custom Split").performScrollTo().performClick()
-        compose.onNode(hasSetTextAction() and hasText("You's share")).performScrollTo().performTextInput("1000")
-        compose.onNode(hasSetTextAction() and hasText("Vikram's share")).performScrollTo().performTextInput("480")
+        compose.onNode(hasSetTextAction() and hasText("You's share (₹)")).performScrollTo().performTextInput("1000")
+        compose.onNode(hasSetTextAction() and hasText("Vikram's share (₹)")).performScrollTo().performTextInput("480")
         compose.onNodeWithText("Shares must equal the transaction amount.").assertDoesNotExist()
 
         // Toggle Exclude and Make Recurring
         compose.onNodeWithText("Exclude from calculations").performScrollTo().performClick()
         compose.onNodeWithText("Make Recurring").performScrollTo().performClick()
         compose.onNodeWithText("Set End Date").performScrollTo().performClick()
-        compose.onNodeWithText("End Date").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("End Date", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
 
         // Update amount on Edit and save recurring schedule
-        compose.onNode(hasSetTextAction() and hasContentDescription("Amount (₹)")).performScrollTo()
+        compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).performScrollTo()
             .performTextReplacement("1500.00")
         // Custom shares now mismatched (1480 != 1500) -> Save disabled!
-        compose.onNodeWithText("Save Recurring Schedule").assertIsNotEnabled()
-        compose.onNode(hasSetTextAction() and hasText("Vikram's share")).performScrollTo()
+        compose.onNodeWithText("Save Recurring Schedule").performScrollTo().assertIsNotEnabled()
+        compose.onNode(hasSetTextAction() and hasText("Vikram's share (₹)")).performScrollTo()
             .performTextReplacement("500")
-        compose.onNodeWithText("Save Recurring Schedule").assertIsEnabled().performClick()
+        compose.onNodeWithText("Save Recurring Schedule").performScrollTo().assertIsEnabled().performClick()
 
         assertEquals(1, editedTxList.size)
         assertEquals(1, savedRec.size)
@@ -200,38 +285,116 @@ class AddEditTransactionUiTest {
     }
 
     @Test
-    fun narrow360dpAndLarge200PercentFont_noClippingOnControlsOrBottomBar() {
+    fun privacyAmountsHidden_masksSharedAndSettlementReadouts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val previous = UserProfilePreferences.isAmountsHidden(context)
+        UserProfilePreferences.setAmountsHidden(context, true)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalReducedMotion provides true) {
+                    SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = true) {
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            AddTransactionScreen(
+                                accounts = UiScreenshotFixtures.accounts,
+                                categories = UiScreenshotFixtures.categories,
+                                initial = UiScreenshotFixtures.sampleExpense.copy(isShared = true, mySharePaise = 740_00L, sharedWith = "Vikram"),
+                                defaultAccountId = 1L,
+                                owedParticipants = listOf("Vikram"),
+                                people = listOf(PersonEntity(id = 1L, name = "Vikram", normalizedName = "vikram")),
+                                owedEntries = listOf(
+                                    OwedEntity(
+                                        id = 5L,
+                                        personName = "Vikram",
+                                        amountPaise = 1_200_00L,
+                                        direction = OwedDirection.I_OWE,
+                                        note = "Dinner split",
+                                    ),
+                                ),
+                                onSaved = {},
+                                onCancel = {},
+                            )
+                        }
+                    }
+                }
+            }
+
+            compose.onNodeWithText("Calculated Shares (2 people):").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("₹740.00").assertDoesNotExist()
+            compose.onNodeWithText("₹1,200.00", substring = true).assertDoesNotExist()
+            compose.onAllNodesWithText("₹••••", substring = true).onLast().assertIsDisplayed()
+        } finally {
+            UserProfilePreferences.setAmountsHidden(context, previous)
+        }
+    }
+
+    @Test
+    fun narrow360dpAndLarge200PercentFont_longLabelsAndLargeAmounts_noClipping() {
         val widthDp = mutableStateOf(360.dp)
         val scaleState = mutableStateOf(1.0f)
+        val darkTheme = mutableStateOf(false)
+        val trueBlack = mutableStateOf(false)
+        val longAccounts = listOf(
+            AccountEntity(
+                id = 1L,
+                name = "HDFC Imperia Corporate Salary Account — Primary Branch",
+                maskedNumber = "4821",
+                balancePaise = 9_87_65_432_50L,
+            ),
+            AccountEntity(
+                id = 2L,
+                name = "ICICI Emerald Private Wealth Metal Credit Card",
+                maskedNumber = "9012",
+                balancePaise = 1_25_000_00L,
+                isCreditCard = true,
+                creditLimitPaise = 10_00_000_00L,
+            ),
+        )
         compose.setContent {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(baseDensity.density, scaleState.value),
                 LocalReducedMotion provides false,
             ) {
-                SpendTrackTheme(darkTheme = false, dynamicColor = true, trueBlack = false) {
+                SpendTrackTheme(darkTheme = darkTheme.value, dynamicColor = false, trueBlack = trueBlack.value) {
                     Box(Modifier.requiredWidth(widthDp.value)) {
-                        AddTransactionScreen(
-                            accounts = UiScreenshotFixtures.accounts,
-                            categories = UiScreenshotFixtures.categories,
-                            defaultAccountId = 1L,
-                            onSaved = {},
-                            onCancel = {},
-                            onSaveRecurring = {},
-                        )
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            AddTransactionScreen(
+                                accounts = longAccounts,
+                                categories = UiScreenshotFixtures.categories,
+                                defaultAccountId = 1L,
+                                onSaved = {},
+                                onCancel = {},
+                                onSaveRecurring = {},
+                            )
+                        }
                     }
                 }
             }
         }
 
-        for ((w, scale) in listOf(360.dp to 1.0f, 360.dp to 1.5f, 360.dp to 2.0f, 412.dp to 2.0f)) {
+        // Large amount input & long account label fit cleanly across Light, Dark, and OLED
+        compose.onNode(hasSetTextAction() and hasText("Amount (₹)")).performTextInput("98765432.50")
+        compose.onNodeWithText("HDFC Imperia Corporate Salary Account — Primary Branch", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        val matrix = listOf(
+            Triple(360.dp, 1.0f, false to false), // Light
+            Triple(360.dp, 1.5f, true to false),  // Dark 150%
+            Triple(360.dp, 2.0f, true to true),   // OLED 200%
+            Triple(412.dp, 2.0f, true to false),  // Dark 412dp 200%
+        )
+        for ((w, scale, theme) in matrix) {
             compose.runOnIdle {
                 widthDp.value = w
                 scaleState.value = scale
+                darkTheme.value = theme.first
+                trueBlack.value = theme.second
             }
             compose.waitForIdle()
             for (label in listOf("Expense", "Income", "Transfer", "Save Transaction")) {
                 val node = compose.onNodeWithText(label, useUnmergedTree = true)
+                node.performScrollTo()
                 node.assertIsDisplayed()
                 val bounds = node.getUnclippedBoundsInRoot()
                 assertTrue("$label width positive at $w / $scale", bounds.right > bounds.left)
@@ -251,7 +414,7 @@ class AddEditTransactionUiTest {
     }
 
     @Test
-    fun draftReviewAndCompressedKeyboardHeight_keepsStickySaveDockedAndPreservesSettlementUi() {
+    fun draftReviewAndCompressedKeyboardHeight_scrollsToSaveAndPreservesSettlementUi() {
         val approved = mutableListOf<TransactionEntity>()
         val draftSample = UiScreenshotFixtures.sampleExpense.copy(id = 0L, description = "UPI Transfer Vikram", amountPaise = 850_00L)
         compose.setContent {
@@ -288,14 +451,14 @@ class AddEditTransactionUiTest {
         }
 
         compose.onNodeWithText("Review Draft").assertIsDisplayed()
-        compose.onNodeWithText("Approve & Save").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Approve & Save").performScrollTo().assertIsDisplayed().assertIsEnabled()
 
         // Expand Original Notification card
-        compose.onNodeWithText("Original Notification").performClick()
-        compose.onNodeWithText("Paid ₹850.00 to Vikram").assertIsDisplayed()
+        compose.onNodeWithText("Original Notification").performScrollTo().performClick()
+        compose.onNodeWithText("Paid ₹850.00 to Vikram").performScrollTo().assertIsDisplayed()
 
-        // Focus & type into Amount and Description while compressed viewport keeps Save CTA visible
-        val amountField = compose.onNode(hasSetTextAction() and hasContentDescription("Amount (₹)"))
+        // Focus & type into Amount and Description in compressed keyboard viewport
+        val amountField = compose.onNode(hasSetTextAction() and hasText("Amount (₹)"))
         amountField.performScrollTo().performClick()
         amountField.assertIsFocused()
         amountField.performTextReplacement("900.00")
@@ -304,14 +467,14 @@ class AddEditTransactionUiTest {
         descField.performScrollTo().performClick()
         descField.assertIsFocused()
 
-        // Auto-matched settlement link shows "Linked to Vikram", supports unlink -> re-link via sheet, and keeps Approve & Save docked
+        // Auto-matched settlement link shows "Linked to Vikram", supports unlink -> re-link via sheet, and scrolls cleanly to Approve & Save
         compose.onNodeWithText("Linked to Vikram").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Unlink").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Choose person...").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Link to Person").assertIsDisplayed()
         compose.onNode(hasAnyAncestor(isDialog()) and hasText("Vikram")).performClick()
         compose.onNodeWithText("Linked to Vikram").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Approve & Save").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Approve & Save").performScrollTo().assertIsDisplayed().performClick()
 
         assertEquals(1, approved.size)
         assertEquals(90_000L, approved.single().amountPaise)

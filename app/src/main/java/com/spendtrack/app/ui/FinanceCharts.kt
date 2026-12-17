@@ -169,6 +169,7 @@ fun DailyTransactionBarChart(
                         Text(
                             text = "${dates.first().format(labelFormatter)} – ${dates.last().format(labelFormatter)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
@@ -222,7 +223,7 @@ fun DailyTransactionBarChart(
                                 Text(
                                     text = displayDateChip,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = colors.onSecondaryContainer,
                                     maxLines = 1,
                                     softWrap = false,
