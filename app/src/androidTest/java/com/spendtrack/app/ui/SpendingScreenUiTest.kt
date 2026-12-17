@@ -419,7 +419,7 @@ class SpendingScreenUiTest {
         compose.onNodeWithTag("SpendingSummaryAmount").assertDoesNotExist()
         scrollSpendingToTag("SpendingTxCard_101")
         compose.onNode(
-            hasText("−₹••••") and hasAnyAncestor(hasTestTag("SpendingTxCard_101")),
+            hasTestTag("SpendingTxCard_101") and hasText("−₹••••"),
         ).assertIsDisplayed()
         compose.onNodeWithText("₹320.00").assertDoesNotExist()
 
@@ -706,7 +706,9 @@ class SpendingScreenUiTest {
         }
 
         // #02: Fresh default resolves dynamically to February 2024 (includes Feb 29, excludes Jan)
-        compose.onNodeWithText("February 2024").assertIsDisplayed()
+        compose.onNode(
+            hasTestTag("SpendingPeriodTrigger") and hasText("February 2024"),
+        ).assertIsDisplayed()
         scrollSpendingToTag("SpendingTxCard_301")
         compose.onNodeWithTag("SpendingTxCard_301").assertIsDisplayed()
         compose.onNodeWithTag("SpendingTxCard_302").assertDoesNotExist()
@@ -714,7 +716,9 @@ class SpendingScreenUiTest {
         // Step backward to January 2024 -> shows Jan Groceries, then step forward / reset restores February 2024
         scrollSpendingToTag("CategoryDonutChart")
         compose.onNodeWithContentDescription("Previous").performClick()
-        compose.onNodeWithText("January 2024").assertIsDisplayed()
+        compose.onNode(
+            hasTestTag("SpendingPeriodTrigger") and hasText("January 2024"),
+        ).assertIsDisplayed()
         scrollSpendingToTag("SpendingTxCard_302")
         compose.onNodeWithTag("SpendingTxCard_302").assertIsDisplayed()
 
@@ -723,7 +727,9 @@ class SpendingScreenUiTest {
         compose.onNodeWithContentDescription("Previous").performClick()
         scrollSpendingToText("This Month")
         compose.onNodeWithText("This Month").performClick()
-        compose.onNodeWithText("February 2024").assertIsDisplayed()
+        compose.onNode(
+            hasTestTag("SpendingPeriodTrigger") and hasText("February 2024"),
+        ).assertIsDisplayed()
     }
 
     @Test

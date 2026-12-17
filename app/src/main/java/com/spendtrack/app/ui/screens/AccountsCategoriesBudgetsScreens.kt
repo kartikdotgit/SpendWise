@@ -109,6 +109,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -127,6 +128,8 @@ import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.data.repository.InterestBackfillPreview
 import com.spendtrack.app.data.repository.InterestBackfillResult
 import com.spendtrack.app.ui.ActionIcon
@@ -823,10 +826,11 @@ internal fun CategoriesScreen(
                             shape = CircleShape,
                             color = tabContainer,
                         ) {
+                            val dockFontScale = LocalDensity.current.fontScale
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = if (dockFontScale >= 1.5f) 6.dp else 10.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -839,7 +843,7 @@ internal fun CategoriesScreen(
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     autoSize = TextAutoSize.StepBased(
-                                        minFontSize = 8.sp,
+                                        minFontSize = 5.sp,
                                         maxFontSize = 14.sp,
                                         stepSize = 0.5.sp,
                                     ),
@@ -1323,8 +1327,8 @@ private fun CreditCardAccountCard(
     val summary = remember(account.balancePaise, account.creditLimitPaise) {
         CreditCardUsageCalculator.calculateForCard(account)
     }
-    val isDanger = summary.hasConfiguredLimit && summary.utilizationPercent > 75f
-    val isWarning = summary.hasConfiguredLimit && !isDanger && summary.isOverRecommended
+    val isDanger = !amountsHidden && summary.hasConfiguredLimit && summary.utilizationPercent > 75f
+    val isWarning = !amountsHidden && summary.hasConfiguredLimit && !isDanger && summary.isOverRecommended
     val statusColor = when {
         !summary.hasConfiguredLimit -> colors.primary
         isDanger -> colors.error
@@ -1365,7 +1369,11 @@ private fun CreditCardAccountCard(
     val cardSubtitle = listOfNotNull(
         account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" },
         account.dueDay?.let { "Due day $it" },
-        if (summary.hasConfiguredLimit) "${summary.utilizationPercentRounded}% used of $limitDisplay" else "No limit set",
+        if (summary.hasConfiguredLimit) {
+            if (amountsHidden) "••% used of $limitDisplay" else "${summary.utilizationPercentRounded}% used of $limitDisplay"
+        } else {
+            "No limit set"
+        },
     ).joinToString(" · ")
 
     Surface(
@@ -1480,7 +1488,12 @@ private fun CreditCardAccountCard(
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(20.dp),
+                        .height(20.dp)
+                        .semantics {
+                            if (amountsHidden) {
+                                stateDescription = "Credit utilization hidden"
+                            }
+                        },
                 ) {
                     val barHeight = 9.dp.toPx()
                     val barTop = (size.height - barHeight) / 2f
@@ -1492,36 +1505,38 @@ private fun CreditCardAccountCard(
                         size = Size(size.width, barHeight),
                         cornerRadius = radius,
                     )
-                    val stopX = size.width * CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
-                    drawRoundRect(
-                        color = safeZoneTint,
-                        topLeft = Offset(0f, barTop),
-                        size = Size(stopX, barHeight),
-                        cornerRadius = radius,
-                    )
-                    if (summary.usedPaise > 0L && summary.progress > 0f) {
-                        val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
+                    if (!amountsHidden) {
+                        val stopX = size.width * CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
                         drawRoundRect(
-                            color = statusColor,
+                            color = safeZoneTint,
                             topLeft = Offset(0f, barTop),
-                            size = Size(fillWidth.coerceAtMost(size.width), barHeight),
+                            size = Size(stopX, barHeight),
                             cornerRadius = radius,
                         )
+                        if (summary.usedPaise > 0L && summary.progress > 0f) {
+                            val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
+                            drawRoundRect(
+                                color = statusColor,
+                                topLeft = Offset(0f, barTop),
+                                size = Size(fillWidth.coerceAtMost(size.width), barHeight),
+                                cornerRadius = radius,
+                            )
+                        }
+                        drawLine(
+                            color = cardBg,
+                            start = Offset(stopX, barTop - 4.dp.toPx()),
+                            end = Offset(stopX, barTop + barHeight + 4.dp.toPx()),
+                            strokeWidth = 4.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = stopColor.copy(alpha = 0.72f),
+                            start = Offset(stopX, barTop - 3.dp.toPx()),
+                            end = Offset(stopX, barTop + barHeight + 3.dp.toPx()),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
                     }
-                    drawLine(
-                        color = cardBg,
-                        start = Offset(stopX, barTop - 4.dp.toPx()),
-                        end = Offset(stopX, barTop + barHeight + 4.dp.toPx()),
-                        strokeWidth = 4.5.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                    drawLine(
-                        color = stopColor.copy(alpha = 0.72f),
-                        start = Offset(stopX, barTop - 3.dp.toPx()),
-                        end = Offset(stopX, barTop + barHeight + 3.dp.toPx()),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
                 }
 
                 FlowRow(
@@ -1532,27 +1547,29 @@ private fun CreditCardAccountCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(100),
-                        color = badgeBg,
+                        color = if (amountsHidden) colors.surfaceContainerHighest else badgeBg,
                     ) {
                         Text(
-                            text = "${summary.utilizationPercentRounded}% used",
+                            text = if (amountsHidden) "••% used" else "${summary.utilizationPercentRounded}% used",
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             fontWeight = FontWeight.SemiBold,
-                            color = badgeFg,
+                            color = if (amountsHidden) colors.onSurfaceVariant else badgeFg,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                     Text(
-                        text = if (summary.isOverRecommended) {
+                        text = if (amountsHidden) {
+                            "30% rec. stop · $recommendedStopDisplay"
+                        } else if (summary.isOverRecommended) {
                             "Above 30% recommended · Stop $recommendedStopDisplay"
                         } else {
                             "30% rec. stop · $recommendedStopDisplay"
                         },
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        fontWeight = if (summary.isOverRecommended) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isDanger) colors.error else if (isWarning) semantic.warning else colors.onSurfaceVariant,
+                        fontWeight = if (!amountsHidden && summary.isOverRecommended) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (amountsHidden) colors.onSurfaceVariant else if (isDanger) colors.error else if (isWarning) semantic.warning else colors.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1617,7 +1634,11 @@ internal fun EditAccountScreen(
     onPayCard: (AccountEntity) -> Unit,
     onPreviewBackfillInterest: (suspend (Long) -> Result<InterestBackfillPreview>)? = null,
     onApplyBackfillInterest: ((Long, (Result<InterestBackfillResult>) -> Unit) -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val scope = rememberCoroutineScope()
     var backfillPreview by remember(account.id) { mutableStateOf<InterestBackfillPreview?>(null) }
@@ -2020,14 +2041,14 @@ internal fun EditAccountScreen(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                "Missing interest: +${money(preview.totalMissingInterestPaise)}",
+                                "Missing interest: +${formatMaskedMoney(preview.totalMissingInterestPaise, amountsHidden)}",
                                 style = MaterialTheme.typography.bodyMedium.tabular(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             preview.missingDays.take(6).forEach { day ->
                                 Text(
-                                    "${day.accrualDate.format(previewDateFmt)} · EOD ${money(day.eodBalancePaise)} -> +${money(day.amountPaise)}",
+                                    "${day.accrualDate.format(previewDateFmt)} · EOD ${formatMaskedMoney(day.eodBalancePaise, amountsHidden)} -> +${formatMaskedMoney(day.amountPaise, amountsHidden)}",
                                     style = MaterialTheme.typography.bodySmall.tabular(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2048,7 +2069,7 @@ internal fun EditAccountScreen(
                             )
                         }
                         Text(
-                            "Balance: ${money(preview.currentBalancePaise)} -> ${money(preview.projectedBalancePaise)}",
+                            "Balance: ${formatMaskedMoney(preview.currentBalancePaise, amountsHidden)} -> ${formatMaskedMoney(preview.projectedBalancePaise, amountsHidden)}",
                             style = MaterialTheme.typography.labelLarge.tabular(),
                             fontWeight = FontWeight.Bold
                         )
@@ -2067,7 +2088,7 @@ internal fun EditAccountScreen(
                                 result.onSuccess { res ->
                                     haptics.confirm()
                                     balance = formatPaiseInput(res.newBalancePaise)
-                                    backfillStatus = "Added ${res.postedCount} missing days (+${money(res.addedInterestPaise)})" +
+                                    backfillStatus = "Added ${res.postedCount} missing days (+${formatMaskedMoney(res.addedInterestPaise, amountsHidden)})" +
                                         if (res.fixedDateCount > 0) " and aligned ${res.fixedDateCount} shifted dates." else "."
                                 }.onFailure { err ->
                                     haptics.reject()
@@ -2275,7 +2296,11 @@ internal fun BudgetsScreen(
     bottomContentPadding: Dp = 0.dp,
     applyStatusBarPadding: Boolean = true,
     onSettings: (() -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     val month = YearMonth.now().toString()
     LaunchedEffect(month) { ensureMonth(month) }
@@ -2416,7 +2441,13 @@ internal fun BudgetsScreen(
             val pct = if (budget.limitPaise > 0) ((used * 100.0) / budget.limitPaise).roundToInt() else 0
             val overBudget = used > budget.limitPaise
             Card(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        if (amountsHidden) {
+                            stateDescription = "Budget amounts hidden"
+                        }
+                    },
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
@@ -2433,25 +2464,41 @@ internal fun BudgetsScreen(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(100),
-                                    color = if (overBudget) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
+                                    color = when {
+                                        amountsHidden -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                        overBudget -> MaterialTheme.colorScheme.errorContainer
+                                        else -> MaterialTheme.colorScheme.primaryContainer
+                                    }
                                 ) {
                                     Text(
-                                        "$pct%",
+                                        if (amountsHidden) "••%" else "$pct%",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabular(),
-                                        color = if (overBudget) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        color = when {
+                                            amountsHidden -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            overBudget -> MaterialTheme.colorScheme.onErrorContainer
+                                            else -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        },
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            Text("${money(used)} / ${money(budget.limitPaise)}", style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
+                            Text(
+                                "${formatMaskedMoney(used, amountsHidden)} / ${formatMaskedMoney(budget.limitPaise, amountsHidden)}",
+                                style = MaterialTheme.typography.titleMedium.tabular(),
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         ActionIcon(Icons.Default.Delete, "Delete budget", MaterialTheme.colorScheme.error) { haptics.reject(); onDelete(budget) }
                     }
                     ExpressiveWavyProgressBar(
-                        progress = progress,
-                        color = if (overBudget) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        progress = if (amountsHidden) 0f else progress,
+                        color = when {
+                            amountsHidden -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            overBudget -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
+                        },
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
                 }

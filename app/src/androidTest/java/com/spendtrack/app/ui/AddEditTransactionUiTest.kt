@@ -134,15 +134,16 @@ class AddEditTransactionUiTest {
         compose.onNodeWithText("Transfer").performScrollTo().performClick()
         compose.onNodeWithText("From account", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("To account", useUnmergedTree = true).assertIsDisplayed()
-        // Choosing same account triggers error & disables Save
-        compose.onNodeWithText("To account", useUnmergedTree = true).performScrollTo().performClick()
-        compose.onNode(hasAnyAncestor(isPopup()) and hasText("HDFC Savings")).performClick()
-        compose.onNodeWithText("Source and destination must be different accounts.").assertIsDisplayed()
+        // Selecting From = Slice Savings clears identical To account, excludes self in To dropdown, & disables Save
+        compose.onNodeWithText("From account", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("Slice Savings")).performClick()
+        compose.onNodeWithText("Select destination account", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Save Transaction").performScrollTo().assertIsNotEnabled()
 
         // Select distinct destination account and save Transfer
         compose.onNodeWithText("To account", useUnmergedTree = true).performScrollTo().performClick()
-        compose.onNode(hasAnyAncestor(isPopup()) and hasText("Slice Savings")).performClick()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("Slice Savings")).assertDoesNotExist()
+        compose.onNode(hasAnyAncestor(isPopup()) and hasText("HDFC Savings")).performClick()
         compose.onNodeWithText("Save Transaction").performScrollTo().assertIsEnabled().performClick()
 
         assertEquals(1, savedTransactions.size)
@@ -321,7 +322,7 @@ class AddEditTransactionUiTest {
             compose.onNodeWithText("Calculated Shares (2 people):").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("₹740.00").assertDoesNotExist()
             compose.onNodeWithText("₹1,200.00", substring = true).assertDoesNotExist()
-            compose.onAllNodesWithText("₹••••", substring = true).onLast().assertIsDisplayed()
+            compose.onAllNodesWithText("₹••••", substring = true).onLast().performScrollTo().assertIsDisplayed()
         } finally {
             UserProfilePreferences.setAmountsHidden(context, previous)
         }

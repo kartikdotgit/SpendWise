@@ -34,6 +34,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
+import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.screens.AboutScreen
 import com.spendtrack.app.ui.screens.AppearanceScreen
@@ -259,47 +263,64 @@ class SettingsFlowUiTest {
 
     @Test
     fun settingsHome_lightTheme360dpLargeFont_rendersHeroFooterAndSectionsWithoutErrors() {
-        compose.setContent {
-            val baseDensity = LocalDensity.current
-            CompositionLocalProvider(
-                LocalDensity provides Density(baseDensity.density, fontScale = 2.0f),
-                LocalReducedMotion provides true,
-            ) {
-                SpendTrackTheme(darkTheme = false, trueBlack = false, dynamicColor = false) {
-                    Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
-                        Surface(color = MaterialTheme.colorScheme.background) {
-                            Settings(
-                                accounts = 2,
-                                categories = 6,
-                                activeFdCount = 1,
-                                activeRecurringCount = 2,
-                                bottomContentPadding = 24.dp,
-                                onBack = {},
-                                onAccounts = {},
-                                onCategories = {},
-                                onFixedDeposits = {},
-                                onRecurring = {},
-                                onBudgets = {},
-                                onData = {},
-                                onReminders = {},
-                                onAppearance = {},
-                                onAbout = {},
-                                onSharedExpenses = {},
-                                biometricEnabled = false,
-                                onBiometricPreferenceChange = {},
-                                themeMode = AppThemeMode.LIGHT,
-                                trueBlack = false,
-                                pendingDraftCount = 0,
-                            )
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val previousName = UserProfilePreferences.get(context).displayName
+        UserProfilePreferences.setDisplayName(context, "")
+        try {
+            compose.setContent {
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalDensity provides Density(baseDensity.density, fontScale = 2.0f),
+                    LocalReducedMotion provides true,
+                ) {
+                    SpendTrackTheme(darkTheme = false, trueBlack = false, dynamicColor = false) {
+                        Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
+                            Surface(color = MaterialTheme.colorScheme.background) {
+                                Settings(
+                                    accounts = 2,
+                                    categories = 6,
+                                    activeFdCount = 1,
+                                    activeRecurringCount = 2,
+                                    bottomContentPadding = 24.dp,
+                                    onBack = {},
+                                    onAccounts = {},
+                                    onCategories = {},
+                                    onFixedDeposits = {},
+                                    onRecurring = {},
+                                    onBudgets = {},
+                                    onData = {},
+                                    onReminders = {},
+                                    onAppearance = {},
+                                    onAbout = {},
+                                    onSharedExpenses = {},
+                                    biometricEnabled = false,
+                                    onBiometricPreferenceChange = {},
+                                    themeMode = AppThemeMode.LIGHT,
+                                    trueBlack = false,
+                                    pendingDraftCount = 0,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        compose.onNodeWithText("Local Profile").assertIsDisplayed()
-        compose.onNodeWithText("Offline-first").assertIsDisplayed()
-        compose.onNodeWithText("On-device PDFs").assertIsDisplayed()
-        compose.onNodeWithText("Log In").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+            val settingsList = compose.onNodeWithTag("SettingsLazyColumn")
+            settingsList.performScrollToNode(hasText("Local Profile"))
+            compose.onAllNodesWithText("Local Profile").onFirst().assertIsDisplayed()
+            compose.onNodeWithText("Offline-first").assertIsDisplayed()
+            compose.onNodeWithText("On-device PDFs").assertIsDisplayed()
+            val expectedActionText = when (CloudAuthManagerProvider.get(context.applicationContext).authState.value) {
+                is CloudAuthState.SignedIn -> "Sync"
+                CloudAuthState.SignedOut,
+                CloudAuthState.Disabled -> "Log In"
+                CloudAuthState.Unconfigured,
+                is CloudAuthState.CrossAccountConflict -> "Profile"
+            }
+            settingsList.performScrollToNode(hasText(expectedActionText))
+            compose.onNodeWithText(expectedActionText).assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        } finally {
+            UserProfilePreferences.setDisplayName(context, previousName)
+        }
     }
 }

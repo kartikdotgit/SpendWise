@@ -168,9 +168,11 @@ class LedgerFlowUiTest {
         assertTrue("Expected prominent hero height (>=88dp)", (owedHeroBounds.bottom - owedHeroBounds.top) >= 88.dp)
         compose.onNode(
             hasText("₹0.00") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasText("₹0.00") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
 
         // One loan -> full width without carousel; active receivable & payable balances
@@ -182,18 +184,22 @@ class LedgerFlowUiTest {
         compose.onNodeWithText("26% Paid").assertIsDisplayed()
         compose.onNode(
             hasText("Owed to you") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasText("₹4,250.00") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasTestTag("PersonLedgerCard_rohan sharma") and hasText("₹4,250.00"),
         ).assertIsDisplayed()
         compose.onNode(
             hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasText("₹1,800.00") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasTestTag("PersonLedgerCard_ananya krishnan-venkatesh") and hasText("₹1,800.00"),
@@ -241,9 +247,11 @@ class LedgerFlowUiTest {
         }
         compose.onNode(
             hasText("₹••••") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasText("₹••••") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNodeWithText("₹4,250.00").assertDoesNotExist()
 
@@ -258,9 +266,11 @@ class LedgerFlowUiTest {
         assertTrue("Expected stacked hero cards at 2.0x scale", stackedOwed.bottom <= stackedOwe.top + 1.dp)
         compose.onNode(
             hasText("Owed to you") and hasAnyAncestor(hasTestTag("LedgerOwedToYouCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNode(
             hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerYouOweCard")),
+            useUnmergedTree = true,
         ).assertIsDisplayed()
     }
 
