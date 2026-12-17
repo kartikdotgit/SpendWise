@@ -91,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
@@ -154,6 +155,59 @@ internal fun formatSpendingDateHeading(
             val d = LocalDate.ofEpochDay(epochDay)
             "${d.dayOfMonth} ${d.month.getDisplayName(TextStyle.SHORT, locale)} ${d.year}"
         }
+    }
+}
+
+internal fun resolveSharedTransactionParticipants(
+    transaction: TransactionEntity,
+    linkedOwedEntries: List<OwedEntity> = emptyList(),
+): List<String> {
+    val seen = HashSet<String>()
+    val result = ArrayList<String>()
+
+    fun addCandidate(raw: String) {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return
+        if (clean.equals("You", ignoreCase = true) || clean.equals("Me", ignoreCase = true)) return
+        val key = clean.lowercase(Locale.ROOT)
+        if (seen.add(key)) {
+            result.add(clean)
+        }
+    }
+
+    if (transaction.sharedWith.isNotBlank()) {
+        transaction.sharedWith.split(",").forEach(::addCandidate)
+    }
+
+    if (result.isEmpty() && transaction.splitDetails.isNotBlank()) {
+        val split = SharedExpenseHelper.deserialize(transaction.splitDetails)
+        if (split != null) {
+            split.participants.forEach(::addCandidate)
+            split.shares.keys.forEach(::addCandidate)
+            addCandidate(split.payer)
+        }
+    }
+
+    if (result.isEmpty() && linkedOwedEntries.isNotEmpty()) {
+        linkedOwedEntries.forEach { owed ->
+            if (owed.deletedAt == null && owed.sourceTransactionId == transaction.id) {
+                addCandidate(owed.personName)
+            }
+        }
+    }
+
+    return result
+}
+
+internal fun formatSharedTransactionBadgeLabel(
+    transaction: TransactionEntity,
+    linkedOwedEntries: List<OwedEntity> = emptyList(),
+): String {
+    val participants = resolveSharedTransactionParticipants(transaction, linkedOwedEntries)
+    return if (participants.isEmpty()) {
+        "Shared Transaction"
+    } else {
+        "Shared Transaction with ${participants.joinToString(", ")}"
     }
 }
 
@@ -277,7 +331,7 @@ internal fun resolveCategoryVisualKey(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun SpendingSummaryRow(
     count: Int,
@@ -289,15 +343,6 @@ internal fun SpendingSummaryRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val fontScale = LocalDensity.current.fontScale
-    val semanticPositive = SpendTrackThemeTokens.semanticColors.positive
-    val amountText = formatSummaryTotalText(netPaise, transferPaise, isTransferOnly, amountsHidden)
-    val amountColor = when {
-        isTransferOnly -> colors.secondary
-        netPaise > 0L -> semanticPositive
-        netPaise < 0L -> colors.onSurface
-        else -> colors.onSurfaceVariant
-    }
 
     Column(
         modifier = modifier
@@ -306,68 +351,14 @@ internal fun SpendingSummaryRow(
             .testTag("SpendingSummaryRow"),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        val labelAndCount: @Composable (Modifier) -> Unit = { rowModifier ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = rowModifier,
-            ) {
-                Text(
-                    text = "Transactions",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceContainerHigh,
-                    border = spendTrackTonalBorder(),
-                ) {
-                    Text(
-                        text = count.toString(),
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-            }
-        }
-        val summaryAmount: @Composable () -> Unit = {
-            Text(
-                text = amountText,
-                style = MaterialTheme.typography.titleMedium.tabular(),
-                fontWeight = FontWeight.Bold,
-                color = amountColor,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.testTag("SpendingSummaryAmount"),
-            )
-        }
-        if (fontScale >= 1.5f) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                labelAndCount(Modifier)
-                summaryAmount()
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                labelAndCount(Modifier.weight(1f, fill = false))
-                summaryAmount()
-            }
-        }
+        Text(
+            text = "Transactions",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (hasExcludedTransactions && !isTransferOnly) {
             Text(
                 text = "Excluded entries remain listed but are omitted from totals",
@@ -389,11 +380,10 @@ internal fun SpendingLoadingSkeleton(modifier: Modifier = Modifier) {
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SkeletonTextLine(textStyle = MaterialTheme.typography.titleMedium, width = 132.dp)
-                SkeletonTextLine(textStyle = MaterialTheme.typography.titleMedium, width = 76.dp)
             }
             repeat(3) { idx ->
                 val shape = connectedCardShape(connectedCardPosition(idx, 3))
@@ -429,7 +419,7 @@ internal fun SpendingLoadingSkeleton(modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun SpendingDateGroupHeader(
     group: SpendingDateGroup,
@@ -438,75 +428,22 @@ internal fun SpendingDateGroupHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val fontScale = LocalDensity.current.fontScale
-    val semanticPositive = SpendTrackThemeTokens.semanticColors.positive
     val dateTitle = remember(group.epochDay, today) {
         formatSpendingDateHeading(group.epochDay, today)
     }
-    val subtotalText = formatSummaryTotalText(
-        netPaise = group.netAmountPaise,
-        transferPaise = group.transferAmountPaise,
-        isTransferOnly = group.isTransferOnly,
-        amountsHidden = amountsHidden,
-    )
-    val subtotalColor = when {
-        group.isTransferOnly -> colors.secondary
-        group.netAmountPaise > 0L -> semanticPositive
-        group.netAmountPaise < 0L -> colors.onSurfaceVariant
-        else -> colors.onSurfaceVariant
-    }
 
-    val headerModifier = modifier
-        .fillMaxWidth()
-        .padding(horizontal = 4.dp, vertical = 2.dp)
-        .testTag("SpendingDateHeader_${group.epochDay}")
-    if (fontScale >= 1.5f) {
-        FlowRow(
-            modifier = headerModifier,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = dateTitle,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant,
-            )
-            Text(
-                text = subtotalText,
-                style = MaterialTheme.typography.labelLarge.tabular(),
-                fontWeight = FontWeight.SemiBold,
-                color = subtotalColor,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-    } else {
-        Row(
-            modifier = headerModifier,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = dateTitle,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(
-                text = subtotalText,
-                style = MaterialTheme.typography.labelLarge.tabular(),
-                fontWeight = FontWeight.SemiBold,
-                color = subtotalColor,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-    }
+    Text(
+        text = dateTitle,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag("SpendingDateHeader_${group.epochDay}"),
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
@@ -524,6 +461,7 @@ internal fun ConnectedTransactionCard(
     isHighlighted: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    linkedOwedEntries: List<OwedEntity> = emptyList(),
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
@@ -692,17 +630,19 @@ internal fun ConnectedTransactionCard(
                         modifier = Modifier.padding(top = 2.dp),
                     ) {
                         if (transaction.isShared) {
-                            val shareText = transaction.mySharePaise?.let { myShare ->
-                                if (amountsHidden) "My share hidden" else "My share ${money(myShare)}"
+                            val sharedLabel = remember(
+                                transaction.id,
+                                transaction.sharedWith,
+                                transaction.splitDetails,
+                                linkedOwedEntries,
+                            ) {
+                                formatSharedTransactionBadgeLabel(transaction, linkedOwedEntries)
                             }
-                            val sharedWithLabel = transaction.sharedWith.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                             TxIndicatorPill(
-                                label = buildString {
-                                    append(shareText ?: "Shared")
-                                    append(sharedWithLabel)
-                                },
+                                label = sharedLabel,
                                 containerColor = colors.secondaryContainer,
                                 contentColor = colors.onSecondaryContainer,
+                                maxLines = 2,
                             )
                         }
                         if (!linkedSettlementPersonName.isNullOrBlank()) {
@@ -752,9 +692,10 @@ private fun TxIndicatorPill(
     label: String,
     containerColor: Color,
     contentColor: Color,
+    maxLines: Int = 1,
 ) {
     Surface(
-        shape = CircleShape,
+        shape = RoundedCornerShape(12.dp),
         color = containerColor,
     ) {
         Text(
@@ -762,7 +703,7 @@ private fun TxIndicatorPill(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = contentColor,
-            maxLines = 1,
+            maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
