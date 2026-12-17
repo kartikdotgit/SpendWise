@@ -679,7 +679,6 @@ internal fun DataScreen(
     onCreateBackup: () -> Unit,
     onBack: () -> Unit,
     onImportStatement: (() -> Unit)? = null,
-    onOpenDataHealthAudit: (() -> Unit)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val context = LocalContext.current
@@ -705,7 +704,7 @@ internal fun DataScreen(
         onRestoreBackupUriConsumed()
     }
     val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val actionCount = 2 + (if (onImportStatement != null) 1 else 0) + (if (onOpenDataHealthAudit != null) 1 else 0)
+    val actionCount = 2 + (if (onImportStatement != null) 1 else 0)
     LazyColumn(
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + navBarsBottom),
@@ -783,24 +782,13 @@ internal fun DataScreen(
                     icon = Icons.Outlined.Storage,
                     iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTintColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shape = expressiveSegmentShape(idx++, actionCount),
+                    shape = expressiveSegmentShape(idx, actionCount),
                     onClick = {
                         haptics.click()
                         runCatching { onPickRestoreBackup() }
                             .onFailure { status = "Unable to open file picker: ${it.localizedMessage ?: "Try again"}" }
                     }
                 )
-                if (onOpenDataHealthAudit != null) {
-                    ExpressiveSettingsRow(
-                        title = "Data Health & Balance Audit",
-                        sub = "Verify balances, interest continuity, categories & orphans",
-                        icon = Icons.Outlined.Info,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTintColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = expressiveSegmentShape(idx, actionCount),
-                        onClick = { haptics.click(); onOpenDataHealthAudit() }
-                    )
-                }
             }
         }
 

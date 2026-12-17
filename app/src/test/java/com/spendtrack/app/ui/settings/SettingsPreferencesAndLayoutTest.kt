@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.UserProfile
 import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.reminders.ReminderLeadTimes
+import com.spendtrack.app.sync.SyncPreferences
 import com.spendtrack.app.testutil.InMemorySharedPreferences
 import com.spendtrack.app.ui.TopLevelDestination
 import com.spendtrack.app.ui.components.expressiveSegmentShape
@@ -17,6 +18,7 @@ import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.topLevelDestinations
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,6 +103,19 @@ class SettingsPreferencesAndLayoutTest {
         assertEquals("spending", resolveSafeBackTarget("spending"))
         assertEquals("loans_owed", resolveSafeBackTarget("loans_owed"))
         assertEquals("accounts", resolveSafeBackTarget("accounts"))
+    }
+
+    @Test
+    fun hideAmountsAndCloudSyncPreferences_remainIntactOutsideSettingsUi() {
+        val profilePrefs = InMemorySharedPreferences()
+        assertFalse(UserProfilePreferences.isAmountsHidden(profilePrefs))
+        UserProfilePreferences.setAmountsHidden(profilePrefs, true)
+        assertTrue(UserProfilePreferences.isAmountsHidden(profilePrefs))
+
+        val syncPrefs = InMemorySharedPreferences()
+        assertFalse(SyncPreferences.isCloudSyncEnabled(syncPrefs))
+        SyncPreferences.setCloudSyncEnabled(syncPrefs, true)
+        assertTrue(SyncPreferences.isCloudSyncEnabled(syncPrefs))
     }
 
     @Test

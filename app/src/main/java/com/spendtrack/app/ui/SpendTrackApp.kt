@@ -821,7 +821,6 @@ fun SpendTrackApp(
                             importReturnOverlay = Overlay.DATA
                             overlay = Overlay.IMPORT_STATEMENT
                         },
-                        onOpenDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
                     )
                     Overlay.DATA_HEALTH_AUDIT -> DataHealthAuditScreen(
                         viewModel = viewModel,
