@@ -135,7 +135,6 @@ import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.expressiveCategoryPalette
 import com.spendtrack.app.ui.charts.resolveCategoryColor
-import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
 import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
 import com.spendtrack.app.ui.components.ExpressiveDialogShape
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
@@ -548,6 +547,53 @@ internal fun AccountsScreen(
     }
 }
 
+@Immutable
+internal data class CategoryDeckRadii(
+    val topStart: Dp,
+    val topEnd: Dp,
+    val bottomStart: Dp,
+    val bottomEnd: Dp,
+)
+
+internal fun resolveCategoryDeckRadii(
+    index: Int,
+    count: Int,
+    isPressed: Boolean = false,
+): CategoryDeckRadii = when {
+    isPressed -> CategoryDeckRadii(26.dp, 26.dp, 26.dp, 26.dp)
+    count <= 1 -> CategoryDeckRadii(28.dp, 28.dp, 28.dp, 28.dp)
+    index <= 0 -> CategoryDeckRadii(28.dp, 28.dp, 8.dp, 8.dp)
+    index >= count - 1 -> CategoryDeckRadii(8.dp, 8.dp, 28.dp, 28.dp)
+    else -> CategoryDeckRadii(8.dp, 8.dp, 8.dp, 8.dp)
+}
+
+@Immutable
+internal data class CategoriesPresentation(
+    val totalCount: Int,
+    val expenseCategories: List<CategoryEntity>,
+    val incomeCategories: List<CategoryEntity>,
+) {
+    fun activeCategories(showIncomeTab: Boolean): List<CategoryEntity> =
+        if (showIncomeTab) incomeCategories else expenseCategories
+
+    fun configuredBadgeLabel(): String = "$totalCount configured"
+
+    fun activeSectionLabel(showIncomeTab: Boolean): String =
+        if (showIncomeTab) "INCOME CATEGORIES (${incomeCategories.size})"
+        else "EXPENSE CATEGORIES (${expenseCategories.size})"
+
+    fun expenseTabLabel(): String = "Expense (${expenseCategories.size})"
+
+    fun incomeTabLabel(): String = "Income (${incomeCategories.size})"
+}
+
+internal fun deriveCategoriesPresentation(categories: List<CategoryEntity>): CategoriesPresentation =
+    CategoriesPresentation(
+        totalCount = categories.size,
+        expenseCategories = categories.filter { !it.isIncomeCategory && !it.isDisabled && !it.isSystemCategory },
+        incomeCategories = categories.filter { it.isIncomeCategory },
+    )
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun CategoriesScreen(
@@ -558,177 +604,583 @@ internal fun CategoriesScreen(
     onDelete: (CategoryEntity) -> Unit,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotionEnabled()
+    val presentation = remember(categories) { deriveCategoriesPresentation(categories) }
+    var showIncomeTab by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var income by remember { mutableStateOf(false) }
-    var recordAsIncome by remember { mutableStateOf(true) }
-    var showIncomeTab by remember { mutableStateOf(false) }
+    var addName by remember { mutableStateOf("") }
+    var addIncome by remember { mutableStateOf(false) }
+    var addRecordAsIncome by remember { mutableStateOf(true) }
     var managing by remember { mutableStateOf<CategoryEntity?>(null) }
-    val incomeCategories = categories.filter { it.isIncomeCategory }
-    val expenseCategories = remember(categories) {
-        categories.filter { !it.isIncomeCategory && !it.isDisabled && !it.isSystemCategory }
-    }
-    val visibleCategories = if (showIncomeTab) incomeCategories else expenseCategories
-    LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    var dockHeightPx by remember { mutableIntStateOf(0) }
+
+    val visibleCategories = presentation.activeCategories(showIncomeTab)
+    val bottomInsetPadding = WindowInsets.navigationBars.union(WindowInsets.ime)
+        .asPaddingValues()
+        .calculateBottomPadding()
+    val measuredDockContentHeight = with(LocalDensity.current) { dockHeightPx.toDp() }
+    val bottomDockClearance = maxOf(measuredDockContentHeight, 88.dp) + bottomInsetPadding + 16.dp
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .testTag("CategoriesScreenRoot"),
     ) {
-        item {
-            ExpressiveScreenHeader(
-                title = "Categories",
-                subtitle = "${categories.size} configured",
-                onBack = onBack
-            )
-        }
-        if (adding) item {
-            val reducedMotion = rememberReducedMotionEnabled()
-            Card(
-                modifier = Modifier.fillMaxWidth().animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Add category", style = MaterialTheme.typography.titleLarge)
-                        ActionIcon(Icons.Default.Close, "Cancel", onClick = { adding = false })
-                    }
-                    ExpressiveConnectedButtonGroup(
-                        options = listOf(false, true),
-                        selected = income,
-                        onSelect = {
-                            income = it
-                            showIncomeTab = it
-                        },
-                        label = { if (it) "Income" else "Expense" },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Category name") }, shape = MaterialTheme.shapes.medium, singleLine = true)
-                    AnimatedVisibility(
-                        visible = income,
-                        enter = SpendTrackMotion.expandEnter(reducedMotion),
-                        exit = SpendTrackMotion.expandExit(reducedMotion),
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .testTag("CategoriesLazyColumn"),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 8.dp,
+                bottom = bottomDockClearance,
+            ),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            item(key = "categories_header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 13.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        CategoryMorphBackButton(
+                            onClick = {
+                                haptics.click()
+                                onBack()
+                            },
+                            reducedMotion = reducedMotion,
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceContainerHigh,
+                            border = spendTrackTonalBorder(),
+                            modifier = Modifier.testTag("CategoriesConfiguredBadge"),
+                        ) {
+                            Text(
+                                text = presentation.configuredBadgeLabel(),
+                                style = MaterialTheme.typography.labelMedium
+                                    .copy(fontWeight = FontWeight.SemiBold)
+                                    .tabular(),
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Categories",
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 40.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 22.sp,
+                            maxFontSize = 34.sp,
+                            stepSize = 0.5.sp,
+                        ),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = presentation.activeSectionLabel(showIncomeTab),
+                        style = MaterialTheme.typography.labelLarge
+                            .copy(fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                            .tabular(),
+                        color = colors.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("CategoriesActiveSectionLabel"),
+                    )
+                }
+            }
+            if (visibleCategories.isEmpty()) {
+                item(key = "categories_empty") {
+                    ExpressiveEmptyStateCard(
+                        title = if (showIncomeTab) "No Income Categories" else "No Expense Categories",
+                        message = "Tap + to add a custom ${if (showIncomeTab) "income" else "expense"} category.",
+                        icon = Icons.Outlined.Category,
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .testTag("CategoriesEmptyState"),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = visibleCategories,
+                    key = { _, category -> "category_${category.id}" },
+                ) { index, category ->
+                    CategoryConnectedDeckCard(
+                        category = category,
+                        index = index,
+                        totalCount = visibleCategories.size,
+                        reducedMotion = reducedMotion,
+                        onManage = {
+                            haptics.click()
+                            managing = category
+                        },
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(bottomDockClearance)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            colors.background.copy(alpha = 0.78f),
+                            colors.background,
+                        ),
+                    ),
+                ),
+        )
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .onSizeChanged { dockHeightPx = it.height }
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .testTag("CategoriesFloatingDock"),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("CategoriesFloatingToolbar"),
+                shape = CircleShape,
+                color = colors.surfaceContainerHighest,
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
+                border = if (rememberIsTrueBlackOled()) {
+                    BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.40f))
+                } else null,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(6.dp)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        false to presentation.expenseTabLabel(),
+                        true to presentation.incomeTabLabel(),
+                    ).forEach { (isIncomeTab, tabLabel) ->
+                        val isSelected = showIncomeTab == isIncomeTab
+                        val tabInteraction = remember { MutableInteractionSource() }
+                        val tabContainer by animateColorAsState(
+                            targetValue = if (isSelected) colors.primaryContainer else Color.Transparent,
+                            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                            label = "CategoryDockTabBg",
+                        )
+                        val tabContent by animateColorAsState(
+                            targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                            label = "CategoryDockTabFg",
+                        )
+                        Surface(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
-                                .toggleable(
-                                    value = recordAsIncome,
-                                    role = Role.Checkbox,
-                                    onValueChange = { next ->
-                                        haptics.selection()
-                                        recordAsIncome = next
+                                .pressScale(tabInteraction, targetScale = SpendTrackMotion.ScaleButton)
+                                .clip(CircleShape)
+                                .selectable(
+                                    selected = isSelected,
+                                    interactionSource = tabInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.Tab,
+                                    onClick = {
+                                        if (!isSelected) {
+                                            haptics.selection()
+                                            showIncomeTab = isIncomeTab
+                                        }
                                     },
                                 )
-                                .padding(vertical = 4.dp)
+                                .testTag(if (isIncomeTab) "CategoriesTabIncome" else "CategoriesTabExpense"),
+                            shape = CircleShape,
+                            color = tabContainer,
                         ) {
-                            Checkbox(checked = recordAsIncome, onCheckedChange = null)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Text(
-                                    "Count towards monthly income (turn off for returns or refunds)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = tabLabel,
+                                    style = MaterialTheme.typography.labelLarge
+                                        .copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold)
+                                        .tabular(),
+                                    color = tabContent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    autoSize = TextAutoSize.StepBased(
+                                        minFontSize = 8.sp,
+                                        maxFontSize = 14.sp,
+                                        stepSize = 0.5.sp,
+                                    ),
                                 )
                             }
                         }
                     }
-                    Button(
-                        onClick = {
-                            haptics.confirm()
-                            val createdAsIncome = income
-                            onAdd(name.trim(), createdAsIncome, recordAsIncome)
-                            showIncomeTab = createdAsIncome
-                            name = ""
-                            income = false
-                            recordAsIncome = true
-                            adding = false
-                        },
-                        enabled = name.isNotBlank(),
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
-                    ) { Text("Save category") }
                 }
             }
-        } else item {
-            val addInteraction = remember { MutableInteractionSource() }
-            Button(
+
+            val fabInteraction = remember { MutableInteractionSource() }
+            val fabPressed by fabInteraction.collectIsPressedAsState()
+            val fabCorner by animateDpAsState(
+                targetValue = if (fabPressed && !reducedMotion) 14.dp else 20.dp,
+                animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                label = "CategoryAddFabCorner",
+            )
+            Surface(
                 onClick = {
                     haptics.click()
-                    income = showIncomeTab
+                    addIncome = showIncomeTab
+                    addName = ""
+                    addRecordAsIncome = true
                     adding = true
                 },
-                shapes = ButtonDefaults.shapes(),
-                interactionSource = addInteraction,
-                modifier = Modifier.fillMaxWidth().height(50.dp).pressScale(addInteraction)
+                interactionSource = fabInteraction,
+                shape = RoundedCornerShape(fabCorner),
+                color = colors.primary,
+                contentColor = colors.onPrimary,
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .size(56.dp)
+                    .pressScale(fabInteraction, targetScale = 0.92f)
+                    .testTag("CategoriesAddFab"),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Add category")
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add category",
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
             }
         }
-        item {
-            ExpressiveConnectedButtonGroup(
-                options = listOf(false, true),
-                selected = showIncomeTab,
-                onSelect = {
-                    showIncomeTab = it
-                    if (adding) income = it
+    }
+
+    if (adding) {
+        LedgerExpressiveModalSheet(
+            title = "Add category",
+            subtitle = "Create a custom ${if (addIncome) "income" else "expense"} category",
+            onDismiss = { adding = false },
+            closeContentDescription = "Cancel",
+            modifier = Modifier.testTag("AddCategorySheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SpendTrackTonalConnectedSelector(
+                    options = listOf(false, true),
+                    selected = addIncome,
+                    onSelect = { addIncome = it },
+                    label = { if (it) "Income" else "Expense" },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SpendTrackTonalTextField(
+                    value = addName,
+                    onValueChange = { addName = it },
+                    label = "Category name",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    singleLine = true,
+                )
+                AnimatedVisibility(
+                    visible = addIncome,
+                    enter = SpendTrackMotion.expandEnter(reducedMotion),
+                    exit = SpendTrackMotion.expandExit(reducedMotion),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .toggleable(
+                                value = addRecordAsIncome,
+                                role = Role.Checkbox,
+                                onValueChange = { next ->
+                                    haptics.selection()
+                                    addRecordAsIncome = next
+                                },
+                            )
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Checkbox(checked = addRecordAsIncome, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("Record as income", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Count towards monthly income (turn off for returns or refunds)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            Button(
+                onClick = {
+                    if (addName.isBlank()) return@Button
+                    haptics.confirm()
+                    val createdAsIncome = addIncome
+                    onAdd(addName.trim(), createdAsIncome, addRecordAsIncome)
+                    showIncomeTab = createdAsIncome
+                    addName = ""
+                    addIncome = false
+                    addRecordAsIncome = true
+                    adding = false
                 },
-                label = { isIncome ->
-                    if (isIncome) "Income (${incomeCategories.size})"
-                    else "Expense (${expenseCategories.size})"
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+                enabled = addName.isNotBlank(),
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp),
+            ) { Text("Save category") }
         }
-        if (visibleCategories.isEmpty()) {
-            item {
-                Text(
-                    text = if (showIncomeTab) "No income categories" else "No expense categories",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    managing?.let {
+        CategoryManageDialog(
+            category = it,
+            onDismiss = { managing = null },
+            onSave = { updated -> onUpdate(updated); managing = null },
+            onDelete = { onDelete(it); managing = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CategoryMorphBackButton(
+    onClick: () -> Unit,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isPressed && !reducedMotion) 14.dp else 21.dp,
+        animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "CategoryBackCorner",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isPressed) colors.surfaceContainerHighest else colors.surfaceContainerHigh,
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationPress, easing = SpendTrackMotion.EaseOut),
+        label = "CategoryBackColor",
+    )
+    val buttonShape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "Back" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(42.dp)
+                .pressScale(interactionSource, targetScale = 0.92f),
+            shape = buttonShape,
+            color = containerColor,
+            border = spendTrackTonalBorder(),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
-        items(visibleCategories, key = { it.id }) { category ->
-            val subtitle = listOfNotNull(
-                if (category.isSystemCategory) "System · Non-deletable" else null,
-                if (category.isDisabled) "Disabled" else null,
-            ).joinToString(" · ")
-            ManageableCard(category.name, "", subtitle) { haptics.click(); managing = category }
-        }
     }
-    managing?.let { CategoryManageDialog(it, onDismiss = { managing = null }, onSave = { onUpdate(it); managing = null }, onDelete = { onDelete(it); managing = null }) }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ManageableCard(title: String, value: String, subtitle: String, onManage: () -> Unit) {
-    val haptics = rememberSpendTrackHaptics()
+private fun CategoryConnectedDeckCard(
+    category: CategoryEntity,
+    index: Int,
+    totalCount: Int,
+    reducedMotion: Boolean,
+    onManage: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale
+    val isDark = colors.background.luminance() < 0.5f
     val cardInteraction = remember { MutableInteractionSource() }
-    Card(
+    val isPressed by cardInteraction.collectIsPressedAsState()
+    val targetRadii = resolveCategoryDeckRadii(
+        index = index,
+        count = totalCount,
+        isPressed = isPressed && !reducedMotion,
+    )
+    val cornerSpec = if (reducedMotion) snap<Dp>() else MaterialTheme.motionScheme.fastSpatialSpec()
+    val topStart by animateDpAsState(targetRadii.topStart, animationSpec = cornerSpec, label = "DeckTopStart")
+    val topEnd by animateDpAsState(targetRadii.topEnd, animationSpec = cornerSpec, label = "DeckTopEnd")
+    val bottomStart by animateDpAsState(targetRadii.bottomStart, animationSpec = cornerSpec, label = "DeckBottomStart")
+    val bottomEnd by animateDpAsState(targetRadii.bottomEnd, animationSpec = cornerSpec, label = "DeckBottomEnd")
+    val shape = RoundedCornerShape(
+        topStart = topStart,
+        topEnd = topEnd,
+        bottomStart = bottomStart,
+        bottomEnd = bottomEnd,
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isPressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationPress, easing = SpendTrackMotion.EaseOut),
+        label = "DeckCardColor",
+    )
+
+    val palette = expressiveCategoryPalette(isDark)
+    val resolvedAccent = resolveCategoryColor(index, category.colorHex, palette)
+    val badgeBg = if (category.isDisabled) {
+        colors.surfaceContainerHighest
+    } else {
+        resolvedAccent.copy(alpha = if (isDark) 0.16f else 0.12f)
+    }
+    val badgeFg = if (category.isDisabled) colors.onSurfaceVariant else resolvedAccent
+    val badgePolygon = if (category.isIncomeCategory) MaterialShapes.Cookie9Sided else MaterialShapes.Clover4Leaf
+    val iconVector = remember(category.id, category.name, category.iconName, category.externalKey, category.isIncomeCategory, category.isSystemCategory) {
+        resolveCategoryVisualKey(category).toIcon()
+    }
+    val subtitle = listOfNotNull(
+        if (category.isSystemCategory) "System · Non-deletable" else null,
+        if (category.isDisabled) "Disabled" else null,
+    ).joinToString(" · ")
+
+    val editInteraction = remember { MutableInteractionSource() }
+    val editPressed by editInteraction.collectIsPressedAsState()
+    val editCorner by animateDpAsState(
+        targetValue = if (editPressed && !reducedMotion) 12.dp else 19.dp,
+        animationSpec = cornerSpec,
+        label = "CategoryEditCorner",
+    )
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(cardInteraction, targetScale = 0.985f)
-            .clickable(interactionSource = cardInteraction, indication = null) {
-                haptics.click()
-                onManage()
-            },
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            .defaultMinSize(minHeight = 64.dp)
+            .pressScale(cardInteraction, targetScale = 0.98f)
+            .clip(shape)
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onManage,
+            )
+            .testTag("CategoryDeckCard_${category.id}"),
+        shape = shape,
+        color = containerColor,
+        border = spendTrackTonalBorder(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
-                if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ExpressiveTonalIconBadge(
+                icon = iconVector,
+                contentDescription = null,
+                containerColor = badgeBg,
+                contentColor = badgeFg,
+                polygon = badgePolygon,
+                size = 42.dp,
+                iconSize = 20.dp,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = category.name,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (category.isDisabled) colors.onSurfaceVariant else colors.onSurface,
+                    maxLines = if (fontScale >= 1.5f) 3 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            ActionIcon(Icons.Default.Edit, "Manage", onClick = { haptics.click(); onManage() })
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = editInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onManage,
+                    )
+                    .semantics { contentDescription = "Edit ${category.name}" }
+                    .testTag("CategoryEditButton_${category.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .pressScale(editInteraction, targetScale = 0.92f),
+                    shape = RoundedCornerShape(editCorner),
+                    color = colors.surfaceContainerHigh,
+                    border = spendTrackTonalBorder(),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -1,7 +1,13 @@
 package com.spendtrack.app.ui.accounts
 
+import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.StandardCategories
+import com.spendtrack.app.ui.screens.CategoryDeckRadii
+import com.spendtrack.app.ui.screens.deriveCategoriesPresentation
 import com.spendtrack.app.ui.screens.partitionAccountsForCarousels
+import com.spendtrack.app.ui.screens.resolveCategoryDeckRadii
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,5 +28,52 @@ class AccountsAndCategoriesPresentationTest {
         val (cash, cards) = partitionAccountsForCarousels(listOf(hdfc, iciciCard, sliceAtom, axisCard))
         assertEquals(listOf(1L, 2L), cash.map { it.id })
         assertEquals(listOf(3L, 4L), cards.map { it.id })
+    }
+
+    @Test
+    fun deriveCategoriesPresentation_computesCountsLabelsAndActiveSlicesAccurately() {
+        val seeded = StandardCategories.ALL.mapIndexed { idx, spec ->
+            CategoryEntity(
+                id = (idx + 1).toLong(),
+                name = spec.name,
+                isIncomeCategory = spec.isIncomeCategory,
+                isSystemFallback = spec.isSystemFallback,
+                isSystemCategory = spec.isSystemCategory,
+                recordAsIncome = spec.recordAsIncome,
+                externalKey = spec.externalKey,
+            )
+        } + CategoryEntity(
+            id = 99L,
+            name = "Disabled Expense",
+            isIncomeCategory = false,
+            isDisabled = true,
+        )
+
+        val presentation = deriveCategoriesPresentation(seeded)
+        assertEquals(20, presentation.totalCount)
+        assertEquals("20 configured", presentation.configuredBadgeLabel())
+        assertEquals(9, presentation.expenseCategories.size)
+        assertEquals(9, presentation.incomeCategories.size)
+        assertEquals("EXPENSE CATEGORIES (9)", presentation.activeSectionLabel(showIncomeTab = false))
+        assertEquals("INCOME CATEGORIES (9)", presentation.activeSectionLabel(showIncomeTab = true))
+        assertEquals("Expense (9)", presentation.expenseTabLabel())
+        assertEquals("Income (9)", presentation.incomeTabLabel())
+        assertEquals(presentation.expenseCategories, presentation.activeCategories(showIncomeTab = false))
+        assertEquals(presentation.incomeCategories, presentation.activeCategories(showIncomeTab = true))
+    }
+
+    @Test
+    fun resolveCategoryDeckRadii_handlesSingleFirstMiddleLastAndPressedMorph() {
+        assertEquals(CategoryDeckRadii(28.dp, 28.dp, 28.dp, 28.dp), resolveCategoryDeckRadii(0, 1))
+        assertEquals(CategoryDeckRadii(28.dp, 28.dp, 8.dp, 8.dp), resolveCategoryDeckRadii(0, 4))
+        assertEquals(CategoryDeckRadii(8.dp, 8.dp, 8.dp, 8.dp), resolveCategoryDeckRadii(1, 4))
+        assertEquals(CategoryDeckRadii(8.dp, 8.dp, 8.dp, 8.dp), resolveCategoryDeckRadii(2, 4))
+        assertEquals(CategoryDeckRadii(8.dp, 8.dp, 28.dp, 28.dp), resolveCategoryDeckRadii(3, 4))
+
+        val pressed = CategoryDeckRadii(26.dp, 26.dp, 26.dp, 26.dp)
+        assertEquals(pressed, resolveCategoryDeckRadii(0, 1, isPressed = true))
+        assertEquals(pressed, resolveCategoryDeckRadii(0, 4, isPressed = true))
+        assertEquals(pressed, resolveCategoryDeckRadii(1, 4, isPressed = true))
+        assertEquals(pressed, resolveCategoryDeckRadii(3, 4, isPressed = true))
     }
 }
