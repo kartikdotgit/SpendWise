@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -111,6 +112,8 @@ class SettingsFlowUiTest {
         list.performScrollToNode(hasText("Backup & Sync"))
         compose.onNodeWithText("Backup & Sync").performClick()
         list.performScrollToNode(hasText("Application Information"))
+        compose.onNodeWithText("Application Information").assertIsDisplayed()
+        list.performScrollToNode(hasText("About SpendWise"))
         compose.onNodeWithText("About SpendWise").assertIsDisplayed()
 
         // Search keyword & empty state
@@ -118,6 +121,9 @@ class SettingsFlowUiTest {
         compose.onNode(hasSetTextAction()).performTextInput("zzzz_unknown_setting")
         compose.onNodeWithText("No settings found").assertIsDisplayed()
         compose.onNodeWithContentDescription("Clear").assertHeightIsAtLeast(48.dp).performClick()
+        list.performScrollToNode(hasTestTag("SettingsFilterChipsRow"))
+        compose.onNodeWithTag("SettingsFilterChipsRow").performScrollToNode(hasText("All"))
+        compose.onNodeWithText("All").performClick()
         list.performScrollToNode(hasText("Appearance & Personalisation"))
         compose.onNodeWithText("Appearance & Personalisation").assertIsDisplayed()
     }

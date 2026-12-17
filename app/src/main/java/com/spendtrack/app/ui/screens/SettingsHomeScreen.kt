@@ -712,6 +712,7 @@ internal fun Settings(
                 }
 
                 LazyRow(
+                    modifier = Modifier.testTag("SettingsFilterChipsRow"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {

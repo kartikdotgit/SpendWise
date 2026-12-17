@@ -400,9 +400,14 @@ class SpendingScreenUiTest {
             errorMsg.value = null
             hidden.value = true
         }
+        scrollSpendingToTag("DonutCenterReadout")
+        compose.onNode(
+            hasText("₹••••") and hasAnyAncestor(hasTestTag("DonutCenterReadout")),
+        ).assertIsDisplayed()
         scrollSpendingToTag("SpendingSummaryAmount")
-        compose.onNodeWithTag("SpendingSummaryAmount").assertIsDisplayed()
-        compose.onNodeWithText("₹••••").assertExists()
+        compose.onNode(
+            hasTestTag("SpendingSummaryAmount") and hasText("₹••••", substring = true),
+        ).assertIsDisplayed()
 
         // Unmatched query shows empty filter state with quick-clear action
         compose.runOnIdle { hidden.value = false }

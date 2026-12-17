@@ -3,6 +3,7 @@ package com.spendtrack.app.ui
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onRoot
 import androidx.test.platform.app.InstrumentationRegistry
@@ -105,7 +106,11 @@ internal object UiScreenshotFixtures {
 }
 
 internal object UiCaptureSupport {
-    fun captureIfRequested(compose: ComposeContentTestRule, fileName: String) {
+    fun captureIfRequested(
+        compose: ComposeContentTestRule,
+        fileName: String,
+        useDialog: Boolean = false,
+    ) {
         val subDir = InstrumentationRegistry.getArguments().getString("captureDir")
             ?.takeIf { it.isNotBlank() } ?: return
         val baseDir = InstrumentationRegistry.getInstrumentation().targetContext
@@ -113,7 +118,8 @@ internal object UiCaptureSupport {
         val targetDir = File(baseDir, subDir).apply { mkdirs() }
         val targetFile = File(targetDir, "$fileName.png")
         compose.waitForIdle()
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val node = if (useDialog) compose.onNode(isDialog()) else compose.onRoot()
+        val bitmap = node.captureToImage().asAndroidBitmap()
         try {
             FileOutputStream(targetFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)

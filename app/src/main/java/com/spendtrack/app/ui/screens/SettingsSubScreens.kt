@@ -83,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -790,11 +791,12 @@ internal fun AboutScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
+                                .padding(top = 2.dp)
                                 .size(42.dp)
                                 .background(badgeBgColor, RoundedCornerShape(14.dp)),
                             contentAlignment = Alignment.Center,
@@ -816,14 +818,26 @@ internal fun AboutScreen(
                         }
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = "Release Status",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Release Status",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                )
+                                ExpressiveCountBadge(
+                                    text = badgeText,
+                                    containerColor = badgeBgColor,
+                                    contentColor = badgeFgColor,
+                                )
+                            }
                             Text(
                                 text = when (state) {
                                     is AppUpdateCheckState.Idle,
@@ -839,11 +853,6 @@ internal fun AboutScreen(
                                 color = colors.onSurfaceVariant,
                             )
                         }
-                        ExpressiveCountBadge(
-                            text = badgeText,
-                            containerColor = badgeBgColor,
-                            contentColor = badgeFgColor,
-                        )
                     }
 
                     FlowRow(
@@ -870,11 +879,16 @@ internal fun AboutScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    val canCheck = state !is AppUpdateCheckState.Checking
+                    val actionLabel = when (state) {
+                        is AppUpdateCheckState.Checking -> "Checking…"
+                        is AppUpdateCheckState.Offline,
+                        is AppUpdateCheckState.UnableToCheck -> "Retry"
+                        is AppUpdateCheckState.Idle,
+                        is AppUpdateCheckState.UpToDate,
+                        is AppUpdateCheckState.UpdateAvailable -> "Check again"
+                    }
+                    val openReleaseAction: @Composable (Modifier) -> Unit = { btnMod ->
                         if (state is AppUpdateCheckState.UpdateAvailable) {
                             @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                             Button(
@@ -883,22 +897,13 @@ internal fun AboutScreen(
                                     open(state.releaseUrl)
                                 },
                                 shapes = ButtonDefaults.shapes(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp),
+                                modifier = btnMod.defaultMinSize(minHeight = 48.dp),
                             ) {
                                 Text("Open Release")
                             }
                         }
-                        val canCheck = state !is AppUpdateCheckState.Checking
-                        val actionLabel = when (state) {
-                            is AppUpdateCheckState.Checking -> "Checking…"
-                            is AppUpdateCheckState.Offline,
-                            is AppUpdateCheckState.UnableToCheck -> "Retry"
-                            is AppUpdateCheckState.Idle,
-                            is AppUpdateCheckState.UpToDate,
-                            is AppUpdateCheckState.UpdateAvailable -> "Check again"
-                        }
+                    }
+                    val checkUpdateAction: @Composable (Modifier) -> Unit = { btnMod ->
                         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         FilledTonalButton(
                             onClick = {
@@ -907,11 +912,31 @@ internal fun AboutScreen(
                             },
                             enabled = canCheck,
                             shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier
-                                .let { if (state is AppUpdateCheckState.UpdateAvailable) it else it.fillMaxWidth() }
-                                .defaultMinSize(minHeight = 48.dp),
+                            modifier = btnMod.defaultMinSize(minHeight = 48.dp),
                         ) {
                             Text(actionLabel)
+                        }
+                    }
+                    val stackUpdateActions = state is AppUpdateCheckState.UpdateAvailable &&
+                        LocalDensity.current.fontScale >= 1.35f
+                    if (stackUpdateActions) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            openReleaseAction(Modifier.fillMaxWidth())
+                            checkUpdateAction(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            openReleaseAction(Modifier.weight(1f))
+                            checkUpdateAction(
+                                if (state is AppUpdateCheckState.UpdateAvailable) Modifier else Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }

@@ -23,6 +23,7 @@ import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
 import com.spendtrack.app.ui.haptics.LocalHapticDispatcher
+import com.spendtrack.app.ui.haptics.LocalHapticsEnabled
 import com.spendtrack.app.ui.haptics.SpendTrackHapticEvent
 import com.spendtrack.app.ui.spending.TransactionDeleteConfirmationDialog
 import com.spendtrack.app.ui.theme.SpendTrackTheme
@@ -49,6 +50,7 @@ class ActionSafetyDialogsUiTest {
             SpendTrackTheme(darkTheme = true, trueBlack = true, dynamicColor = false) {
                 CompositionLocalProvider(
                     LocalReducedMotion provides true,
+                    LocalHapticsEnabled provides true,
                     LocalHapticDispatcher provides { haptics += it },
                 ) {
                     Surface(color = MaterialTheme.colorScheme.background) {

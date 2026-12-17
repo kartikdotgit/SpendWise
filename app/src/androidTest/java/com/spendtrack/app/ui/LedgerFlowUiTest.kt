@@ -19,6 +19,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -170,9 +171,21 @@ class LedgerFlowUiTest {
         compose.onNodeWithTag("LoansCarousel").assertDoesNotExist()
         compose.onNodeWithText("26% Paid").assertIsDisplayed()
         compose.onNodeWithText("Owed to you").assertIsDisplayed()
-        compose.onNodeWithText("₹4,250.00").assertIsDisplayed()
-        compose.onNodeWithText("You owe").assertIsDisplayed()
-        compose.onNodeWithText("₹1,800.00").assertIsDisplayed()
+        compose.onNode(
+            hasText("₹4,250.00") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasTestTag("PersonLedgerCard_rohan sharma") and hasText("₹4,250.00"),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("₹1,800.00") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasTestTag("PersonLedgerCard_ananya krishnan-venkatesh") and hasText("₹1,800.00"),
+        ).assertIsDisplayed()
         compose.onNodeWithText("Rohan Sharma").assertIsDisplayed()
 
         // Multiple loans -> snapping horizontal carousel with ~80% viewport width & next-card peek
@@ -201,8 +214,12 @@ class LedgerFlowUiTest {
             fontScaleState = 2.0f
         }
         compose.onNodeWithTag("LedgerBalancePillTicker").assertIsDisplayed()
-        compose.onNodeWithText("Owed to you").assertIsDisplayed()
-        compose.onNodeWithText("You owe").assertIsDisplayed()
+        compose.onNode(
+            hasText("Owed to you") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("You owe") and hasAnyAncestor(hasTestTag("LedgerBalancePillTicker")),
+        ).assertIsDisplayed()
     }
 
     @Test

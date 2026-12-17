@@ -850,7 +850,7 @@ internal fun LedgerResponsiveFieldPair(
 ) {
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val stackVertically = fontScale >= 1.5f || maxWidth < 300.dp
+        val stackVertically = fontScale >= 1.3f || maxWidth < 340.dp
         if (stackVertically) {
             Column(
                 modifier = Modifier.fillMaxWidth(),

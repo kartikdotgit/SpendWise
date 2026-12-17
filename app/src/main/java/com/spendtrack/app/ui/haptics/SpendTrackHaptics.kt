@@ -22,9 +22,10 @@ enum class SpendTrackHapticEvent {
 }
 
 /**
- * Allows Compose tests or host containers to override app-wide haptic enablement.
+ * Allows Compose tests or host containers to explicitly override app-wide haptic enablement.
+ * When `null` (default), system haptic preference (`HAPTIC_FEEDBACK_ENABLED`) is used.
  */
-val LocalHapticsEnabled = compositionLocalOf { true }
+val LocalHapticsEnabled = compositionLocalOf<Boolean?> { null }
 
 /**
  * Optional test seam for asserting exact haptic events triggered by UI interactions.
@@ -128,10 +129,10 @@ fun rememberSpendTrackHaptics(): SpendTrackHaptics {
     val context = LocalContext.current
     val view = LocalView.current
     val composeHaptics = LocalHapticFeedback.current
-    val localEnabled = LocalHapticsEnabled.current
+    val localOverride = LocalHapticsEnabled.current
     val customDispatcher = LocalHapticDispatcher.current
     val systemEnabled = remember(context) { SpendTrackHaptics.isSystemHapticsEnabled(context) }
-    val effectiveEnabled = localEnabled && systemEnabled
+    val effectiveEnabled = localOverride ?: systemEnabled
     return remember(view, composeHaptics, effectiveEnabled, customDispatcher) {
         if (customDispatcher != null) {
             SpendTrackHaptics(enabled = effectiveEnabled, onDispatch = customDispatcher)
