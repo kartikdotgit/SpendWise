@@ -229,7 +229,7 @@ class SettingsFlowUiTest {
     }
 
     @Test
-    fun remindersAndAboutScreens_renderExpressiveRowsAndAccessibleButtons() {
+    fun remindersAndAboutScreens_renderExpressiveRowsLauncherIconAndAccessibleButtons() {
         var showAbout by mutableStateOf(false)
         compose.setContent {
             SpendTrackTheme(darkTheme = true, trueBlack = true, dynamicColor = false) {
@@ -252,6 +252,7 @@ class SettingsFlowUiTest {
 
         showAbout = true
         compose.onNodeWithText("About").assertIsDisplayed()
+        compose.onNodeWithTag("AboutLauncherIcon").assertIsDisplayed()
         compose.onNodeWithText("SpendWise").assertIsDisplayed()
         compose.onAllNodesWithText("Copy").onFirst().assertHeightIsAtLeast(48.dp).assertIsDisplayed()
     }

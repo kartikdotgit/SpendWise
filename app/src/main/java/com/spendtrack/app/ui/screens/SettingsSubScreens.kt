@@ -7,6 +7,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Info
@@ -72,14 +72,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.spendtrack.app.R
 import com.spendtrack.app.data.local.BoundedFileReader
 import com.spendtrack.app.data.repository.BackupInspectionResult
 import com.spendtrack.app.data.repository.BackupRepository
@@ -205,6 +212,48 @@ internal fun AppearanceScreen(
 }
 
 @Composable
+private fun SpendWiseLauncherIcon(
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val iconShape = RoundedCornerShape(16.dp)
+    val border = spendTrackTonalBorder()
+        ?: if (colors.background.luminance() < 0.5f) {
+            BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
+        } else {
+            null
+        }
+    Surface(
+        modifier = modifier
+            .size(54.dp)
+            .testTag("AboutLauncherIcon"),
+        shape = iconShape,
+        color = Color(0xFF161B2E),
+        border = border,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(iconShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_spendtrack_foreground),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        // Adaptive foreground uses a 108dp canvas with a 72dp safe viewport (108 / 72 = 1.5x).
+                        scaleX = 1.5f
+                        scaleY = 1.5f
+                    },
+            )
+        }
+    }
+}
+
+@Composable
 internal fun AboutScreen(
     onBack: () -> Unit,
     updateController: AppUpdateCheckController? = null,
@@ -259,16 +308,7 @@ internal fun AboutScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    ExpressiveTonalIconBadge(
-                        icon = Icons.Outlined.AccountBalanceWallet,
-                        contentDescription = null,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        polygon = MaterialShapes.Cookie9Sided,
-                        size = 54.dp,
-                        iconSize = 26.dp
-                    )
+                    SpendWiseLauncherIcon()
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("SpendWise", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Version $version", style = MaterialTheme.typography.bodyMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -332,14 +372,22 @@ internal fun AboutScreen(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val statusDescription = when (state) {
+                        is AppUpdateCheckState.Idle,
+                        is AppUpdateCheckState.Checking -> "Checking GitHub Releases…"
+                        is AppUpdateCheckState.UpToDate -> null
+                        is AppUpdateCheckState.UpdateAvailable -> "A newer release is ready on GitHub."
+                        is AppUpdateCheckState.Offline -> state.message
+                        is AppUpdateCheckState.UnableToCheck -> state.message
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
+                        verticalAlignment = if (statusDescription == null) Alignment.CenterVertically else Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .padding(top = 2.dp)
+                                .padding(top = if (statusDescription == null) 0.dp else 2.dp)
                                 .size(42.dp)
                                 .background(badgeBgColor, RoundedCornerShape(14.dp)),
                             contentAlignment = Alignment.Center,
@@ -381,44 +429,26 @@ internal fun AboutScreen(
                                     contentColor = badgeFgColor,
                                 )
                             }
-                            Text(
-                                text = when (state) {
-                                    is AppUpdateCheckState.Idle,
-                                    is AppUpdateCheckState.Checking -> "Checking GitHub Releases…"
-                                    is AppUpdateCheckState.UpToDate ->
-                                        "Installed v${state.installedVersion} matches latest v${state.latestVersion}"
-                                    is AppUpdateCheckState.UpdateAvailable ->
-                                        "Installed v${state.installedVersion} · Available v${state.availableVersion}"
-                                    is AppUpdateCheckState.Offline -> state.message
-                                    is AppUpdateCheckState.UnableToCheck -> state.message
-                                },
-                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = colors.onSurfaceVariant,
-                            )
+                            if (!statusDescription.isNullOrBlank()) {
+                                Text(
+                                    text = statusDescription,
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ExpressiveCountBadge(
-                            text = "Installed: v${state.installedVersion}",
-                            containerColor = colors.surfaceContainerHigh,
-                            contentColor = colors.onSurfaceVariant,
-                        )
-                        when (state) {
-                            is AppUpdateCheckState.UpToDate -> ExpressiveCountBadge(
-                                text = "Latest: v${state.latestVersion}",
-                                containerColor = colors.surfaceContainerHigh,
-                                contentColor = colors.onSurfaceVariant,
-                            )
-                            is AppUpdateCheckState.UpdateAvailable -> ExpressiveCountBadge(
+                    if (state is AppUpdateCheckState.UpdateAvailable) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ExpressiveCountBadge(
                                 text = "Available: v${state.availableVersion}",
                                 containerColor = colors.primaryContainer,
                                 contentColor = colors.onPrimaryContainer,
                             )
-                            else -> Unit
                         }
                     }
 

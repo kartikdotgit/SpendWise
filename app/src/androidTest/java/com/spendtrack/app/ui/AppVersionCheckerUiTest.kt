@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
@@ -69,12 +70,13 @@ class AppVersionCheckerUiTest {
             }
         }
 
-        // Initially offline: never claims Up to date, shows Offline + Retry
+        // Initially offline: never claims Up to date, shows Offline + Retry, omits redundant Installed badge
+        compose.onNodeWithTag("AboutLauncherIcon").assertIsDisplayed()
         compose.onNodeWithText("Offline").assertIsDisplayed()
         compose.onNodeWithText("Up to date").assertDoesNotExist()
+        compose.onNodeWithText("Installed: v3.0.2").assertDoesNotExist()
         compose.onNodeWithText("Retry").assertHeightIsAtLeast(48.dp).performClick()
 
-        // Wait—online still false unless flipped! Flip online and test UnableToCheck -> UpdateAvailable!
         online = true
         compose.onNodeWithText("Retry").performClick()
         compose.onNodeWithText("Unable to check").assertIsDisplayed()
@@ -82,9 +84,45 @@ class AppVersionCheckerUiTest {
         compose.onNodeWithText("Retry").assertHeightIsAtLeast(48.dp).performClick()
 
         compose.onNodeWithText("Update available").assertIsDisplayed()
-        compose.onNodeWithText("Installed: v3.0.2").assertIsDisplayed()
+        compose.onNodeWithText("Installed: v3.0.2").assertDoesNotExist()
         compose.onNodeWithText("Available: v3.1.0").assertIsDisplayed()
         compose.onNodeWithText("Open Release").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        compose.onNodeWithText("Check again").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
         assertEquals(2, attempt)
+    }
+
+    @Test
+    fun aboutScreen_upToDateState_omitsRedundantVersionBadgesAndDescription() {
+        val controller = AppUpdateCheckController(
+            installedVersionRaw = "3.0.2",
+            isOnline = { true },
+            fetchLatestRelease = {
+                AppUpdateFetchResponse.HttpSuccess(
+                    """{"tag_name": "v3.0.2", "name": "SpendWise v3.0.2", "draft": false}"""
+                )
+            },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, trueBlack = false, dynamicColor = false) {
+                    Box(Modifier.requiredWidth(360.dp).fillMaxSize()) {
+                        Surface(color = MaterialTheme.colorScheme.background) {
+                            AboutScreen(onBack = {}, updateController = controller)
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithTag("AboutLauncherIcon").assertIsDisplayed()
+        compose.onNodeWithText("Release Status").assertIsDisplayed()
+        compose.onNodeWithText("Up to date").assertIsDisplayed()
+        compose.onNodeWithText("Check again").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+
+        compose.onNodeWithText("Installed v3.0.2 matches latest v3.0.2").assertDoesNotExist()
+        compose.onNodeWithText("Installed: v3.0.2").assertDoesNotExist()
+        compose.onNodeWithText("Latest: v3.0.2").assertDoesNotExist()
     }
 }
