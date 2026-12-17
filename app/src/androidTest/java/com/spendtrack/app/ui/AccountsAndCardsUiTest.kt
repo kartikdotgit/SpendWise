@@ -328,6 +328,7 @@ class AccountsAndCardsUiTest {
         }
 
         for ((w, scale) in listOf(360.dp to 1.0f, 360.dp to 1.5f, 360.dp to 2.0f, 412.dp to 2.0f)) {
+            compose.onNodeWithTag("AccountsLazyColumn").performScrollToIndex(0)
             compose.runOnIdle {
                 widthDp.value = w
                 scaleState.value = scale

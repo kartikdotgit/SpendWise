@@ -794,19 +794,23 @@ internal fun CategoriesScreen(
             density,
             layoutDirection,
         ) {
+            val expenseLayout = textMeasurer.measure(
+                text = expenseTabLabel,
+                style = tabTextStyle,
+                softWrap = false,
+                maxLines = 1,
+            )
+            val incomeLayout = textMeasurer.measure(
+                text = incomeTabLabel,
+                style = tabTextStyle,
+                softWrap = false,
+                maxLines = 1,
+            )
             maxOf(
-                textMeasurer.measure(
-                    text = expenseTabLabel,
-                    style = tabTextStyle,
-                    softWrap = false,
-                    maxLines = 1,
-                ).size.width,
-                textMeasurer.measure(
-                    text = incomeTabLabel,
-                    style = tabTextStyle,
-                    softWrap = false,
-                    maxLines = 1,
-                ).size.width,
+                expenseLayout.size.width,
+                kotlin.math.ceil(expenseLayout.getLineRight(0)).toInt(),
+                incomeLayout.size.width,
+                kotlin.math.ceil(incomeLayout.getLineRight(0)).toInt(),
             )
         }
 
@@ -1058,6 +1062,7 @@ private fun CategoriesDockTabPill(
         ) {
             Text(
                 text = label,
+                modifier = Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.labelLarge
                     .copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold)
                     .tabular(),

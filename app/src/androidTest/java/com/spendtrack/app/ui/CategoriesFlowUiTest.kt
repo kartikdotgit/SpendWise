@@ -1,11 +1,16 @@
 package com.spendtrack.app.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,6 +40,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -194,6 +201,7 @@ class CategoriesFlowUiTest {
         val oledState = mutableStateOf(true)
         val dynamicState = mutableStateOf(false)
         val fontScaleState = mutableStateOf(1.0f)
+        val scrollToRightState = mutableStateOf(false)
 
         compose.setContent {
             val baseDensity = LocalDensity.current
@@ -206,15 +214,25 @@ class CategoriesFlowUiTest {
                     dynamicColor = dynamicState.value,
                     trueBlack = oledState.value,
                 ) {
+                    val horizontalScroll = rememberScrollState()
+                    LaunchedEffect(widthState.value, fontScaleState.value, scrollToRightState.value) {
+                        if (scrollToRightState.value) {
+                            horizontalScroll.scrollTo(horizontalScroll.maxValue)
+                        } else {
+                            horizontalScroll.scrollTo(0)
+                        }
+                    }
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                        Box(Modifier.requiredWidth(widthState.value).fillMaxSize()) {
-                            CategoriesScreen(
-                                categories = categoriesState.value,
-                                onBack = {},
-                                onAdd = { _, _, _ -> },
-                                onUpdate = {},
-                                onDelete = {},
-                            )
+                        Box(Modifier.fillMaxSize().horizontalScroll(horizontalScroll)) {
+                            Box(Modifier.width(widthState.value).fillMaxHeight()) {
+                                CategoriesScreen(
+                                    categories = categoriesState.value,
+                                    onBack = {},
+                                    onAdd = { _, _, _ -> },
+                                    onUpdate = {},
+                                    onDelete = {},
+                                )
+                            }
                         }
                     }
                 }
@@ -240,6 +258,8 @@ class CategoriesFlowUiTest {
         }
         compose.onNodeWithText("EXPENSE CATEGORIES (18)").assertIsDisplayed()
         compose.onNodeWithTag("CategoriesLazyColumn").performScrollToNode(hasTestTag("CategoryDeckCard_108"))
+        compose.onNodeWithTag("CategoriesLazyColumn").performTouchInput { swipeUp() }
+        compose.waitForIdle()
         val lastCardBounds = compose.onNodeWithTag("CategoryDeckCard_108").getUnclippedBoundsInRoot()
         val dockBounds = compose.onNodeWithTag("CategoriesFloatingDock").getUnclippedBoundsInRoot()
         assertTrue(
@@ -267,11 +287,21 @@ class CategoriesFlowUiTest {
                 dynamicState.value = !themeFlags.first
             }
             compose.waitForIdle()
+            compose.runOnIdle { scrollToRightState.value = false }
+            compose.waitForIdle()
             for (text in listOf("Categories", "28 configured", "Expense (18)", "Income (9)")) {
+                if (text == "28 configured") {
+                    compose.runOnIdle { scrollToRightState.value = true }
+                    compose.waitForIdle()
+                } else if (text == "Expense (18)") {
+                    compose.runOnIdle { scrollToRightState.value = false }
+                    compose.waitForIdle()
+                }
+                val currentRootLeft = compose.onNodeWithTag("CategoriesScreenRoot").getUnclippedBoundsInRoot().left
                 val node = compose.onNodeWithText(text, useUnmergedTree = true)
                 node.assertIsDisplayed()
                 val bounds = node.getUnclippedBoundsInRoot()
-                assertTrue("$text fits $viewportWidth at ${scale}x", bounds.right <= viewportWidth + 1.dp)
+                assertTrue("$text fits $viewportWidth at ${scale}x", (bounds.right - currentRootLeft) <= viewportWidth + 1.dp)
                 val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
                 node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                 val resolved = layouts.firstOrNull()
@@ -290,7 +320,11 @@ class CategoriesFlowUiTest {
             }
             compose.onNodeWithTag("CategoriesTabExpense").assertHeightIsAtLeast(48.dp)
             compose.onNodeWithTag("CategoriesTabIncome").assertHeightIsAtLeast(48.dp)
+            compose.runOnIdle { scrollToRightState.value = true }
+            compose.waitForIdle()
             compose.onNodeWithTag("CategoriesAddFab").assertIsDisplayed().assertHeightIsAtLeast(56.dp)
+            compose.runOnIdle { scrollToRightState.value = false }
+            compose.waitForIdle()
         }
     }
 
