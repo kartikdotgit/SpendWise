@@ -126,7 +126,8 @@ object PersonalLedgerCalculator {
                 val settledLinkedOwedToMe = settlementEntries.total(OwedDirection.OWED_TO_ME)
                 val settledLinkedIOwe = settlementEntries.total(OwedDirection.I_OWE)
                 val netSigned = Math.subtractExact(
-                    pendingOwedToMe - settledLinkedOwedToMe, pendingIOwe - settledLinkedIOwe
+                    Math.subtractExact(pendingOwedToMe, settledLinkedOwedToMe),
+                    Math.subtractExact(pendingIOwe, settledLinkedIOwe),
                 )
                 val direction = when {
                     netSigned > 0L -> OwedDirection.OWED_TO_ME
@@ -186,4 +187,7 @@ object PersonalLedgerCalculator {
         val iOwe = summaries.filter { it.netSignedPaise < 0L }.fold(0L) { sum, item -> Math.subtractExact(sum, item.netSignedPaise) }
         return owedToMe to iOwe
     }
+
+    internal fun calculateTotalsOrNull(summaries: List<PersonLedgerSummary>): Pair<Long, Long>? =
+        if (summaries.any { it.needsReview }) null else checkedOrNull { calculateTotals(summaries) }
 }

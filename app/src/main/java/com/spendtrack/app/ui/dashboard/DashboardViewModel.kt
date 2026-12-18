@@ -15,6 +15,10 @@ import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.FinanceRepository
+import com.spendtrack.app.domain.checkedAbsOrNull
+import com.spendtrack.app.domain.checkedAddOrNull
+import com.spendtrack.app.domain.checkedSubOrNull
+import com.spendtrack.app.domain.checkedSumOrNull
 import com.spendtrack.app.notifications.NotificationDraftRepository
 import com.spendtrack.app.ui.DailySpendingSeries
 import com.spendtrack.app.ui.MetricTrend
@@ -32,7 +36,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
 import java.time.YearMonth
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 sealed interface DashboardUiState {
@@ -61,6 +64,14 @@ sealed interface DashboardUiState {
         val categories: List<CategoryEntity>,
         val accountMap: Map<Long, AccountEntity>,
         val categoryMap: Map<Long, CategoryEntity>,
+        val spendingNeedsReview: Boolean = false,
+        val incomeNeedsReview: Boolean = false,
+        val savingsNeedsReview: Boolean = false,
+        val cardDuesNeedsReview: Boolean = false,
+        val spendingTrendUnavailable: Boolean = false,
+        val incomeTrendUnavailable: Boolean = false,
+        val savingsTrendUnavailable: Boolean = false,
+        val cardDuesTrendUnavailable: Boolean = false,
     ) : DashboardUiState
 }
 
@@ -188,10 +199,10 @@ class DashboardViewModel(
         }
         val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
 
-        var monthSpendingPaise = 0L
-        var monthIncomePaise = 0L
-        var prevSpending = 0L
-        var prevIncome = 0L
+        var monthSpendingPaise: Long? = 0L
+        var monthIncomePaise: Long? = 0L
+        var prevSpending: Long? = 0L
+        var prevIncome: Long? = 0L
         for (tx in transactions) {
             if (tx.isExcludedFromCalculations) continue
             val day = tx.dateEpochDay
@@ -201,22 +212,32 @@ class DashboardViewModel(
             when (tx.type) {
                 TransactionType.EXPENSE -> {
                     val amt = tx.mySharePaise ?: tx.amountPaise
-                    if (inSelectedMonth) monthSpendingPaise += amt
-                    if (inPrevMonth) prevSpending += amt
+                    if (amt < 0L) {
+                        if (inSelectedMonth) monthSpendingPaise = null
+                        if (inPrevMonth) prevSpending = null
+                    } else {
+                        if (inSelectedMonth) monthSpendingPaise = monthSpendingPaise?.let { checkedAddOrNull(it, amt) }
+                        if (inPrevMonth) prevSpending = prevSpending?.let { checkedAddOrNull(it, amt) }
+                    }
                 }
                 TransactionType.INCOME -> if (tx.recordAsIncome) {
-                    if (inSelectedMonth) monthIncomePaise += tx.amountPaise
-                    if (inPrevMonth) prevIncome += tx.amountPaise
+                    if (tx.amountPaise < 0L) {
+                        if (inSelectedMonth) monthIncomePaise = null
+                        if (inPrevMonth) prevIncome = null
+                    } else {
+                        if (inSelectedMonth) monthIncomePaise = monthIncomePaise?.let { checkedAddOrNull(it, tx.amountPaise) }
+                        if (inPrevMonth) prevIncome = prevIncome?.let { checkedAddOrNull(it, tx.amountPaise) }
+                    }
                 }
                 TransactionType.TRANSFER -> Unit
             }
         }
 
         val snapshotDate = NetWorthCalculator.resolveSnapshotDate(selectedMonth, todayDate)
-        val snapshotAccounts = if (snapshotDate == null) {
-            accounts
+        val snapshotResult = if (snapshotDate == null) {
+            NetWorthCalculator.HistoricalAccountsResult(accounts, needsReview = false)
         } else {
-            NetWorthCalculator.reconstructHistoricalAccounts(
+            NetWorthCalculator.reconstructHistoricalAccountsChecked(
                 accounts = accounts,
                 transactions = transactions,
                 compareCutoffEpoch = snapshotDate.toEpochDay(),
@@ -224,16 +245,22 @@ class DashboardViewModel(
                 fixedDeposits = extras.fixedDeposits,
             )
         }
-        val availableSavingsPaise = SavingsCalculator.calculateAvailableSavingsPaise(snapshotAccounts)
-        val cardDuesPaise = snapshotAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
+        val snapshotAccounts = snapshotResult.accounts
+        val checkedAvailableSavings = if (snapshotResult.needsReview) null else {
+            SavingsCalculator.calculateAvailableSavingsPaiseOrNull(snapshotAccounts)
+        }
+        val checkedCardDues = if (snapshotResult.needsReview) null else {
+            checkedSumOrNull(snapshotAccounts.filter { it.isCreditCard }) { it.balancePaise.coerceAtLeast(0L) }
+        }
 
-        val historicalAccounts = NetWorthCalculator.reconstructHistoricalAccounts(
+        val historicalResult = NetWorthCalculator.reconstructHistoricalAccountsChecked(
             accounts = accounts,
             transactions = transactions,
             compareCutoffEpoch = comparisonDate.toEpochDay(),
             settlementAllocations = extras.settlementAllocations,
             fixedDeposits = extras.fixedDeposits,
         )
+        val historicalAccounts = historicalResult.accounts
         val netWorthBreakdown = NetWorthCalculator.calculate(
             accounts = accounts,
             transactions = transactions,
@@ -247,34 +274,44 @@ class DashboardViewModel(
             snapshotAccountsOverride = snapshotAccounts,
         )
 
-        val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
-        val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
+        val checkedPrevSavings = if (historicalResult.needsReview) null else {
+            SavingsCalculator.calculateAvailableSavingsPaiseOrNull(historicalAccounts)
+        }
+        val checkedPrevCards = if (historicalResult.needsReview) null else {
+            checkedSumOrNull(historicalAccounts.filter { it.isCreditCard }) { it.balancePaise.coerceAtLeast(0L) }
+        }
 
-        fun calcTrendPct(current: Long, previous: Long): Int {
+        fun calcTrendPctOrNull(current: Long?, previous: Long?): Int? {
+            if (current == null || previous == null) return null
             if (previous <= 0L) return if (current > 0L) 100 else 0
-            val diff = abs(current - previous)
+            val diff = checkedSubOrNull(current, previous)?.let(::checkedAbsOrNull) ?: return null
             return ((diff.toDouble() / previous.toDouble()) * 100).roundToInt().coerceAtMost(999)
         }
 
+        val spendingTrendPct = calcTrendPctOrNull(monthSpendingPaise, prevSpending)
+        val incomeTrendPct = calcTrendPctOrNull(monthIncomePaise, prevIncome)
+        val savingsTrendPct = calcTrendPctOrNull(checkedAvailableSavings, checkedPrevSavings)
+        val cardDuesTrendPct = calcTrendPctOrNull(checkedCardDues, checkedPrevCards)
+
         val spendingTrend = MetricTrend(
-            isPositive = monthSpendingPaise <= prevSpending,
-            isUp = monthSpendingPaise > prevSpending,
-            percentage = calcTrendPct(monthSpendingPaise, prevSpending),
+            isPositive = monthSpendingPaise != null && prevSpending != null && monthSpendingPaise <= prevSpending,
+            isUp = monthSpendingPaise != null && prevSpending != null && monthSpendingPaise > prevSpending,
+            percentage = spendingTrendPct ?: 0,
         )
         val incomeTrend = MetricTrend(
-            isPositive = monthIncomePaise >= prevIncome,
-            isUp = monthIncomePaise >= prevIncome,
-            percentage = calcTrendPct(monthIncomePaise, prevIncome),
+            isPositive = monthIncomePaise != null && prevIncome != null && monthIncomePaise >= prevIncome,
+            isUp = monthIncomePaise != null && prevIncome != null && monthIncomePaise >= prevIncome,
+            percentage = incomeTrendPct ?: 0,
         )
         val savingsTrend = MetricTrend(
-            isPositive = availableSavingsPaise >= prevSavings,
-            isUp = availableSavingsPaise >= prevSavings,
-            percentage = calcTrendPct(availableSavingsPaise, prevSavings),
+            isPositive = checkedAvailableSavings != null && checkedPrevSavings != null && checkedAvailableSavings >= checkedPrevSavings,
+            isUp = checkedAvailableSavings != null && checkedPrevSavings != null && checkedAvailableSavings >= checkedPrevSavings,
+            percentage = savingsTrendPct ?: 0,
         )
         val cardDuesTrend = MetricTrend(
-            isPositive = cardDuesPaise <= prevCards,
-            isUp = cardDuesPaise > prevCards,
-            percentage = calcTrendPct(cardDuesPaise, prevCards),
+            isPositive = checkedCardDues != null && checkedPrevCards != null && checkedCardDues <= checkedPrevCards,
+            isUp = checkedCardDues != null && checkedPrevCards != null && checkedCardDues > checkedPrevCards,
+            percentage = cardDuesTrendPct ?: 0,
         )
 
         val pendingBills = CreditCardBillCalculator.calculateAllPendingBills(accounts, transactions, todayDate)
@@ -290,13 +327,13 @@ class DashboardViewModel(
             selectedMonth = selectedMonth,
             isCurrentMonth = isCurrentMonth,
             netWorthBreakdown = netWorthBreakdown,
-            monthSpendingPaise = monthSpendingPaise,
+            monthSpendingPaise = monthSpendingPaise ?: 0L,
             spendingTrend = spendingTrend,
-            monthIncomePaise = monthIncomePaise,
+            monthIncomePaise = monthIncomePaise ?: 0L,
             incomeTrend = incomeTrend,
-            availableSavingsPaise = availableSavingsPaise,
+            availableSavingsPaise = checkedAvailableSavings ?: 0L,
             savingsTrend = savingsTrend,
-            cardDuesPaise = cardDuesPaise,
+            cardDuesPaise = checkedCardDues ?: 0L,
             cardDuesTrend = cardDuesTrend,
             pendingBills = pendingBills,
             pendingDraftCount = extras.pendingDraftCount,
@@ -309,6 +346,14 @@ class DashboardViewModel(
             categories = categories,
             accountMap = accounts.associateBy { it.id },
             categoryMap = categories.associateBy { it.id },
+            spendingNeedsReview = monthSpendingPaise == null,
+            incomeNeedsReview = monthIncomePaise == null,
+            savingsNeedsReview = checkedAvailableSavings == null,
+            cardDuesNeedsReview = checkedCardDues == null,
+            spendingTrendUnavailable = spendingTrendPct == null,
+            incomeTrendUnavailable = incomeTrendPct == null,
+            savingsTrendUnavailable = savingsTrendPct == null,
+            cardDuesTrendUnavailable = cardDuesTrendPct == null,
         )
     }
 

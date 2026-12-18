@@ -99,23 +99,32 @@ fun NetWorthBreakdownScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = formatMaskedMoney(breakdown.netWorthPaise, amountsHidden),
+                            text = when {
+                                amountsHidden -> HIDDEN_AMOUNT_MASK
+                                breakdown.needsReview -> "Unavailable"
+                                else -> formatMaskedMoney(breakdown.netWorthPaise, amountsHidden)
+                            },
                             style = MaterialTheme.typography.headlineMedium.tabular(),
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = if (!amountsHidden && breakdown.needsReview) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (!amountsHidden) {
+                        if (!amountsHidden && !breakdown.needsReview && !breakdown.previousNetWorthNeedsReview) {
                             MetricTrendPill(breakdown.trend, onTintedContainer = true)
                         }
                     }
                     Text(
-                        text = if (amountsHidden) {
-                            "$HIDDEN_AMOUNT_MASK vs $comparisonLabel ($HIDDEN_AMOUNT_MASK)"
-                        } else {
-                            "$deltaPrefix${money(breakdown.netWorthDeltaPaise)} vs $comparisonLabel (${money(breakdown.previousNetWorthPaise)})"
+                        text = when {
+                            amountsHidden -> "$HIDDEN_AMOUNT_MASK vs $comparisonLabel ($HIDDEN_AMOUNT_MASK)"
+                            breakdown.needsReview -> "One or more balances exceed supported limits and require review."
+                            breakdown.previousNetWorthNeedsReview -> "Comparison vs $comparisonLabel unavailable"
+                            else -> "$deltaPrefix${money(breakdown.netWorthDeltaPaise)} vs $comparisonLabel (${money(breakdown.previousNetWorthPaise)})"
                         },
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
@@ -127,12 +136,20 @@ fun NetWorthBreakdownScreen(
                     ) {
                         HeroTotalsTile(
                             label = "Total Assets",
-                            value = formatMaskedMoney(breakdown.totalAssetsPaise, amountsHidden),
+                            value = if (!amountsHidden && breakdown.totalAssetsNeedsReview) {
+                                "Unavailable"
+                            } else {
+                                formatMaskedMoney(breakdown.totalAssetsPaise, amountsHidden)
+                            },
                             modifier = Modifier.weight(1f),
                         )
                         HeroTotalsTile(
                             label = "Total Liabilities",
-                            value = formatMaskedMoney(breakdown.totalLiabilitiesPaise, amountsHidden),
+                            value = if (!amountsHidden && breakdown.totalLiabilitiesNeedsReview) {
+                                "Unavailable"
+                            } else {
+                                formatMaskedMoney(breakdown.totalLiabilitiesPaise, amountsHidden)
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -165,24 +182,24 @@ fun NetWorthBreakdownScreen(
                     )
                     BreakdownFormulaRow(
                         label = "Cash & Bank Accounts (${breakdown.cashAccounts.size})",
-                        amountText = "+ ${formatMaskedMoney(breakdown.cashTotalPaise, amountsHidden)}",
-                        amountColor = MaterialTheme.colorScheme.onSurface,
+                        amountText = if (!amountsHidden && breakdown.cashTotalNeedsReview) "Unavailable" else "+ ${formatMaskedMoney(breakdown.cashTotalPaise, amountsHidden)}",
+                        amountColor = if (!amountsHidden && breakdown.cashTotalNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "Active Fixed Deposits (${breakdown.activeFixedDeposits.size})",
-                        amountText = "+ ${formatMaskedMoney(breakdown.activeFdPrincipalPaise, amountsHidden)}",
-                        amountColor = MaterialTheme.colorScheme.onSurface,
+                        amountText = if (!amountsHidden && breakdown.activeFdNeedsReview) "Unavailable" else "+ ${formatMaskedMoney(breakdown.activeFdPrincipalPaise, amountsHidden)}",
+                        amountColor = if (!amountsHidden && breakdown.activeFdNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "Owed to You (${breakdown.owedToMePeople.size})",
-                        amountText = "+ ${formatMaskedMoney(breakdown.owedToMeTotalPaise, amountsHidden)}",
-                        amountColor = MaterialTheme.colorScheme.onSurface,
+                        amountText = if (!amountsHidden && breakdown.owedToMeNeedsReview) "Unavailable" else "+ ${formatMaskedMoney(breakdown.owedToMeTotalPaise, amountsHidden)}",
+                        amountColor = if (!amountsHidden && breakdown.owedToMeNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     BreakdownFormulaRow(
                         label = "Total Assets",
-                        amountText = formatMaskedMoney(breakdown.totalAssetsPaise, amountsHidden),
-                        amountColor = MaterialTheme.colorScheme.primary,
+                        amountText = if (!amountsHidden && breakdown.totalAssetsNeedsReview) "Unavailable" else formatMaskedMoney(breakdown.totalAssetsPaise, amountsHidden),
+                        amountColor = if (!amountsHidden && breakdown.totalAssetsNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         emphasize = true,
                     )
 
@@ -195,23 +212,23 @@ fun NetWorthBreakdownScreen(
                     )
                     BreakdownFormulaRow(
                         label = "Credit Card Dues (${breakdown.creditCards.size})",
-                        amountText = "− ${formatMaskedMoney(breakdown.creditCardDuesPaise, amountsHidden)}",
-                        amountColor = MaterialTheme.colorScheme.onSurface,
+                        amountText = if (!amountsHidden && breakdown.creditCardDuesNeedsReview) "Unavailable" else "− ${formatMaskedMoney(breakdown.creditCardDuesPaise, amountsHidden)}",
+                        amountColor = if (!amountsHidden && breakdown.creditCardDuesNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "Loans Included (${breakdown.includedLoans.size})",
-                        amountText = "− ${formatMaskedMoney(breakdown.loansOutstandingPaise, amountsHidden)}",
-                        amountColor = MaterialTheme.colorScheme.onSurface,
+                        amountText = if (!amountsHidden && breakdown.loansNeedsReview) "Unavailable" else "− ${formatMaskedMoney(breakdown.loansOutstandingPaise, amountsHidden)}",
+                        amountColor = if (!amountsHidden && breakdown.loansNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "You Owe (${breakdown.iOwePeople.size})",
-                        amountText = "− ${formatMaskedMoney(breakdown.iOweTotalPaise, amountsHidden)}",
-                        amountColor = MaterialTheme.colorScheme.onSurface,
+                        amountText = if (!amountsHidden && breakdown.iOweNeedsReview) "Unavailable" else "− ${formatMaskedMoney(breakdown.iOweTotalPaise, amountsHidden)}",
+                        amountColor = if (!amountsHidden && breakdown.iOweNeedsReview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     BreakdownFormulaRow(
                         label = "Total Liabilities",
-                        amountText = formatMaskedMoney(breakdown.totalLiabilitiesPaise, amountsHidden),
+                        amountText = if (!amountsHidden && breakdown.totalLiabilitiesNeedsReview) "Unavailable" else formatMaskedMoney(breakdown.totalLiabilitiesPaise, amountsHidden),
                         amountColor = MaterialTheme.colorScheme.error,
                         emphasize = true,
                     )
@@ -219,11 +236,11 @@ fun NetWorthBreakdownScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
                     BreakdownFormulaRow(
                         label = "Net Worth (Assets − Liabilities)",
-                        amountText = formatMaskedMoney(breakdown.netWorthPaise, amountsHidden),
-                        amountColor = if (breakdown.netWorthPaise >= 0L) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
+                        amountText = if (!amountsHidden && breakdown.needsReview) "Unavailable" else formatMaskedMoney(breakdown.netWorthPaise, amountsHidden),
+                        amountColor = when {
+                            !amountsHidden && breakdown.needsReview -> MaterialTheme.colorScheme.error
+                            breakdown.netWorthPaise >= 0L -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.error
                         },
                         emphasize = true,
                     )

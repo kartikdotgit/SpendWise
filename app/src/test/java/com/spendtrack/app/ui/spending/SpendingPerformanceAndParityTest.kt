@@ -2,16 +2,20 @@ package com.spendtrack.app.ui.spending
 
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.WalletEffect
 import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.testutil.TestFixtures
 import com.spendtrack.app.ui.charts.CategorySplitSide
 import com.spendtrack.app.ui.charts.SpendingChartPeriod
 import com.spendtrack.app.ui.charts.SpendingChartsCalculator
+import com.spendtrack.app.ui.computeDailySpendingSeries
+import java.math.BigInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -385,7 +389,8 @@ class SpendingPerformanceAndParityTest {
         val filter = SpendingFilterState(kindMode = SpendingKindMode.ALL, period = SpendingPeriodFilter.AllDates)
         val derived = deriveSpendingPresentation(filter, txs, categories, accounts, today = today, locale = Locale.ROOT)
 
-        val expectedNonCashCount = txs.count { it.isSettlementRoundoff || !it.affectsWalletBalance || it.accountId <= 0L }
+        val walletEffects = buildSpendingWalletEffects(txs)
+        val expectedNonCashCount = txs.count { walletEffects[it.id] == WalletEffect.NON_CASH }
         val expectedAcc1Count = txs.count { it.accountId == 1L || it.destinationAccountId == 1L }
         val expectedAcc2Count = txs.count { it.accountId == 2L || it.destinationAccountId == 2L }
         assertEquals(expectedNonCashCount, derived.accountMatchCounts[NON_CASH_ACCOUNT_FILTER_ID] ?: 0)
@@ -458,6 +463,77 @@ class SpendingPerformanceAndParityTest {
         }
         assertTrue("Expected superseded scan of $count txs to cancel early", cancelled)
         assertEquals("Expected scan to abort on 3rd check (< 600 items)", 3, cancelledChecks.get())
+    }
+
+    @Test
+    fun checkedAggregation_overflowUnavailableVsExactBoundaryParity_withBigIntegerOracle() {
+        val exactLimitTxs = listOf(
+            TestFixtures.tx(id = 1L, dateEpochDay = todayEpoch, amountPaise = Long.MAX_VALUE - 500L, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),
+            TestFixtures.tx(id = 2L, dateEpochDay = todayEpoch, amountPaise = 500L, categoryId = 2L, accountId = 1L, type = TransactionType.EXPENSE),
+        )
+        val filter = SpendingFilterState(kindMode = SpendingKindMode.ALL, period = SpendingPeriodFilter.AllDates)
+        val exactOracleSum = exactLimitTxs.fold(BigInteger.ZERO) { acc, tx -> acc.subtract(BigInteger.valueOf(tx.amountPaise)) }
+        assertEquals(BigInteger.valueOf(-Long.MAX_VALUE), exactOracleSum)
+
+        val exactPres = deriveSpendingPresentation(filter, exactLimitTxs, categories, accounts, today = today, locale = Locale.ROOT)
+        assertEquals(false, exactPres.summaryTotalsUnavailable)
+        assertEquals(false, exactPres.donutUnavailable)
+        assertEquals(-Long.MAX_VALUE, exactPres.summaryNetPaise)
+        assertEquals(Long.MAX_VALUE, exactPres.donutTotalPaise)
+
+        // Long.MAX_VALUE + 2 overflow -> must become explicitly unavailable, NEVER clamped to Long.MAX_VALUE or 0
+        val overflowTxs = listOf(
+            TestFixtures.tx(id = 10L, dateEpochDay = todayEpoch, amountPaise = Long.MAX_VALUE, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),
+            TestFixtures.tx(id = 11L, dateEpochDay = todayEpoch, amountPaise = 2L, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),
+        )
+        val overflowOracle = overflowTxs.fold(BigInteger.ZERO) { acc, tx -> acc.add(BigInteger.valueOf(tx.amountPaise)) }
+        assertEquals(BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.valueOf(2L)), overflowOracle)
+
+        val overflowPres = deriveSpendingPresentation(filter, overflowTxs, categories, accounts, today = today, locale = Locale.ROOT)
+        assertTrue(overflowPres.summaryTotalsUnavailable)
+        assertTrue(overflowPres.donutUnavailable)
+        assertTrue(overflowPres.donutSplits.isEmpty())
+        assertTrue(overflowPres.dateGroups.single().netUnavailable)
+
+        val overflowOptions = buildSpendingPeriodOptions(filter, overflowTxs, categories, accounts, today = today, locale = Locale.ROOT)
+        val allDatesOption = overflowOptions.first { it.filter == SpendingPeriodFilter.AllDates }
+        assertTrue(allDatesOption.totalUnavailable)
+        assertEquals("Unavailable", formatPeriodOptionAmount(allDatesOption.totalAmountPaise, SpendingKindMode.ALL, amountsHidden = false, totalUnavailable = allDatesOption.totalUnavailable))
+        assertEquals("₹••••", formatPeriodOptionAmount(allDatesOption.totalAmountPaise, SpendingKindMode.ALL, amountsHidden = true, totalUnavailable = allDatesOption.totalUnavailable))
+
+        val overflowAnalytics = SpendingChartsCalculator.computeAnalytics(
+            transactions = overflowTxs,
+            categories = categories,
+            period = SpendingChartPeriod.WEEK,
+            offset = 0,
+            today = today,
+            locale = Locale.ROOT,
+        )
+        assertTrue(overflowAnalytics.analyticsUnavailable)
+
+        val overflowDaily = computeDailySpendingSeries(
+            transactions = overflowTxs,
+            selectedMonth = YearMonth.from(today),
+            today = today,
+        )
+        assertTrue(overflowDaily.isUnavailable)
+
+        // Negative boundary mySharePaise == Long.MIN_VALUE -> unavailable
+        val minBoundaryTxs = listOf(
+            TestFixtures.tx(
+                id = 20L,
+                dateEpochDay = todayEpoch,
+                amountPaise = 100L,
+                mySharePaise = Long.MIN_VALUE,
+                isShared = true,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            ),
+        )
+        val minBoundaryPres = deriveSpendingPresentation(filter, minBoundaryTxs, categories, accounts, today = today, locale = Locale.ROOT)
+        assertTrue(minBoundaryPres.summaryTotalsUnavailable)
+        assertTrue(minBoundaryPres.donutUnavailable)
     }
 }
 

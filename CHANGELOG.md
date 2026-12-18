@@ -5,6 +5,15 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.3] - 2026-12-19
+
+> Queue A batch A4 (`F02`, `F03`, `F04` displayed calculation reconciliation, allocation wallet-effect provenance, and checked-arithmetic overflow safety) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Added `SettlementLinkPreviewCalculator` to reconstruct signed pre-edit counterparty positions and net settlement effects across mixed-direction obligations, current and legacy carries, later repayments, and paired group waivers/round-offs counted once, blocking saves with an `Unavailable` review state when linked obligation history is missing or inconsistent (`F02`).
+- Threaded the immutable `WalletEffect` map across `SpendingFilterState`, `TransactionDateFilter`, `SpendingTransactionComponents`, `SpendingScreen`, and `SpendTrackApp` so non-cash filtering, search (`"Non-cash"` vs `"Review wallet"`), counts, period options, transaction rows, and viewer details follow authoritative allocation provenance without misclassifying `AMBIGUOUS` links as non-cash or stripping source account associations (`F03`).
+- Introduced `CheckedMoney` checked-arithmetic helpers and propagated explicit `Unavailable` / `needsReview` states (and suppressed invalid trends/actions) through `PersonalLedgerCalculator`, `NetWorthCalculator`, `NetWorthBreakdownScreen`, `DashboardViewModel`, `DashboardScreen`, `SavingsCalculator`, `SpendingChartsCalculator`, `FinanceCharts`, `SpendingAnalyticsCard`, `SpendingFilterState`, `SpendingTransactionComponents`, and `SpendingPeriodBottomSheet` (`F04`).
+
 ## [3.1.0-dev.2] - 2026-12-19
 
 > Queue A batch A3 (`F15`, `F16` open-form and confirmation presentation protection) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

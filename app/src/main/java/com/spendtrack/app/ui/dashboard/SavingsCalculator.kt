@@ -1,6 +1,8 @@
 package com.spendtrack.app.ui.dashboard
 
 import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.domain.checkedAddOrNull
+import com.spendtrack.app.domain.checkedSubOrNull
 import kotlin.math.max
 
 object SavingsCalculator {
@@ -22,5 +24,16 @@ object SavingsCalculator {
         return accounts
             .filterNot { it.isCreditCard }
             .sumOf { max(it.balancePaise - it.minimumBalancePaise, 0L) }
+    }
+
+    internal fun calculateAvailableSavingsPaiseOrNull(accounts: List<AccountEntity>): Long? {
+        var total = 0L
+        for (account in accounts) {
+            if (account.isCreditCard) continue
+            val rawDiff = checkedSubOrNull(account.balancePaise, account.minimumBalancePaise) ?: return null
+            val available = max(rawDiff, 0L)
+            total = checkedAddOrNull(total, available) ?: return null
+        }
+        return total
     }
 }

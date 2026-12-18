@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -26,6 +27,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.ui.DailySpendingSeries
+import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.dashboard.DashboardUiState
 import com.spendtrack.app.ui.dashboard.NetWorthBreakdown
@@ -286,5 +289,46 @@ class DashboardScrollReversalUiTest {
             absoluteScrollProgress(listState) > posOnCarousel,
         )
         assertEquals(0, pagerState.currentPage)
+    }
+
+    @Test
+    fun dashboardOverflowState_rendersUnavailableMetricsAndSuppressesTrends() {
+        val base = buildRichDashboardState()
+        val overflowState = base.copy(
+            netWorthBreakdown = base.netWorthBreakdown.copy(
+                needsReview = true,
+                previousNetWorthNeedsReview = true,
+                netWorthPaise = 0L,
+            ),
+            spendingNeedsReview = true,
+            incomeNeedsReview = true,
+            savingsNeedsReview = true,
+            spendingTrendUnavailable = true,
+            incomeTrendUnavailable = true,
+            savingsTrendUnavailable = true,
+            dailySpendingSeries = base.dailySpendingSeries.copy(isUnavailable = true),
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    Dashboard(
+                        uiState = overflowState,
+                        bottomContentPadding = 24.dp,
+                        listState = rememberDashboardLazyListState(),
+                        onMonthSelected = {},
+                        onOpenNetWorthBreakdown = {},
+                        onPayCard = {},
+                        onSettings = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        // Net Worth + Spending + Income + Savings display "Unavailable" instead of "₹0.00" and suppress invalid percentage badges
+        val unavailableNodes = compose.onAllNodesWithText("Unavailable")
+        assertTrue("Expected at least 4 Unavailable readouts", unavailableNodes.fetchSemanticsNodes().size >= 4)
+        compose.onNodeWithText("+8%").assertDoesNotExist()
+        compose.onNodeWithText("+5%").assertDoesNotExist()
+        compose.onNodeWithText("+3%").assertDoesNotExist()
     }
 }

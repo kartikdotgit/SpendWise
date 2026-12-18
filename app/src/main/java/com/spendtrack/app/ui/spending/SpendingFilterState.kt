@@ -2,9 +2,17 @@ package com.spendtrack.app.ui.spending
 
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.WalletEffect
+import com.spendtrack.app.data.local.allocationEffectsByTransaction
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
+import com.spendtrack.app.domain.checkedAbsOrNull
+import com.spendtrack.app.domain.checkedAddOrNull
+import com.spendtrack.app.domain.checkedNegateOrNull
 import com.spendtrack.app.ui.charts.CategorySplitItem
 import com.spendtrack.app.ui.charts.CategorySplitSide
 import com.spendtrack.app.ui.charts.SpendingChartPeriod
@@ -558,6 +566,8 @@ data class SpendingDateGroup(
     val transferAmountPaise: Long,
     val isTransferOnly: Boolean,
     val hasExcludedTransactions: Boolean,
+    val netUnavailable: Boolean = false,
+    val transferUnavailable: Boolean = false,
 )
 
 data class PeriodOptionSummary(
@@ -568,9 +578,10 @@ data class PeriodOptionSummary(
     val transactionCount: Int,
     val totalAmountPaise: Long,
     val isSelected: Boolean,
+    val totalUnavailable: Boolean = false,
 )
 
-data class SpendingDerivedPresentation(
+internal data class SpendingDerivedPresentation(
     val filterState: SpendingFilterState,
     val resolvedCategoryId: Long?,
     val donutSplits: List<CategorySplitItem>,
@@ -590,15 +601,52 @@ data class SpendingDerivedPresentation(
     val hasRoundOffs: Boolean,
     val activeChips: List<SpendingActiveChip>,
     val showClearAllChip: Boolean,
+    val walletEffects: Map<Long, WalletEffect> = emptyMap(),
+    val summaryTotalsUnavailable: Boolean = false,
+    val donutUnavailable: Boolean = false,
 )
+
+internal fun buildSpendingWalletEffects(
+    transactions: List<TransactionEntity>,
+    settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+    owed: List<OwedEntity> = emptyList(),
+): Map<Long, WalletEffect> {
+    if (transactions.isEmpty()) return emptyMap()
+    val allocEffects = if (settlementAllocations.isEmpty()) {
+        emptyMap()
+    } else {
+        settlementAllocations.allocationEffectsByTransaction()
+    }
+    val linkedTxIds = if (owed.isEmpty()) emptySet() else HashSet<Long>(owed.size)
+    val carrySourceTxIds = if (owed.isEmpty()) emptySet() else HashSet<Long>(owed.size)
+    if (owed.isNotEmpty()) {
+        for (row in owed) {
+            if (row.deletedAt != null) continue
+            row.linkedTransactionId?.let { (linkedTxIds as HashSet<Long>).add(it) }
+            row.sourceTransactionId?.let { (carrySourceTxIds as HashSet<Long>).add(it) }
+        }
+    }
+    return buildMap(transactions.size) {
+        for (tx in transactions) {
+            val legacyLinked = tx.id in linkedTxIds || (!tx.isShared && tx.id in carrySourceTxIds)
+            put(tx.id, tx.walletEffect(allocEffects[tx.id], legacyLinked = legacyLinked))
+        }
+    }
+}
+
+internal fun resolveSpendingWalletEffect(
+    tx: TransactionEntity,
+    walletEffects: Map<Long, WalletEffect>?,
+): WalletEffect = walletEffects?.get(tx.id) ?: tx.walletEffect(allocation = null)
 
 internal fun transactionMatchesAccountSelection(
     tx: TransactionEntity,
     selectedAccountIds: Set<Long>,
+    walletEffects: Map<Long, WalletEffect>? = null,
 ): Boolean {
     if (selectedAccountIds.isEmpty()) return true
-    val isNonCash = tx.isSettlementRoundoff || !tx.affectsWalletBalance || tx.accountId <= 0L
-    if (isNonCash && NON_CASH_ACCOUNT_FILTER_ID in selectedAccountIds) return true
+    val effect = resolveSpendingWalletEffect(tx, walletEffects)
+    if (effect == WalletEffect.NON_CASH && NON_CASH_ACCOUNT_FILTER_ID in selectedAccountIds) return true
     return tx.accountId in selectedAccountIds ||
         (tx.destinationAccountId != null && tx.destinationAccountId in selectedAccountIds)
 }
@@ -608,13 +656,15 @@ internal fun transactionMatchesQueryWithMaps(
     trimmedQuery: String,
     categoryMap: Map<Long, CategoryEntity>,
     accountMap: Map<Long, AccountEntity>,
+    walletEffects: Map<Long, WalletEffect>? = null,
 ): Boolean {
     if (trimmedQuery.isEmpty()) return true
+    val effect = resolveSpendingWalletEffect(tx, walletEffects)
     val catName = categoryMap[tx.categoryId]?.name
     val accNames = buildList(3) {
         accountMap[tx.accountId]?.name?.let(::add)
         tx.destinationAccountId?.let { dst -> accountMap[dst]?.name?.let(::add) }
-        if (tx.isSettlementRoundoff || !tx.affectsWalletBalance || tx.accountId <= 0L) {
+        if (effect == WalletEffect.NON_CASH) {
             add("Non-cash")
         }
     }
@@ -623,6 +673,7 @@ internal fun transactionMatchesQueryWithMaps(
         query = trimmedQuery,
         categoryName = catName,
         accountNames = accNames,
+        walletEffects = walletEffects,
     )
 }
 
@@ -632,6 +683,29 @@ internal fun resolveEffectiveCategoryIdForChart(
 ): Long {
     if (categoryMap.containsKey(tx.categoryId)) return tx.categoryId
     return if (tx.type == TransactionType.INCOME) FALLBACK_INCOME_CATEGORY_ID else FALLBACK_EXPENSE_CATEGORY_ID
+}
+
+internal fun transactionFinancialContributionPaiseOrNull(
+    tx: TransactionEntity,
+    includeRoundOffs: Boolean,
+): Long? {
+    if (tx.isExcludedFromCalculations) return 0L
+    if (!includeRoundOffs && tx.isSettlementRoundoff) return 0L
+    return when (tx.type) {
+        TransactionType.EXPENSE -> {
+            if (tx.amountPaise < 0L) return null
+            val share = tx.mySharePaise ?: tx.amountPaise
+            if (share == Long.MIN_VALUE) return null
+            checkedNegateOrNull(share.coerceAtLeast(0L))
+        }
+        TransactionType.INCOME -> {
+            if (tx.amountPaise < 0L) return null
+            if (tx.recordAsIncome) tx.amountPaise else 0L
+        }
+        TransactionType.TRANSFER -> {
+            if (tx.amountPaise == Long.MIN_VALUE) null else 0L
+        }
+    }
 }
 
 internal fun transactionFinancialContributionPaise(
@@ -650,7 +724,7 @@ internal fun transactionFinancialContributionPaise(
 private val DESC_TX_COMPARATOR: Comparator<TransactionEntity> =
     compareByDescending<TransactionEntity> { it.dateEpochDay }.thenByDescending { it.id }
 
-fun deriveSpendingPresentation(
+internal fun deriveSpendingPresentation(
     filterState: SpendingFilterState,
     transactions: List<TransactionEntity>,
     categories: List<CategoryEntity>,
@@ -659,6 +733,9 @@ fun deriveSpendingPresentation(
     today: LocalDate = LocalDate.now(),
     locale: Locale = Locale.getDefault(),
     amountsHidden: Boolean = false,
+    settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+    owed: List<OwedEntity> = emptyList(),
+    walletEffects: Map<Long, WalletEffect>? = null,
 ): SpendingDerivedPresentation = deriveSpendingPresentationImpl(
     filterState = filterState,
     transactions = transactions,
@@ -668,6 +745,7 @@ fun deriveSpendingPresentation(
     today = today,
     locale = locale,
     amountsHidden = amountsHidden,
+    resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(transactions, settlementAllocations, owed),
     isActive = null,
 )
 
@@ -680,6 +758,9 @@ internal fun deriveSpendingPresentationCancellable(
     today: LocalDate = LocalDate.now(),
     locale: Locale = Locale.getDefault(),
     amountsHidden: Boolean = false,
+    settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+    owed: List<OwedEntity> = emptyList(),
+    walletEffects: Map<Long, WalletEffect>? = null,
     isActive: () -> Boolean,
 ): SpendingDerivedPresentation = deriveSpendingPresentationImpl(
     filterState = filterState,
@@ -690,6 +771,7 @@ internal fun deriveSpendingPresentationCancellable(
     today = today,
     locale = locale,
     amountsHidden = amountsHidden,
+    resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(transactions, settlementAllocations, owed),
     isActive = isActive,
 )
 
@@ -702,6 +784,7 @@ private fun deriveSpendingPresentationImpl(
     today: LocalDate,
     locale: Locale,
     amountsHidden: Boolean,
+    resolvedWalletEffects: Map<Long, WalletEffect>,
     isActive: (() -> Boolean)?,
 ): SpendingDerivedPresentation {
     if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
@@ -719,6 +802,7 @@ private fun deriveSpendingPresentationImpl(
             accountById = accountMap,
             nonCashOnZeroOrNonPositive = true,
             amountsHidden = amountsHidden,
+            walletEffects = resolvedWalletEffects,
         )
     }
 
@@ -764,11 +848,11 @@ private fun deriveSpendingPresentationImpl(
 
         if (queryMatcher != null && !queryMatcher.matches(tx)) continue
 
-        val matchesAccount = transactionMatchesAccountSelection(tx, selectedAccountIds)
+        val matchesAccount = transactionMatchesAccountSelection(tx, selectedAccountIds, resolvedWalletEffects)
 
         if (matchesSelectedKind) {
-            val isNonCash = tx.isSettlementRoundoff || !tx.affectsWalletBalance || tx.accountId <= 0L
-            if (isNonCash) {
+            val effect = resolveSpendingWalletEffect(tx, resolvedWalletEffects)
+            if (effect == WalletEffect.NON_CASH) {
                 accountCounts.increment(NON_CASH_ACCOUNT_FILTER_ID)
             }
             if (tx.accountId > 0L) {
@@ -815,11 +899,14 @@ private fun deriveSpendingPresentationImpl(
         expenseScopeCount = sharedFiltered.size
     }
 
-    val donutSplits = SpendingChartsCalculator.toSplitItems(donutTotals, colorAssignment = null)
-    val donutTotalPaise = donutSplits.sumOf { it.amountPaise }
+    val donutSplitResult = SpendingChartsCalculator.toSplitItemsChecked(donutTotals, colorAssignment = null)
+    val donutSplits = donutSplitResult.splits
+    val donutTotalPaise = donutSplitResult.totalPaise
+    val donutUnavailable = donutSplitResult.isUnavailable
 
     val requestedCatId = filterState.selectedCategoryId
     val resolvedCategoryId = when {
+        donutUnavailable -> null
         requestedCatId == null -> null
         isLoading -> requestedCatId
         donutSplits.any { it.categoryId == requestedCatId } -> requestedCatId
@@ -844,6 +931,8 @@ private fun deriveSpendingPresentationImpl(
     val dateGroups = ArrayList<SpendingDateGroup>()
     var summaryNet = 0L
     var summaryTransfers = 0L
+    var summaryNetUnavailable = false
+    var summaryTransferUnavailable = false
     var summaryAllTransfers = finalTransactions.isNotEmpty()
     var summaryHasExcluded = false
 
@@ -851,30 +940,48 @@ private fun deriveSpendingPresentationImpl(
     var bucket = ArrayList<TransactionEntity>()
     fun flushBucket(day: Long, items: List<TransactionEntity>) {
         var net = 0L
+        var netOverflow = false
         var transfers = 0L
+        var transferOverflow = false
         var allTransfers = items.isNotEmpty()
         var hasExcluded = false
         for (item in items) {
             if (item.isExcludedFromCalculations) hasExcluded = true
             if (item.type == TransactionType.TRANSFER) {
-                transfers += abs(item.amountPaise)
+                val absTransfer = checkedAbsOrNull(item.amountPaise)
+                val nextTransfers = absTransfer?.let { checkedAddOrNull(transfers, it) }
+                if (nextTransfers == null) transferOverflow = true else transfers = nextTransfers
             } else {
                 allTransfers = false
             }
-            net += transactionFinancialContributionPaise(item, effectiveIncludeRoundOffs)
+            val contrib = transactionFinancialContributionPaiseOrNull(item, effectiveIncludeRoundOffs)
+            val nextNet = contrib?.let { checkedAddOrNull(net, it) }
+            if (nextNet == null) netOverflow = true else net = nextNet
         }
         if (hasExcluded) summaryHasExcluded = true
         if (!allTransfers) summaryAllTransfers = false
-        summaryTransfers += transfers
-        summaryNet += net
+        if (transferOverflow) {
+            summaryTransferUnavailable = true
+        } else {
+            val nextSummaryTransfers = checkedAddOrNull(summaryTransfers, transfers)
+            if (nextSummaryTransfers == null) summaryTransferUnavailable = true else summaryTransfers = nextSummaryTransfers
+        }
+        if (netOverflow) {
+            summaryNetUnavailable = true
+        } else {
+            val nextSummaryNet = checkedAddOrNull(summaryNet, net)
+            if (nextSummaryNet == null) summaryNetUnavailable = true else summaryNet = nextSummaryNet
+        }
         dateGroups.add(
             SpendingDateGroup(
                 epochDay = day,
                 transactions = items,
-                netAmountPaise = net,
-                transferAmountPaise = transfers,
+                netAmountPaise = if (netOverflow) 0L else net,
+                transferAmountPaise = if (transferOverflow) 0L else transfers,
                 isTransferOnly = allTransfers,
                 hasExcludedTransactions = hasExcluded,
+                netUnavailable = netOverflow,
+                transferUnavailable = transferOverflow,
             ),
         )
     }
@@ -931,6 +1038,7 @@ private fun deriveSpendingPresentationImpl(
         }
     }
 
+    val summaryTotalsUnavailable = if (summaryAllTransfers) summaryTransferUnavailable else summaryNetUnavailable
     return SpendingDerivedPresentation(
         filterState = filterState.copy(selectedCategoryId = resolvedCategoryId),
         resolvedCategoryId = resolvedCategoryId,
@@ -942,8 +1050,8 @@ private fun deriveSpendingPresentationImpl(
         finalTransactions = finalTransactions,
         dateGroups = dateGroups,
         summaryCount = finalTransactions.size,
-        summaryNetPaise = summaryNet,
-        summaryTransferPaise = summaryTransfers,
+        summaryNetPaise = if (summaryNetUnavailable) 0L else summaryNet,
+        summaryTransferPaise = if (summaryTransferUnavailable) 0L else summaryTransfers,
         summaryIsTransferOnly = summaryAllTransfers,
         summaryHasExcludedTransactions = summaryHasExcluded,
         accountMatchCounts = accountCounts.toMap(),
@@ -951,6 +1059,9 @@ private fun deriveSpendingPresentationImpl(
         hasRoundOffs = hasRoundOffs,
         activeChips = chips,
         showClearAllChip = chips.size >= 2,
+        walletEffects = resolvedWalletEffects,
+        summaryTotalsUnavailable = summaryTotalsUnavailable,
+        donutUnavailable = donutUnavailable,
     )
 }
 
@@ -1040,17 +1151,29 @@ private class PrimitiveMonthAccumTable(initialCapacity: Int = 32) {
     private var keys = LongArray(initialCapacity)
     private var counts = IntArray(initialCapacity)
     private var totals = LongArray(initialCapacity)
+    private var overflowed = BooleanArray(initialCapacity)
     private var used = BooleanArray(initialCapacity)
     private var size = 0
 
-    fun add(ymKey: Long, count: Int, total: Long) {
+    fun add(ymKey: Long, count: Int, total: Long, isOverflow: Boolean) {
         if (size * 2 >= keys.size) rehash()
         val mask = keys.size - 1
         var idx = mixLongKeyHash(ymKey) and mask
         while (used[idx]) {
             if (keys[idx] == ymKey) {
                 counts[idx] += count
-                totals[idx] += total
+                if (overflowed[idx] || isOverflow) {
+                    overflowed[idx] = true
+                    totals[idx] = 0L
+                } else {
+                    val next = checkedAddOrNull(totals[idx], total)
+                    if (next == null) {
+                        overflowed[idx] = true
+                        totals[idx] = 0L
+                    } else {
+                        totals[idx] = next
+                    }
+                }
                 return
             }
             idx = (idx + 1) and mask
@@ -1058,7 +1181,8 @@ private class PrimitiveMonthAccumTable(initialCapacity: Int = 32) {
         used[idx] = true
         keys[idx] = ymKey
         counts[idx] = count
-        totals[idx] = total
+        overflowed[idx] = isOverflow
+        totals[idx] = if (isOverflow) 0L else total
         size += 1
     }
 
@@ -1074,16 +1198,19 @@ private class PrimitiveMonthAccumTable(initialCapacity: Int = 32) {
 
     fun countAt(slot: Int): Int = counts[slot]
     fun totalAt(slot: Int): Long = totals[slot]
+    fun isOverflowAt(slot: Int): Boolean = overflowed[slot]
 
     private fun rehash() {
         val oldKeys = keys
         val oldCounts = counts
         val oldTotals = totals
+        val oldOverflowed = overflowed
         val oldUsed = used
         val newCap = oldKeys.size * 2
         keys = LongArray(newCap)
         counts = IntArray(newCap)
         totals = LongArray(newCap)
+        overflowed = BooleanArray(newCap)
         used = BooleanArray(newCap)
         val mask = newCap - 1
         for (i in oldKeys.indices) {
@@ -1095,19 +1222,24 @@ private class PrimitiveMonthAccumTable(initialCapacity: Int = 32) {
                 keys[idx] = k
                 counts[idx] = oldCounts[i]
                 totals[idx] = oldTotals[i]
+                overflowed[idx] = oldOverflowed[i]
             }
         }
     }
 }
 
-fun buildSpendingPeriodOptions(
+internal fun buildSpendingPeriodOptions(
     filterState: SpendingFilterState,
     transactions: List<TransactionEntity>,
     categories: List<CategoryEntity>,
     accounts: List<AccountEntity>,
     today: LocalDate = LocalDate.now(),
     locale: Locale = Locale.getDefault(),
+    settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+    owed: List<OwedEntity> = emptyList(),
+    walletEffects: Map<Long, WalletEffect>? = null,
 ): List<PeriodOptionSummary> {
+    val resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(transactions, settlementAllocations, owed)
     val categoryMap = categories.associateBy { it.id }
     val accountMap = accounts.associateBy { it.id }
     val trimmedQuery = filterState.query.trim()
@@ -1119,6 +1251,7 @@ fun buildSpendingPeriodOptions(
             categoryById = categoryMap,
             accountById = accountMap,
             nonCashOnZeroOrNonPositive = true,
+            walletEffects = resolvedWalletEffects,
         )
     }
     val includeRoundOffs = filterState.includeRoundOffs
@@ -1160,13 +1293,13 @@ fun buildSpendingPeriodOptions(
     val activeStart = if (trackCustomActive && activePeriodRange != null) activePeriodRange.first else 1L
     val activeEnd = if (trackCustomActive && activePeriodRange != null) activePeriodRange.last else 0L
 
-    var curMonthCount = 0; var curMonthTotal = 0L
-    var last7Count = 0; var last7Total = 0L
-    var last30Count = 0; var last30Total = 0L
-    var thisWeekCount = 0; var thisWeekTotal = 0L
-    var thisYearCount = 0; var thisYearTotal = 0L
-    var activeCount = 0; var activeTotal = 0L
-    var totalMatchingCount = 0; var totalMatchingSum = 0L
+    var curMonthCount = 0; var curMonthTotal = 0L; var curMonthOverflow = false
+    var last7Count = 0; var last7Total = 0L; var last7Overflow = false
+    var last30Count = 0; var last30Total = 0L; var last30Overflow = false
+    var thisWeekCount = 0; var thisWeekTotal = 0L; var thisWeekOverflow = false
+    var thisYearCount = 0; var thisYearTotal = 0L; var thisYearOverflow = false
+    var activeCount = 0; var activeTotal = 0L; var activeOverflow = false
+    var totalMatchingCount = 0; var totalMatchingSum = 0L; var totalMatchingOverflow = false
 
     val topHistYms = LongArray(12)
     var topHistSize = 0
@@ -1180,6 +1313,7 @@ fun buildSpendingPeriodOptions(
     var batchYmKey = Long.MIN_VALUE
     var batchYmCount = 0
     var batchYmTotal = 0L
+    var batchYmOverflow = false
 
     for (tx in transactions) {
         val day = tx.dateEpochDay
@@ -1229,52 +1363,97 @@ fun buildSpendingPeriodOptions(
         }
         if (!matchesType) continue
         if (!amountRange.matches(tx.amountPaise)) continue
-        if (!transactionMatchesAccountSelection(tx, selectedAccountIds)) continue
+        if (!transactionMatchesAccountSelection(tx, selectedAccountIds, resolvedWalletEffects)) continue
         if (queryMatcher != null && !queryMatcher.matches(tx)) continue
 
-        val contrib = when (kindMode) {
+        val contrib: Long? = when (kindMode) {
             SpendingKindMode.EXPENSE -> {
                 if (!tx.isExcludedFromCalculations && (includeRoundOffs || !tx.isSettlementRoundoff)) {
-                    (tx.mySharePaise ?: tx.amountPaise).coerceAtLeast(0L)
+                    val share = tx.mySharePaise ?: tx.amountPaise
+                    if (tx.amountPaise < 0L || share == Long.MIN_VALUE) null else share.coerceAtLeast(0L)
                 } else 0L
             }
             SpendingKindMode.INCOME -> {
                 if (!tx.isExcludedFromCalculations && (includeRoundOffs || !tx.isSettlementRoundoff) && tx.recordAsIncome) {
-                    tx.amountPaise.coerceAtLeast(0L)
+                    if (tx.amountPaise < 0L) null else tx.amountPaise.coerceAtLeast(0L)
                 } else 0L
             }
-            SpendingKindMode.TRANSFER -> abs(tx.amountPaise)
-            SpendingKindMode.ALL -> transactionFinancialContributionPaise(tx, includeRoundOffs)
+            SpendingKindMode.TRANSFER -> checkedAbsOrNull(tx.amountPaise)
+            SpendingKindMode.ALL -> transactionFinancialContributionPaiseOrNull(tx, includeRoundOffs)
         }
 
         totalMatchingCount += 1
-        totalMatchingSum += contrib
+        if (contrib == null) {
+            totalMatchingOverflow = true
+        } else if (!totalMatchingOverflow) {
+            val next = checkedAddOrNull(totalMatchingSum, contrib)
+            if (next == null) totalMatchingOverflow = true else totalMatchingSum = next
+        }
 
-        if (day in curMonthStart..curMonthEnd) { curMonthCount++; curMonthTotal += contrib }
-        if (day in last7Start..last7End) { last7Count++; last7Total += contrib }
-        if (day in last30Start..last30End) { last30Count++; last30Total += contrib }
-        if (day in thisWeekStart..thisWeekEnd) { thisWeekCount++; thisWeekTotal += contrib }
-        if (day in thisYearStart..thisYearEnd) { thisYearCount++; thisYearTotal += contrib }
+        if (day in curMonthStart..curMonthEnd) {
+            curMonthCount++
+            if (contrib == null) curMonthOverflow = true else if (!curMonthOverflow) {
+                val next = checkedAddOrNull(curMonthTotal, contrib)
+                if (next == null) curMonthOverflow = true else curMonthTotal = next
+            }
+        }
+        if (day in last7Start..last7End) {
+            last7Count++
+            if (contrib == null) last7Overflow = true else if (!last7Overflow) {
+                val next = checkedAddOrNull(last7Total, contrib)
+                if (next == null) last7Overflow = true else last7Total = next
+            }
+        }
+        if (day in last30Start..last30End) {
+            last30Count++
+            if (contrib == null) last30Overflow = true else if (!last30Overflow) {
+                val next = checkedAddOrNull(last30Total, contrib)
+                if (next == null) last30Overflow = true else last30Total = next
+            }
+        }
+        if (day in thisWeekStart..thisWeekEnd) {
+            thisWeekCount++
+            if (contrib == null) thisWeekOverflow = true else if (!thisWeekOverflow) {
+                val next = checkedAddOrNull(thisWeekTotal, contrib)
+                if (next == null) thisWeekOverflow = true else thisWeekTotal = next
+            }
+        }
+        if (day in thisYearStart..thisYearEnd) {
+            thisYearCount++
+            if (contrib == null) thisYearOverflow = true else if (!thisYearOverflow) {
+                val next = checkedAddOrNull(thisYearTotal, contrib)
+                if (next == null) thisYearOverflow = true else thisYearTotal = next
+            }
+        }
         if (trackCustomActive && (activePeriodRange == null || day in activeStart..activeEnd)) {
             activeCount++
-            activeTotal += contrib
+            if (contrib == null) activeOverflow = true else if (!activeOverflow) {
+                val next = checkedAddOrNull(activeTotal, contrib)
+                if (next == null) activeOverflow = true else activeTotal = next
+            }
         }
         if (txHistYmKey != Long.MIN_VALUE) {
             if (txHistYmKey == batchYmKey) {
                 batchYmCount += 1
-                batchYmTotal += contrib
+                if (contrib == null) {
+                    batchYmOverflow = true
+                } else if (!batchYmOverflow) {
+                    val next = checkedAddOrNull(batchYmTotal, contrib)
+                    if (next == null) batchYmOverflow = true else batchYmTotal = next
+                }
             } else {
                 if (batchYmCount > 0) {
-                    monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal)
+                    monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal, batchYmOverflow)
                 }
                 batchYmKey = txHistYmKey
                 batchYmCount = 1
-                batchYmTotal = contrib
+                batchYmOverflow = contrib == null
+                batchYmTotal = contrib ?: 0L
             }
         }
     }
     if (batchYmCount > 0) {
-        monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal)
+        monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal, batchYmOverflow)
     }
 
     // Sort topHistYms[0 until topHistSize] descending via insertion sort.
@@ -1298,6 +1477,7 @@ fun buildSpendingPeriodOptions(
         periodFilter: SpendingPeriodFilter,
         count: Int,
         total: Long,
+        totalUnavailable: Boolean,
         insertAt: Int = -1,
     ) {
         val item = PeriodOptionSummary(
@@ -1306,18 +1486,19 @@ fun buildSpendingPeriodOptions(
             subtitle = subtitle,
             filter = periodFilter,
             transactionCount = count,
-            totalAmountPaise = total,
+            totalAmountPaise = if (totalUnavailable) 0L else total,
             isSelected = activePeriod == periodFilter,
+            totalUnavailable = totalUnavailable,
         )
         nextId += 1
         if (insertAt >= 0) result.add(insertAt, item) else result.add(item)
     }
 
-    appendOption(currentMonthFilter.headerTitle(today, locale), "This month", currentMonthFilter, curMonthCount, curMonthTotal)
-    appendOption("Last 7 Days", "7 days to today", SpendingPeriodFilter.Last7Days, last7Count, last7Total)
-    appendOption("Last 30 Days", "Rolling 30 days", SpendingPeriodFilter.Last30Days, last30Count, last30Total)
-    appendOption("This Week", currentWeekFilter.headerTitle(today, locale), currentWeekFilter, thisWeekCount, thisWeekTotal)
-    appendOption(currentYearFilter.headerTitle(today, locale), "Financial year", currentYearFilter, thisYearCount, thisYearTotal)
+    appendOption(currentMonthFilter.headerTitle(today, locale), "This month", currentMonthFilter, curMonthCount, curMonthTotal, curMonthOverflow)
+    appendOption("Last 7 Days", "7 days to today", SpendingPeriodFilter.Last7Days, last7Count, last7Total, last7Overflow)
+    appendOption("Last 30 Days", "Rolling 30 days", SpendingPeriodFilter.Last30Days, last30Count, last30Total, last30Overflow)
+    appendOption("This Week", currentWeekFilter.headerTitle(today, locale), currentWeekFilter, thisWeekCount, thisWeekTotal, thisWeekOverflow)
+    appendOption(currentYearFilter.headerTitle(today, locale), "Financial year", currentYearFilter, thisYearCount, thisYearTotal, thisYearOverflow)
 
     var activeInPresets = activePeriod == currentMonthFilter ||
         activePeriod == SpendingPeriodFilter.Last7Days ||
@@ -1335,10 +1516,11 @@ fun buildSpendingPeriodOptions(
         val slot = monthAccumTable.findSlot(ymKey)
         val c = if (slot >= 0) monthAccumTable.countAt(slot) else 0
         val t = if (slot >= 0) monthAccumTable.totalAt(slot) else 0L
-        appendOption(ym.format(monthFormatter), "Monthly", filter, c, t)
+        val ovf = slot >= 0 && monthAccumTable.isOverflowAt(slot)
+        appendOption(ym.format(monthFormatter), "Monthly", filter, c, t, ovf)
     }
 
-    appendOption("All Dates", "Complete history", SpendingPeriodFilter.AllDates, totalMatchingCount, totalMatchingSum)
+    appendOption("All Dates", "Complete history", SpendingPeriodFilter.AllDates, totalMatchingCount, totalMatchingSum, totalMatchingOverflow)
 
     if (!activeInPresets) {
         if (activePeriod is SpendingPeriodFilter.ChartBucket) {
@@ -1347,13 +1529,18 @@ fun buildSpendingPeriodOptions(
                 SpendingChartPeriod.MONTH -> "Monthly"
                 SpendingChartPeriod.YEAR -> "Financial year"
             }
-            val (c, t) = if (trackCustomActive) {
-                activeCount to activeTotal
+            val (c, t, ovf) = if (trackCustomActive) {
+                Triple(activeCount, if (activeOverflow) 0L else activeTotal, activeOverflow)
             } else {
                 val activeYm = currentMonthYm.plusMonths(activePeriod.offset.toLong())
                 val activeYmKey = activeYm.year.toLong() * 12L + (activeYm.monthValue - 1).toLong()
                 val slot = monthAccumTable.findSlot(activeYmKey)
-                if (slot >= 0) monthAccumTable.countAt(slot) to monthAccumTable.totalAt(slot) else 0 to 0L
+                if (slot >= 0) {
+                    val slotOvf = monthAccumTable.isOverflowAt(slot)
+                    Triple(monthAccumTable.countAt(slot), if (slotOvf) 0L else monthAccumTable.totalAt(slot), slotOvf)
+                } else {
+                    Triple(0, 0L, false)
+                }
             }
             // Match historical ID indexing order where CustomRange/activeBucket was inserted before mapping indices
             result.add(1, PeriodOptionSummary(
@@ -1364,6 +1551,7 @@ fun buildSpendingPeriodOptions(
                 transactionCount = c,
                 totalAmountPaise = t,
                 isSelected = true,
+                totalUnavailable = ovf,
             ))
         } else if (activePeriod is SpendingPeriodFilter.CustomRange) {
             result.add(0, PeriodOptionSummary(
@@ -1372,8 +1560,9 @@ fun buildSpendingPeriodOptions(
                 subtitle = "Custom range",
                 filter = activePeriod,
                 transactionCount = activeCount,
-                totalAmountPaise = activeTotal,
+                totalAmountPaise = if (activeOverflow) 0L else activeTotal,
                 isSelected = true,
+                totalUnavailable = activeOverflow,
             ))
         }
     }

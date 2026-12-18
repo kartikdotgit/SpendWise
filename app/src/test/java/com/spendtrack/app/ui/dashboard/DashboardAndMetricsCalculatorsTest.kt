@@ -33,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.math.BigInteger
 import org.junit.Test
 import java.time.LocalDate
 import java.time.YearMonth
@@ -831,7 +832,7 @@ class DashboardAndMetricsCalculatorsTest {
         )
         val splitJson = SharedExpenseHelper.serialize(
             SplitDetails(payer = "You", participants = listOf("You", "Rohan"), shares = mapOf("You" to 1_000_00L, "Rohan" to 1_000_00L))
-        )!!
+        )
         val txns = listOf(
             // Dec 01 shared expense whose carry-over IOU is allocated -> must look up tx #1's dateEpochDay (dec01 > cutoff Nov 18)
             TestFixtures.tx(id = 1L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 2_000_00L, mySharePaise = 1_000_00L, isShared = true, splitDetails = splitJson, dateEpochDay = dec01),
@@ -881,5 +882,114 @@ class DashboardAndMetricsCalculatorsTest {
         override val owed: Flow<List<OwedEntity>> = owedFlow
         override val settlementAllocations: Flow<List<SettlementAllocationEntity>> = settlementAllocationsFlow
         override val pendingDraftCount: Flow<Int> = pendingDraftCountFlow
+    }
+
+    @Test
+    fun personalLedgerAndNetWorth_overflowPropagatesUnavailableWithBigIntegerOracle() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mainOverridden = true
+
+        // Cross-person overflow: Ava = Long.MAX_VALUE, Bea = 2L -> BigInteger total = MAX + 2 -> null / needsReview
+        val crossPersonOwed = listOf(
+            OwedEntity(id = 1L, personName = "Ava", amountPaise = Long.MAX_VALUE, direction = OwedDirection.OWED_TO_ME),
+            OwedEntity(id = 2L, personName = "Bea", amountPaise = 2L, direction = OwedDirection.OWED_TO_ME),
+        )
+        val crossOracle = BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.valueOf(2L))
+        assertTrue(crossOracle > BigInteger.valueOf(Long.MAX_VALUE))
+
+        val crossSummaries = PersonalLedgerCalculator.forDisplay(crossPersonOwed)
+        assertTrue(crossSummaries.none { it.needsReview })
+        assertNull(PersonalLedgerCalculator.calculateTotalsOrNull(crossSummaries))
+
+        // Valid pair at exact Long.MAX_VALUE boundary remains valid
+        val exactSummaries = PersonalLedgerCalculator.forDisplay(
+            listOf(
+                OwedEntity(id = 10L, personName = "Ava", amountPaise = Long.MAX_VALUE - 5L, direction = OwedDirection.OWED_TO_ME),
+                OwedEntity(id = 11L, personName = "Bea", amountPaise = 5L, direction = OwedDirection.OWED_TO_ME),
+            ),
+        )
+        assertEquals(Long.MAX_VALUE to 0L, PersonalLedgerCalculator.calculateTotalsOrNull(exactSummaries))
+
+        // Single-person overflow (owedToMe MAX + 2) -> PersonLedgerSummary.needsReview = true & calculateTotalsOrNull = null
+        val singlePersonOwed = listOf(
+            OwedEntity(id = 3L, personName = "Cy", amountPaise = Long.MAX_VALUE, direction = OwedDirection.OWED_TO_ME),
+            OwedEntity(id = 4L, personName = "Cy", amountPaise = 2L, direction = OwedDirection.OWED_TO_ME),
+        )
+        val cySummary = PersonalLedgerCalculator.forDisplay(singlePersonOwed).single()
+        assertTrue(cySummary.needsReview)
+        assertNull(PersonalLedgerCalculator.calculateTotalsOrNull(listOf(cySummary)))
+
+        // NetWorth propagation on cash MAX + 2 and cross-person MAX + 2
+        val today = LocalDate.of(2026, 12, 18)
+        val overflowAccounts = listOf(
+            TestFixtures.account(id = 1L, name = "A", balancePaise = Long.MAX_VALUE),
+            TestFixtures.account(id = 2L, name = "B", balancePaise = 2L),
+        )
+        val nwOverflow = NetWorthCalculator.calculate(
+            accounts = overflowAccounts,
+            transactions = emptyList(),
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = crossPersonOwed,
+            selectedMonth = YearMonth.of(2026, 12),
+            todayDate = today,
+        )
+        assertTrue(nwOverflow.cashTotalNeedsReview)
+        assertTrue(nwOverflow.owedToMeNeedsReview)
+        assertTrue(nwOverflow.needsReview)
+
+        // Net liability overflow beyond Long.MIN_VALUE boundary
+        val minBoundaryNw = NetWorthCalculator.calculate(
+            accounts = listOf(TestFixtures.account(id = 1L, name = "DebtAcc", isCreditCard = true, balancePaise = Long.MAX_VALUE)),
+            transactions = emptyList(),
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = listOf(OwedEntity(id = 5L, personName = "Dan", amountPaise = 2L, direction = OwedDirection.I_OWE)),
+            selectedMonth = YearMonth.of(2026, 12),
+            todayDate = today,
+        )
+        assertTrue(minBoundaryNw.totalLiabilitiesNeedsReview)
+        assertTrue(minBoundaryNw.needsReview)
+
+        // Exact valid limit Long.MAX_VALUE must remain valid and exact
+        val exactValidNw = NetWorthCalculator.calculate(
+            accounts = listOf(TestFixtures.account(id = 1L, name = "ValidMax", balancePaise = Long.MAX_VALUE)),
+            transactions = emptyList(),
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = emptyList(),
+            selectedMonth = YearMonth.of(2026, 12),
+            todayDate = today,
+        )
+        assertFalse(exactValidNw.needsReview)
+        assertEquals(Long.MAX_VALUE, exactValidNw.cashTotalPaise)
+        assertEquals(Long.MAX_VALUE, exactValidNw.netWorthPaise)
+
+        // DashboardViewModel propagates needsReview and hides invalid trends/totals
+        val vm = DashboardViewModel(
+            dataSource = FakeDashboardDataSource(
+                accountsFlow = MutableStateFlow(overflowAccounts),
+                categoriesFlow = MutableStateFlow(emptyList()),
+                transactionsFlow = MutableStateFlow(
+                    listOf(
+                        TestFixtures.tx(id = 100L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = Long.MAX_VALUE, dateEpochDay = today.toEpochDay()),
+                        TestFixtures.tx(id = 101L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 2L, dateEpochDay = today.toEpochDay()),
+                    ),
+                ),
+                budgetsFlow = MutableStateFlow(emptyList()),
+                owedFlow = MutableStateFlow(crossPersonOwed),
+            ),
+            initialMonth = YearMonth.of(2026, 12),
+            todayProvider = { today },
+            computationDispatcher = dispatcher,
+        )
+        dispatcher.scheduler.advanceUntilIdle()
+        val ready = vm.uiState.value as DashboardUiState.Ready
+        assertTrue(ready.netWorthBreakdown.needsReview)
+        assertTrue(ready.spendingNeedsReview)
+        assertTrue(ready.savingsNeedsReview)
+        assertTrue(ready.spendingTrendUnavailable)
+        assertTrue(ready.dailySpendingSeries.isUnavailable)
     }
 }

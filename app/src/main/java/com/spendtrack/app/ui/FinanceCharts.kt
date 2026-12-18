@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.domain.checkedAddOrNull
 import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -52,6 +53,7 @@ data class DailySpendingSeries(
     val dailyAveragePaise: Long,
     val isCurrentMonth: Boolean,
     val isFutureMonth: Boolean,
+    val isUnavailable: Boolean = false,
 )
 
 fun computeDailySpendingSeries(
@@ -71,6 +73,7 @@ fun computeDailySpendingSeries(
             (6 downTo 0).map { lastDay.minusDays(it.toLong()) }
         }
     }
+    var overflowed = false
     val values: List<Long>
     if (dates.isEmpty()) {
         values = emptyList()
@@ -82,14 +85,29 @@ fun computeDailySpendingSeries(
             if (t.type != TransactionType.EXPENSE || t.isExcludedFromCalculations) continue
             val dayOffset = t.dateEpochDay - startEpoch
             if (dayOffset in 0 until numDays) {
-                bucketTotals[dayOffset.toInt()] += (t.mySharePaise ?: t.amountPaise)
+                val rawAmt = t.mySharePaise ?: t.amountPaise
+                if (rawAmt < 0L) {
+                    overflowed = true
+                } else {
+                    val next = checkedAddOrNull(bucketTotals[dayOffset.toInt()], rawAmt)
+                    if (next == null) overflowed = true else bucketTotals[dayOffset.toInt()] = next
+                }
             }
         }
-        values = bucketTotals.asList()
+        values = if (overflowed) emptyList() else bucketTotals.asList()
     }
-    val maxValue = max(values.maxOrNull() ?: 0L, 1L)
-    val totalPaise = values.sum()
-    val dailyAveragePaise = if (values.isNotEmpty() && totalPaise > 0L) {
+    var checkedTotal: Long? = 0L
+    if (!overflowed) {
+        for (v in values) {
+            checkedTotal = checkedTotal?.let { checkedAddOrNull(it, v) }
+        }
+    } else {
+        checkedTotal = null
+    }
+    val isUnavailable = overflowed || checkedTotal == null
+    val totalPaise = checkedTotal ?: 0L
+    val maxValue = if (isUnavailable) 1L else max(values.maxOrNull() ?: 0L, 1L)
+    val dailyAveragePaise = if (!isUnavailable && values.isNotEmpty() && totalPaise > 0L) {
         BigDecimal.valueOf(totalPaise)
             .divide(BigDecimal.valueOf(values.size.toLong()), 0, RoundingMode.HALF_UP)
             .longValueExact()
@@ -104,6 +122,7 @@ fun computeDailySpendingSeries(
         dailyAveragePaise = dailyAveragePaise,
         isCurrentMonth = isCurrentMonth,
         isFutureMonth = isFutureMonth,
+        isUnavailable = isUnavailable,
     )
 }
 
@@ -187,7 +206,13 @@ fun DailyTransactionBarChart(
                 }
             }
 
-            if (!isFutureMonth && values.any { it > 0L }) {
+            if (chartData.isUnavailable) {
+                Text(
+                    text = "Unavailable — daily totals exceed supported limits and require review.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            } else if (!isFutureMonth && values.any { it > 0L }) {
                 val activeReadoutIndex = selectedIndex?.takeIf { it in values.indices }
                 val displayAmount = if (activeReadoutIndex != null) values[activeReadoutIndex] else totalSpend
                 val displayDateChip = activeReadoutIndex?.let { dates.getOrNull(it)?.format(labelFormatter) }

@@ -3,6 +3,8 @@ package com.spendtrack.app.ui.charts
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.domain.checkedAddOrNull
+import com.spendtrack.app.domain.checkedSubOrNull
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.DayOfWeek
@@ -87,6 +89,7 @@ data class SpendingAnalyticsData(
     val incomeCategorySplits: List<CategorySplitItem>,
     val expenseColorAssignment: Map<Long, Int>,
     val incomeColorAssignment: Map<Long, Int>,
+    val analyticsUnavailable: Boolean = false,
 )
 
 data class CategoryDonutData(
@@ -98,6 +101,8 @@ data class CategoryDonutData(
     val expenseSplits: List<CategorySplitItem>,
     val incomeSplits: List<CategorySplitItem>,
     val compactPillLabel: String = headerTitle,
+    val expenseUnavailable: Boolean = false,
+    val incomeUnavailable: Boolean = false,
 )
 
 object SpendingChartsCalculator {
@@ -118,6 +123,13 @@ object SpendingChartsCalculator {
         var count: Int = 0,
         val name: String,
         val colorHex: String?,
+        var overflow: Boolean = false,
+    )
+
+    internal data class SplitBuildResult(
+        val splits: List<CategorySplitItem>,
+        val totalPaise: Long,
+        val isUnavailable: Boolean,
     )
 
     fun computeAnalytics(
@@ -164,6 +176,7 @@ object SpendingChartsCalculator {
         val periodExpenseTotals = LinkedHashMap<Long, CategoryTotalsAccumulator>()
         val periodIncomeTotals = LinkedHashMap<Long, CategoryTotalsAccumulator>()
         var lastWinIdx = -1
+        var anyOverflow = false
 
         for (tx in transactions) {
             if (tx.isExcludedFromCalculations ||
@@ -193,26 +206,57 @@ object SpendingChartsCalculator {
 
             when (tx.type) {
                 TransactionType.EXPENSE -> {
-                    val amt = (tx.mySharePaise ?: tx.amountPaise).coerceAtLeast(0L)
+                    val rawAmt = tx.mySharePaise ?: tx.amountPaise
+                    if (rawAmt == Long.MIN_VALUE || tx.amountPaise < 0L) {
+                        anyOverflow = true
+                        continue
+                    }
+                    val amt = rawAmt.coerceAtLeast(0L)
                     if (amt > 0L) {
                         val resolvedId = resolveCategoryId(tx.categoryId, categoryMap, isIncome = false)
                         accumulateResolvedCategoryTotal(tx.categoryId, resolvedId, categoryMap, isIncome = false, amount = amt, totals = periodExpenseTotals)
                         if (winIdx >= 0) {
-                            bucketExpSums[winIdx] += amt
+                            val nextSum = checkedAddOrNull(bucketExpSums[winIdx], amt)
+                            if (nextSum == null) {
+                                anyOverflow = true
+                            } else {
+                                bucketExpSums[winIdx] = nextSum
+                            }
                             val catMap = bucketExpByCat[winIdx]
-                            catMap[resolvedId] = (catMap[resolvedId] ?: 0L) + amt
+                            val nextCatSum = checkedAddOrNull(catMap[resolvedId] ?: 0L, amt)
+                            if (nextCatSum == null) {
+                                anyOverflow = true
+                            } else {
+                                catMap[resolvedId] = nextCatSum
+                            }
                         }
                     }
                 }
                 TransactionType.INCOME -> {
-                    if (tx.recordAsIncome && tx.amountPaise > 0L) {
-                        val amt = tx.amountPaise
-                        val resolvedId = resolveCategoryId(tx.categoryId, categoryMap, isIncome = true)
-                        accumulateResolvedCategoryTotal(tx.categoryId, resolvedId, categoryMap, isIncome = true, amount = amt, totals = periodIncomeTotals)
-                        if (winIdx >= 0) {
-                            bucketIncSums[winIdx] += amt
-                            val catMap = bucketIncByCat[winIdx]
-                            catMap[resolvedId] = (catMap[resolvedId] ?: 0L) + amt
+                    if (tx.recordAsIncome) {
+                        if (tx.amountPaise < 0L) {
+                            anyOverflow = true
+                            continue
+                        }
+                        if (tx.amountPaise > 0L) {
+                            val amt = tx.amountPaise
+                            val resolvedId = resolveCategoryId(tx.categoryId, categoryMap, isIncome = true)
+                            accumulateResolvedCategoryTotal(tx.categoryId, resolvedId, categoryMap, isIncome = true, amount = amt, totals = periodIncomeTotals)
+                            if (winIdx >= 0) {
+                                val nextSum = checkedAddOrNull(bucketIncSums[winIdx], amt)
+                                if (nextSum == null) {
+                                    anyOverflow = true
+                                } else {
+                                    bucketIncSums[winIdx] = nextSum
+                                }
+                                val catMap = bucketIncByCat[winIdx]
+                                val nextCatSum = checkedAddOrNull(catMap[resolvedId] ?: 0L, amt)
+                                if (nextCatSum == null) {
+                                    anyOverflow = true
+                                } else {
+                                    catMap[resolvedId] = nextCatSum
+                                }
+                            }
                         }
                     }
                 }
@@ -223,8 +267,10 @@ object SpendingChartsCalculator {
         val expenseColorAssignment = buildColorAssignment(periodExpenseTotals)
         val incomeColorAssignment = buildColorAssignment(periodIncomeTotals)
 
-        val expenseSplits = toSplitItems(periodExpenseTotals, expenseColorAssignment)
-        val incomeSplits = toSplitItems(periodIncomeTotals, incomeColorAssignment)
+        val expResult = toSplitItemsChecked(periodExpenseTotals, expenseColorAssignment)
+        val incResult = toSplitItemsChecked(periodIncomeTotals, incomeColorAssignment)
+        val expenseSplits = expResult.splits
+        val incomeSplits = incResult.splits
 
         val buckets = windows.mapIndexed { idx, window ->
             val expenseSegments = buildBucketSegments(
@@ -251,27 +297,47 @@ object SpendingChartsCalculator {
             )
         }
 
-        val totalExpense = buckets.sumOf { it.expensePaise }
+        var checkedTotalExp: Long? = 0L
+        var checkedTotalInc: Long? = 0L
+        for (b in buckets) {
+            checkedTotalExp = checkedTotalExp?.let { checkedAddOrNull(it, b.expensePaise) }
+            checkedTotalInc = checkedTotalInc?.let { checkedAddOrNull(it, b.incomePaise) }
+        }
+        val checkedNetCashflow = if (checkedTotalInc != null && checkedTotalExp != null) {
+            checkedSubOrNull(checkedTotalInc, checkedTotalExp)
+        } else null
+        val isUnavailable = anyOverflow ||
+            expResult.isUnavailable ||
+            incResult.isUnavailable ||
+            checkedTotalExp == null ||
+            checkedTotalInc == null ||
+            checkedNetCashflow == null
+
+        val totalExpense = checkedTotalExp ?: 0L
         val activeBucketCount = buckets.count { it.startEpochDay <= it.endEpochDay }.coerceAtLeast(1)
-        val avgExpense = if (buckets.isNotEmpty() && totalExpense > 0L) {
+        val avgExpense = if (!isUnavailable && buckets.isNotEmpty() && totalExpense > 0L) {
             BigDecimal.valueOf(totalExpense)
                 .divide(BigDecimal.valueOf(activeBucketCount.toLong()), 0, RoundingMode.HALF_UP)
                 .longValueExact()
         } else {
             0L
         }
-        val peakExpense = buckets.maxOfOrNull { it.expensePaise } ?: 0L
-        val totalIncome = buckets.sumOf { it.incomePaise }
-        val netCashflow = totalIncome - totalExpense
-        val savingsRatePercent = if (totalIncome > 0L) {
+        val peakExpense = if (isUnavailable) 0L else (buckets.maxOfOrNull { it.expensePaise } ?: 0L)
+        val totalIncome = checkedTotalInc ?: 0L
+        val netCashflow = checkedNetCashflow ?: 0L
+        val savingsRatePercent = if (!isUnavailable && totalIncome > 0L) {
             ((netCashflow.toDouble() / totalIncome.toDouble()) * 100.0).roundToInt()
         } else {
             null
         }
-        val maxCashflow = max(
-            buckets.maxOfOrNull { max(it.expensePaise, it.incomePaise) } ?: 0L,
-            1L,
-        )
+        val maxCashflow = if (isUnavailable) {
+            1L
+        } else {
+            max(
+                buckets.maxOfOrNull { max(it.expensePaise, it.incomePaise) } ?: 0L,
+                1L,
+            )
+        }
 
         return SpendingAnalyticsData(
             headerTitle = headerTitle,
@@ -286,10 +352,11 @@ object SpendingChartsCalculator {
             savingsRatePercent = savingsRatePercent,
             maxExpenseValue = max(peakExpense, 1L),
             maxCashflowValue = maxCashflow,
-            expenseCategorySplits = expenseSplits,
-            incomeCategorySplits = incomeSplits,
+            expenseCategorySplits = if (expResult.isUnavailable || isUnavailable) emptyList() else expenseSplits,
+            incomeCategorySplits = if (incResult.isUnavailable || isUnavailable) emptyList() else incomeSplits,
             expenseColorAssignment = expenseColorAssignment,
             incomeColorAssignment = incomeColorAssignment,
+            analyticsUnavailable = isUnavailable,
         )
     }
 
@@ -415,18 +482,20 @@ object SpendingChartsCalculator {
                 accumulateTransactionForCategoryTotals(tx, categoryMap, isIncome = true, totals = incomeTotals)
             }
         }
-        val expenseSplits = toSplitItems(expenseTotals, colorAssignment = null)
-        val incomeSplits = toSplitItems(incomeTotals, colorAssignment = null)
+        val expResult = toSplitItemsChecked(expenseTotals, colorAssignment = null)
+        val incResult = toSplitItemsChecked(incomeTotals, colorAssignment = null)
 
         return CategoryDonutData(
             headerTitle = headerTitle,
             startEpochDay = startEpoch,
             endEpochDay = endEpoch,
-            expenseTotalPaise = expenseSplits.sumOf { it.amountPaise },
-            incomeTotalPaise = incomeSplits.sumOf { it.amountPaise },
-            expenseSplits = expenseSplits,
-            incomeSplits = incomeSplits,
+            expenseTotalPaise = expResult.totalPaise,
+            incomeTotalPaise = incResult.totalPaise,
+            expenseSplits = expResult.splits,
+            incomeSplits = incResult.splits,
             compactPillLabel = compactPillLabel,
+            expenseUnavailable = expResult.isUnavailable,
+            incomeUnavailable = incResult.isUnavailable,
         )
     }
 
@@ -638,7 +707,12 @@ object SpendingChartsCalculator {
                 colorHex = resolvedCat?.colorHex,
             )
         }
-        acc.amountPaise += amount
+        val next = checkedAddOrNull(acc.amountPaise, amount)
+        if (next == null) {
+            acc.overflow = true
+        } else {
+            acc.amountPaise = next
+        }
         acc.count += 1
     }
 
@@ -655,11 +729,25 @@ object SpendingChartsCalculator {
         }
         if (!matchesType) return
 
-        val amount = if (isIncome) tx.amountPaise else (tx.mySharePaise ?: tx.amountPaise)
-        if (amount <= 0L) return
+        val rawAmount = if (isIncome) tx.amountPaise else (tx.mySharePaise ?: tx.amountPaise)
+        if (rawAmount == Long.MIN_VALUE || tx.amountPaise < 0L) {
+            val resolvedId = resolveCategoryId(tx.categoryId, categoryMap, isIncome)
+            val resolvedCat = categoryMap[tx.categoryId]
+            val fallbackName = if (isIncome) "Transfer" else "Other"
+            val acc = totals.getOrPut(resolvedId) {
+                CategoryTotalsAccumulator(
+                    name = resolvedCat?.name ?: fallbackName,
+                    colorHex = resolvedCat?.colorHex,
+                )
+            }
+            acc.overflow = true
+            acc.count += 1
+            return
+        }
+        if (rawAmount <= 0L) return
 
         val resolvedId = resolveCategoryId(tx.categoryId, categoryMap, isIncome)
-        accumulateResolvedCategoryTotal(tx.categoryId, resolvedId, categoryMap, isIncome, amount, totals)
+        accumulateResolvedCategoryTotal(tx.categoryId, resolvedId, categoryMap, isIncome, rawAmount, totals)
     }
 
     internal fun buildColorAssignment(totals: Map<Long, CategoryTotalsAccumulator>): Map<Long, Int> {
@@ -675,18 +763,30 @@ object SpendingChartsCalculator {
     internal fun toSplitItems(
         totals: Map<Long, CategoryTotalsAccumulator>,
         colorAssignment: Map<Long, Int>?,
-    ): List<CategorySplitItem> {
-        if (totals.isEmpty()) return emptyList()
+    ): List<CategorySplitItem> = toSplitItemsChecked(totals, colorAssignment).splits
+
+    internal fun toSplitItemsChecked(
+        totals: Map<Long, CategoryTotalsAccumulator>,
+        colorAssignment: Map<Long, Int>?,
+    ): SplitBuildResult {
+        if (totals.isEmpty()) return SplitBuildResult(emptyList(), 0L, isUnavailable = false)
+        if (totals.values.any { it.overflow }) {
+            return SplitBuildResult(emptyList(), 0L, isUnavailable = true)
+        }
         val positiveEntries = totals.entries
             .filter { it.value.amountPaise > 0L }
             .sortedWith(
                 compareByDescending<Map.Entry<Long, CategoryTotalsAccumulator>> { it.value.amountPaise }
                     .thenBy { it.value.name.lowercase(Locale.ROOT) },
             )
-        val total = positiveEntries.sumOf { it.value.amountPaise }
-        if (total <= 0L) return emptyList()
+        var total = 0L
+        for (entry in positiveEntries) {
+            total = checkedAddOrNull(total, entry.value.amountPaise)
+                ?: return SplitBuildResult(emptyList(), 0L, isUnavailable = true)
+        }
+        if (total <= 0L) return SplitBuildResult(emptyList(), 0L, isUnavailable = false)
 
-        return positiveEntries.mapIndexed { fallbackIdx, (catId, acc) ->
+        val items = positiveEntries.mapIndexed { fallbackIdx, (catId, acc) ->
             val pct = (acc.amountPaise.toDouble() / total.toDouble() * 100.0).toFloat()
             CategorySplitItem(
                 categoryId = catId,
@@ -699,6 +799,7 @@ object SpendingChartsCalculator {
                 colorHex = acc.colorHex,
             )
         }
+        return SplitBuildResult(items, total, isUnavailable = false)
     }
 
     private fun buildBucketSegments(

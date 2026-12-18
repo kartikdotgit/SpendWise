@@ -329,6 +329,8 @@ internal fun Spending(
         transactions,
         categories,
         accounts,
+        settlementAllocations,
+        owed,
         isLoading,
         today,
         amountsHidden,
@@ -338,6 +340,8 @@ internal fun Spending(
             transactions = transactions,
             categories = categories,
             accounts = accounts,
+            settlementAllocations = settlementAllocations,
+            owed = owed,
             isLoading = isLoading,
             today = today,
             amountsHidden = amountsHidden,
@@ -353,6 +357,8 @@ internal fun Spending(
                 isLoading = isLoading,
                 today = today,
                 amountsHidden = amountsHidden,
+                settlementAllocations = settlementAllocations,
+                owed = owed,
             )
         }
     } else {
@@ -365,6 +371,8 @@ internal fun Spending(
                 isLoading = isLoading,
                 today = today,
                 amountsHidden = amountsHidden,
+                settlementAllocations = settlementAllocations,
+                owed = owed,
             )
         }
         val asyncDerived by produceState(
@@ -381,6 +389,8 @@ internal fun Spending(
                         isLoading = isLoading,
                         today = today,
                         amountsHidden = amountsHidden,
+                        settlementAllocations = settlementAllocations,
+                        owed = owed,
                         isActive = { isActive },
                     )
                 }
@@ -403,13 +413,14 @@ internal fun Spending(
     val periodOptions = if (!showPeriodSheet) {
         emptyList()
     } else if (transactions.size <= 1_500) {
-        remember(unifiedState, transactions, categories, accounts, today) {
+        remember(unifiedState, transactions, categories, accounts, today, settlementAllocations, owed, presentation.walletEffects) {
             buildSpendingPeriodOptions(
                 filterState = unifiedState,
                 transactions = transactions,
                 categories = categories,
                 accounts = accounts,
                 today = today,
+                walletEffects = presentation.walletEffects,
             )
         }
     } else {
@@ -421,6 +432,9 @@ internal fun Spending(
             categories,
             accounts,
             today,
+            settlementAllocations,
+            owed,
+            presentation.walletEffects,
         ) {
             if (!showPeriodSheet) {
                 value = emptyList()
@@ -432,6 +446,7 @@ internal fun Spending(
                         categories = categories,
                         accounts = accounts,
                         today = today,
+                        walletEffects = presentation.walletEffects,
                     )
                 }
             }
@@ -526,6 +541,7 @@ internal fun Spending(
             categories = categories,
             linkedSettlementPersonName = linkedSettlementByTxId[detailTx.id],
             amountsHidden = amountsHidden,
+            walletEffect = presentation.walletEffects[detailTx.id],
             onEdit = { txToEdit ->
                 viewingTxId = null
                 onEdit(txToEdit)
@@ -739,6 +755,7 @@ internal fun Spending(
                     includeRoundOffs = activeIncludeRoundOffs,
                     onIncludeRoundOffsChange = { applyIncludeRoundOffs(it) },
                     showHeaderSubtitle = false,
+                    totalUnavailable = presentation.donutUnavailable,
                 ),
             )
         }
@@ -857,6 +874,7 @@ internal fun Spending(
                     isTransferOnly = presentation.summaryIsTransferOnly,
                     hasExcludedTransactions = presentation.summaryHasExcludedTransactions,
                     amountsHidden = amountsHidden,
+                    totalsUnavailable = presentation.summaryTotalsUnavailable,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
@@ -898,6 +916,7 @@ internal fun Spending(
                             bottom = if (txIdx < group.transactions.lastIndex) 3.dp else 0.dp,
                         ),
                         linkedOwedEntries = owedBySourceTxId[t.id].orEmpty(),
+                        walletEffect = presentation.walletEffects[t.id],
                     )
                 }
             }
@@ -913,6 +932,8 @@ private data class SpendingDerivationKey(
     val transactions: List<TransactionEntity>,
     val categories: List<CategoryEntity>,
     val accounts: List<AccountEntity>,
+    val settlementAllocations: List<SettlementAllocationEntity>,
+    val owed: List<OwedEntity>,
     val isLoading: Boolean,
     val today: LocalDate,
     val amountsHidden: Boolean,

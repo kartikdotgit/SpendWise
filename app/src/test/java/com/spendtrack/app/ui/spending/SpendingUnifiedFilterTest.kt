@@ -1,7 +1,11 @@
 package com.spendtrack.app.ui.spending
 
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.WalletEffect
 import com.spendtrack.app.testutil.TestFixtures
 import com.spendtrack.app.ui.charts.CategorySplitSide
 import com.spendtrack.app.ui.charts.SpendingChartPeriod
@@ -434,5 +438,190 @@ class SpendingUnifiedFilterTest {
             locale = Locale.ENGLISH,
         )
         assertTrue(steppedOpts.any { it.filter == steppedWeek && it.isSelected })
+    }
+
+    @Test
+    fun nonCashFilterSearchAndCounts_respectAuthoritativeWalletEffectProvenance() {
+        // 1: cash settlement allocation (affectedAccountBalance = true)
+        val cashAllocTx = TestFixtures.tx(
+            id = 501L,
+            accountId = 1L,
+            categoryId = 10L,
+            type = TransactionType.INCOME,
+            amountPaise = 500_00L,
+            description = "Settlement from Ava",
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = true,
+            affectsWalletBalance = true,
+            dateEpochDay = dec16,
+        )
+        // 2: explicit non-cash allocation (affectedAccountBalance = false) while keeping source accountId = 2L
+        val nonCashAllocTx = TestFixtures.tx(
+            id = 502L,
+            accountId = 2L,
+            categoryId = 10L,
+            type = TransactionType.EXPENSE,
+            amountPaise = 300_00L,
+            description = "Net settlement offset",
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = false,
+            affectsWalletBalance = false,
+            dateEpochDay = dec16,
+        )
+        // 3: conflicting allocations (true + false) -> AMBIGUOUS (must NOT classify as Non-cash or zero)
+        val conflictingTx = TestFixtures.tx(
+            id = 503L,
+            accountId = 1L,
+            categoryId = 10L,
+            type = TransactionType.INCOME,
+            amountPaise = 900_00L,
+            description = "Conflict settlement",
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = true,
+            affectsWalletBalance = true,
+            dateEpochDay = dec16,
+        )
+        // 4: legacy linked excluded tx without allocations -> AMBIGUOUS
+        val legacyUnresolvedTx = TestFixtures.tx(
+            id = 504L,
+            accountId = 1L,
+            categoryId = 10L,
+            type = TransactionType.INCOME,
+            amountPaise = 200_00L,
+            description = "Legacy linked adjustment",
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = false,
+            affectsWalletBalance = true,
+            originalExpenseId = 88L,
+            dateEpochDay = dec16,
+        )
+        // 5: cash tx whose old non-cash allocation was tombstoned -> resolves to CASH via remaining allocation
+        val tombstonedAllocTx = TestFixtures.tx(
+            id = 505L,
+            accountId = 3L,
+            categoryId = 10L,
+            type = TransactionType.INCOME,
+            amountPaise = 400_00L,
+            description = "Tombstoned offset settlement",
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = true,
+            affectsWalletBalance = true,
+            dateEpochDay = dec16,
+        )
+
+        val txs = listOf(cashAllocTx, nonCashAllocTx, conflictingTx, legacyUnresolvedTx, tombstonedAllocTx)
+        val initialAllocations = listOf(
+            SettlementAllocationEntity(id = 1L, settlementTransactionId = 501L, owedId = 10L, personName = "Ava", appliedPaise = 500_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = dec16, affectedAccountBalance = true),
+            SettlementAllocationEntity(id = 2L, settlementTransactionId = 502L, owedId = 11L, personName = "Bea", appliedPaise = 300_00L, direction = OwedDirection.I_OWE, dateEpochDay = dec16, affectedAccountBalance = false),
+            SettlementAllocationEntity(id = 3L, settlementTransactionId = 503L, owedId = 12L, personName = "Cy", appliedPaise = 450_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = dec16, affectedAccountBalance = true),
+            SettlementAllocationEntity(id = 4L, settlementTransactionId = 503L, owedId = 13L, personName = "Cy", appliedPaise = 450_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = dec16, affectedAccountBalance = false),
+            SettlementAllocationEntity(id = 5L, settlementTransactionId = 505L, owedId = 14L, personName = "Dan", appliedPaise = 400_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = dec16, affectedAccountBalance = false, deletedAt = 1_700_000_000L),
+            SettlementAllocationEntity(id = 6L, settlementTransactionId = 505L, owedId = 15L, personName = "Dan", appliedPaise = 400_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = dec16, affectedAccountBalance = true),
+        )
+        val baseState = SpendingFilterState(
+            kindMode = SpendingKindMode.ALL,
+            period = SpendingPeriodFilter.AllDates,
+            selectedAccountIds = setOf(NON_CASH_ACCOUNT_FILTER_ID),
+        )
+
+        val nonCashPres = deriveSpendingPresentation(
+            filterState = baseState,
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = initialAllocations,
+        )
+        assertEquals(WalletEffect.CASH, nonCashPres.walletEffects[501L])
+        assertEquals(WalletEffect.NON_CASH, nonCashPres.walletEffects[502L])
+        assertEquals(WalletEffect.AMBIGUOUS, nonCashPres.walletEffects[503L])
+        assertEquals(WalletEffect.AMBIGUOUS, nonCashPres.walletEffects[504L])
+        assertEquals(WalletEffect.CASH, nonCashPres.walletEffects[505L])
+        // Only nonCashAllocTx (502) matches Non-cash filter; AMBIGUOUS (503, 504) must NOT be treated as Non-cash
+        assertEquals(listOf(502L), nonCashPres.finalTransactions.map { it.id })
+        assertEquals(1, nonCashPres.accountMatchCounts[NON_CASH_ACCOUNT_FILTER_ID])
+        // Preserve account association on 502 independently of wallet movement
+        val accountTwoPres = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedAccountIds = setOf(2L)),
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = initialAllocations,
+        )
+        assertEquals(listOf(502L), accountTwoPres.finalTransactions.map { it.id })
+
+        // Search "Non-cash" matches NON_CASH only; "Review wallet" matches AMBIGUOUS only
+        val nonCashSearch = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedAccountIds = emptySet(), query = "Non-cash"),
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = initialAllocations,
+        )
+        assertEquals(listOf(502L), nonCashSearch.finalTransactions.map { it.id })
+
+        val ambiguousSearch = deriveSpendingPresentation(
+            filterState = baseState.copy(selectedAccountIds = emptySet(), query = "Review wallet"),
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = initialAllocations,
+        )
+        assertEquals(setOf(503L, 504L), ambiguousSearch.finalTransactions.map { it.id }.toSet())
+
+        // Allocation-only update on 501L (without mutating tx entity) changes counts & results immediately
+        val updatedAllocations = initialAllocations.map { row ->
+            if (row.id == 1L) row.copy(affectedAccountBalance = false) else row
+        }
+        val lateUpdatePres = deriveSpendingPresentation(
+            filterState = baseState,
+            transactions = txs.map { if (it.id == 501L) it.copy(keepInAccountBalance = false, affectsWalletBalance = false) else it },
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = updatedAllocations,
+        )
+        assertEquals(WalletEffect.NON_CASH, lateUpdatePres.walletEffects[501L])
+        // Allocation-only flip on 501 with tx keepInAccountBalance still true triggers AMBIGUOUS per contract
+        val allocOnlyPres = deriveSpendingPresentation(
+            filterState = baseState,
+            transactions = txs,
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = updatedAllocations,
+        )
+        assertEquals(WalletEffect.AMBIGUOUS, allocOnlyPres.walletEffects[501L])
+        assertEquals(listOf(502L), allocOnlyPres.finalTransactions.map { it.id })
+        // Absent-evidence resolving via newly added allocation-only row for 504L promotes 504 from AMBIGUOUS -> NON_CASH
+        val lateResolvedFor504 = deriveSpendingPresentation(
+            filterState = baseState,
+            transactions = txs.map { if (it.id == 504L) it.copy(originalExpenseId = null) else it },
+            categories = categories,
+            accounts = accounts,
+            today = today,
+            locale = Locale.ENGLISH,
+            settlementAllocations = initialAllocations + SettlementAllocationEntity(
+                id = 7L,
+                settlementTransactionId = 504L,
+                owedId = 16L,
+                personName = "Eva",
+                appliedPaise = 200_00L,
+                direction = OwedDirection.OWED_TO_ME,
+                dateEpochDay = dec16,
+                affectedAccountBalance = false,
+            ),
+        )
+        assertEquals(WalletEffect.NON_CASH, lateResolvedFor504.walletEffects[504L])
+        assertEquals(setOf(502L, 504L), lateResolvedFor504.finalTransactions.map { it.id }.toSet())
     }
 }

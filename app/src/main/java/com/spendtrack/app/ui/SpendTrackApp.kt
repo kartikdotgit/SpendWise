@@ -1092,6 +1092,8 @@ fun SpendTrackApp(
                                 owedEntries = owed,
                                 linkedSettlement = linkedSettlement,
                                 linkedSettlementAllocations = linkedAllocations,
+                                allTransactions = transactions,
+                                allSettlementAllocations = settlementAllocations,
                                 onUnlinkSettlement = { txId -> viewModel.unlinkTransactionFromSettlement(txId) },
                                 onSavedWithSettlementLink = { updatedTx, targetPersonId ->
                                     if (targetPersonId != null && !hasExistingLink) {
@@ -1353,6 +1355,8 @@ fun SpendTrackApp(
                                             categories = categories,
                                             accounts = accounts,
                                             isLoading = isSpendingLoading,
+                                            settlementAllocations = settlementAllocations,
+                                            owed = owed,
                                         ).finalTransactions.any { it.id == txId }
                                         if (!currentlyVisible) {
                                             spendingFilters.resetToAll()
@@ -1495,6 +1499,8 @@ fun SpendTrackApp(
                                 owedEntries = owed,
                                 initialLinkPersonId = editingDraftLinkPersonId,
                                 hasExplicitInitialLinkChoice = editingDraftHasExplicitLinkChoice,
+                                allTransactions = transactions,
+                                allSettlementAllocations = settlementAllocations,
                                 onSavedWithSettlementLink = { editedTx, linkPersonId ->
                                     viewModel.approveDraftWithEditedTransaction(draft.id, editedTx, linkPersonId)
                                     editingDraftLinkPersonId = null

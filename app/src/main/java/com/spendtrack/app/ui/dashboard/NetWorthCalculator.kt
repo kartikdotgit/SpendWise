@@ -16,10 +16,14 @@ import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.checkedAbsOrNull
+import com.spendtrack.app.domain.checkedAddOrNull
+import com.spendtrack.app.domain.checkedNegateOrNull
+import com.spendtrack.app.domain.checkedSubOrNull
+import com.spendtrack.app.domain.checkedSumOrNull
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Complete current & historical Net Worth calculation model backing both Dashboard & Breakdown screens. */
@@ -44,6 +48,16 @@ data class NetWorthBreakdown(
     val netWorthDeltaPaise: Long,
     val comparisonDate: LocalDate,
     val trend: MetricTrend,
+    val cashTotalNeedsReview: Boolean = false,
+    val activeFdNeedsReview: Boolean = false,
+    val owedToMeNeedsReview: Boolean = false,
+    val creditCardDuesNeedsReview: Boolean = false,
+    val loansNeedsReview: Boolean = false,
+    val iOweNeedsReview: Boolean = false,
+    val totalAssetsNeedsReview: Boolean = false,
+    val totalLiabilitiesNeedsReview: Boolean = false,
+    val previousNetWorthNeedsReview: Boolean = false,
+    val needsReview: Boolean = false,
 )
 
 object NetWorthCalculator {
@@ -73,19 +87,49 @@ object NetWorthCalculator {
      * Rolls current [accounts] back through transactions and FD principal locks/maturities strictly
      * after [compareCutoffEpoch] to estimate account balances at the end of that day.
      */
+    internal data class HistoricalAccountsResult(
+        val accounts: List<AccountEntity>,
+        val needsReview: Boolean,
+    )
+
+    internal data class HistoricalPersonSummariesResult(
+        val summaries: List<PersonLedgerSummary>,
+        val needsReview: Boolean,
+    )
+
+    internal data class LoansAtCutoffResult(
+        val loans: List<LoanEntity>,
+        val totalOutstandingPaise: Long,
+        val needsReview: Boolean,
+    )
+
     fun reconstructHistoricalAccounts(
         accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>,
         compareCutoffEpoch: Long,
         settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
         fixedDeposits: List<FixedDepositEntity> = emptyList(),
-    ): List<AccountEntity> {
+    ): List<AccountEntity> = reconstructHistoricalAccountsChecked(
+        accounts = accounts,
+        transactions = transactions,
+        compareCutoffEpoch = compareCutoffEpoch,
+        settlementAllocations = settlementAllocations,
+        fixedDeposits = fixedDeposits,
+    ).accounts
+
+    internal fun reconstructHistoricalAccountsChecked(
+        accounts: List<AccountEntity>,
+        transactions: List<TransactionEntity>,
+        compareCutoffEpoch: Long,
+        settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+        fixedDeposits: List<FixedDepositEntity> = emptyList(),
+    ): HistoricalAccountsResult {
         val effects = if (settlementAllocations.isEmpty()) emptyMap() else settlementAllocations.allocationEffectsByTransaction()
         val hasPostComparisonFds = fixedDeposits.any {
             (!it.isExisting && it.startDateEpochDay > compareCutoffEpoch) ||
                 (it.status == FixedDepositStatus.MATURED && it.maturityDateEpochDay > compareCutoffEpoch)
         }
-        if (accounts.isEmpty()) return accounts
+        if (accounts.isEmpty()) return HistoricalAccountsResult(accounts, needsReview = false)
 
         val indexByAccountId = HashMap<Long, Int>(accounts.size * 2)
         for (i in accounts.indices) {
@@ -94,42 +138,63 @@ object NetWorthCalculator {
         // Positive cashDelta follows non-credit-card sign (+exp, -inc, +transferOut, -transferIn); credit cards negate it.
         val cashSignDelta = LongArray(accounts.size)
         var anyPostComparisonTx = false
+        var overflowed = false
         for (tx in transactions) {
             if (tx.dateEpochDay <= compareCutoffEpoch || tx.walletEffect(effects[tx.id]) != WalletEffect.CASH) continue
             anyPostComparisonTx = true
             val srcIdx = indexByAccountId[tx.accountId]
             if (srcIdx != null) {
-                cashSignDelta[srcIdx] += when (tx.type) {
+                val delta = when (tx.type) {
                     TransactionType.EXPENSE -> tx.amountPaise
-                    TransactionType.INCOME -> -tx.amountPaise
+                    TransactionType.INCOME -> checkedNegateOrNull(tx.amountPaise)
                     TransactionType.TRANSFER -> tx.amountPaise
                 }
+                val next = delta?.let { checkedAddOrNull(cashSignDelta[srcIdx], it) }
+                if (next == null) overflowed = true else cashSignDelta[srcIdx] = next
             }
             if (tx.type == TransactionType.TRANSFER) {
                 val dstId = tx.destinationAccountId
                 val dstIdx = if (dstId != null) indexByAccountId[dstId] else null
                 if (dstIdx != null) {
-                    cashSignDelta[dstIdx] -= tx.amountPaise
+                    val next = checkedSubOrNull(cashSignDelta[dstIdx], tx.amountPaise)
+                    if (next == null) overflowed = true else cashSignDelta[dstIdx] = next
                 }
             }
         }
-        if (!anyPostComparisonTx && !hasPostComparisonFds) return accounts
+        if (!anyPostComparisonTx && !hasPostComparisonFds) {
+            return HistoricalAccountsResult(accounts, needsReview = overflowed)
+        }
 
-        return accounts.mapIndexed { idx, acc ->
-            var historicalBalance = acc.balancePaise + if (acc.isCreditCard) -cashSignDelta[idx] else cashSignDelta[idx]
+        val reconstructed = accounts.mapIndexed { idx, acc ->
+            val delta = if (acc.isCreditCard) {
+                checkedNegateOrNull(cashSignDelta[idx]) ?: run { overflowed = true; 0L }
+            } else {
+                cashSignDelta[idx]
+            }
+            var historicalBalance = checkedAddOrNull(acc.balancePaise, delta) ?: run {
+                overflowed = true
+                0L
+            }
             if (!acc.isCreditCard) {
                 for (fd in fixedDeposits) {
                     if (fd.linkedAccountId != acc.id) continue
                     if (!fd.isExisting && fd.startDateEpochDay > compareCutoffEpoch) {
-                        historicalBalance += fd.principalPaise
+                        historicalBalance = checkedAddOrNull(historicalBalance, fd.principalPaise) ?: run {
+                            overflowed = true
+                            0L
+                        }
                     }
                     if (fd.status == FixedDepositStatus.MATURED && fd.maturityDateEpochDay > compareCutoffEpoch) {
-                        historicalBalance -= fd.principalPaise
+                        historicalBalance = checkedSubOrNull(historicalBalance, fd.principalPaise) ?: run {
+                            overflowed = true
+                            0L
+                        }
                     }
                 }
             }
             acc.copy(balancePaise = historicalBalance)
         }
+        return HistoricalAccountsResult(reconstructed, needsReview = overflowed)
     }
 
     fun calculate(
@@ -146,10 +211,10 @@ object NetWorthCalculator {
     ): NetWorthBreakdown {
         val snapshotDate = resolveSnapshotDate(selectedMonth, todayDate)
         val snapshotCutoffEpoch = snapshotDate?.toEpochDay()
-        val snapshotAccounts = when {
-            snapshotCutoffEpoch == null -> accounts
-            snapshotAccountsOverride != null -> snapshotAccountsOverride
-            else -> reconstructHistoricalAccounts(
+        val snapshotAccountsResult = when {
+            snapshotCutoffEpoch == null -> HistoricalAccountsResult(accounts, needsReview = false)
+            snapshotAccountsOverride != null -> HistoricalAccountsResult(snapshotAccountsOverride, needsReview = false)
+            else -> reconstructHistoricalAccountsChecked(
                 accounts = accounts,
                 transactions = transactions,
                 compareCutoffEpoch = snapshotCutoffEpoch,
@@ -157,11 +222,14 @@ object NetWorthCalculator {
                 fixedDeposits = fixedDeposits,
             )
         }
+        val snapshotAccounts = snapshotAccountsResult.accounts
 
         val cashAccounts = snapshotAccounts
             .filterNot { it.isCreditCard }
             .sortedWith(compareByDescending<AccountEntity> { it.balancePaise }.thenBy { it.name.lowercase(Locale.ROOT) })
-        val cashTotalPaise = cashAccounts.sumOf { it.balancePaise }
+        val checkedCashTotal = checkedSumOrNull(cashAccounts) { it.balancePaise }
+        val cashTotalNeedsReview = snapshotAccountsResult.needsReview || checkedCashTotal == null
+        val cashTotalPaise = checkedCashTotal ?: 0L
 
         val activeFds = if (snapshotCutoffEpoch == null) {
             fixedDeposits
@@ -170,13 +238,18 @@ object NetWorthCalculator {
         } else {
             reconstructActiveFixedDepositsAtCutoff(fixedDeposits, snapshotCutoffEpoch)
         }
-        val activeFdPrincipalPaise = activeFds.sumOf { it.principalPaise }
+        val checkedFdTotal = checkedSumOrNull(activeFds) { it.principalPaise }
+        val activeFdNeedsReview = checkedFdTotal == null
+        val activeFdPrincipalPaise = checkedFdTotal ?: 0L
 
         val livePersonSummaries = PersonalLedgerCalculator.forDisplay(owed, settlementAllocations, transactions)
-        val personSummaries = if (snapshotCutoffEpoch == null) {
-            livePersonSummaries
+        val personSummaryResult = if (snapshotCutoffEpoch == null) {
+            HistoricalPersonSummariesResult(
+                summaries = livePersonSummaries,
+                needsReview = livePersonSummaries.any { it.needsReview },
+            )
         } else {
-            reconstructPersonSummariesAtCutoff(
+            reconstructPersonSummariesAtCutoffChecked(
                 liveSummaries = livePersonSummaries,
                 transactions = transactions,
                 owed = owed,
@@ -184,74 +257,156 @@ object NetWorthCalculator {
                 cutoffEpoch = snapshotCutoffEpoch,
             )
         }
-        val owedToMePeople = personSummaries.filter { it.netDirection == OwedDirection.OWED_TO_ME && it.netAmountPaise > 0L }
-        val iOwePeople = personSummaries.filter { it.netDirection == OwedDirection.I_OWE && it.netAmountPaise > 0L }
-        val owedToMeTotalPaise = owedToMePeople.sumOf { it.netAmountPaise }
-        val iOweTotalPaise = iOwePeople.sumOf { it.netAmountPaise }
-        val netOwedPaise = owedToMeTotalPaise - iOweTotalPaise
+        val personSummaries = personSummaryResult.summaries
+        val reviewSummaries = personSummaries.filter { it.needsReview }
+        val owedToMePeople = personSummaries.filter { !it.needsReview && it.netDirection == OwedDirection.OWED_TO_ME && it.netAmountPaise > 0L }
+        val iOwePeople = personSummaries.filter { !it.needsReview && it.netDirection == OwedDirection.I_OWE && it.netAmountPaise > 0L }
+        val checkedOwedToMeTotal = checkedSumOrNull(owedToMePeople) { it.netAmountPaise }
+        val checkedIOweTotal = checkedSumOrNull(iOwePeople) { it.netAmountPaise }
+        val reviewTouchesOwedToMe = reviewSummaries.any { summary ->
+            summary.entries.isEmpty() || summary.entries.any { it.direction == OwedDirection.OWED_TO_ME }
+        }
+        val reviewTouchesIOwe = reviewSummaries.any { summary ->
+            summary.entries.isEmpty() || summary.entries.any { it.direction == OwedDirection.I_OWE }
+        }
+        val owedToMeNeedsReview = checkedOwedToMeTotal == null || reviewTouchesOwedToMe
+        val iOweNeedsReview = checkedIOweTotal == null || reviewTouchesIOwe
+        val owedToMeTotalPaise = if (owedToMeNeedsReview) 0L else checkedOwedToMeTotal
+        val iOweTotalPaise = if (iOweNeedsReview) 0L else checkedIOweTotal
+        val anyOwedNeedsReview = personSummaryResult.needsReview || owedToMeNeedsReview || iOweNeedsReview
 
         val creditCards = snapshotAccounts
             .filter { it.isCreditCard }
             .sortedWith(compareByDescending<AccountEntity> { it.balancePaise }.thenBy { it.name.lowercase(Locale.ROOT) })
-        val creditCardDuesPaise = creditCards.sumOf { it.balancePaise.coerceAtLeast(0L) }
+        val checkedCardDues = checkedSumOrNull(creditCards) { it.balancePaise.coerceAtLeast(0L) }
+        val creditCardDuesNeedsReview = snapshotAccountsResult.needsReview || checkedCardDues == null
+        val creditCardDuesPaise = checkedCardDues ?: 0L
 
         val rawIncludedLoans = loans.filter { it.includeInNetWorth }
         val excludedLoans = loans
             .filterNot { it.includeInNetWorth }
             .sortedByDescending { it.currentOutstandingPaise }
-        val (includedLoans, loansOutstandingPaise) = if (snapshotCutoffEpoch == null) {
+        val loansResult = if (snapshotCutoffEpoch == null) {
             val sorted = rawIncludedLoans.sortedByDescending { it.currentOutstandingPaise }
-            sorted to sorted.sumOf { it.currentOutstandingPaise }
+            val checkedTotal = checkedSumOrNull(sorted) { it.currentOutstandingPaise }
+            LoansAtCutoffResult(sorted, checkedTotal ?: 0L, needsReview = checkedTotal == null)
         } else {
-            reconstructLoansAtCutoff(rawIncludedLoans, transactions, snapshotCutoffEpoch)
+            reconstructLoansAtCutoffChecked(rawIncludedLoans, transactions, snapshotCutoffEpoch)
         }
+        val includedLoans = loansResult.loans
+        val loansNeedsReview = loansResult.needsReview
+        val loansOutstandingPaise = loansResult.totalOutstandingPaise
 
-        val totalAssetsPaise = cashTotalPaise + activeFdPrincipalPaise + owedToMeTotalPaise
-        val totalLiabilitiesPaise = creditCardDuesPaise + loansOutstandingPaise + iOweTotalPaise
-        val netWorthPaise = cashTotalPaise + activeFdPrincipalPaise + netOwedPaise - creditCardDuesPaise - loansOutstandingPaise
+        val checkedAssets = if (cashTotalNeedsReview || activeFdNeedsReview || owedToMeNeedsReview) {
+            null
+        } else {
+            checkedAddOrNull(cashTotalPaise, activeFdPrincipalPaise)?.let { checkedAddOrNull(it, owedToMeTotalPaise) }
+        }
+        val totalAssetsNeedsReview = checkedAssets == null
+        val totalAssetsPaise = checkedAssets ?: 0L
+
+        val checkedLiabilities = if (creditCardDuesNeedsReview || loansNeedsReview || iOweNeedsReview) {
+            null
+        } else {
+            checkedAddOrNull(creditCardDuesPaise, loansOutstandingPaise)?.let { checkedAddOrNull(it, iOweTotalPaise) }
+        }
+        val totalLiabilitiesNeedsReview = checkedLiabilities == null
+        val totalLiabilitiesPaise = checkedLiabilities ?: 0L
+
+        val checkedNetWorth = if (totalAssetsNeedsReview || totalLiabilitiesNeedsReview || anyOwedNeedsReview) {
+            null
+        } else {
+            checkedSubOrNull(totalAssetsPaise, totalLiabilitiesPaise)
+        }
+        val overallNeedsReview = totalAssetsNeedsReview || totalLiabilitiesNeedsReview || anyOwedNeedsReview || checkedNetWorth == null
+        val netWorthPaise = checkedNetWorth ?: 0L
 
         val comparisonDate = resolveComparisonDate(selectedMonth, todayDate)
         val compareCutoffEpoch = comparisonDate.toEpochDay()
-        val historicalAccounts = historicalAccountsOverride
-            ?: reconstructHistoricalAccounts(
+        val historicalResult = if (historicalAccountsOverride != null) {
+            HistoricalAccountsResult(historicalAccountsOverride, needsReview = false)
+        } else {
+            reconstructHistoricalAccountsChecked(
                 accounts = accounts,
                 transactions = transactions,
                 compareCutoffEpoch = compareCutoffEpoch,
                 settlementAllocations = settlementAllocations,
                 fixedDeposits = fixedDeposits,
             )
+        }
+        val historicalAccounts = historicalResult.accounts
 
-        val prevCashPaise = historicalAccounts.filterNot { it.isCreditCard }.sumOf { it.balancePaise }
-        val prevCardDuesPaise = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
+        val checkedPrevCash = checkedSumOrNull(historicalAccounts.filterNot { it.isCreditCard }) { it.balancePaise }
+        val checkedPrevCardDues = checkedSumOrNull(historicalAccounts.filter { it.isCreditCard }) { it.balancePaise.coerceAtLeast(0L) }
+        val prevLoansResult = reconstructLoansAtCutoffChecked(rawIncludedLoans, transactions, compareCutoffEpoch)
+        val checkedLiveNetOwed = if (livePersonSummaries.any { it.needsReview }) {
+            null
+        } else {
+            var sum = 0L
+            var ok = true
+            for (item in livePersonSummaries) {
+                val next = checkedAddOrNull(sum, item.netSignedPaise)
+                if (next == null) {
+                    ok = false
+                    break
+                }
+                sum = next
+            }
+            if (ok) sum else null
+        }
+        val checkedPrevOwed = checkedLiveNetOwed?.let { liveNet ->
+            reconstructNetOwedAtCutoffOrNull(
+                liveNetOwedPaise = liveNet,
+                transactions = transactions,
+                owed = owed,
+                settlementAllocations = settlementAllocations,
+                cutoffEpoch = compareCutoffEpoch,
+            )
+        }
+        val checkedPrevFd = checkedSumOrNull(reconstructActiveFixedDepositsAtCutoff(fixedDeposits, compareCutoffEpoch)) {
+            it.principalPaise
+        }?.coerceAtLeast(0L)
 
-        val (_, prevLoansPaise) = reconstructLoansAtCutoff(rawIncludedLoans, transactions, compareCutoffEpoch)
+        val checkedPrevNetWorth = if (
+            historicalResult.needsReview ||
+            checkedPrevCash == null ||
+            checkedPrevCardDues == null ||
+            prevLoansResult.needsReview ||
+            checkedPrevOwed == null ||
+            checkedPrevFd == null
+        ) {
+            null
+        } else {
+            checkedAddOrNull(checkedPrevCash, checkedPrevFd)
+                ?.let { checkedAddOrNull(it, checkedPrevOwed) }
+                ?.let { checkedSubOrNull(it, checkedPrevCardDues) }
+                ?.let { checkedSubOrNull(it, prevLoansResult.totalOutstandingPaise) }
+        }
+        val checkedDelta = if (!overallNeedsReview && checkedPrevNetWorth != null) {
+            checkedSubOrNull(netWorthPaise, checkedPrevNetWorth)
+        } else {
+            null
+        }
+        val absPrev = checkedPrevNetWorth?.let { checkedAbsOrNull(it) }
+        val absDelta = checkedDelta?.let { checkedAbsOrNull(it) }
+        val previousNetWorthNeedsReview = checkedPrevNetWorth == null || absPrev == null ||
+            (!overallNeedsReview && (checkedDelta == null || absDelta == null))
+        val prevNetWorthPaise = checkedPrevNetWorth ?: 0L
+        val netWorthDeltaPaise = checkedDelta ?: 0L
 
-        val liveNetOwedPaise = livePersonSummaries.sumOf { it.netSignedPaise }
-        val prevOwedPaise = reconstructNetOwedAtCutoff(
-            liveNetOwedPaise = liveNetOwedPaise,
-            transactions = transactions,
-            owed = owed,
-            settlementAllocations = settlementAllocations,
-            cutoffEpoch = compareCutoffEpoch,
-        )
-
-        val prevFdPrincipalPaise = reconstructActiveFixedDepositsAtCutoff(fixedDeposits, compareCutoffEpoch)
-            .sumOf { it.principalPaise }
-            .coerceAtLeast(0L)
-        val prevNetWorthPaise = prevCashPaise + prevFdPrincipalPaise + prevOwedPaise - prevCardDuesPaise - prevLoansPaise
-        val netWorthDeltaPaise = netWorthPaise - prevNetWorthPaise
-
-        val trendPct = if (prevNetWorthPaise == 0L) {
+        val trendPct = if (previousNetWorthNeedsReview || overallNeedsReview || absDelta == null) {
+            0
+        } else if (prevNetWorthPaise == 0L) {
             if (netWorthPaise == 0L) 0 else 100
         } else {
-            ((abs(netWorthDeltaPaise).toDouble() / abs(prevNetWorthPaise).toDouble()) * 100.0)
+            ((absDelta.toDouble() / absPrev.toDouble()) * 100.0)
                 .roundToInt()
                 .coerceAtMost(999)
         }
         val trend = MetricTrend(
-            isPositive = netWorthPaise >= prevNetWorthPaise,
-            isUp = netWorthPaise >= prevNetWorthPaise,
-            percentage = trendPct
+            isPositive = !overallNeedsReview && !previousNetWorthNeedsReview && netWorthPaise >= prevNetWorthPaise,
+            isUp = !overallNeedsReview && !previousNetWorthNeedsReview && netWorthPaise >= prevNetWorthPaise,
+            percentage = trendPct,
         )
 
         return NetWorthBreakdown(
@@ -275,6 +430,16 @@ object NetWorthCalculator {
             netWorthDeltaPaise = netWorthDeltaPaise,
             comparisonDate = comparisonDate,
             trend = trend,
+            cashTotalNeedsReview = cashTotalNeedsReview,
+            activeFdNeedsReview = activeFdNeedsReview,
+            owedToMeNeedsReview = owedToMeNeedsReview,
+            creditCardDuesNeedsReview = creditCardDuesNeedsReview,
+            loansNeedsReview = loansNeedsReview,
+            iOweNeedsReview = iOweNeedsReview,
+            totalAssetsNeedsReview = totalAssetsNeedsReview,
+            totalLiabilitiesNeedsReview = totalLiabilitiesNeedsReview,
+            previousNetWorthNeedsReview = previousNetWorthNeedsReview,
+            needsReview = overallNeedsReview,
         )
     }
 
@@ -290,31 +455,52 @@ object NetWorthCalculator {
         }
         .sortedByDescending { it.principalPaise }
 
-    private fun reconstructLoansAtCutoff(
+    private fun reconstructLoansAtCutoffChecked(
         rawIncludedLoans: List<LoanEntity>,
         transactions: List<TransactionEntity>,
         cutoffEpoch: Long,
-    ): Pair<List<LoanEntity>, Long> {
+    ): LoansAtCutoffResult {
         val includedIds = rawIncludedLoans.mapTo(HashSet()) { it.id }
         val postRepaidByLoan = HashMap<Long, Long>()
         var unattributedRepaid = 0L
+        var overflowed = false
         for (tx in transactions) {
             if (tx.dateEpochDay > cutoffEpoch && tx.isLoanRepayment) {
                 val loanId = tx.originalExpenseId
                 if (loanId == null) {
-                    unattributedRepaid += tx.amountPaise
+                    val next = checkedAddOrNull(unattributedRepaid, tx.amountPaise)
+                    if (next == null) overflowed = true else unattributedRepaid = next
                 } else if (loanId in includedIds) {
-                    postRepaidByLoan[loanId] = (postRepaidByLoan[loanId] ?: 0L) + tx.amountPaise
+                    val next = checkedAddOrNull(postRepaidByLoan[loanId] ?: 0L, tx.amountPaise)
+                    if (next == null) overflowed = true else postRepaidByLoan[loanId] = next
                 }
             }
         }
         val adjustedLoans = rawIncludedLoans
             .map { loan ->
                 val repaidAfter = postRepaidByLoan[loan.id] ?: 0L
-                if (repaidAfter == 0L) loan else loan.copy(currentOutstandingPaise = loan.currentOutstandingPaise + repaidAfter)
+                if (repaidAfter == 0L) {
+                    loan
+                } else {
+                    val adjustedOutstanding = checkedAddOrNull(loan.currentOutstandingPaise, repaidAfter)
+                    if (adjustedOutstanding == null) {
+                        overflowed = true
+                        loan
+                    } else {
+                        loan.copy(currentOutstandingPaise = adjustedOutstanding)
+                    }
+                }
             }
             .sortedByDescending { it.currentOutstandingPaise }
-        return adjustedLoans to (adjustedLoans.sumOf { it.currentOutstandingPaise } + unattributedRepaid)
+        val checkedSum = if (overflowed) null else {
+            checkedSumOrNull(adjustedLoans) { it.currentOutstandingPaise }
+                ?.let { checkedAddOrNull(it, unattributedRepaid) }
+        }
+        return LoansAtCutoffResult(
+            loans = adjustedLoans,
+            totalOutstandingPaise = checkedSum ?: 0L,
+            needsReview = overflowed || checkedSum == null,
+        )
     }
 
     private fun collectNeededOriginTxIds(owed: List<OwedEntity>): Set<Long> {
@@ -345,13 +531,13 @@ object NetWorthCalculator {
         }
     }
 
-    private fun reconstructNetOwedAtCutoff(
+    private fun reconstructNetOwedAtCutoffOrNull(
         liveNetOwedPaise: Long,
         transactions: List<TransactionEntity>,
         owed: List<OwedEntity>,
         settlementAllocations: List<SettlementAllocationEntity>,
         cutoffEpoch: Long,
-    ): Long {
+    ): Long? {
         val allocatedTxIds = if (settlementAllocations.isEmpty()) {
             emptySet()
         } else {
@@ -371,11 +557,12 @@ object NetWorthCalculator {
                 !tx.isExcludedFromCalculations &&
                 tx.id !in allocatedTxIds
             ) {
-                sharedOwedCreatedAfterCutoff += estimateNetOwedCreatedBySharedExpense(tx)
+                val est = estimateNetOwedCreatedBySharedExpenseOrNull(tx) ?: return null
+                sharedOwedCreatedAfterCutoff = checkedAddOrNull(sharedOwedCreatedAfterCutoff, est) ?: return null
             }
         }
         val originTxMap = originTxById ?: emptyMap()
-        val carryOverOwedCreatedAfterCutoff = owed.sumOf { entry ->
+        val carryOverOwedCreatedAfterCutoff = checkedSumOrNull(owed) { entry ->
             val srcId = carryOrigin(entry, originTxMap, allocatedTxIds)
             if (srcId == null) {
                 0L
@@ -387,44 +574,46 @@ object NetWorthCalculator {
                     val createdPaise = if (entry.originalAmountPaise > 0L) {
                         entry.originalAmountPaise
                     } else {
-                        entry.amountPaise + entry.repaidAmountPaise
+                        checkedAddOrNull(entry.amountPaise, entry.repaidAmountPaise) ?: return null
                     }
                     when (entry.direction) {
                         OwedDirection.OWED_TO_ME -> createdPaise
-                        OwedDirection.I_OWE -> -createdPaise
+                        OwedDirection.I_OWE -> checkedNegateOrNull(createdPaise) ?: return null
                     }
                 }
             }
-        }
-        val allocatedSettlementsAfterCutoff = settlementAllocations.sumOf { alloc ->
+        } ?: return null
+        val allocatedSettlementsAfterCutoff = checkedSumOrNull(settlementAllocations) { alloc ->
             if (alloc.dateEpochDay <= cutoffEpoch) {
                 0L
             } else when (alloc.direction) {
                 OwedDirection.OWED_TO_ME -> alloc.appliedPaise
-                OwedDirection.I_OWE -> -alloc.appliedPaise
+                OwedDirection.I_OWE -> checkedNegateOrNull(alloc.appliedPaise) ?: return null
             }
-        }
-        val legacyLinkedSettlementsAfterCutoff = owed.sumOf { entry ->
+        } ?: return null
+        val legacyLinkedSettlementsAfterCutoff = checkedSumOrNull(owed) { entry ->
             val linkedTxId = entry.linkedTransactionId
             if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds ||
                 PersonalLedgerCalculator.isPrincipal(entry, originTxMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) {
                 0L
             } else when (entry.direction) {
                 OwedDirection.OWED_TO_ME -> entry.amountPaise
-                OwedDirection.I_OWE -> -entry.amountPaise
+                OwedDirection.I_OWE -> checkedNegateOrNull(entry.amountPaise) ?: return null
             }
-        }
-        return liveNetOwedPaise - sharedOwedCreatedAfterCutoff - carryOverOwedCreatedAfterCutoff +
-            allocatedSettlementsAfterCutoff + legacyLinkedSettlementsAfterCutoff
+        } ?: return null
+        return checkedSubOrNull(liveNetOwedPaise, sharedOwedCreatedAfterCutoff)
+            ?.let { checkedSubOrNull(it, carryOverOwedCreatedAfterCutoff) }
+            ?.let { checkedAddOrNull(it, allocatedSettlementsAfterCutoff) }
+            ?.let { checkedAddOrNull(it, legacyLinkedSettlementsAfterCutoff) }
     }
 
-    private fun reconstructPersonSummariesAtCutoff(
+    private fun reconstructPersonSummariesAtCutoffChecked(
         liveSummaries: List<PersonLedgerSummary>,
         transactions: List<TransactionEntity>,
         owed: List<OwedEntity>,
         settlementAllocations: List<SettlementAllocationEntity>,
         cutoffEpoch: Long,
-    ): List<PersonLedgerSummary> {
+    ): HistoricalPersonSummariesResult {
         val allocatedTxIds = if (settlementAllocations.isEmpty()) {
             emptySet()
         } else {
@@ -433,6 +622,7 @@ object NetWorthCalculator {
         val neededOriginTxIds = collectNeededOriginTxIds(owed)
         val originTxById = if (neededOriginTxIds.isEmpty()) null else HashMap<Long, TransactionEntity>(neededOriginTxIds.size * 2)
         val deltaByKey = HashMap<String, Long>()
+        val overflowKeys = HashSet<String>()
         val displayNameByKey = HashMap<String, String>()
 
         fun addDelta(rawName: String, delta: Long) {
@@ -441,7 +631,9 @@ object NetWorthCalculator {
             val key = PersonalLedgerCalculator.normalizePersonKey(clean)
             if (key.isBlank()) return
             displayNameByKey.putIfAbsent(key, clean)
-            deltaByKey[key] = (deltaByKey[key] ?: 0L) + delta
+            if (key in overflowKeys) return
+            val next = checkedAddOrNull(deltaByKey[key] ?: 0L, delta)
+            if (next == null) overflowKeys += key else deltaByKey[key] = next
         }
 
         for (tx in transactions) {
@@ -455,7 +647,13 @@ object NetWorthCalculator {
                 tx.id in allocatedTxIds
             ) continue
             addSharedExpensePersonDeltas(tx) { personName, createdDelta ->
-                addDelta(personName, -createdDelta)
+                val neg = checkedNegateOrNull(createdDelta)
+                if (neg == null) {
+                    val key = PersonalLedgerCalculator.normalizePersonKey(personName)
+                    if (key.isNotBlank()) overflowKeys += key
+                } else {
+                    addDelta(personName, neg)
+                }
             }
         }
         val originTxMap = originTxById ?: emptyMap()
@@ -463,14 +661,42 @@ object NetWorthCalculator {
             val srcId = carryOrigin(entry, originTxMap, allocatedTxIds) ?: continue
             val effectiveEpoch = originTxMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
             if (effectiveEpoch <= cutoffEpoch) continue
-            val createdPaise = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise + entry.repaidAmountPaise
-            val createdDelta = if (entry.direction == OwedDirection.OWED_TO_ME) createdPaise else -createdPaise
-            addDelta(entry.personName, -createdDelta)
+            val createdPaise = if (entry.originalAmountPaise > 0L) {
+                entry.originalAmountPaise
+            } else {
+                checkedAddOrNull(entry.amountPaise, entry.repaidAmountPaise)
+                    ?: run {
+                        val key = PersonalLedgerCalculator.normalizePersonKey(entry.personName)
+                        if (key.isNotBlank()) overflowKeys += key
+                        continue
+                    }
+            }
+            val createdDelta = if (entry.direction == OwedDirection.OWED_TO_ME) createdPaise else {
+                checkedNegateOrNull(createdPaise) ?: run {
+                    val key = PersonalLedgerCalculator.normalizePersonKey(entry.personName)
+                    if (key.isNotBlank()) overflowKeys += key
+                    continue
+                }
+            }
+            val neg = checkedNegateOrNull(createdDelta)
+            if (neg == null) {
+                val key = PersonalLedgerCalculator.normalizePersonKey(entry.personName)
+                if (key.isNotBlank()) overflowKeys += key
+            } else {
+                addDelta(entry.personName, neg)
+            }
         }
         val owedById = if (settlementAllocations.isEmpty()) emptyMap() else owed.associateBy { it.id }
         for (alloc in settlementAllocations) {
             if (alloc.dateEpochDay <= cutoffEpoch) continue
-            val settledDelta = if (alloc.direction == OwedDirection.OWED_TO_ME) alloc.appliedPaise else -alloc.appliedPaise
+            val settledDelta = if (alloc.direction == OwedDirection.OWED_TO_ME) alloc.appliedPaise else {
+                checkedNegateOrNull(alloc.appliedPaise) ?: run {
+                    val counterpartyName = owedById[alloc.owedId]?.personName?.takeIf { it.isNotBlank() } ?: alloc.personName
+                    val key = PersonalLedgerCalculator.normalizePersonKey(counterpartyName)
+                    if (key.isNotBlank()) overflowKeys += key
+                    continue
+                }
+            }
             val counterpartyName = owedById[alloc.owedId]?.personName?.takeIf { it.isNotBlank() } ?: alloc.personName
             addDelta(counterpartyName, settledDelta)
         }
@@ -478,7 +704,13 @@ object NetWorthCalculator {
             val linkedTxId = entry.linkedTransactionId
             if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds ||
                 PersonalLedgerCalculator.isPrincipal(entry, originTxMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) continue
-            val settledDelta = if (entry.direction == OwedDirection.OWED_TO_ME) entry.amountPaise else -entry.amountPaise
+            val settledDelta = if (entry.direction == OwedDirection.OWED_TO_ME) entry.amountPaise else {
+                checkedNegateOrNull(entry.amountPaise) ?: run {
+                    val key = PersonalLedgerCalculator.normalizePersonKey(entry.personName)
+                    if (key.isNotBlank()) overflowKeys += key
+                    continue
+                }
+            }
             addDelta(entry.personName, settledDelta)
         }
 
@@ -486,38 +718,70 @@ object NetWorthCalculator {
         val allKeys = LinkedHashSet<String>().apply {
             addAll(liveByKey.keys)
             addAll(deltaByKey.keys)
+            addAll(overflowKeys)
         }
-        return allKeys.map { key ->
+        var anyNeedsReview = false
+        val mapped = allKeys.map { key ->
             val live = liveByKey[key]
-            val historicalNet = (live?.netSignedPaise ?: 0L) + (deltaByKey[key] ?: 0L)
-            val direction = when {
-                historicalNet > 0L -> OwedDirection.OWED_TO_ME
-                historicalNet < 0L -> OwedDirection.I_OWE
-                else -> null
-            }
-            if (live != null) {
-                live.copy(
-                    netSignedPaise = historicalNet,
-                    netDirection = direction,
-                    netAmountPaise = abs(historicalNet),
-                )
+            if (live?.needsReview == true || key in overflowKeys) {
+                anyNeedsReview = true
+                live?.copy(netSignedPaise = 0L, netDirection = null, netAmountPaise = 0L, needsReview = true)
+                    ?: PersonLedgerSummary(
+                        normalizedName = key,
+                        displayName = displayNameByKey[key] ?: "Unknown",
+                        netSignedPaise = 0L,
+                        netDirection = null,
+                        netAmountPaise = 0L,
+                        entries = emptyList(),
+                        pendingEntryCount = 0,
+                        settledEntryCount = 0,
+                        needsReview = true,
+                    )
             } else {
-                PersonLedgerSummary(
-                    normalizedName = key,
-                    displayName = displayNameByKey[key] ?: "Unknown",
-                    netSignedPaise = historicalNet,
-                    netDirection = direction,
-                    netAmountPaise = abs(historicalNet),
-                    entries = emptyList(),
-                    pendingEntryCount = 0,
-                    settledEntryCount = 0,
-                )
+                val historicalNet = checkedAddOrNull(live?.netSignedPaise ?: 0L, deltaByKey[key] ?: 0L)
+                val absHist = historicalNet?.let { checkedAbsOrNull(it) }
+                if (historicalNet == null || absHist == null) {
+                    anyNeedsReview = true
+                    live?.copy(netSignedPaise = 0L, netDirection = null, netAmountPaise = 0L, needsReview = true)
+                        ?: PersonLedgerSummary(
+                            normalizedName = key,
+                            displayName = displayNameByKey[key] ?: "Unknown",
+                            netSignedPaise = 0L,
+                            netDirection = null,
+                            netAmountPaise = 0L,
+                            entries = emptyList(),
+                            pendingEntryCount = 0,
+                            settledEntryCount = 0,
+                            needsReview = true,
+                        )
+                } else {
+                    val direction = when {
+                        historicalNet > 0L -> OwedDirection.OWED_TO_ME
+                        historicalNet < 0L -> OwedDirection.I_OWE
+                        else -> null
+                    }
+                    live?.copy(
+                        netSignedPaise = historicalNet,
+                        netDirection = direction,
+                        netAmountPaise = absHist,
+                    ) ?: PersonLedgerSummary(
+                        normalizedName = key,
+                        displayName = displayNameByKey[key] ?: "Unknown",
+                        netSignedPaise = historicalNet,
+                        netDirection = direction,
+                        netAmountPaise = absHist,
+                        entries = emptyList(),
+                        pendingEntryCount = 0,
+                        settledEntryCount = 0,
+                    )
+                }
             }
         }.sortedWith(
-            compareByDescending<PersonLedgerSummary> { it.netAmountPaise > 0L || it.canSquareOff }
+            compareByDescending<PersonLedgerSummary> { it.needsReview || it.netAmountPaise > 0L || it.canSquareOff }
                 .thenByDescending { it.netAmountPaise }
                 .thenBy { it.displayName.lowercase(Locale.ROOT) }
         )
+        return HistoricalPersonSummariesResult(mapped, needsReview = anyNeedsReview)
     }
 
     private inline fun addSharedExpensePersonDeltas(
@@ -540,12 +804,14 @@ object NetWorthCalculator {
             } else {
                 val myShare = (split.shares["You"] ?: split.shares["Me"] ?: (tx.mySharePaise ?: 0L)).coerceAtLeast(0L)
                 if (myShare > 0L) {
-                    onPersonDelta(payer, -myShare)
+                    val neg = checkedNegateOrNull(myShare) ?: Long.MIN_VALUE
+                    onPersonDelta(payer, neg)
                 }
             }
             return
         }
-        val recoverable = (tx.amountPaise - (tx.mySharePaise ?: tx.amountPaise)).coerceAtLeast(0L)
+        val myShare = (tx.mySharePaise ?: tx.amountPaise)
+        val recoverable = (checkedSubOrNull(tx.amountPaise, myShare) ?: 0L).coerceAtLeast(0L)
         if (recoverable > 0L && tx.sharedWith.isNotBlank()) {
             val names = tx.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() }
             if (names.isNotEmpty()) {
@@ -562,9 +828,11 @@ object NetWorthCalculator {
         }
     }
 
-    private fun estimateNetOwedCreatedBySharedExpense(tx: TransactionEntity): Long {
-        var total = 0L
-        addSharedExpensePersonDeltas(tx) { _, delta -> total += delta }
+    private fun estimateNetOwedCreatedBySharedExpenseOrNull(tx: TransactionEntity): Long? {
+        var total: Long? = 0L
+        addSharedExpensePersonDeltas(tx) { _, delta ->
+            total = if (delta == Long.MIN_VALUE) null else total?.let { checkedAddOrNull(it, delta) }
+        }
         return total
     }
 }

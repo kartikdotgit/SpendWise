@@ -331,6 +331,7 @@ data class ExternalCategoryDonutConfig(
     val includeRoundOffs: Boolean = true,
     val onIncludeRoundOffsChange: (Boolean) -> Unit = {},
     val showHeaderSubtitle: Boolean = true,
+    val totalUnavailable: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -747,7 +748,11 @@ fun SpendingAnalyticsCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 AnimatedContent(
-                                    targetState = formatMaskedMoney(displayAmount, amountsHidden),
+                                    targetState = if (resolvedExpenseAnalytics.analyticsUnavailable && !amountsHidden) {
+                                        "Unavailable"
+                                    } else {
+                                        formatMaskedMoney(displayAmount, amountsHidden)
+                                    },
                                     transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                                     label = "SpendingPeriodTotalAmount",
                                 ) { targetMoney ->
@@ -755,7 +760,7 @@ fun SpendingAnalyticsCard(
                                         text = targetMoney,
                                         style = MaterialTheme.typography.titleLarge.merge(TabularStyle),
                                         fontWeight = FontWeight.Bold,
-                                        color = colors.onSurface,
+                                        color = if (resolvedExpenseAnalytics.analyticsUnavailable && !amountsHidden) colors.error else colors.onSurface,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
@@ -832,6 +837,11 @@ fun SpendingAnalyticsCard(
                         }
 
                         SpendingChartMode.CATEGORIES -> {
+                            val isDonutUnavailable = when {
+                                externalDonutConfig != null -> externalDonutConfig.totalUnavailable
+                                splitSide == CategorySplitSide.INCOME -> categoryAnalytics!!.incomeUnavailable
+                                else -> categoryAnalytics!!.expenseUnavailable
+                            }
                             CategoryBreakdownDonutSection(
                                 splitSide = splitSide,
                                 onSplitSideChange = { newSide ->
@@ -849,6 +859,7 @@ fun SpendingAnalyticsCard(
                                     splitSide == CategorySplitSide.INCOME -> categoryAnalytics!!.incomeTotalPaise
                                     else -> categoryAnalytics!!.expenseTotalPaise
                                 },
+                                totalUnavailable = isDonutUnavailable,
                                 scopeLabel = externalDonutConfig?.scopeLabel ?: categoryAnalytics!!.headerTitle,
                                 compactScopeLabel = externalDonutConfig?.compactScopeLabel
                                     ?: categoryAnalytics!!.compactPillLabel,
@@ -956,6 +967,7 @@ private data class DonutCenterReadoutState(
     val scopeLabel: String,
     val compactScopeLabel: String = scopeLabel,
     val amountsHidden: Boolean = false,
+    val totalUnavailable: Boolean = false,
 )
 
 private fun updateSquircleSectorPath(path: Path, geom: SquircleSectorGeometry) {
@@ -1280,6 +1292,7 @@ private fun CategoryBreakdownDonutSection(
     showHeaderSubtitle: Boolean = true,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
     amountsHidden: Boolean = false,
+    totalUnavailable: Boolean = false,
 ) {
     val density = LocalDensity.current
     val haptics = rememberSpendTrackHaptics()
@@ -1336,8 +1349,8 @@ private fun CategoryBreakdownDonutSection(
             val baseInnerRadiusPx = (baseOuterRadiusPx - thicknessPx).coerceAtLeast(1f)
             val safeRadius = (canvasSizeDp / 2 - safetyMarginDp - ringThicknessDp - wellClearance).coerceAtLeast(1.dp)
 
-            val isEmptyState = splits.isEmpty() || totalAmountPaise <= 0L
-            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx, amountsHidden) {
+            val isEmptyState = totalUnavailable || splits.isEmpty() || totalAmountPaise <= 0L
+            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx, amountsHidden, totalUnavailable) {
                 if (isEmptyState) {
                     emptyList()
                 } else {
@@ -1433,6 +1446,7 @@ private fun CategoryBreakdownDonutSection(
 
             val currentArcs by rememberUpdatedState(arcs)
             val currentSplits by rememberUpdatedState(splits)
+            val currentTotalUnavailable by rememberUpdatedState(totalUnavailable)
             val currentSelectedId by rememberUpdatedState(selectedCategoryId)
             val currentOnToggleCategory by rememberUpdatedState(onToggleCategory)
             val currentOnSelectCategory by rememberUpdatedState(onSelectCategory)
@@ -1451,16 +1465,16 @@ private fun CategoryBreakdownDonutSection(
             }
 
             val defaultTopLabel = if (splitSide == CategorySplitSide.INCOME) "Total Income" else "Total Expense"
-            val donutA11ySummary = remember(defaultTopLabel, totalAmountPaise, scopeLabel, splits, amountsHidden) {
-                val formattedTotal = if (amountsHidden) {
-                    "hidden amount"
-                } else {
-                    formatIndianMoney(if (splits.isEmpty()) 0L else totalAmountPaise)
+            val donutA11ySummary = remember(defaultTopLabel, totalAmountPaise, scopeLabel, splits, amountsHidden, totalUnavailable) {
+                val formattedTotal = when {
+                    amountsHidden -> "hidden amount"
+                    totalUnavailable -> "unavailable, amounts exceed supported range"
+                    else -> formatIndianMoney(if (splits.isEmpty()) 0L else totalAmountPaise)
                 }
-                if (splits.isEmpty()) {
-                    "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, no categories recorded"
-                } else {
-                    "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, ${splits.size} categories"
+                when {
+                    totalUnavailable -> "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal"
+                    splits.isEmpty() -> "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, no categories recorded"
+                    else -> "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, ${splits.size} categories"
                 }
             }
             val donutA11yState = if (selectedItem != null) {
@@ -1482,7 +1496,7 @@ private fun CategoryBreakdownDonutSection(
                         .size(canvasSizeDp)
                         .testTag("CategoryDonutChart")
                         .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type == KeyEventType.KeyDown && currentSplits.isNotEmpty()) {
+                            if (keyEvent.type == KeyEventType.KeyDown && !currentTotalUnavailable && currentSplits.isNotEmpty()) {
                                 when (keyEvent.key) {
                                     Key.DirectionRight, Key.DirectionDown -> {
                                         stepSelection(1)
@@ -1507,7 +1521,7 @@ private fun CategoryBreakdownDonutSection(
                             contentDescription = donutA11ySummary
                             liveRegion = LiveRegionMode.Polite
                             stateDescription = donutA11yState
-                            if (currentSplits.isNotEmpty()) {
+                            if (!currentTotalUnavailable && currentSplits.isNotEmpty()) {
                                 onLongClick(label = "Browse all categories") {
                                     showCategoryPickerMenu = true
                                     true
@@ -1575,7 +1589,7 @@ private fun CategoryBreakdownDonutSection(
                                     }
                                 },
                                 onLongPress = {
-                                    if (currentSplits.isNotEmpty()) {
+                                    if (!currentTotalUnavailable && currentSplits.isNotEmpty()) {
                                         haptics.click()
                                         showCategoryPickerMenu = true
                                     }
@@ -1710,13 +1724,14 @@ private fun CategoryBreakdownDonutSection(
 
                 // Bidirectional Interactive Center Readout inside the chord-safe inscribed hole
                 val centerState = DonutCenterReadoutState(
-                    selectedItem = selectedItem,
-                    selectedColor = selectedColor,
+                    selectedItem = if (totalUnavailable) null else selectedItem,
+                    selectedColor = if (totalUnavailable) null else selectedColor,
                     totalAmountPaise = if (isEmptyState) 0L else totalAmountPaise,
                     splitSide = splitSide,
                     scopeLabel = scopeLabel,
                     compactScopeLabel = compactScopeLabel,
                     amountsHidden = amountsHidden,
+                    totalUnavailable = totalUnavailable,
                 )
                 AnimatedContent(
                     targetState = centerState,
@@ -1734,10 +1749,10 @@ private fun CategoryBreakdownDonutSection(
                 ) { state ->
                     val item = state.selectedItem
                     val itemColor = state.selectedColor
-                    val displayAmountStr = if (state.amountsHidden) {
-                        "₹••••"
-                    } else {
-                        formatIndianMoney(item?.amountPaise ?: state.totalAmountPaise)
+                    val displayAmountStr = when {
+                        state.amountsHidden -> "₹••••"
+                        state.totalUnavailable -> "Unavailable"
+                        else -> formatIndianMoney(item?.amountPaise ?: state.totalAmountPaise)
                     }
                     val topLabelStr = item?.name ?: if (state.splitSide == CategorySplitSide.INCOME) {
                         "Total Income"
@@ -1745,6 +1760,7 @@ private fun CategoryBreakdownDonutSection(
                         "Total Expense"
                     }
                     val bottomPillStr = when {
+                        state.totalUnavailable && !state.amountsHidden -> "Review amounts"
                         item == null -> state.compactScopeLabel
                         state.amountsHidden -> "••%"
                         else -> item.percentageFormatted

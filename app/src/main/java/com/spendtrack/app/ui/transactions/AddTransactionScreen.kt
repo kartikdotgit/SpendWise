@@ -40,6 +40,8 @@ import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.domain.EligibleSettlementPerson
 import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementLinkPreview
+import com.spendtrack.app.domain.SettlementLinkPreviewCalculator
 import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
@@ -97,6 +99,8 @@ fun AddTransactionScreen(
     onSavedWithSettlementLinkResult: (suspend (TransactionEntity, Long?) -> Result<Unit>)? = null,
     onSaveRecurringResult: (suspend (RecurringTransactionEntity) -> Result<Unit>)? = null,
     onSaveEditWithRecurringResult: (suspend (TransactionEntity, RecurringTransactionEntity) -> Result<Unit>)? = null,
+    allTransactions: List<TransactionEntity> = emptyList(),
+    allSettlementAllocations: List<com.spendtrack.app.data.local.SettlementAllocationEntity> = emptyList(),
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
@@ -496,11 +500,45 @@ fun AddTransactionScreen(
             stageSettlementLink(strongPersonMatch.person.id)
         }
     }
-    val activeLinkedSummary = remember(canShowSettlementLinkCard, activeLinkedPerson, baseOwedEntries) {
+    val activeLinkedSummary = remember(canShowSettlementLinkCard, activeLinkedPerson, owedEntries, allSettlementAllocations, allTransactions) {
         if (!canShowSettlementLinkCard) null
         else activeLinkedPerson?.let { person ->
-            PersonalLedgerCalculator.forDisplay(baseOwedEntries)
+            PersonalLedgerCalculator.forDisplay(owedEntries, allSettlementAllocations, allTransactions)
                 .firstOrNull { it.normalizedName == person.normalizedName }
+        }
+    }
+    val isDbSettlementLinkActive = hasActiveDbLink && stagedLinkPersonId == null && !unlinkedInSession
+    val settlementLinkPreview = remember(
+        canShowSettlementLinkCard,
+        activeLinkedPerson,
+        initial,
+        isIncome,
+        paise,
+        amountsHidden,
+        owedEntries,
+        linkedSettlementAllocations,
+        linkedSettlement,
+        allSettlementAllocations,
+        allTransactions,
+        isDbSettlementLinkActive,
+    ) {
+        val person = activeLinkedPerson
+        if (!canShowSettlementLinkCard || person == null) {
+            null
+        } else {
+            SettlementLinkPreviewCalculator.calculate(
+                tx = initial,
+                isIncome = isIncome,
+                paise = paise,
+                amountsHidden = amountsHidden,
+                linkedPerson = person,
+                allOwedEntries = owedEntries,
+                linkedSettlementAllocations = linkedSettlementAllocations,
+                linkedSettlement = linkedSettlement,
+                allSettlementAllocations = allSettlementAllocations,
+                allTransactions = allTransactions,
+                hasActiveDbLink = isDbSettlementLinkActive,
+            )
         }
     }
     val equalShares = remember(shared, isIncome, isTransfer, paise, selectedParticipants) {
@@ -529,7 +567,9 @@ fun AddTransactionScreen(
         )
     )
 
-    val canSave = splitSync.activeSplitConflict == null && if (isRoundOffTx) {
+    val hasUnavailableSettlement = isSettlementLinked &&
+        (activeLinkedSummary?.needsReview == true || settlementLinkPreview is SettlementLinkPreview.Unavailable)
+    val canSave = splitSync.activeSplitConflict == null && !hasUnavailableSettlement && if (isRoundOffTx) {
         paise > 0L
     } else if (isTransfer) {
         paise > 0 &&
@@ -859,12 +899,21 @@ fun AddTransactionScreen(
                     if (chipPerson != null) {
                         if (chipSummary != null) {
                             val dirLabel = if (chipSummary.netDirection == OwedDirection.OWED_TO_ME) "owes you" else "you owe"
+                            val amountLabel = if (chipSummary.needsReview) {
+                                "Unavailable"
+                            } else {
+                                formatTxAmountDisplay(chipSummary.netAmountPaise, amountsHidden)
+                            }
                             Surface(
                                 shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
                             ) {
                                 Text(
-                                    text = "Matches Personal Ledger: ${chipSummary.displayName} $dirLabel ${formatTxAmountDisplay(chipSummary.netAmountPaise, amountsHidden)}",
+                                    text = if (chipSummary.needsReview) {
+                                        "Matches Personal Ledger: ${chipSummary.displayName} (Unavailable)"
+                                    } else {
+                                        "Matches Personal Ledger: ${chipSummary.displayName} $dirLabel $amountLabel"
+                                    },
                                     style = MaterialTheme.typography.bodySmall.tabular(),
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
@@ -891,14 +940,10 @@ fun AddTransactionScreen(
                     }
                 }
                 PersonalLedgerSettlementCard(
-                    isIncome = isIncome,
                     paise = paise,
                     amountsHidden = amountsHidden,
                     linkedPerson = activeLinkedPerson,
-                    linkedSummary = activeLinkedSummary,
-                    linkedAllocatedPaise = if (hasActiveDbLink && stagedLinkPersonId == null && !unlinkedInSession) {
-                        linkedSettlementAllocations.sumOf { it.appliedPaise }
-                    } else 0L,
+                    preview = settlementLinkPreview,
                     strongMatch = strongPersonMatch,
                     allowMutation = !isGroupedSettlementCashTx,
                     onApplyMatch = { personId ->
@@ -1576,12 +1621,10 @@ private fun TransactionToggleCard(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PersonalLedgerSettlementCard(
-    isIncome: Boolean,
     paise: Long,
     amountsHidden: Boolean,
     linkedPerson: PersonEntity?,
-    linkedSummary: PersonLedgerSummary?,
-    linkedAllocatedPaise: Long = 0L,
+    preview: SettlementLinkPreview?,
     strongMatch: EligibleSettlementPerson?,
     allowMutation: Boolean = true,
     onApplyMatch: (Long) -> Unit,
@@ -1626,7 +1669,7 @@ private fun PersonalLedgerSettlementCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (allowMutation) {
-                    if (strongMatch != null) {
+                    if (strongMatch != null && !strongMatch.summary.needsReview) {
                         val directionText = if (strongMatch.summary.netDirection == OwedDirection.OWED_TO_ME) {
                             "Owes you"
                         } else {
@@ -1671,16 +1714,16 @@ private fun PersonalLedgerSettlementCard(
                     }
                 }
             } else {
-                val owedBeforeThisTx = (linkedSummary?.netAmountPaise ?: 0L) + linkedAllocatedPaise
-                val remaining = owedBeforeThisTx - paise
-                val isOverSettled = paise > 0L && owedBeforeThisTx > 0L && remaining < 0L
                 val txAmtText = formatTxAmountDisplay(paise, amountsHidden)
-                val owedText = formatTxAmountDisplay(owedBeforeThisTx, amountsHidden)
-                val statusText = when {
-                    owedBeforeThisTx <= 0L -> "Linked ($txAmtText)"
-                    remaining == 0L -> "Settles $txAmtText of $owedText (Paid in full)"
-                    remaining > 0L -> "Settles $txAmtText of $owedText (${formatTxAmountDisplay(remaining, amountsHidden)} remaining)"
-                    else -> "Settles $txAmtText of $owedText (Exceeds by ${formatTxAmountDisplay(-remaining, amountsHidden)})"
+                val statusText = when (preview) {
+                    is SettlementLinkPreview.Computed -> preview.statusText
+                    is SettlementLinkPreview.Unavailable -> "Unavailable · Review linked balances"
+                    null -> "Linked ($txAmtText)"
+                }
+                val warningText = when (preview) {
+                    is SettlementLinkPreview.Computed -> preview.warningText
+                    is SettlementLinkPreview.Unavailable -> preview.reason
+                    null -> null
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1727,7 +1770,7 @@ private fun PersonalLedgerSettlementCard(
                         }
                     }
                 }
-                if (isOverSettled) {
+                if (warningText != null) {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.errorContainer
@@ -1746,7 +1789,7 @@ private fun PersonalLedgerSettlementCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Warning: $txAmtText exceeds ${linkedPerson.name}'s current owed balance of $owedText.",
+                                text = warningText,
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )

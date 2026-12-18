@@ -534,11 +534,20 @@ private fun DashboardContent(
             }
         }
         item(key = "dashboard_net_worth", contentType = "dashboard_summary_card") {
+            val netWorthHiddenOrValid = when {
+                amountsHidden -> "₹••••"
+                state.netWorthBreakdown.needsReview -> "Unavailable"
+                else -> money(state.netWorthBreakdown.netWorthPaise)
+            }
             SummaryCard(
                 title = "Net Worth",
-                value = if (amountsHidden) "₹••••" else money(state.netWorthBreakdown.netWorthPaise),
+                value = netWorthHiddenOrValid,
                 sub = "",
-                trend = if (amountsHidden) null else state.netWorthBreakdown.trend,
+                trend = if (amountsHidden || state.netWorthBreakdown.needsReview || state.netWorthBreakdown.previousNetWorthNeedsReview) {
+                    null
+                } else {
+                    state.netWorthBreakdown.trend
+                },
                 onClick = onOpenNetWorthBreakdown
             )
         }
@@ -554,15 +563,23 @@ private fun DashboardContent(
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SmallMetric(
                     if (isCurrentMonth) "This Month" else "Spending",
-                    if (amountsHidden) "₹••••" else money(state.monthSpendingPaise),
+                    when {
+                        amountsHidden -> "₹••••"
+                        state.spendingNeedsReview -> "Unavailable"
+                        else -> money(state.monthSpendingPaise)
+                    },
                     Modifier.weight(1f).fillMaxHeight(),
-                    if (amountsHidden) null else state.spendingTrend,
+                    if (amountsHidden || state.spendingNeedsReview || state.spendingTrendUnavailable) null else state.spendingTrend,
                 )
                 SmallMetric(
                     "Income",
-                    if (amountsHidden) "₹••••" else money(state.monthIncomePaise),
+                    when {
+                        amountsHidden -> "₹••••"
+                        state.incomeNeedsReview -> "Unavailable"
+                        else -> money(state.monthIncomePaise)
+                    },
                     Modifier.weight(1f).fillMaxHeight(),
-                    if (amountsHidden) null else state.incomeTrend,
+                    if (amountsHidden || state.incomeNeedsReview || state.incomeTrendUnavailable) null else state.incomeTrend,
                 )
             }
         }
@@ -570,15 +587,23 @@ private fun DashboardContent(
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SmallMetric(
                     "Savings",
-                    if (amountsHidden) "₹••••" else money(state.availableSavingsPaise),
+                    when {
+                        amountsHidden -> "₹••••"
+                        state.savingsNeedsReview -> "Unavailable"
+                        else -> money(state.availableSavingsPaise)
+                    },
                     Modifier.weight(1f).fillMaxHeight(),
-                    if (amountsHidden) null else state.savingsTrend,
+                    if (amountsHidden || state.savingsNeedsReview || state.savingsTrendUnavailable) null else state.savingsTrend,
                 )
                 SmallMetric(
                     "Card Dues",
-                    if (amountsHidden) "₹••••" else money(state.cardDuesPaise),
+                    when {
+                        amountsHidden -> "₹••••"
+                        state.cardDuesNeedsReview -> "Unavailable"
+                        else -> money(state.cardDuesPaise)
+                    },
                     Modifier.weight(1f).fillMaxHeight(),
-                    if (amountsHidden) null else state.cardDuesTrend,
+                    if (amountsHidden || state.cardDuesNeedsReview || state.cardDuesTrendUnavailable) null else state.cardDuesTrend,
                 )
             }
         }

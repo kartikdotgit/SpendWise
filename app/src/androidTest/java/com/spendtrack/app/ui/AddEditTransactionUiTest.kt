@@ -51,6 +51,7 @@ import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.SplitDetails
 import com.spendtrack.app.data.local.SplitMethod
@@ -720,5 +721,64 @@ class AddEditTransactionUiTest {
         assertEquals(650_00L, saved.mySharePaise)
         val parsedSplit = SharedExpenseHelper.deserialize(saved.splitDetails)!!
         assertEquals(mapOf("You" to 650_00L, "Ava" to 350_00L), parsedSplit.shares)
+    }
+
+    @Test
+    fun settlementLink_mixedDirectionAndUnavailable_renderExactRemainingAndBlockSave() {
+        val ava = PersonEntity(id = 7L, name = "Ava", normalizedName = "ava")
+        val cashTx = UiScreenshotFixtures.sampleExpense.copy(
+            id = 91L,
+            type = TransactionType.INCOME,
+            accountId = 1L,
+            categoryId = 7L,
+            amountPaise = 550_50L,
+            description = "Net settlement from Ava",
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = true,
+            recordAsIncome = false,
+        )
+        val day = cashTx.dateEpochDay
+        val initialOwed = listOf(
+            OwedEntity(id = 1L, personName = "Ava", amountPaise = 0L, originalAmountPaise = 700_00L, repaidAmountPaise = 700_00L, direction = OwedDirection.OWED_TO_ME),
+            OwedEntity(id = 2L, personName = "Ava", amountPaise = 0L, originalAmountPaise = 100_00L, repaidAmountPaise = 100_00L, direction = OwedDirection.I_OWE),
+            OwedEntity(id = 3L, personName = "Ava", amountPaise = 0L, originalAmountPaise = 49_50L, repaidAmountPaise = 49_50L, direction = OwedDirection.I_OWE),
+        )
+        val allocs = listOf(
+            SettlementAllocationEntity(id = 1L, settlementTransactionId = 91L, owedId = 1L, personName = "Ava", appliedPaise = 700_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = day, affectedAccountBalance = true),
+            SettlementAllocationEntity(id = 2L, settlementTransactionId = 91L, owedId = 2L, personName = "Ava", appliedPaise = 100_00L, direction = OwedDirection.I_OWE, dateEpochDay = day, affectedAccountBalance = true),
+            SettlementAllocationEntity(id = 3L, settlementTransactionId = 91L, owedId = 3L, personName = "Ava", appliedPaise = 49_50L, direction = OwedDirection.I_OWE, dateEpochDay = day, affectedAccountBalance = true),
+        )
+        var owedState by mutableStateOf(initialOwed)
+
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    AddTransactionScreen(
+                        accounts = UiScreenshotFixtures.accounts,
+                        categories = UiScreenshotFixtures.categories,
+                        initial = cashTx,
+                        people = listOf(ava),
+                        owedEntries = owedState,
+                        linkedSettlementAllocations = allocs,
+                        initialLinkPersonId = ava.id,
+                        hasExplicitInitialLinkChoice = true,
+                        allTransactions = listOf(cashTx),
+                        allSettlementAllocations = allocs,
+                        onSaved = {},
+                        onCancel = {},
+                    )
+                }
+            }
+        }
+
+        // Mixed-direction net: +700.00 - 100.00 - 49.50 = 550.50 collected -> 0 remaining ("Paid in full")
+        compose.onNodeWithText("Settles ₹550.50 of ₹550.50 (Paid in full)").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Save Changes").performScrollTo().assertIsEnabled()
+
+        // Missing obligation history -> Unavailable preview & Save blocked
+        compose.runOnIdle { owedState = emptyList() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Unavailable · Review linked balances").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Save Changes").performScrollTo().assertIsNotEnabled()
     }
 }

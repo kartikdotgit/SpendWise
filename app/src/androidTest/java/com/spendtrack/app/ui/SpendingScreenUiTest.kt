@@ -50,6 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.animation.LocalReducedMotion
@@ -147,6 +150,8 @@ class SpendingScreenUiTest {
     @Composable
     private fun TestSpendingHost(
         txList: List<TransactionEntity> = transactions,
+        owedList: List<OwedEntity> = emptyList(),
+        allocationList: List<SettlementAllocationEntity> = emptyList(),
         initialPeriod: SpendingPeriodFilter = SpendingPeriodFilter.default(),
         darkTheme: Boolean = true,
         trueBlack: Boolean = true,
@@ -182,6 +187,8 @@ class SpendingScreenUiTest {
                         transactions = txList,
                         categories = categories,
                         accounts = accounts,
+                        owed = owedList,
+                        settlementAllocations = allocationList,
                         remove = onDelete,
                         bottomContentPadding = 24.dp,
                         listState = rememberLazyListState(),
@@ -1018,5 +1025,127 @@ class SpendingScreenUiTest {
             hasText("Dec 2026") and hasAnyAncestor(hasTestTag("DonutCenterReadout")),
         ).assertIsDisplayed()
         UiCaptureSupport.captureIfRequested(compose, "p37_spending_200pct")
+    }
+
+    @Test
+    fun nonCashProvenanceAndOverflowUnavailable_propagateThroughRowsViewerAndDonut() {
+        val decToday = LocalDate.of(2026, 12, 18)
+        val decEpoch = decToday.toEpochDay()
+        val nonCashTx = TransactionEntity(
+            id = 901L,
+            dateEpochDay = decEpoch,
+            description = "Net settlement offset",
+            amountPaise = 400_00L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = false,
+            affectsWalletBalance = false,
+        )
+        val ambiguousTx = TransactionEntity(
+            id = 902L,
+            dateEpochDay = decEpoch,
+            description = "Mixed proof settlement",
+            amountPaise = 300_00L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isExcludedFromCalculations = true,
+            keepInAccountBalance = true,
+            affectsWalletBalance = true,
+        )
+        val lateAllocTx = TransactionEntity(
+            id = 903L,
+            dateEpochDay = decEpoch,
+            description = "Pending proof settlement",
+            amountPaise = 200_00L,
+            categoryId = 1L,
+            accountId = 2L,
+            type = TransactionType.EXPENSE,
+            isExcludedFromCalculations = false,
+            keepInAccountBalance = false,
+            affectsWalletBalance = true,
+        )
+        var txState by mutableStateOf(listOf(nonCashTx, ambiguousTx, lateAllocTx))
+        var allocState by mutableStateOf(
+            listOf(
+                SettlementAllocationEntity(id = 1L, settlementTransactionId = 901L, owedId = 10L, personName = "Ava", appliedPaise = 400_00L, direction = OwedDirection.I_OWE, dateEpochDay = decEpoch, affectedAccountBalance = false),
+                SettlementAllocationEntity(id = 2L, settlementTransactionId = 902L, owedId = 11L, personName = "Bea", appliedPaise = 150_00L, direction = OwedDirection.I_OWE, dateEpochDay = decEpoch, affectedAccountBalance = true),
+                SettlementAllocationEntity(id = 3L, settlementTransactionId = 902L, owedId = 12L, personName = "Bea", appliedPaise = 150_00L, direction = OwedDirection.I_OWE, dateEpochDay = decEpoch, affectedAccountBalance = false),
+            ),
+        )
+
+        compose.setContent {
+            TestSpendingHost(
+                txList = txState,
+                allocationList = allocState,
+                initialPeriod = SpendingPeriodFilter.AllDates,
+                todayOverride = decToday,
+            )
+        }
+
+        // Row 901 preserves "HDFC Savings · Non-cash", row 902 shows "Review wallet"
+        scrollSpendingToTag("SpendingTxCard_901")
+        compose.onNode(
+            hasAnyAncestor(hasTestTag("SpendingTxCard_901")) and hasText("Non-cash", substring = true),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        scrollSpendingToTag("SpendingTxCard_902")
+        compose.onNode(
+            hasAnyAncestor(hasTestTag("SpendingTxCard_902")) and hasText("Review wallet", substring = true),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Allocation-only late update on 903 promotes it from CASH -> NON_CASH without touching tx entity
+        compose.runOnIdle {
+            allocState = allocState + SettlementAllocationEntity(
+                id = 4L,
+                settlementTransactionId = 903L,
+                owedId = 13L,
+                personName = "Cy",
+                appliedPaise = 200_00L,
+                direction = OwedDirection.I_OWE,
+                dateEpochDay = decEpoch,
+                affectedAccountBalance = false,
+            )
+        }
+        compose.waitForIdle()
+        scrollSpendingToTag("SpendingTxCard_903")
+        compose.onNode(
+            hasAnyAncestor(hasTestTag("SpendingTxCard_903")) and hasText("Non-cash", substring = true),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Filtering by Non-cash includes 901 & 903 while excluding AMBIGUOUS 902
+        scrollSpendingToTag("SpendingFiltersButton")
+        compose.onNodeWithTag("SpendingFiltersButton").performClick()
+        compose.onNodeWithTag("FilterAccount_NonCash").performScrollTo().performClick()
+        compose.onNodeWithTag("SpendingFiltersApply").performClick()
+        scrollSpendingToTag("SpendingTxCard_901")
+        compose.onNodeWithTag("SpendingTxCard_901").assertIsDisplayed()
+        compose.onNodeWithTag("SpendingTxCard_902").assertDoesNotExist()
+
+        // Viewer shows "Non-cash" metadata while preserving HDFC Savings account name
+        compose.onNodeWithTag("SpendingTxCard_901").performClick()
+        compose.onNode(
+            hasText("HDFC Savings", substring = true) and hasText("Non-cash", substring = true),
+        ).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close details").performClick()
+
+        // Clear filters & inject Long.MAX_VALUE + 2 overflow -> donut & summary become "Unavailable"
+        compose.onNodeWithTag("SpendingClearAllChips").performClick()
+        compose.runOnIdle {
+            txState = listOf(
+                TransactionEntity(id = 950L, dateEpochDay = decEpoch, description = "Overflow A", amountPaise = Long.MAX_VALUE, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),
+                TransactionEntity(id = 951L, dateEpochDay = decEpoch, description = "Overflow B", amountPaise = 2L, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),
+            )
+        }
+        compose.waitForIdle()
+        compose.onNode(
+            hasAnyAncestor(hasTestTag("DonutCenterReadout")) and hasText("Unavailable"),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        compose.onNodeWithText("₹0.00").assertDoesNotExist()
     }
 }

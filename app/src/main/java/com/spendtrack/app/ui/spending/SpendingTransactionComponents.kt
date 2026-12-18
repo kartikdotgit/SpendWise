@@ -95,6 +95,8 @@ import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.WalletEffect
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.data.repository.SettlementDeleteMode
 import com.spendtrack.app.data.repository.SettlementDeletePolicy
 import com.spendtrack.app.domain.formatMaskedTransactionTitle
@@ -235,11 +237,14 @@ internal fun formatSummaryTotalText(
     transferPaise: Long,
     isTransferOnly: Boolean,
     amountsHidden: Boolean,
+    totalsUnavailable: Boolean = false,
 ): String = when {
-    isTransferOnly -> if (amountsHidden) "₹•••• transferred" else "${money(abs(transferPaise))} transferred"
-    netPaise < 0L -> if (amountsHidden) "−₹••••" else "−${money(abs(netPaise))}"
-    netPaise > 0L -> if (amountsHidden) "+₹••••" else "+${money(netPaise)}"
-    else -> if (amountsHidden) "₹••••" else money(0L)
+    amountsHidden -> if (isTransferOnly) "₹•••• transferred" else if (netPaise < 0L) "−₹••••" else if (netPaise > 0L) "+₹••••" else "₹••••"
+    totalsUnavailable -> "Unavailable"
+    isTransferOnly -> "${money(abs(transferPaise))} transferred"
+    netPaise < 0L -> "−${money(abs(netPaise))}"
+    netPaise > 0L -> "+${money(netPaise)}"
+    else -> money(0L)
 }
 
 internal enum class SpendingCategoryVisualKey {
@@ -358,6 +363,7 @@ internal fun SpendingSummaryRow(
     hasExcludedTransactions: Boolean,
     amountsHidden: Boolean,
     modifier: Modifier = Modifier,
+    totalsUnavailable: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
 
@@ -376,6 +382,13 @@ internal fun SpendingSummaryRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (totalsUnavailable && !amountsHidden) {
+            Text(
+                text = "Totals unavailable — review amounts",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.error,
+            )
+        }
         if (hasExcludedTransactions && !isTransferOnly) {
             Text(
                 text = "Excluded entries remain listed but are omitted from totals",
@@ -479,6 +492,7 @@ internal fun ConnectedTransactionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     linkedOwedEntries: List<OwedEntity> = emptyList(),
+    walletEffect: WalletEffect? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
@@ -544,6 +558,7 @@ internal fun ConnectedTransactionCard(
         fallback = if (isTransfer) "Transfer" else category?.name ?: "Transaction",
     )
     val categoryName = category?.name ?: "Other"
+    val resolvedEffect = walletEffect ?: transaction.walletEffect(allocation = null)
     val metadataLine = if (isTransfer) {
         val src = accountMap[transaction.accountId]?.name
             ?: accounts.find { it.id == transaction.accountId }?.name ?: "Account"
@@ -552,11 +567,11 @@ internal fun ConnectedTransactionCard(
         } ?: "Account"
         "$src → $dst"
     } else {
-        val accName = if (transaction.isSettlementRoundoff || !transaction.affectsWalletBalance || transaction.accountId <= 0L) {
-            "Non-cash"
-        } else {
-            accountMap[transaction.accountId]?.name
-                ?: accounts.find { it.id == transaction.accountId }?.name ?: "Account"
+        val sourceAcc = accountMap[transaction.accountId] ?: accounts.find { it.id == transaction.accountId }
+        val accName = when (resolvedEffect) {
+            WalletEffect.NON_CASH -> sourceAcc?.name?.let { "$it · Non-cash" } ?: "Non-cash"
+            WalletEffect.AMBIGUOUS -> sourceAcc?.name?.let { "$it · Review wallet" } ?: "Review wallet"
+            WalletEffect.CASH -> sourceAcc?.name ?: "Account"
         }
         "$categoryName · $accName"
     }
@@ -644,6 +659,7 @@ internal fun ConnectedTransactionCard(
 
                 val hasIndicators = transaction.isShared ||
                     !linkedSettlementPersonName.isNullOrBlank() ||
+                    resolvedEffect == WalletEffect.AMBIGUOUS ||
                     transaction.isExcludedFromCalculations ||
                     transaction.isSettlementRoundoff ||
                     (isIncome && !transaction.recordAsIncome) ||
@@ -675,6 +691,13 @@ internal fun ConnectedTransactionCard(
                                 label = "Settlement · $linkedSettlementPersonName",
                                 containerColor = colors.primaryContainer,
                                 contentColor = colors.onPrimaryContainer,
+                            )
+                        }
+                        if (resolvedEffect == WalletEffect.AMBIGUOUS) {
+                            TxIndicatorPill(
+                                label = "Review wallet",
+                                containerColor = colors.errorContainer,
+                                contentColor = colors.onErrorContainer,
                             )
                         }
                         if (transaction.isSettlementRoundoff) {
@@ -746,6 +769,7 @@ internal fun TransactionViewerBottomSheet(
     onEdit: (TransactionEntity) -> Unit,
     onRequestDelete: (TransactionEntity) -> Unit,
     onDismiss: () -> Unit,
+    walletEffect: WalletEffect? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
@@ -900,23 +924,40 @@ internal fun TransactionViewerBottomSheet(
                         ViewerDetailRow(label = "Type", value = typeDisplay)
 
                         if (!isTransfer) {
+                            val resolvedEffect = walletEffect ?: transaction.walletEffect(allocation = null)
                             ViewerDetailRow(
                                 label = "Category",
                                 value = category?.name ?: "Uncategorized",
                                 leadingDotColor = accentColor,
                             )
-                            val accDisplay = if (transaction.isSettlementRoundoff || !transaction.affectsWalletBalance || transaction.accountId <= 0L) {
-                                "Non-cash adjustment"
-                            } else if (sourceAccount != null) {
-                                val suffix = sourceAccount.maskedNumber.takeIf { it.isNotBlank() }?.let { " · ••$it" }.orEmpty()
-                                "${sourceAccount.name}$suffix"
-                            } else {
-                                "Account"
+                            val accSuffix = sourceAccount?.maskedNumber?.takeIf { it.isNotBlank() }?.let { " · ••$it" }.orEmpty()
+                            val accDisplay = when (resolvedEffect) {
+                                WalletEffect.NON_CASH -> if (sourceAccount != null) {
+                                    "${sourceAccount.name}$accSuffix · Non-cash"
+                                } else {
+                                    "Non-cash adjustment"
+                                }
+                                WalletEffect.AMBIGUOUS -> if (sourceAccount != null) {
+                                    "${sourceAccount.name}$accSuffix · Unverified wallet"
+                                } else {
+                                    "Review wallet"
+                                }
+                                WalletEffect.CASH -> if (sourceAccount != null) {
+                                    "${sourceAccount.name}$accSuffix"
+                                } else {
+                                    "Account"
+                                }
                             }
                             ViewerDetailRow(
                                 label = if (sourceAccount?.isCreditCard == true) "Card" else "Account",
                                 value = accDisplay,
                             )
+                            if (resolvedEffect == WalletEffect.AMBIGUOUS) {
+                                ViewerDetailRow(
+                                    label = "Wallet Status",
+                                    value = "Unverified wallet balance — review allocations before changing",
+                                )
+                            }
                         } else {
                             ViewerDetailRow(
                                 label = "From",

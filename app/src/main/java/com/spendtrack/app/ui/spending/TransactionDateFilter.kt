@@ -5,6 +5,8 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.WalletEffect
+import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.domain.formatMaskedTransactionTitle
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -181,11 +183,12 @@ data class TransactionDateFilter(
         fun matchesTransactionQuery(t: TransactionEntity, query: String): Boolean =
             matchesTransactionQueryWithMeta(t = t, query = query)
 
-        fun matchesTransactionQueryWithMeta(
+        internal fun matchesTransactionQueryWithMeta(
             t: TransactionEntity,
             query: String,
             categoryName: String? = null,
             accountNames: List<String> = emptyList(),
+            walletEffects: Map<Long, WalletEffect>? = null,
         ): Boolean {
             val q = query.trim()
             if (q.isEmpty()) return true
@@ -193,7 +196,18 @@ data class TransactionDateFilter(
             // 1. Description, category name, account / payment method names
             if (t.description.contains(q, ignoreCase = true)) return true
             if (!categoryName.isNullOrBlank() && categoryName.contains(q, ignoreCase = true)) return true
-            if (accountNames.any { it.contains(q, ignoreCase = true) }) return true
+            val resolvedEffect = walletEffects?.get(t.id) ?: t.walletEffect(allocation = null)
+            if (accountNames.any { accLabel ->
+                    !accLabel.equals("Non-cash", ignoreCase = true) && accLabel.contains(q, ignoreCase = true)
+                }
+            ) return true
+            if (accountNames.any { it.equals("Non-cash", ignoreCase = true) } &&
+                resolvedEffect == WalletEffect.NON_CASH &&
+                "Non-cash".contains(q, ignoreCase = true)
+            ) return true
+            if (resolvedEffect == WalletEffect.AMBIGUOUS &&
+                (q.length >= 4 && ("review wallet".contains(q, ignoreCase = true) || "unverified wallet".contains(q, ignoreCase = true)))
+            ) return true
 
             // 2. Amount: exact rupees integer, decimal rupees, paise, share
             val rupees = t.amountPaise / 100
@@ -340,8 +354,9 @@ internal class PreparedTransactionQueryMatcher(
     rawQuery: String,
     private val categoryById: Map<Long, CategoryEntity>? = null,
     private val accountById: Map<Long, AccountEntity>? = null,
-    private val nonCashOnZeroOrNonPositive: Boolean = false,
+    @Suppress("unused") private val nonCashOnZeroOrNonPositive: Boolean = false,
     private val amountsHidden: Boolean = false,
+    private val walletEffects: Map<Long, WalletEffect>? = null,
 ) {
     private val q = rawQuery.trim()
     val isEmpty: Boolean = q.isEmpty()
@@ -407,10 +422,11 @@ internal class PreparedTransactionQueryMatcher(
                 val dstName = accountById[dstId]?.name
                 if (dstName != null && dstName.contains(q, ignoreCase = true)) return true
             }
-            if (matchesNonCashLiteral) {
-                val accZeroOrNeg = if (nonCashOnZeroOrNonPositive) t.accountId <= 0L else t.accountId == 0L
-                if (t.isSettlementRoundoff || !t.affectsWalletBalance || accZeroOrNeg) return true
-            }
+            val resolvedEffect = walletEffects?.get(t.id) ?: t.walletEffect(allocation = null)
+            if (matchesNonCashLiteral && resolvedEffect == WalletEffect.NON_CASH) return true
+            if (resolvedEffect == WalletEffect.AMBIGUOUS &&
+                (q.length >= 4 && ("review wallet".contains(q, ignoreCase = true) || "unverified wallet".contains(q, ignoreCase = true)))
+            ) return true
         }
 
         // 2. Amount & share (disabled while Hide Amounts is active to prevent probing hidden amounts)

@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spendtrack.app.domain.checkedAbsOrNull
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -96,13 +97,16 @@ internal fun formatPeriodOptionAmount(
     totalPaise: Long,
     kindMode: SpendingKindMode,
     amountsHidden: Boolean,
+    totalUnavailable: Boolean = false,
 ): String {
     if (amountsHidden) return "₹••••"
+    if (totalUnavailable) return "Unavailable"
+    val absTotal = checkedAbsOrNull(totalPaise) ?: return "Unavailable"
     return if (kindMode == SpendingKindMode.ALL && totalPaise != 0L) {
         val sign = if (totalPaise > 0L) "+" else "−"
-        "$sign${money(abs(totalPaise))}"
+        "$sign${money(absTotal)}"
     } else {
-        money(abs(totalPaise))
+        money(absTotal)
     }
 }
 
@@ -541,7 +545,7 @@ private fun PeriodSnapDeckCard(
             )
         }
     }
-    val amountFormatted = formatPeriodOptionAmount(option.totalAmountPaise, kindMode, amountsHidden)
+    val amountFormatted = formatPeriodOptionAmount(option.totalAmountPaise, kindMode, amountsHidden, option.totalUnavailable)
     val countNoun = if (option.transactionCount == 1) "1 transaction" else "${option.transactionCount} transactions"
     val dateBounds = remember(option.filter, today) { option.filter.dateBoundsLabel(today) }
     val kicker = remember(option.filter) { option.filter.classificationKicker() }
@@ -711,12 +715,14 @@ private fun SpendDistributionCard(
     val activeAmountText = if (amountsHidden) {
         "₹••••"
     } else if (activeOption != null) {
-        formatPeriodOptionAmount(activeOption.totalAmountPaise, kindMode, amountsHidden = false)
+        formatPeriodOptionAmount(activeOption.totalAmountPaise, kindMode, amountsHidden = false, totalUnavailable = activeOption.totalUnavailable)
     } else {
         "—"
     }
     val maxMagnitude = remember(options) {
-        options.maxOfOrNull { abs(it.totalAmountPaise) } ?: 0L
+        options.filterNot { it.totalUnavailable }
+            .mapNotNull { checkedAbsOrNull(it.totalAmountPaise) }
+            .maxOrNull() ?: 0L
     }
 
     Surface(
@@ -846,9 +852,10 @@ private fun DistributionBarItem(
     val colors = MaterialTheme.colorScheme
     val targetHeight = when {
         amountsHidden -> if (selected) 22.dp else 14.dp
-        maxMagnitude <= 0L -> 8.dp
+        option.totalUnavailable || maxMagnitude <= 0L -> 8.dp
         else -> {
-            val fraction = (abs(option.totalAmountPaise).toFloat() / maxMagnitude.toFloat()).coerceIn(0f, 1f)
+            val absAmt = checkedAbsOrNull(option.totalAmountPaise) ?: 0L
+            val fraction = (absAmt.toFloat() / maxMagnitude.toFloat()).coerceIn(0f, 1f)
             (8f + (36f * fraction)).dp.coerceIn(8.dp, 44.dp)
         }
     }
@@ -862,7 +869,7 @@ private fun DistributionBarItem(
     } else {
         RoundedCornerShape(6.dp)
     }
-    val formattedAmount = formatPeriodOptionAmount(option.totalAmountPaise, kindMode, amountsHidden)
+    val formattedAmount = formatPeriodOptionAmount(option.totalAmountPaise, kindMode, amountsHidden, option.totalUnavailable)
     val a11yAmount = if (amountsHidden) "hidden amount" else formattedAmount
     val a11yCount = if (option.transactionCount == 1) "1 transaction" else "${option.transactionCount} transactions"
     val a11ySelected = if (selected) "Selected" else "Not selected"
