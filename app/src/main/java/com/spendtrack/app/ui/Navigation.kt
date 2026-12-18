@@ -33,7 +33,6 @@ sealed class TopLevelDestination(
     val icon: ImageVector,
     val selectedIcon: ImageVector = icon,
     val description: String = label,
-    val isAnchored: Boolean = false,
 ) {
     data object Home : TopLevelDestination(
         route = "home",
@@ -41,7 +40,6 @@ sealed class TopLevelDestination(
         icon = Icons.Outlined.Home,
         selectedIcon = Icons.Filled.Home,
         description = "Overview, net worth & recent activity",
-        isAnchored = true,
     )
 
     data object Spending : TopLevelDestination(
@@ -133,16 +131,14 @@ sealed class TopLevelDestination(
     )
 }
 
-const val MIN_NAV_BAR_TABS = 3
-const val MAX_NAV_BAR_TABS = 5
-
+/** Fixed top-level floating pill tabs: Home, Spending, and Ledger. */
 val topLevelDestinations: List<TopLevelDestination> = listOf(
     TopLevelDestination.Home,
     TopLevelDestination.Spending,
     TopLevelDestination.LoansOwed,
 )
 
-val allNavBarDestinations: List<TopLevelDestination> = listOf(
+private val knownDestinations: List<TopLevelDestination> = listOf(
     TopLevelDestination.Home,
     TopLevelDestination.Spending,
     TopLevelDestination.LoansOwed,
@@ -158,67 +154,38 @@ val allNavBarDestinations: List<TopLevelDestination> = listOf(
 )
 
 private val destinationByRoute: Map<String, TopLevelDestination> =
-    allNavBarDestinations.associateBy { it.route }
+    knownDestinations.associateBy { it.route }
+
+private val supportedNonTabRoutes: Set<String> = setOf(
+    TopLevelDestination.Settings.route,
+    TopLevelDestination.Accounts.route,
+)
+
+val fixedNavBarDestinationRoutes: List<String> =
+    topLevelDestinations.map { it.route }
 
 val defaultNavBarDestinationRoutes: List<String> =
-    topLevelDestinations.map { it.route }
+    fixedNavBarDestinationRoutes
 
 const val TOP_LEVEL_PAGER_ROUTE = "top_level_pager"
 
-fun sanitizeNavBarDestinationRoutes(rawRoutes: List<String>): List<String> {
-    val validUnique = LinkedHashSet<String>()
-    validUnique.add(TopLevelDestination.Home.route)
-    for (raw in rawRoutes) {
-        val trimmed = raw.trim()
-        if (trimmed.isNotEmpty() && trimmed in destinationByRoute) {
-            validUnique.add(trimmed)
-        }
-        if (validUnique.size >= MAX_NAV_BAR_TABS) break
-    }
-    if (validUnique.size < MIN_NAV_BAR_TABS) {
-        for (defaultRoute in defaultNavBarDestinationRoutes) {
-            validUnique.add(defaultRoute)
-            if (validUnique.size >= MIN_NAV_BAR_TABS) break
-        }
-    }
-    return validUnique.toList()
-}
+/** Normalises any previously customised or legacy tab configuration to the fixed 3-tab arrangement. */
+fun normalizeNavBarDestinationRoutes(@Suppress("UNUSED_PARAMETER") rawRoutes: List<String>): List<String> =
+    fixedNavBarDestinationRoutes
 
-fun resolveNavBarDestinations(rawRoutes: List<String>): List<TopLevelDestination> =
-    sanitizeNavBarDestinationRoutes(rawRoutes).mapNotNull { destinationByRoute[it] }
+/** Resolves any legacy persisted tab routes to the fixed Home, Spending, and Ledger destinations. */
+fun resolveNavBarDestinations(@Suppress("UNUSED_PARAMETER") rawRoutes: List<String>): List<TopLevelDestination> =
+    topLevelDestinations
 
-fun toggleNavBarDestination(
-    currentRoutes: List<String>,
-    targetRoute: String,
-): List<String> {
-    val sanitized = sanitizeNavBarDestinationRoutes(currentRoutes).toMutableList()
-    if (targetRoute == TopLevelDestination.Home.route || targetRoute !in destinationByRoute) {
-        return sanitized
-    }
-    if (targetRoute in sanitized) {
-        if (sanitized.size <= MIN_NAV_BAR_TABS) return sanitized
-        sanitized.remove(targetRoute)
+/** Normalises restored navigation routes so retired custom-tab routes safely fall back to Home. */
+fun normalizeRestoredRoute(rawRoute: String?): String {
+    val trimmed = rawRoute?.trim().orEmpty()
+    if (trimmed.isEmpty()) return TopLevelDestination.Home.route
+    return if (isTopLevelTabRoute(trimmed) || trimmed in supportedNonTabRoutes) {
+        trimmed
     } else {
-        if (sanitized.size >= MAX_NAV_BAR_TABS) return sanitized
-        sanitized.add(targetRoute)
+        TopLevelDestination.Home.route
     }
-    return sanitizeNavBarDestinationRoutes(sanitized)
-}
-
-fun moveNavBarDestination(
-    currentRoutes: List<String>,
-    targetRoute: String,
-    delta: Int,
-): List<String> {
-    val sanitized = sanitizeNavBarDestinationRoutes(currentRoutes).toMutableList()
-    if (targetRoute == TopLevelDestination.Home.route || delta == 0) return sanitized
-    val index = sanitized.indexOf(targetRoute)
-    if (index <= 0) return sanitized
-    val targetIndex = (index + delta).coerceIn(1, sanitized.lastIndex)
-    if (targetIndex == index) return sanitized
-    val item = sanitized.removeAt(index)
-    sanitized.add(targetIndex, item)
-    return sanitizeNavBarDestinationRoutes(sanitized)
 }
 
 fun destinationForRoute(route: String): TopLevelDestination? = destinationByRoute[route]

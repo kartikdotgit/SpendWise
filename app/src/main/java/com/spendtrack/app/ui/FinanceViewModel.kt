@@ -41,13 +41,15 @@ import com.spendtrack.app.sync.remote.SupabaseClientProvider
 import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -88,9 +90,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             }
     }
 
+    private val _transactionsReadError = MutableStateFlow<String?>(null)
+    val transactionsReadError = _transactionsReadError.asStateFlow()
+
     val accounts = repository.accounts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val categories = repository.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val transactions = repository.transactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val transactions = repository.transactions
+        .onEach { _transactionsReadError.value = null }
+        .catch { err ->
+            _transactionsReadError.value = err.localizedMessage ?: "Unable to read transactions"
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val loans = repository.loans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val owed = repository.owed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val settlementAllocations = repository.settlementAllocations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

@@ -10,8 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
@@ -52,7 +50,9 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.runtime.Immutable
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +72,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,6 +106,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -125,9 +127,13 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.ui.animation.ChartAnimationState
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -187,38 +193,47 @@ private fun PeriodStepperButton(
 private val TabularStyle = TextStyle(fontFeatureSettings = "tnum")
 
 @Composable
-private fun expressiveCategoryPalette(isDark: Boolean): List<Color> {
+internal fun expressiveCategoryPalette(isDark: Boolean): List<Color> {
     val primary = MaterialTheme.colorScheme.primary
-    return if (isDark) {
-        listOf(
-            primary,
-            Color(0xFF7AD896),
-            Color(0xFFFFB77C),
-            Color(0xFFF28B82),
-            Color(0xFFCBB6FF),
-            Color(0xFF78D9EC),
-            Color(0xFFFDD663),
-            Color(0xFFF48FB1),
-            Color(0xFFA5D6A7),
-            Color(0xFF90CAF9),
-        )
-    } else {
-        listOf(
-            primary,
-            Color(0xFF1E8E4E),
-            Color(0xFFD96B16),
-            Color(0xFFD93025),
-            Color(0xFF6E45D2),
-            Color(0xFF008394),
-            Color(0xFFB06E00),
-            Color(0xFFC2185B),
-            Color(0xFF3E7B3A),
-            Color(0xFF1967D2),
-        )
+    return remember(isDark, primary) {
+        if (isDark) {
+            listOf(
+                primary,
+                Color(0xFF7AD896),
+                Color(0xFFFFB77C),
+                Color(0xFFF28B82),
+                Color(0xFFCBB6FF),
+                Color(0xFF78D9EC),
+                Color(0xFFFDD663),
+                Color(0xFFF48FB1),
+                Color(0xFFA5D6A7),
+                Color(0xFF90CAF9),
+            )
+        } else {
+            listOf(
+                primary,
+                Color(0xFF1E8E4E),
+                Color(0xFFD96B16),
+                Color(0xFFD93025),
+                Color(0xFF6E45D2),
+                Color(0xFF008394),
+                Color(0xFFB06E00),
+                Color(0xFFC2185B),
+                Color(0xFF3E7B3A),
+                Color(0xFF1967D2),
+            )
+        }
     }
 }
 
-private fun resolveCategoryColor(
+private data class DonutSliceAnimHandle(
+    val arc: DonutSliceArc,
+    val baseColor: Color,
+    val scaleState: State<Float>,
+    val alphaState: State<Float>,
+)
+
+internal fun resolveCategoryColor(
     colorIndex: Int,
     colorHex: String?,
     palette: List<Color>,
@@ -240,7 +255,11 @@ internal fun AnalyticsScreen(
     onSettings: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onOpenCategoryInSpending: ((Long) -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     LazyColumn(
         modifier = Modifier
@@ -282,10 +301,37 @@ internal fun AnalyticsScreen(
                 transactions = transactions,
                 categories = categories,
                 onApplyCategoryFilter = onOpenCategoryInSpending,
+                amountsHidden = amountsHidden,
             )
         }
     }
 }
+
+@Immutable
+data class ExternalCategoryDonutConfig(
+    val headerTitle: String,
+    val scopeLabel: String,
+    val compactScopeLabel: String,
+    val splitSide: CategorySplitSide,
+    val onSplitSideChange: (CategorySplitSide) -> Unit,
+    val splits: List<CategorySplitItem>,
+    val totalAmountPaise: Long,
+    val selectedCategoryId: Long?,
+    val onToggleCategory: (Long) -> Unit,
+    val onSelectCategory: (Long) -> Unit,
+    val onClearCategory: () -> Unit,
+    val canStepBackward: Boolean,
+    val canStepForward: Boolean,
+    val onStepBackward: () -> Unit,
+    val onStepForward: () -> Unit,
+    val onHeaderTitleClick: (() -> Unit)? = null,
+    val selectedPeriodPreset: SpendingChartPeriod? = null,
+    val onSelectPeriodPreset: (SpendingChartPeriod) -> Unit = {},
+    val hasRoundOffs: Boolean = false,
+    val includeRoundOffs: Boolean = true,
+    val onIncludeRoundOffsChange: (Boolean) -> Unit = {},
+    val showHeaderSubtitle: Boolean = true,
+)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -294,17 +340,23 @@ fun SpendingAnalyticsCard(
     categories: List<CategoryEntity>,
     modifier: Modifier = Modifier,
     onApplyCategoryFilter: ((Long) -> Unit)? = null,
+    showModeSwitcher: Boolean = true,
+    showPeriodSelector: Boolean = true,
+    externalDonutConfig: ExternalCategoryDonutConfig? = null,
+    amountsHidden: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val hapticFeedback = LocalHapticFeedback.current
-    var modeName by rememberSaveable { mutableStateOf(SpendingChartMode.EXPENSES.name) }
+    var modeName by rememberSaveable {
+        mutableStateOf(if (showModeSwitcher) SpendingChartMode.EXPENSES.name else SpendingChartMode.CATEGORIES.name)
+    }
     var expensePeriodName by rememberSaveable { mutableStateOf(SpendingChartPeriod.WEEK.name) }
     var expenseOffset by rememberSaveable(expensePeriodName) { mutableIntStateOf(0) }
     var categoryPeriodName by rememberSaveable { mutableStateOf(SpendingChartPeriod.WEEK.name) }
     var categoryOffset by rememberSaveable(categoryPeriodName) { mutableIntStateOf(0) }
     var selectedExpenseIndex by remember(expensePeriodName, expenseOffset) { mutableStateOf<Int?>(null) }
     var splitSideName by rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
-    var selectedCategoryId by remember(
+    var internalSelectedCategoryId by remember(
         modeName,
         splitSideName,
         categoryPeriodName,
@@ -313,37 +365,56 @@ fun SpendingAnalyticsCard(
         mutableStateOf<Long?>(null)
     }
     var includeRoundOffs by rememberSaveable { mutableStateOf(true) }
-    val hasRoundOffs = remember(transactions) { transactions.any { it.isSettlementRoundoff } }
-    val effectiveIncludeRoundOffs = if (hasRoundOffs) includeRoundOffs else true
+    val hasInternalRoundOffs = if (externalDonutConfig != null) false else remember(transactions) { transactions.any { it.isSettlementRoundoff } }
+    val effectiveIncludeRoundOffs = if (hasInternalRoundOffs) includeRoundOffs else true
 
-    val mode = runCatching { SpendingChartMode.valueOf(modeName) }.getOrDefault(SpendingChartMode.EXPENSES)
+    val requestedMode = runCatching { SpendingChartMode.valueOf(modeName) }.getOrDefault(SpendingChartMode.EXPENSES)
+    val mode = if (!showModeSwitcher || externalDonutConfig != null) {
+        SpendingChartMode.CATEGORIES
+    } else {
+        requestedMode
+    }
     val expensePeriod = runCatching { SpendingChartPeriod.valueOf(expensePeriodName) }.getOrDefault(SpendingChartPeriod.WEEK)
     val categoryPeriod = runCatching { SpendingChartPeriod.valueOf(categoryPeriodName) }.getOrDefault(SpendingChartPeriod.WEEK)
-    val splitSide = runCatching { CategorySplitSide.valueOf(splitSideName) }.getOrDefault(CategorySplitSide.EXPENSES)
+    val internalSplitSide = runCatching { CategorySplitSide.valueOf(splitSideName) }.getOrDefault(CategorySplitSide.EXPENSES)
 
-    val activePeriod = if (mode == SpendingChartMode.CATEGORIES) categoryPeriod else expensePeriod
+    val activePeriod: SpendingChartPeriod? = if (externalDonutConfig != null) {
+        externalDonutConfig.selectedPeriodPreset
+    } else if (mode == SpendingChartMode.CATEGORIES) {
+        categoryPeriod
+    } else {
+        expensePeriod
+    }
     val activeOffset = if (mode == SpendingChartMode.CATEGORIES) categoryOffset else expenseOffset
 
     val today = remember { LocalDate.now() }
-    val expenseAnalytics = remember(transactions, categories, expensePeriod, expenseOffset, today, effectiveIncludeRoundOffs) {
-        SpendingChartsCalculator.computeAnalytics(
-            transactions = transactions,
-            categories = categories,
-            period = expensePeriod,
-            offset = expenseOffset,
-            today = today,
-            includeRoundOffs = effectiveIncludeRoundOffs,
-        )
+    val expenseAnalytics = if (showModeSwitcher && externalDonutConfig == null) {
+        remember(transactions, categories, expensePeriod, expenseOffset, today, effectiveIncludeRoundOffs) {
+            SpendingChartsCalculator.computeAnalytics(
+                transactions = transactions,
+                categories = categories,
+                period = expensePeriod,
+                offset = expenseOffset,
+                today = today,
+                includeRoundOffs = effectiveIncludeRoundOffs,
+            )
+        }
+    } else {
+        null
     }
-    val categoryAnalytics = remember(transactions, categories, categoryPeriod, categoryOffset, today, effectiveIncludeRoundOffs) {
-        SpendingChartsCalculator.computeCategoryDonutData(
-            transactions = transactions,
-            categories = categories,
-            period = categoryPeriod,
-            offset = categoryOffset,
-            today = today,
-            includeRoundOffs = effectiveIncludeRoundOffs,
-        )
+    val categoryAnalytics = if (externalDonutConfig == null) {
+        remember(transactions, categories, categoryPeriod, categoryOffset, today, effectiveIncludeRoundOffs) {
+            SpendingChartsCalculator.computeCategoryDonutData(
+                transactions = transactions,
+                categories = categories,
+                period = categoryPeriod,
+                offset = categoryOffset,
+                today = today,
+                includeRoundOffs = effectiveIncludeRoundOffs,
+            )
+        }
+    } else {
+        null
     }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -353,33 +424,44 @@ fun SpendingAnalyticsCard(
 
     // When entering Categories mode while Expenses are empty and Income has data, auto-select Income once.
     LaunchedEffect(mode) {
-        if (mode == SpendingChartMode.CATEGORIES &&
+        if (externalDonutConfig == null &&
+            mode == SpendingChartMode.CATEGORIES &&
+            categoryAnalytics != null &&
             categoryAnalytics.expenseTotalPaise == 0L &&
             categoryAnalytics.incomeTotalPaise > 0L &&
-            splitSide == CategorySplitSide.EXPENSES
+            internalSplitSide == CategorySplitSide.EXPENSES
         ) {
             splitSideName = CategorySplitSide.INCOME.name
         }
     }
 
-    val categoryModeSplits = if (splitSide == CategorySplitSide.INCOME) {
-        categoryAnalytics.incomeSplits
-    } else {
-        categoryAnalytics.expenseSplits
+    val splitSide = externalDonutConfig?.splitSide ?: internalSplitSide
+    val categoryModeSplits = when {
+        externalDonutConfig != null -> externalDonutConfig.splits
+        splitSide == CategorySplitSide.INCOME -> categoryAnalytics!!.incomeSplits
+        else -> categoryAnalytics!!.expenseSplits
     }
     val activeSplits = if (mode == SpendingChartMode.CATEGORIES) categoryModeSplits else emptyList()
 
-    // Clear selectedCategoryId if the category no longer exists in the currently displayed split.
+    // Clear internal selectedCategoryId if the category no longer exists in the currently displayed split.
     LaunchedEffect(activeSplits) {
-        if (selectedCategoryId != null && activeSplits.none { it.categoryId == selectedCategoryId }) {
-            selectedCategoryId = null
+        if (externalDonutConfig == null &&
+            internalSelectedCategoryId != null &&
+            activeSplits.none { it.categoryId == internalSelectedCategoryId }
+        ) {
+            internalSelectedCategoryId = null
         }
     }
 
-    val activeHeaderTitle = if (mode == SpendingChartMode.CATEGORIES) {
-        categoryAnalytics.headerTitle
-    } else {
-        expenseAnalytics.headerTitle
+    val selectedCategoryId = externalDonutConfig?.selectedCategoryId ?: internalSelectedCategoryId
+    val hasRoundOffs = externalDonutConfig?.hasRoundOffs ?: hasInternalRoundOffs
+    val activeIncludeRoundOffs = externalDonutConfig?.includeRoundOffs ?: includeRoundOffs
+    val showHeaderSubtitle = externalDonutConfig?.showHeaderSubtitle ?: true
+
+    val activeHeaderTitle = when {
+        externalDonutConfig != null -> externalDonutConfig.headerTitle
+        mode == SpendingChartMode.CATEGORIES -> categoryAnalytics!!.headerTitle
+        else -> expenseAnalytics!!.headerTitle
     }
 
     val colors = MaterialTheme.colorScheme
@@ -410,76 +492,83 @@ fun SpendingAnalyticsCard(
             } else {
                 Modifier.padding(20.dp)
             },
-            verticalArrangement = Arrangement.spacedBy(if (mode == SpendingChartMode.CATEGORIES) 12.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(
+                when {
+                    mode != SpendingChartMode.CATEGORIES -> 14.dp
+                    showHeaderSubtitle -> 12.dp
+                    else -> 2.dp
+                },
+            ),
         ) {
-            // Reserve space for both full mode labels before showing their decorative icons.
-            val modeMeasurer = rememberTextMeasurer()
-            val modeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
             val modeDensity = LocalDensity.current
-            val modeLabelWidth = remember(modeMeasurer, modeStyle, modeDensity) {
-                with(modeDensity) {
-                    SpendingChartMode.entries.maxOf {
-                        modeMeasurer.measure(it.label, style = modeStyle, softWrap = false).size.width
-                    }.toDp()
-                }
-            }
             // 1. Primary Mode Switcher (Expenses | Categories) - M3 Expressive Connected Button Group
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            ) {
-                SpendingChartMode.entries.forEachIndexed { index, entry ->
-                    val isSelected = mode == entry
-                    val interactionSource = remember { MutableInteractionSource() }
-                    FilledTonalToggleButton(
-                        checked = isSelected,
-                        onCheckedChange = { checked ->
-                            if (checked && mode != entry) {
-                                haptics.selection()
-                                modeName = entry.name
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .pressScale(interactionSource, targetScale = 0.97f),
-                        shapes = if (index == 0) {
-                            ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        } else {
-                            ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        },
-                        colors = FilledTonalToggleButtonDefaults.colors(
-                            containerColor = pillUnselectedBg,
-                            contentColor = pillUnselectedText,
-                            checkedContainerColor = pillCheckedBg,
-                            checkedContentColor = pillCheckedText,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                        interactionSource = interactionSource,
-                    ) {
-                        BoxWithConstraints {
-                            val showIcon = maxWidth >= modeLabelWidth + ToggleButtonDefaults.IconSize +
-                                ToggleButtonDefaults.IconSpacing
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (showIcon) {
-                                    Icon(
-                                        imageVector = if (entry == SpendingChartMode.EXPENSES) {
-                                            Icons.AutoMirrored.Outlined.ShowChart
-                                        } else {
-                                            Icons.Outlined.DonutLarge
-                                        },
-                                        contentDescription = null,
-                                        modifier = Modifier.size(ToggleButtonDefaults.IconSize),
-                                    )
-                                    Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+            if (showModeSwitcher) {
+                val modeMeasurer = rememberTextMeasurer()
+                val modeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                val modeLabelWidth = remember(modeMeasurer, modeStyle, modeDensity) {
+                    with(modeDensity) {
+                        SpendingChartMode.entries.maxOf {
+                            modeMeasurer.measure(it.label, style = modeStyle, softWrap = false).size.width
+                        }.toDp()
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    SpendingChartMode.entries.forEachIndexed { index, entry ->
+                        val isSelected = mode == entry
+                        val interactionSource = remember { MutableInteractionSource() }
+                        FilledTonalToggleButton(
+                            checked = isSelected,
+                            onCheckedChange = { checked ->
+                                if (checked && mode != entry) {
+                                    haptics.selection()
+                                    modeName = entry.name
                                 }
-                                Text(
-                                    text = entry.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    autoSize = TextAutoSize.StepBased(5.sp, 14.sp, 0.5.sp),
-                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScale(interactionSource, targetScale = 0.97f),
+                            shapes = if (index == 0) {
+                                ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            } else {
+                                ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            },
+                            colors = FilledTonalToggleButtonDefaults.colors(
+                                containerColor = pillUnselectedBg,
+                                contentColor = pillUnselectedText,
+                                checkedContainerColor = pillCheckedBg,
+                                checkedContentColor = pillCheckedText,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            interactionSource = interactionSource,
+                        ) {
+                            BoxWithConstraints {
+                                val showIcon = maxWidth >= modeLabelWidth + ToggleButtonDefaults.IconSize +
+                                    ToggleButtonDefaults.IconSpacing
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (showIcon) {
+                                        Icon(
+                                            imageVector = if (entry == SpendingChartMode.EXPENSES) {
+                                                Icons.AutoMirrored.Outlined.ShowChart
+                                            } else {
+                                                Icons.Outlined.DonutLarge
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(ToggleButtonDefaults.IconSize),
+                                        )
+                                        Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+                                    }
+                                    Text(
+                                        text = entry.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        autoSize = TextAutoSize.StepBased(5.sp, 14.sp, 0.5.sp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -491,32 +580,67 @@ fun SpendingAnalyticsCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val periodHeaderClick = externalDonutConfig?.onHeaderTitleClick
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val titleContainerModifier = if (periodHeaderClick != null) {
+                        Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Select time period",
+                                onClick = {
+                                    haptics.selection()
+                                    periodHeaderClick()
+                                },
+                            )
+                            .testTag("SpendingPeriodTrigger")
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    }
                     AnimatedContent(
                         targetState = activeHeaderTitle,
                         transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                         label = "SpendingPeriodHeaderTitle",
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
+                        modifier = titleContainerModifier,
                     ) { titleText ->
                         val range = titleText.contains(" – ") || titleText.contains(" to ")
-                        key(modeDensity) {
-                            Text(
-                                text = titleText,
-                                style = MaterialTheme.typography.titleMedium.copy(lineHeight = 1.25.em),
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = if (range) 2 else 1,
-                                softWrap = range,
-                                autoSize = TextAutoSize.StepBased(5.sp, 16.sp, 0.5.sp),
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            key(modeDensity) {
+                                Text(
+                                    text = titleText,
+                                    style = MaterialTheme.typography.titleMedium.copy(lineHeight = 1.25.em),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                    maxLines = if (range) 2 else 1,
+                                    softWrap = range,
+                                    autoSize = TextAutoSize.StepBased(5.sp, 16.sp, 0.5.sp),
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (periodHeaderClick != null) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Select time period",
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
+                    val stepBackEnabled = externalDonutConfig?.canStepBackward ?: true
+                    val stepForwardEnabled = externalDonutConfig?.canStepForward ?: (activeOffset < 0)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -524,33 +648,49 @@ fun SpendingAnalyticsCard(
                         PeriodStepperButton(
                             icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                             contentDescription = "Previous",
-                            enabled = true,
-                            containerColor = pillUnselectedBg,
-                            contentColor = colors.onSurfaceVariant,
+                            enabled = stepBackEnabled,
+                            containerColor = if (stepBackEnabled) pillUnselectedBg else pillUnselectedBg.copy(alpha = 0.45f),
+                            contentColor = if (stepBackEnabled) colors.onSurfaceVariant else pillUnselectedText.copy(alpha = 0.35f),
                             onClick = {
                                 haptics.click()
-                                if (mode == SpendingChartMode.CATEGORIES) categoryOffset-- else expenseOffset--
+                                if (externalDonutConfig != null) {
+                                    externalDonutConfig.onStepBackward()
+                                } else if (mode == SpendingChartMode.CATEGORIES) {
+                                    categoryOffset--
+                                } else {
+                                    expenseOffset--
+                                }
                             },
                         )
                         PeriodStepperButton(
                             icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = "Next",
-                            enabled = activeOffset < 0,
-                            containerColor = if (activeOffset < 0) pillUnselectedBg else pillUnselectedBg.copy(alpha = 0.45f),
-                            contentColor = if (activeOffset < 0) colors.onSurfaceVariant else pillUnselectedText.copy(alpha = 0.35f),
+                            enabled = stepForwardEnabled,
+                            containerColor = if (stepForwardEnabled) pillUnselectedBg else pillUnselectedBg.copy(alpha = 0.45f),
+                            contentColor = if (stepForwardEnabled) colors.onSurfaceVariant else pillUnselectedText.copy(alpha = 0.35f),
                             onClick = {
                                 haptics.click()
-                                if (mode == SpendingChartMode.CATEGORIES) categoryOffset++ else expenseOffset++
+                                if (externalDonutConfig != null) {
+                                    externalDonutConfig.onStepForward()
+                                } else if (mode == SpendingChartMode.CATEGORIES) {
+                                    categoryOffset++
+                                } else {
+                                    expenseOffset++
+                                }
                             },
                         )
                     }
                 }
                 if (hasRoundOffs) {
                     FilterChip(
-                        selected = !includeRoundOffs,
+                        selected = !activeIncludeRoundOffs,
                         onClick = {
                             haptics.selection()
-                            includeRoundOffs = !includeRoundOffs
+                            if (externalDonutConfig != null) {
+                                externalDonutConfig.onIncludeRoundOffsChange(!activeIncludeRoundOffs)
+                            } else {
+                                includeRoundOffs = !includeRoundOffs
+                            }
                         },
                         shape = CircleShape,
                         colors = FilterChipDefaults.filterChipColors(
@@ -562,7 +702,7 @@ fun SpendingAnalyticsCard(
                         border = null,
                         label = {
                             Text(
-                                text = if (includeRoundOffs) "Incl. round-offs" else "Excl. round-offs",
+                                text = if (activeIncludeRoundOffs) "Incl. round-offs" else "Excl. round-offs",
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 softWrap = false,
@@ -580,16 +720,10 @@ fun SpendingAnalyticsCard(
                         SpendTrackMotion.reducedFadeTransition()
                     } else {
                         val enter = fadeIn(
-                            animationSpec = tween(180, easing = SpendTrackMotion.EaseOut),
-                        ) + scaleIn(
-                            initialScale = 0.96f,
-                            animationSpec = tween(180, easing = SpendTrackMotion.EaseOut),
+                            animationSpec = tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
                         )
                         val exit = fadeOut(
-                            animationSpec = tween(120, easing = SpendTrackMotion.EaseOut),
-                        ) + scaleOut(
-                            targetScale = 0.98f,
-                            animationSpec = tween(120, easing = SpendTrackMotion.EaseOut),
+                            animationSpec = tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut),
                         )
                         enter togetherWith exit
                     }
@@ -599,10 +733,11 @@ fun SpendingAnalyticsCard(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (currentMode) {
                         SpendingChartMode.EXPENSES -> {
-                            val buckets = expenseAnalytics.buckets
+                            val resolvedExpenseAnalytics = expenseAnalytics ?: return@AnimatedContent
+                            val buckets = resolvedExpenseAnalytics.buckets
                             val validIdx = selectedExpenseIndex?.takeIf { it in buckets.indices }
                             val selectedBucket = validIdx?.let { buckets[it] }
-                            val displayAmount = selectedBucket?.expensePaise ?: expenseAnalytics.totalExpensePaise
+                            val displayAmount = selectedBucket?.expensePaise ?: resolvedExpenseAnalytics.totalExpensePaise
 
                             Row(
                                 modifier = Modifier
@@ -612,7 +747,7 @@ fun SpendingAnalyticsCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 AnimatedContent(
-                                    targetState = formatIndianMoney(displayAmount),
+                                    targetState = formatMaskedMoney(displayAmount, amountsHidden),
                                     transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
                                     label = "SpendingPeriodTotalAmount",
                                 ) { targetMoney ->
@@ -668,14 +803,18 @@ fun SpendingAnalyticsCard(
                             val anchorIdx = remember(buckets) {
                                 buckets.indexOfFirst { it.isAnchor }.takeIf { it >= 0 }
                             }
-                            val animKey = remember(expensePeriod, expenseAnalytics.headerTitle, expenseAnalytics.totalExpensePaise) {
-                                "$expensePeriod-${expenseAnalytics.headerTitle}-${expenseAnalytics.totalExpensePaise}"
+                            val animKey = remember(
+                                expensePeriod,
+                                resolvedExpenseAnalytics.headerTitle,
+                                resolvedExpenseAnalytics.totalExpensePaise,
+                            ) {
+                                "$expensePeriod-${resolvedExpenseAnalytics.headerTitle}-${resolvedExpenseAnalytics.totalExpensePaise}"
                             }
 
                             SmoothLineAreaChart(
                                 values = values,
                                 xLabels = xLabels,
-                                maxValuePaise = expenseAnalytics.maxExpenseValue,
+                                maxValuePaise = resolvedExpenseAnalytics.maxExpenseValue,
                                 selectedIndex = validIdx,
                                 anchorIndex = anchorIdx,
                                 onTapIndex = { clicked ->
@@ -688,6 +827,7 @@ fun SpendingAnalyticsCard(
                                 entranceAnimKey = animKey,
                                 reducedMotion = reducedMotion,
                                 chartHeight = 152.dp,
+                                amountsHidden = amountsHidden,
                             )
                         }
 
@@ -695,38 +835,56 @@ fun SpendingAnalyticsCard(
                             CategoryBreakdownDonutSection(
                                 splitSide = splitSide,
                                 onSplitSideChange = { newSide ->
-                                    if (splitSide != newSide) {
+                                    if (externalDonutConfig != null) {
+                                        haptics.selection()
+                                        externalDonutConfig.onSplitSideChange(newSide)
+                                    } else if (splitSide != newSide) {
                                         haptics.selection()
                                         splitSideName = newSide.name
                                     }
                                 },
                                 splits = categoryModeSplits,
-                                totalAmountPaise = if (splitSide == CategorySplitSide.INCOME) {
-                                    categoryAnalytics.incomeTotalPaise
-                                } else {
-                                    categoryAnalytics.expenseTotalPaise
+                                totalAmountPaise = when {
+                                    externalDonutConfig != null -> externalDonutConfig.totalAmountPaise
+                                    splitSide == CategorySplitSide.INCOME -> categoryAnalytics!!.incomeTotalPaise
+                                    else -> categoryAnalytics!!.expenseTotalPaise
                                 },
-                                scopeLabel = categoryAnalytics.headerTitle,
-                                compactScopeLabel = categoryAnalytics.compactPillLabel,
+                                scopeLabel = externalDonutConfig?.scopeLabel ?: categoryAnalytics!!.headerTitle,
+                                compactScopeLabel = externalDonutConfig?.compactScopeLabel
+                                    ?: categoryAnalytics!!.compactPillLabel,
                                 selectedCategoryId = selectedCategoryId,
                                 onToggleCategory = { catId ->
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    selectedCategoryId = if (selectedCategoryId == catId) null else catId
+                                    if (externalDonutConfig != null) {
+                                        externalDonutConfig.onToggleCategory(catId)
+                                    } else {
+                                        internalSelectedCategoryId = if (internalSelectedCategoryId == catId) null else catId
+                                    }
                                 },
                                 onSelectCategory = { catId ->
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    selectedCategoryId = catId
+                                    if (externalDonutConfig != null) {
+                                        externalDonutConfig.onSelectCategory(catId)
+                                    } else {
+                                        internalSelectedCategoryId = catId
+                                    }
                                 },
                                 onClearCategory = {
                                     if (selectedCategoryId != null) {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        selectedCategoryId = null
+                                        if (externalDonutConfig != null) {
+                                            externalDonutConfig.onClearCategory()
+                                        } else {
+                                            internalSelectedCategoryId = null
+                                        }
                                     }
                                 },
                                 palette = palette,
                                 isDark = isDark,
                                 isTrueBlackOled = isTrueBlackOled,
+                                showHeaderSubtitle = showHeaderSubtitle,
                                 reducedMotion = reducedMotion,
+                                amountsHidden = amountsHidden,
                             )
                         }
                     }
@@ -734,51 +892,55 @@ fun SpendingAnalyticsCard(
             }
 
             // 4. Period Selector (Week | Month | Year) - M3 Expressive Connected Button Group
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            ) {
-                val periods = SpendingChartPeriod.entries
-                periods.forEachIndexed { index, entry ->
-                    val isSelected = activePeriod == entry
-                    val interactionSource = remember { MutableInteractionSource() }
-                    FilledTonalToggleButton(
-                        checked = isSelected,
-                        onCheckedChange = { checked ->
-                            if (checked && activePeriod != entry) {
-                                haptics.selection()
-                                if (mode == SpendingChartMode.CATEGORIES) {
-                                    categoryPeriodName = entry.name
-                                } else {
-                                    expensePeriodName = entry.name
+            if (showPeriodSelector) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    val periods = SpendingChartPeriod.entries
+                    periods.forEachIndexed { index, entry ->
+                        val isSelected = activePeriod == entry
+                        val interactionSource = remember { MutableInteractionSource() }
+                        FilledTonalToggleButton(
+                            checked = isSelected,
+                            onCheckedChange = { checked ->
+                                if (checked && activePeriod != entry) {
+                                    haptics.selection()
+                                    if (externalDonutConfig != null) {
+                                        externalDonutConfig.onSelectPeriodPreset(entry)
+                                    } else if (mode == SpendingChartMode.CATEGORIES) {
+                                        categoryPeriodName = entry.name
+                                    } else {
+                                        expensePeriodName = entry.name
+                                    }
                                 }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .pressScale(interactionSource, targetScale = 0.97f),
-                        shapes = when (index) {
-                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            periods.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                        },
-                        colors = FilledTonalToggleButtonDefaults.colors(
-                            containerColor = pillUnselectedBg,
-                            contentColor = pillUnselectedText,
-                            checkedContainerColor = pillCheckedBg,
-                            checkedContentColor = pillCheckedText,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 6.dp),
-                        interactionSource = interactionSource,
-                    ) {
-                        Text(
-                            text = entry.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
-                        )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScale(interactionSource, targetScale = 0.97f),
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                periods.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            colors = FilledTonalToggleButtonDefaults.colors(
+                                containerColor = pillUnselectedBg,
+                                contentColor = pillUnselectedText,
+                                checkedContainerColor = pillCheckedBg,
+                                checkedContentColor = pillCheckedText,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 6.dp),
+                            interactionSource = interactionSource,
+                        ) {
+                            Text(
+                                text = entry.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                autoSize = TextAutoSize.StepBased(5.sp, 12.sp, 0.5.sp),
+                            )
+                        }
                     }
                 }
             }
@@ -793,6 +955,7 @@ private data class DonutCenterReadoutState(
     val splitSide: CategorySplitSide,
     val scopeLabel: String,
     val compactScopeLabel: String = scopeLabel,
+    val amountsHidden: Boolean = false,
 )
 
 private fun updateSquircleSectorPath(path: Path, geom: SquircleSectorGeometry) {
@@ -866,6 +1029,7 @@ private fun CompactFlowChips(
     isTrueBlackOled: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotionEnabled()
     val semanticPositive = SpendTrackThemeTokens.semanticColors.positive
     val trackColor = lerp(
         colors.surfaceContainer,
@@ -908,7 +1072,7 @@ private fun CompactFlowChips(
                             lerp(colors.surfaceContainerHigh, semanticPositive, 0.14f)
                         }
                     },
-                    animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                    animationSpec = if (reducedMotion) snap() else tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
                     label = "CompactFlowChipBg_${side.name}",
                 )
                 val chipFg by animateColorAsState(
@@ -925,7 +1089,7 @@ private fun CompactFlowChips(
                             semanticPositive
                         }
                     },
-                    animationSpec = tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
+                    animationSpec = if (reducedMotion) snap() else tween(durationMillis = SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
                     label = "CompactFlowChipFg_${side.name}",
                 )
                 val interactionSource = remember { MutableInteractionSource() }
@@ -993,7 +1157,7 @@ private fun CompactFlowChips(
 @Composable
 private fun ResponsiveCategoryBreakdownHeader(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     splitSide: CategorySplitSide,
     onSplitSideChange: (CategorySplitSide) -> Unit,
     isDark: Boolean,
@@ -1009,29 +1173,46 @@ private fun ResponsiveCategoryBreakdownHeader(
     val subtitleStyle = MaterialTheme.typography.labelSmall.copy(
         color = colors.onSurfaceVariant,
     )
+    val hasSubtitle = !subtitle.isNullOrBlank()
 
-    val metaWidthPx = remember(title, subtitle, titleStyle, subtitleStyle, textMeasurer, density) {
-        maxOf(
-            textMeasurer.measure(title, style = titleStyle, softWrap = false, maxLines = 1).size.width,
-            textMeasurer.measure(subtitle, style = subtitleStyle, softWrap = false, maxLines = 1).size.width,
-        )
+    val metaWidthPx = remember(title, subtitle, hasSubtitle, titleStyle, subtitleStyle, textMeasurer, density) {
+        val titleWidth = textMeasurer.measure(title, style = titleStyle, softWrap = false, maxLines = 1).size.width
+        if (hasSubtitle) {
+            maxOf(
+                titleWidth,
+                textMeasurer.measure(subtitle.orEmpty(), style = subtitleStyle, softWrap = false, maxLines = 1).size.width,
+            )
+        } else {
+            titleWidth
+        }
     }
 
     Layout(
         modifier = Modifier.fillMaxWidth(),
         content = {
-            Column(
-                modifier = Modifier.testTag("BreakdownHeaderMeta"),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+            if (hasSubtitle) {
+                Column(
+                    modifier = Modifier.testTag("BreakdownHeaderMeta"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = titleStyle,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = subtitle.orEmpty(),
+                        style = subtitleStyle,
+                        modifier = Modifier.testTag("BreakdownHeaderSubtitle"),
+                    )
+                }
+            } else {
                 Text(
                     text = title,
                     style = titleStyle,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = subtitle,
-                    style = subtitleStyle,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("BreakdownHeaderMeta"),
                 )
             }
             CompactFlowChips(
@@ -1096,7 +1277,9 @@ private fun CategoryBreakdownDonutSection(
     palette: List<Color>,
     isDark: Boolean,
     isTrueBlackOled: Boolean,
+    showHeaderSubtitle: Boolean = true,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
+    amountsHidden: Boolean = false,
 ) {
     val density = LocalDensity.current
     val haptics = rememberSpendTrackHaptics()
@@ -1104,10 +1287,10 @@ private fun CategoryBreakdownDonutSection(
     val selectedItem = selectedCategoryId?.let { id -> splits.find { it.categoryId == id } }
     val selectedColor = selectedItem?.let { resolveCategoryColor(it.colorIndex, it.colorHex, palette) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (showHeaderSubtitle) 8.dp else 0.dp)) {
         ResponsiveCategoryBreakdownHeader(
             title = "Category Breakdown",
-            subtitle = scopeLabel,
+            subtitle = if (showHeaderSubtitle) scopeLabel else null,
             splitSide = splitSide,
             onSplitSideChange = onSplitSideChange,
             isDark = isDark,
@@ -1117,7 +1300,7 @@ private fun CategoryBreakdownDonutSection(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
+                .padding(top = if (showHeaderSubtitle) 2.dp else 0.dp, bottom = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             val fontScale = density.fontScale
@@ -1128,10 +1311,10 @@ private fun CategoryBreakdownDonutSection(
             val wellClearance = 7.dp
             val preferredThickness = 21.dp
             // Budget for the total (the widest amount) so selection never resizes the ring.
-            val minimumDiameter = remember(totalAmountPaise, amountStyle, measurer, density) {
+            val minimumDiameter = remember(totalAmountPaise, amountStyle, measurer, density, amountsHidden) {
                 with(density) {
                     val width = measurer.measure(
-                        formatIndianMoney(totalAmountPaise),
+                        formatMaskedMoney(totalAmountPaise, amountsHidden),
                         style = amountStyle.copy(fontSize = 12.dp.toSp()),
                         softWrap = false,
                     ).size.width.toDp()
@@ -1154,23 +1337,42 @@ private fun CategoryBreakdownDonutSection(
             val safeRadius = (canvasSizeDp / 2 - safetyMarginDp - ringThicknessDp - wellClearance).coerceAtLeast(1.dp)
 
             val isEmptyState = splits.isEmpty() || totalAmountPaise <= 0L
-            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx) {
-                if (isEmptyState) emptyList()
-                else computeSquircleDonutArcs(
-                    splits = splits,
-                    innerRadiusPx = baseInnerRadiusPx,
-                    gapPx = gapPx,
-                )
+            val arcs = remember(splits, totalAmountPaise, baseInnerRadiusPx, gapPx, amountsHidden) {
+                if (isEmptyState) {
+                    emptyList()
+                } else {
+                    val arcSplits = if (amountsHidden) {
+                        splits.map { split ->
+                            split.copy(
+                                amountPaise = 100L,
+                                percentage = 100f / splits.size,
+                                percentageFormatted = "••%",
+                            )
+                        }
+                    } else {
+                        splits
+                    }
+                    computeSquircleDonutArcs(
+                        splits = arcSplits,
+                        innerRadiusPx = baseInnerRadiusPx,
+                        gapPx = gapPx,
+                    )
+                }
             }
 
-            val dominantSliceColor = arcs.firstOrNull()?.let { resolveCategoryColor(it.item.colorIndex, it.item.colorHex, palette) }
+            val dominantSliceColor = if (amountsHidden) {
+                null
+            } else {
+                arcs.firstOrNull()?.let { resolveCategoryColor(it.item.colorIndex, it.item.colorHex, palette) }
+            }
             val wellTopColor = MaterialTheme.colorScheme.surfaceContainerLow
             val wellBottomColor = MaterialTheme.colorScheme.surfaceContainerLowest
             val wellBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
             val ambientTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.22f)
             val emptyTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.52f)
-            val animatedHaloTint by animateColorAsState(
-                targetValue = selectedColor ?: dominantSliceColor ?: MaterialTheme.colorScheme.primary,
+            val haloTintState = animateColorAsState(
+                targetValue = selectedColor ?: dominantSliceColor
+                    ?: if (amountsHidden) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary,
                 animationSpec = tween(
                     durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
                     easing = SpendTrackMotion.EaseOut,
@@ -1193,25 +1395,23 @@ private fun CategoryBreakdownDonutSection(
                     )
                 }
             }
-            val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
 
             val orderedArcs = remember(arcs, selectedCategoryId) {
                 arcs.sortedBy { if (it.item.categoryId == selectedCategoryId) 1 else 0 }
             }
-            val sectorPaths = remember(arcs) { arcs.associate { it.item.categoryId to Path() } }
-            val sliceVisuals = orderedArcs.map { arc ->
+            val sliceHandles = orderedArcs.map { arc ->
                 key(arc.item.categoryId) {
                     val isSelected = selectedCategoryId == arc.item.categoryId
                     val isDimmed = selectedCategoryId != null && !isSelected
-                    val animatedScale by animateFloatAsState(
+                    val scaleState = animateFloatAsState(
                         targetValue = if (isSelected) activeScale else 1f,
                         animationSpec = if (reducedMotion) snap() else spring(
-                            dampingRatio = 0.85f,
-                            stiffness = 550f,
+                            dampingRatio = 1.0f,
+                            stiffness = 600f,
                         ),
                         label = "DonutSliceScale_${arc.item.categoryId}",
                     )
-                    val animatedAlpha by animateFloatAsState(
+                    val alphaState = animateFloatAsState(
                         targetValue = if (isDimmed) 0.32f else 1f,
                         animationSpec = tween(
                             durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else 160,
@@ -1220,7 +1420,12 @@ private fun CategoryBreakdownDonutSection(
                         label = "DonutSliceAlpha_${arc.item.categoryId}",
                     )
                     val baseColor = resolveCategoryColor(arc.item.colorIndex, arc.item.colorHex, palette)
-                    Triple(arc, animatedScale, animatedAlpha to baseColor)
+                    DonutSliceAnimHandle(
+                        arc = arc,
+                        baseColor = baseColor,
+                        scaleState = scaleState,
+                        alphaState = alphaState,
+                    )
                 }
             }
 
@@ -1246,8 +1451,12 @@ private fun CategoryBreakdownDonutSection(
             }
 
             val defaultTopLabel = if (splitSide == CategorySplitSide.INCOME) "Total Income" else "Total Expense"
-            val donutA11ySummary = remember(defaultTopLabel, totalAmountPaise, scopeLabel, splits) {
-                val formattedTotal = formatIndianMoney(if (splits.isEmpty()) 0L else totalAmountPaise)
+            val donutA11ySummary = remember(defaultTopLabel, totalAmountPaise, scopeLabel, splits, amountsHidden) {
+                val formattedTotal = if (amountsHidden) {
+                    "hidden amount"
+                } else {
+                    formatIndianMoney(if (splits.isEmpty()) 0L else totalAmountPaise)
+                }
                 if (splits.isEmpty()) {
                     "Category Breakdown for $scopeLabel, $defaultTopLabel $formattedTotal, no categories recorded"
                 } else {
@@ -1255,7 +1464,11 @@ private fun CategoryBreakdownDonutSection(
                 }
             }
             val donutA11yState = if (selectedItem != null) {
-                "Selected ${selectedItem.name}, ${formatIndianMoney(selectedItem.amountPaise)}, ${selectedItem.percentageFormatted}"
+                if (amountsHidden) {
+                    "Selected ${selectedItem.name}, hidden amount"
+                } else {
+                    "Selected ${selectedItem.name}, ${formatIndianMoney(selectedItem.amountPaise)}, ${selectedItem.percentageFormatted}"
+                }
             } else {
                 "No category selected"
             }
@@ -1315,8 +1528,13 @@ private fun CategoryBreakdownDonutSection(
                                         })
                                     }
                                     currentSplits.take(12).forEach { split ->
+                                        val actionLabel = if (amountsHidden) {
+                                            "Select ${split.name}"
+                                        } else {
+                                            "Select ${split.name}, ${split.percentageFormatted}"
+                                        }
                                         add(
-                                            CustomAccessibilityAction("Select ${split.name}, ${split.percentageFormatted}") {
+                                            CustomAccessibilityAction(actionLabel) {
                                                 currentOnSelectCategory(split.categoryId)
                                                 true
                                             },
@@ -1382,26 +1600,24 @@ private fun CategoryBreakdownDonutSection(
                             )
                             val haloOuterRadius = (rOuter * activeScale + 8.dp.toPx())
                                 .coerceAtMost(minOf(size.width, size.height) / 2f)
-                            val haloAlpha = (0.09f * sweepProgress).coerceIn(0f, 0.09f)
-                            val haloBrush = if (sliceVisuals.isNotEmpty() && haloOuterRadius > rInner && haloAlpha > 0f) {
-                                Brush.radialGradient(
-                                    0f to Color.Transparent,
-                                    ((rInner * 0.85f) / haloOuterRadius).coerceIn(0f, 0.88f) to animatedHaloTint.copy(alpha = haloAlpha * 0.45f),
-                                    (rMid / haloOuterRadius).coerceIn(0f, 0.94f) to animatedHaloTint.copy(alpha = haloAlpha),
-                                    1f to Color.Transparent,
-                                    center = center,
-                                    radius = haloOuterRadius,
-                                )
-                            } else null
+                            val haloStop1 = ((rInner * 0.85f) / haloOuterRadius).coerceIn(0f, 0.88f)
+                            val haloStop2 = (rMid / haloOuterRadius).coerceIn(0f, 0.94f)
+                            val canDrawHalo = sliceHandles.isNotEmpty() && haloOuterRadius > rInner
+
+                            var cachedHaloTint = Color.Unspecified
+                            var cachedHaloAlpha = -1f
+                            var cachedHaloBrush: Brush? = null
 
                             val gap = radialGapDp.toPx()
                             val cornerRadius = cornerRadiusDp.toPx()
-                            val sliceCount = sliceVisuals.size
-                            val visibleSlices = sliceVisuals.mapNotNull { (arc, sliceScale, alphaAndColor) ->
-                                val visibleSweep = if (sweepProgress >= 0.999f) arc.sweepDeg
-                                    else (360f * sweepProgress - arc.startDeg).coerceIn(0f, arc.sweepDeg)
-                                if (visibleSweep <= 0.1f) return@mapNotNull null
-                                val path = if (sliceCount == 1 && visibleSweep >= 359.99f) null else {
+                            val sliceCount = sliceHandles.size
+
+                            // Prebuild steady-state geometry once; during entrance frames reuse animPaths without reallocating.
+                            val fullPaths = Array<Path?>(sliceCount) { i ->
+                                val arc = sliceHandles[i].arc
+                                if (sliceCount == 1 && arc.sweepDeg >= 359.99f) {
+                                    null
+                                } else {
                                     val geom = computeSquircleSectorGeometry(
                                         arc = arc,
                                         sliceCount = sliceCount,
@@ -1411,24 +1627,81 @@ private fun CategoryBreakdownDonutSection(
                                         outerRadius = rOuter,
                                         gapPx = gap,
                                         cornerRadiusPx = cornerRadius,
-                                        visibleSlotSweepDeg = visibleSweep,
-                                    ) ?: return@mapNotNull null
-                                    sectorPaths.getValue(arc.item.categoryId).also { updateSquircleSectorPath(it, geom) }
+                                        visibleSlotSweepDeg = arc.sweepDeg,
+                                    )
+                                    geom?.let { g -> Path().also { updateSquircleSectorPath(it, g) } }
                                 }
-                                val (alpha, color) = alphaAndColor
-                                Triple(path, sliceScale, color.copy(alpha = alpha))
                             }
+                            val animPaths = Array(sliceCount) { Path() }
 
                             onDrawBehind {
-                                if (haloBrush != null) drawCircle(haloBrush, haloOuterRadius, center)
+                                val sweepProgress = if (isEmptyState) 1f else sweepAnimatable.value
+                                val haloAlpha = (0.09f * sweepProgress).coerceIn(0f, 0.09f)
+                                if (canDrawHalo && haloAlpha > 0f) {
+                                    val haloTint = haloTintState.value
+                                    val existingBrush = cachedHaloBrush
+                                    val haloBrush = if (existingBrush != null && haloTint == cachedHaloTint && haloAlpha == cachedHaloAlpha) {
+                                        existingBrush
+                                    } else {
+                                        cachedHaloTint = haloTint
+                                        cachedHaloAlpha = haloAlpha
+                                        Brush.radialGradient(
+                                            0f to Color.Transparent,
+                                            haloStop1 to haloTint.copy(alpha = haloAlpha * 0.45f),
+                                            haloStop2 to haloTint.copy(alpha = haloAlpha),
+                                            1f to Color.Transparent,
+                                            center = center,
+                                            radius = haloOuterRadius,
+                                        ).also { cachedHaloBrush = it }
+                                    }
+                                    drawCircle(haloBrush, haloOuterRadius, center)
+                                }
+
                                 drawCircle(wellBrush, wellRadius, center)
                                 drawCircle(wellBorderColor, wellRadius, center, style = borderStroke)
                                 drawCircle(ambientTrackColor, rMid, center, style = ringStroke)
                                 if (sliceCount == 0) drawCircle(emptyTrackColor, rMid, center, style = ringStroke)
-                                for ((path, scale, color) in visibleSlices) {
-                                    withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
-                                        if (path == null) drawCircle(color, rMid, center, style = ringStroke)
-                                        else drawPath(path, color)
+
+                                if (sweepProgress >= 0.999f) {
+                                    for (i in 0 until sliceCount) {
+                                        val handle = sliceHandles[i]
+                                        val path = fullPaths[i]
+                                        if (path == null && sliceCount > 1) continue
+                                        val scale = handle.scaleState.value
+                                        val color = handle.baseColor.copy(alpha = handle.alphaState.value)
+                                        withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
+                                            if (path == null) drawCircle(color, rMid, center, style = ringStroke)
+                                            else drawPath(path, color)
+                                        }
+                                    }
+                                } else {
+                                    for (i in 0 until sliceCount) {
+                                        val handle = sliceHandles[i]
+                                        val arc = handle.arc
+                                        val visibleSweep = (360f * sweepProgress - arc.startDeg).coerceIn(0f, arc.sweepDeg)
+                                        if (visibleSweep <= 0.1f) continue
+                                        val drawPath: Path? = if (sliceCount == 1 && visibleSweep >= 359.99f) {
+                                            null
+                                        } else {
+                                            val geom = computeSquircleSectorGeometry(
+                                                arc = arc,
+                                                sliceCount = sliceCount,
+                                                centerX = center.x,
+                                                centerY = center.y,
+                                                innerRadius = rInner,
+                                                outerRadius = rOuter,
+                                                gapPx = gap,
+                                                cornerRadiusPx = cornerRadius,
+                                                visibleSlotSweepDeg = visibleSweep,
+                                            ) ?: continue
+                                            animPaths[i].also { updateSquircleSectorPath(it, geom) }
+                                        }
+                                        val scale = handle.scaleState.value
+                                        val color = handle.baseColor.copy(alpha = handle.alphaState.value)
+                                        withTransform({ scale(scaleX = scale, scaleY = scale, pivot = center) }) {
+                                            if (drawPath == null) drawCircle(color, rMid, center, style = ringStroke)
+                                            else drawPath(drawPath, color)
+                                        }
                                     }
                                 }
                             }
@@ -1443,6 +1716,7 @@ private fun CategoryBreakdownDonutSection(
                     splitSide = splitSide,
                     scopeLabel = scopeLabel,
                     compactScopeLabel = compactScopeLabel,
+                    amountsHidden = amountsHidden,
                 )
                 AnimatedContent(
                     targetState = centerState,
@@ -1450,19 +1724,8 @@ private fun CategoryBreakdownDonutSection(
                         if (reducedMotion) {
                             SpendTrackMotion.reducedFadeTransition()
                         } else {
-                            (
-                                fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut)) +
-                                    scaleIn(
-                                        initialScale = 0.94f,
-                                        animationSpec = tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
-                                    )
-                                ) togetherWith (
-                                fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut)) +
-                                    scaleOut(
-                                        targetScale = 0.96f,
-                                        animationSpec = tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut),
-                                    )
-                                )
+                            fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut)) togetherWith
+                                fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut))
                         }
                     },
                     contentAlignment = Alignment.Center,
@@ -1471,13 +1734,21 @@ private fun CategoryBreakdownDonutSection(
                 ) { state ->
                     val item = state.selectedItem
                     val itemColor = state.selectedColor
-                    val displayAmountStr = formatIndianMoney(item?.amountPaise ?: state.totalAmountPaise)
+                    val displayAmountStr = if (state.amountsHidden) {
+                        "₹••••"
+                    } else {
+                        formatIndianMoney(item?.amountPaise ?: state.totalAmountPaise)
+                    }
                     val topLabelStr = item?.name ?: if (state.splitSide == CategorySplitSide.INCOME) {
                         "Total Income"
                     } else {
                         "Total Expense"
                     }
-                    val bottomPillStr = item?.percentageFormatted ?: state.compactScopeLabel
+                    val bottomPillStr = when {
+                        item == null -> state.compactScopeLabel
+                        state.amountsHidden -> "••%"
+                        else -> item.percentageFormatted
+                    }
 
                     // With radius r, the centred group is at most 1.26r high. At |y| <=
                     // 0.63r the chord is > 1.55r. Even with asymmetric label and badge
@@ -1540,7 +1811,11 @@ private fun CategoryBreakdownDonutSection(
                                 Text(
                                     text = displayAmountStr,
                                     style = amountStyle,
-                                    autoSize = TextAutoSize.StepBased(amountFloor, 20.sp, 0.25.sp),
+                                    autoSize = if (displayAmountStr == "₹••••") {
+                                        null
+                                    } else {
+                                        TextAutoSize.StepBased(amountFloor, 20.sp, 0.25.sp)
+                                    },
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     softWrap = false,
@@ -1609,7 +1884,11 @@ private fun CategoryBreakdownDonutSection(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     )
                                     Text(
-                                        text = "${formatIndianMoney(split.amountPaise)} · ${split.percentageFormatted}",
+                                        text = if (amountsHidden) {
+                                            HIDDEN_AMOUNT_MASK
+                                        } else {
+                                            "${formatIndianMoney(split.amountPaise)} · ${split.percentageFormatted}"
+                                        },
                                         style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

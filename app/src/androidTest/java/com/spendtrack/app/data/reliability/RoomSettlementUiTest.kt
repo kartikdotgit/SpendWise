@@ -46,13 +46,14 @@ class RoomSettlementUiTest {
         compose.setContent {
             if (viewing.value == null) {
                 PersonLedgerDetailScreen(
-                    summary = PersonalLedgerCalculator.consolidateByPerson(entries.value, links.value).single(),
+                    summary = PersonalLedgerCalculator.consolidateByPerson(entries.value, links.value, payments.value).single(),
                     personId = people.single().id, owedEntries = entries.value,
                     settlementAllocations = links.value, transactions = payments.value,
                     accounts = accounts.value, bottomContentPadding = 0.dp, onBack = {},
                     onUpdateOwed = {}, onDeleteOwed = {}, onLinkExistingTransaction = { _, _ -> },
                     onUnlinkSettlement = {}, onSquareOffPerson = {},
                     onNavigateToOriginalTransaction = { viewing.value = it },
+                    amountsHiddenOverride = false,
                     onConfirmSettlement = { command ->
                         commands += command
                         runBlocking(Dispatchers.IO) {
@@ -71,6 +72,7 @@ class RoomSettlementUiTest {
                     onKindFilterChange = {}, amountRange = TransactionAmountRange(), onAmountRangeChange = {},
                     dateFilter = TransactionDateFilter(DateFilterType.ALL_DATES), onDateFilterChange = {},
                     onEdit = {}, onSettings = {}, focusedTransactionId = viewing.value,
+                    amountsHiddenOverride = false,
                     remove = { id, both ->
                         assertEquals(ids.last(), id)
                         assertFalse(both)
@@ -89,7 +91,7 @@ class RoomSettlementUiTest {
             if (index == 0) compose.onNode(hasSetTextAction()).performTextReplacement("20")
             // Use the button's accessibility action inside the modal window. An injected
             // touch can miss while the sheet moves in response to text/IME changes.
-            compose.onNodeWithText("Confirm (", substring = true).performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("Confirm (", substring = true).assertIsEnabled()
                 .performSemanticsAction(SemanticsActions.OnClick)
             compose.waitForIdle()
             assertEquals(index + 1, commands.size)
@@ -111,9 +113,11 @@ class RoomSettlementUiTest {
         compose.waitForIdle()
         assertEquals(ids.last(), viewing.value)
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("Linked settlement · Ava").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Settlement · Ava").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onAllNodesWithContentDescription("Delete Transaction")[0].performScrollTo().performClick()
+        compose.onNodeWithTag("SpendingTxCard_${ids.last()}").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("ViewerDeleteButton").performClick()
         compose.onNodeWithText("Delete Linked Transaction?").assertExists()
         compose.onNodeWithText("Delete & Restore").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
@@ -147,6 +151,7 @@ class RoomSettlementUiTest {
                 accounts = accounts, bottomContentPadding = 0.dp, onBack = {},
                 onUpdateOwed = {}, onDeleteOwed = {}, onLinkExistingTransaction = { _, _ -> },
                 onUnlinkSettlement = {}, onSquareOffPerson = {}, onNavigateToOriginalTransaction = {},
+                amountsHiddenOverride = false,
                 onConfirmSettlement = { command ->
                     commands += command
                     runBlocking(Dispatchers.IO) {
@@ -159,7 +164,7 @@ class RoomSettlementUiTest {
         val settle = hasText("Settle Up (", substring = true)
         compose.onNode(settle).performScrollTo().performClick()
         compose.onNodeWithText("Receive settlement from Ava").assertExists()
-        compose.onNodeWithText("Confirm (", substring = true).performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Confirm (", substring = true).assertIsEnabled()
             .performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
         val command = commands.single()

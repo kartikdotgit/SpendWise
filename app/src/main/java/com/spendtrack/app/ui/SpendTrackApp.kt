@@ -9,6 +9,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -16,12 +18,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.layout.*
@@ -75,17 +75,23 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import com.spendtrack.app.ui.spending.DateFilterType
+import com.spendtrack.app.ui.spending.SpendingFilterState
+import com.spendtrack.app.ui.spending.SpendingKindMode
+import com.spendtrack.app.ui.spending.SpendingPeriodFilter
 import com.spendtrack.app.ui.spending.TransactionDateFilter
 import com.spendtrack.app.ui.spending.TransactionKindFilter
 import com.spendtrack.app.ui.spending.TransactionAmountRange
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
 import com.spendtrack.app.ui.spending.MonthSelectorDialog
+import com.spendtrack.app.ui.spending.deriveSpendingPresentation
 import com.spendtrack.app.ui.dashboard.PendingBill
 import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -94,11 +100,14 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -107,6 +116,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -121,7 +131,6 @@ import com.spendtrack.app.data.repository.LegacySettlementFallbackResolver
 import com.spendtrack.app.ui.transactions.AddTransactionScreen
 import com.spendtrack.app.ui.fd.FixedDepositsScreen
 import com.spendtrack.app.ui.recurring.RecurringTransactionsScreen
-import com.spendtrack.app.ui.theme.AppNavBarStyle
 import com.spendtrack.app.ui.theme.AppThemeMode
 import com.spendtrack.app.ui.theme.SpendTrackTheme
 import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
@@ -129,7 +138,7 @@ import com.spendtrack.app.ui.theme.ThemePreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
-import com.spendtrack.app.ui.charts.AnalyticsScreen
+import com.spendtrack.app.ui.charts.CategorySplitSide
 import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
 import com.spendtrack.app.ui.dashboard.DashboardSkeleton
 import com.spendtrack.app.ui.dashboard.DashboardUiState
@@ -202,6 +211,7 @@ import com.spendtrack.app.ui.screens.RemindersScreen
 import com.spendtrack.app.ui.screens.Settings
 import com.spendtrack.app.ui.screens.SharedExpensesPeopleScreen
 import com.spendtrack.app.ui.screens.Spending
+import com.spendtrack.app.ui.screens.rememberDashboardLazyListState
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import com.spendtrack.app.data.repository.InterestBackfillPreview
 import com.spendtrack.app.data.repository.InterestBackfillResult
@@ -244,9 +254,8 @@ fun SpendTrackApp(
     val context = LocalContext.current
     var themeMode by rememberSaveable { mutableStateOf(ThemePreferences.mode(context)) }
     var trueBlack by rememberSaveable { mutableStateOf(ThemePreferences.isTrueBlackEnabled(context)) }
-    var navBarStyle by rememberSaveable { mutableStateOf(ThemePreferences.navBarStyle(context)) }
-    var navBarRoutes by rememberSaveable { mutableStateOf(ThemePreferences.navBarDestinationIds(context)) }
-    val activeNavDestinations = remember(navBarRoutes) { resolveNavBarDestinations(navBarRoutes) }
+    val fixedFloatingNavActive = remember { ThemePreferences.isFloatingPillNavigationActive(context) }
+    val activeNavDestinations = remember { ThemePreferences.navBarDestinations(context) }
     var defaultAccountId by rememberSaveable { mutableStateOf(DefaultAccountPreferences.getDefaultAccountId(context)) }
     val selectDefaultAccount: (Long?) -> Unit = { accountId ->
         defaultAccountId = accountId
@@ -257,8 +266,18 @@ fun SpendTrackApp(
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
-    var route by rememberSaveable { mutableStateOf("home") }
-    var previousRoute by rememberSaveable { mutableStateOf("home") }
+    var route by rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.Saver(
+            save = { it },
+            restore = { normalizeRestoredRoute(it) },
+        )
+    ) { mutableStateOf("home") }
+    var previousRoute by rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.Saver(
+            save = { it },
+            restore = { normalizeRestoredRoute(it) },
+        )
+    ) { mutableStateOf("home") }
     val reducedMotion = rememberReducedMotionEnabled()
     val topLevelPagerState = rememberPagerState(
         initialPage = topLevelIndexForRoute(route, activeNavDestinations) ?: 0,
@@ -273,7 +292,7 @@ fun SpendTrackApp(
                 if (topLevelPagerState.currentPage != targetIndex || topLevelPagerState.isScrollInProgress) {
                     topLevelPagerState.animateScrollToPage(
                         page = targetIndex,
-                        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 600f)
+                        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 650f)
                     )
                 }
             }
@@ -462,25 +481,15 @@ fun SpendTrackApp(
     LaunchedEffect(currentDashboardMonth) {
         dashboardViewModel.selectMonth(currentDashboardMonth)
     }
-    val dashboardListState = rememberLazyListState()
+    val dashboardListState = rememberDashboardLazyListState()
     val spendingListState = rememberLazyListState()
     val ledgerListState = rememberLazyListState()
     var dashboardModalOpen by remember { mutableStateOf(false) }
     var spendingModalOpen by remember { mutableStateOf(false) }
     var ledgerModalOpen by remember { mutableStateOf(false) }
-    var fdFormOpen by remember { mutableStateOf(false) }
-    var importFlowActive by remember { mutableStateOf(false) }
-    var spendingQuery by rememberSaveable { mutableStateOf("") }
-    var spendingCategoryFilter by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingAccountFilter by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingKindFilter by rememberSaveable { mutableStateOf(TransactionKindFilter.ALL.name) }
-    var spendingMinimumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingMaximumPaise by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingDateFilterType by rememberSaveable { mutableStateOf(DateFilterType.ALL_DATES.name) }
-    var spendingCustomStartDay by rememberSaveable { mutableStateOf<Long?>(null) }
-    var spendingCustomEndDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    val spendingFilters = rememberSpendingTabFilterHandles()
 
-    var floatingControlsHeightPx by remember(navBarStyle) { mutableIntStateOf(0) }
+    var floatingControlsHeightPx by remember { mutableIntStateOf(0) }
     val measuredControlsHeight = with(LocalDensity.current) { floatingControlsHeightPx.toDp() }
     val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val minFloatingControlsHeight = 68.dp + 18.dp + navBarsBottom
@@ -496,7 +505,9 @@ fun SpendTrackApp(
     }
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val transactionsSnapshot by viewModel.transactions.collectAsStateWithLifecycle()
+    val transactionsReadError by viewModel.transactionsReadError.collectAsStateWithLifecycle()
     val transactions = transactionsSnapshot.orEmpty()
+    val isSpendingLoading = transactionsSnapshot == null && transactionsReadError == null
     val loansSnapshot by viewModel.loans.collectAsStateWithLifecycle()
     val loans = loansSnapshot.orEmpty()
     val owedSnapshot by viewModel.owed.collectAsStateWithLifecycle()
@@ -508,13 +519,7 @@ fun SpendTrackApp(
     val recurringTransactions by viewModel.recurringTransactions.collectAsStateWithLifecycle()
     val people by viewModel.people.collectAsStateWithLifecycle()
     val activePeople by viewModel.activePeople.collectAsStateWithLifecycle()
-    val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
-    val pendingDraftsLoaded = pendingDraftsState != null
-    val pendingDrafts = pendingDraftsState.orEmpty()
     val pendingDraftCount by viewModel.pendingDraftCount.collectAsStateWithLifecycle()
-    val mutedSenderRules by viewModel.mutedSenderRules.collectAsStateWithLifecycle()
-    val merchantRules by viewModel.merchantRules.collectAsStateWithLifecycle()
-    val recentListenerEvents by viewModel.recentListenerEvents.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -586,18 +591,377 @@ fun SpendTrackApp(
             ) {
             val activeOwedParticipants = remember(activePeople) { activePeople.map { it.name } }
             val effectiveOverlay = if (overlay == Overlay.LOAN_OWED_CHOOSER) Overlay.NONE else overlay
-            AnimatedContent(
-                targetState = effectiveOverlay,
-                transitionSpec = {
-                    SpendTrackMotion.overlayTransition(
-                        fromOverlayName = initialState.name,
-                        toOverlayName = targetState.name,
-                        reducedMotion = reducedMotion,
+            val isCurrentRoutePinnedTab = isTopLevelTabRoute(route, activeNavDestinations)
+            val foregroundTarget: ForegroundDestination = when {
+                effectiveOverlay != Overlay.NONE -> ForegroundDestination.ModalOverlay(effectiveOverlay)
+                !isCurrentRoutePinnedTab -> ForegroundDestination.Route(route)
+                else -> ForegroundDestination.None
+            }
+            val foregroundTransition = updateTransition(targetState = foregroundTarget, label = "ForegroundTransitionState")
+            val isForegroundActive = foregroundTarget != ForegroundDestination.None
+            val isBaseCoveredBySettledForeground =
+                isForegroundActive && foregroundTransition.currentState == foregroundTransition.targetState
+            var pagerBeyondViewportCount by remember { mutableIntStateOf(0) }
+            LaunchedEffect(isForegroundActive, activeNavDestinations) {
+                if (!isForegroundActive) {
+                    val targetBeyond = 1.coerceAtMost((activeNavDestinations.size - 1).coerceAtLeast(0))
+                    if (pagerBeyondViewportCount != targetBeyond) {
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        kotlinx.coroutines.delay(400)
+                        snapshotFlow {
+                            !dashboardListState.isScrollInProgress && !topLevelPagerState.isScrollInProgress
+                        }
+                            .filter { it }
+                            .first()
+                        pagerBeyondViewportCount = targetBeyond
+                    }
+                }
+            }
+
+            val showBottomNav = isCurrentRoutePinnedTab && overlay == Overlay.NONE
+            val activePagerRoute = if (isCurrentRoutePinnedTab) {
+                topLevelRouteForIndex(topLevelPagerState.currentPage, activeNavDestinations)
+            } else {
+                route
+            }
+            val showFloatingFab = activePagerRoute != TopLevelDestination.Settings.route
+            val openAddAction = {
+                transactionInitialType = TransactionType.EXPENSE
+                overlay = if (activePagerRoute == TopLevelDestination.LoansOwed.route) {
+                    Overlay.LOAN_OWED_CHOOSER
+                } else {
+                    Overlay.TRANSACTION
+                }
+            }
+            val openSettingsFromRoute: (String) -> Unit = { sourceRoute ->
+                previousRoute = sourceRoute
+                overlay = Overlay.NONE
+                jumpToRoute(TopLevelDestination.Settings.route)
+            }
+            val orderedRoutes = remember(activeNavDestinations) { activeNavDestinations.map { it.route } }
+            val nonTabBottomPadding = navBarsBottom + 24.dp
+
+            // Keep the main tab pager shell mounted beneath routes & overlays to avoid 90-120ms teardown/rebuild stalls.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (isForegroundActive) {
+                            Modifier
+                                .clearAndSetSemantics { }
+                                .focusProperties { canFocus = false }
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent(PointerEventPass.Initial)
+                                                .changes
+                                                .forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        }
                     )
+                    .layout { measurable, constraints ->
+                        val content = measurable.measure(constraints)
+                        layout(content.width, content.height) {
+                            if (!isBaseCoveredBySettledForeground) {
+                                content.placeRelative(0, 0)
+                            }
+                        }
+                    }
+            ) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
+                ) { innerPadding ->
+                    val tabBottomContentPadding = if (fixedFloatingNavActive) {
+                        floatingBottomContentPadding
+                    } else {
+                        innerPadding.calculateBottomPadding() + 24.dp
+                    }
+                    val topOnlyInsets = PaddingValues(top = innerPadding.calculateTopPadding())
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(topOnlyInsets)
+                            .consumeWindowInsets(topOnlyInsets)
+                    ) {
+                        val spendingContent: @Composable (Dp) -> Unit = { bottomPadding ->
+                            SpendingTabRoute(
+                                filters = spendingFilters,
+                                transactions = transactions,
+                                categories = categories,
+                                accounts = accounts,
+                                owed = owed,
+                                settlementAllocations = settlementAllocations,
+                                people = people,
+                                remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
+                                bottomContentPadding = bottomPadding,
+                                listState = spendingListState,
+                                onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
+                                onSettings = { openSettingsFromRoute(TopLevelDestination.Spending.route) },
+                                focusedTransactionId = focusedTransactionId,
+                                onFocusedTransactionConsumed = { focusedTransactionId = null },
+                                pendingDraftCount = pendingDraftCount,
+                                onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                                onModalVisibilityChange = { spendingModalOpen = it },
+                                isLoading = isSpendingLoading,
+                                dataReadErrorMessage = transactionsReadError,
+                            )
+                        }
+
+                        val canSwipeTabs = !isAppLocked &&
+                            overlay == Overlay.NONE &&
+                            isCurrentRoutePinnedTab &&
+                            !dashboardModalOpen &&
+                            !spendingModalOpen &&
+                            !ledgerModalOpen
+                        HorizontalPager(
+                            state = topLevelPagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            beyondViewportPageCount = pagerBeyondViewportCount,
+                            userScrollEnabled = canSwipeTabs,
+                        ) { page ->
+                            val pageDestination = activeNavDestinations.getOrElse(page) { TopLevelDestination.Home }
+                            when (pageDestination.route) {
+                                TopLevelDestination.Home.route -> Dashboard(
+                                    uiState = dashboardUiState,
+                                    bottomContentPadding = tabBottomContentPadding,
+                                    listState = dashboardListState,
+                                    onMonthSelected = { newMonth ->
+                                        dashboardMonthStr = newMonth.toString()
+                                        dashboardViewModel.selectMonth(newMonth)
+                                    },
+                                    onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
+                                    onPayCard = { bill ->
+                                        selectedCardPaymentCardId = bill.card.id
+                                        selectedCardPaymentAmount = bill.statementAmountPaise
+                                        cardPaymentReturnOverlay = Overlay.NONE
+                                        overlay = Overlay.CARD_PAYMENT
+                                    },
+                                    onSettings = { openSettingsFromRoute(TopLevelDestination.Home.route) },
+                                    onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                                    onModalVisibilityChange = { dashboardModalOpen = it }
+                                )
+                                TopLevelDestination.Spending.route -> spendingContent(tabBottomContentPadding)
+                                TopLevelDestination.LoansOwed.route -> LoansOwed(
+                                    loans = loans,
+                                    owed = owed,
+                                    settlementAllocations = settlementAllocations,
+                                    accounts = accounts,
+                                    transactions = transactions,
+                                    bottomContentPadding = tabBottomContentPadding,
+                                    listState = ledgerListState,
+                                    onEditLoan = { loan ->
+                                        editingLoanId = loan.id
+                                        overlay = Overlay.EDIT_LOAN
+                                    },
+                                    onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
+                                    onOpenPersonLedger = { personKey ->
+                                        selectedLedgerPersonKey = personKey
+                                        overlay = Overlay.PERSON_LEDGER_DETAIL
+                                    },
+                                    onSquareOffPerson = viewModel::squareOffPerson,
+                                    onSettings = { openSettingsFromRoute(TopLevelDestination.LoansOwed.route) },
+                                    onModalVisibilityChange = { ledgerModalOpen = it }
+                                )
+                            }
+                        }
+
+                        if (overlay == Overlay.LOAN_OWED_CHOOSER) {
+                            LoanOwedActionDialog(
+                                onLoan = { overlay = Overlay.ADD_LOAN },
+                                onOwed = { overlay = Overlay.ADD_OWED },
+                                onDismiss = { overlay = Overlay.NONE }
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = showBottomNav && fixedFloatingNavActive,
+                            enter = SpendTrackMotion.chromeEnter(reducedMotion),
+                            exit = SpendTrackMotion.chromeExit(reducedMotion),
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        ) {
+                            FloatingControls(
+                                destinations = activeNavDestinations,
+                                route = activePagerRoute,
+                                pagerState = topLevelPagerState,
+                                pendingDraftCount = pendingDraftCount,
+                                showAddFab = showFloatingFab,
+                                modifier = Modifier.onSizeChanged { floatingControlsHeightPx = it.height },
+                                changeRoute = selectTopLevelTab,
+                                add = openAddAction,
+                            )
+                        }
+                    }
+                }
+            }
+
+            foregroundTransition.AnimatedContent(
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    val from = initialState
+                    val to = targetState
+                    val baseTransform = when {
+                        from is ForegroundDestination.ModalOverlay && to is ForegroundDestination.ModalOverlay ->
+                            SpendTrackMotion.overlayTransition(
+                                fromOverlayName = from.overlay.name,
+                                toOverlayName = to.overlay.name,
+                                reducedMotion = reducedMotion,
+                            )
+                        to is ForegroundDestination.ModalOverlay -> {
+                            val openSpec = SpendTrackMotion.overlayTransition(
+                                fromOverlayName = Overlay.NONE.name,
+                                toOverlayName = to.overlay.name,
+                                reducedMotion = reducedMotion,
+                            )
+                            if (from == ForegroundDestination.None) {
+                                openSpec.targetContentEnter togetherWith ExitTransition.None
+                            } else {
+                                openSpec
+                            }
+                        }
+                        from is ForegroundDestination.ModalOverlay -> {
+                            val dismissSpec = SpendTrackMotion.overlayTransition(
+                                fromOverlayName = from.overlay.name,
+                                toOverlayName = Overlay.NONE.name,
+                                reducedMotion = reducedMotion,
+                            )
+                            if (to == ForegroundDestination.None) {
+                                EnterTransition.None togetherWith dismissSpec.initialContentExit
+                            } else {
+                                dismissSpec
+                            }
+                        }
+                        else -> {
+                            val fromRoute = (from as? ForegroundDestination.Route)?.route ?: TOP_LEVEL_PAGER_ROUTE
+                            val toRoute = (to as? ForegroundDestination.Route)?.route ?: TOP_LEVEL_PAGER_ROUTE
+                            val baseSpec = SpendTrackMotion.routeTransition(fromRoute, toRoute, reducedMotion, orderedRoutes)
+                            when {
+                                from == ForegroundDestination.None && to is ForegroundDestination.Route ->
+                                    baseSpec.targetContentEnter togetherWith ExitTransition.None
+                                from is ForegroundDestination.Route && to == ForegroundDestination.None ->
+                                    EnterTransition.None togetherWith baseSpec.initialContentExit
+                                else -> baseSpec
+                            }
+                        }
+                    }
+                    baseTransform.using(SizeTransform(clip = false) { _, _ -> snap() })
                 },
-                label = "OverlayTransition",
-            ) { currentOverlay ->
-                when (currentOverlay) {
+            ) { foreground ->
+                when (foreground) {
+                    ForegroundDestination.None -> Spacer(Modifier.size(0.dp))
+                    is ForegroundDestination.Route -> Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        val topBarInsets = ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(topBarInsets)
+                                .consumeWindowInsets(topBarInsets)
+                        ) {
+                            when (foreground.route) {
+                                "accounts" -> AccountsScreen(
+                                    accounts = accounts,
+                                    bottomContentPadding = nonTabBottomPadding,
+                                    defaultAccountId = defaultAccountId,
+                                    onBack = { jumpToRoute("home") },
+                                    onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal, isSliceAtom, parentAccountId ->
+                                        viewModel.addAccount(
+                                            name = name,
+                                            card = card,
+                                            opening = opening,
+                                            maskedNumber = lastFour,
+                                            creditLimit = limit,
+                                            statementCycle = cycle,
+                                            dueDay = due,
+                                            minimumBalance = minBal,
+                                            isSliceAtom = isSliceAtom,
+                                            parentAccountId = parentAccountId,
+                                        )
+                                    },
+                                    onEditAccount = { account ->
+                                        editingAccountId = account.id
+                                        accountEditReturnOverlay = Overlay.NONE
+                                        overlay = Overlay.EDIT_ACCOUNT
+                                    },
+                                    onPayCard = { card ->
+                                        selectedCardPaymentCardId = card.id
+                                        selectedCardPaymentAmount = null
+                                        cardPaymentReturnOverlay = Overlay.NONE
+                                        overlay = Overlay.CARD_PAYMENT
+                                    },
+                                    onSettings = { openSettingsFromRoute("accounts") }
+                                )
+                                else -> {
+                                    val activeFdCount = remember(fixedDeposits) { fixedDeposits.count { it.status == FixedDepositStatus.ACTIVE } }
+                                    val activeRecurringCount = remember(recurringTransactions) { recurringTransactions.count { it.isEnabled } }
+                                    Settings(
+                                        accounts.size,
+                                        categories.size,
+                                        activeFdCount,
+                                        activeRecurringCount,
+                                        nonTabBottomPadding,
+                                        onBack = {
+                                            val target = resolveSafeBackTarget(previousRoute, activeNavDestinations)
+                                            overlay = Overlay.NONE
+                                            jumpToRoute(target)
+                                        },
+                                        onAccounts = { overlay = Overlay.ACCOUNTS },
+                                        onCategories = { overlay = Overlay.CATEGORIES },
+                                        onFixedDeposits = { overlay = Overlay.FIXED_DEPOSITS },
+                                        onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
+                                        onBudgets = { overlay = Overlay.BUDGETS },
+                                        onData = {
+                                            dataReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.DATA
+                                        },
+                                        onDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
+                                        onImportStatement = {
+                                            importReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.IMPORT_STATEMENT
+                                        },
+                                        onReminders = { overlay = Overlay.REMINDERS },
+                                        onAppearance = { overlay = Overlay.APPEARANCE },
+                                        onAbout = { overlay = Overlay.ABOUT },
+                                        onSharedExpenses = { overlay = Overlay.SHARED_EXPENSES },
+                                        biometricEnabled = biometricEnabled,
+                                        onBiometricPreferenceChange = onBiometricPreferenceChange,
+                                        themeMode = themeMode,
+                                        trueBlack = trueBlack,
+                                        pendingDraftCount = pendingDraftCount,
+                                        onNotificationAutoDraft = {
+                                            autoDraftReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                                        },
+                                        onProfile = {
+                                            profileReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.PROFILE
+                                        },
+                                        onOpenLogin = {
+                                            loginReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.AUTH_LOGIN
+                                        },
+                                        onOpenSignUp = {
+                                            signUpReturnOverlay = Overlay.NONE
+                                            overlay = Overlay.AUTH_SIGN_UP
+                                        },
+                                        showBackButton = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is ForegroundDestination.ModalOverlay -> Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        when (foreground.overlay) {
                     Overlay.PROFILE -> ProfileScreen(
                         onBack = { overlay = profileReturnOverlay },
                         onOpenLogin = {
@@ -736,6 +1100,12 @@ fun SpendTrackApp(
                             accountEditReturnOverlay = Overlay.ACCOUNTS
                             overlay = Overlay.EDIT_ACCOUNT
                         },
+                        onPayCard = { card ->
+                            selectedCardPaymentCardId = card.id
+                            selectedCardPaymentAmount = null
+                            cardPaymentReturnOverlay = Overlay.ACCOUNTS
+                            overlay = Overlay.CARD_PAYMENT
+                        },
                     )
                     Overlay.EDIT_ACCOUNT -> {
                         val targetAccount = accounts.find { it.id == editingAccountId }
@@ -791,7 +1161,6 @@ fun SpendTrackApp(
                             importReturnOverlay = Overlay.DATA
                             overlay = Overlay.IMPORT_STATEMENT
                         },
-                        onOpenDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
                     )
                     Overlay.DATA_HEALTH_AUDIT -> DataHealthAuditScreen(
                         viewModel = viewModel,
@@ -802,16 +1171,8 @@ fun SpendTrackApp(
                     Overlay.APPEARANCE -> AppearanceScreen(
                         themeMode = themeMode,
                         trueBlack = trueBlack,
-                        navBarStyle = navBarStyle,
-                        navBarRoutes = navBarRoutes,
                         onThemeModeChange = { themeMode = it; ThemePreferences.setMode(context, it) },
                         onTrueBlackChange = { trueBlack = it; ThemePreferences.setTrueBlackEnabled(context, it) },
-                        onNavBarStyleChange = { navBarStyle = it; ThemePreferences.setNavBarStyle(context, it) },
-                        onNavBarRoutesChange = { updatedRoutes ->
-                            val sanitized = sanitizeNavBarDestinationRoutes(updatedRoutes)
-                            navBarRoutes = sanitized
-                            ThemePreferences.setNavBarDestinationIds(context, sanitized)
-                        },
                         onBack = { overlay = Overlay.NONE }
                     )
                     Overlay.ABOUT -> AboutScreen(onBack = { overlay = Overlay.NONE })
@@ -936,33 +1297,15 @@ fun SpendTrackApp(
                                 onNavigateToOriginalTransaction = { txId ->
                                     val targetTx = transactions.firstOrNull { it.id == txId }
                                     if (targetTx != null) {
-                                        val currentDateFilter = TransactionDateFilter(
-                                            type = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES),
-                                            customStartDateEpochDay = spendingCustomStartDay,
-                                            customEndDateEpochDay = spendingCustomEndDay
-                                        )
-                                        val currentKind = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }.getOrDefault(TransactionKindFilter.ALL)
-                                        val currentlyVisible = TransactionDateFilter.filterTransactions(
+                                        val currentlyVisible = deriveSpendingPresentation(
+                                            filterState = spendingFilters.toFilterState(),
                                             transactions = transactions,
-                                            categoryFilter = spendingCategoryFilter,
-                                            dateFilter = currentDateFilter,
-                                            query = spendingQuery,
                                             categories = categories,
                                             accounts = accounts,
-                                            accountFilter = spendingAccountFilter,
-                                            kindFilter = currentKind,
-                                            amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise)
-                                        ).any { it.id == txId }
+                                            isLoading = isSpendingLoading,
+                                        ).finalTransactions.any { it.id == txId }
                                         if (!currentlyVisible) {
-                                            spendingQuery = ""
-                                            spendingCategoryFilter = null
-                                            spendingAccountFilter = null
-                                            spendingKindFilter = TransactionKindFilter.ALL.name
-                                            spendingMinimumPaise = null
-                                            spendingMaximumPaise = null
-                                            spendingDateFilterType = DateFilterType.ALL_DATES.name
-                                            spendingCustomStartDay = null
-                                            spendingCustomEndDay = null
+                                            spendingFilters.resetToAll()
                                         }
                                         focusedTransactionId = txId
                                         overlay = Overlay.NONE
@@ -980,7 +1323,10 @@ fun SpendTrackApp(
                         val currentDashboardMonth = remember(dashboardMonthStr) {
                             runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now())
                         }
-                        val breakdown = remember(accounts, transactions, fixedDeposits, loans, owed, settlementAllocations, currentDashboardMonth) {
+                        val readyBreakdown = (dashboardUiState as? DashboardUiState.Ready)
+                            ?.takeIf { it.selectedMonth == currentDashboardMonth }
+                            ?.netWorthBreakdown
+                        val breakdown = readyBreakdown ?: remember(accounts, transactions, fixedDeposits, loans, owed, settlementAllocations, currentDashboardMonth) {
                             NetWorthCalculator.calculate(
                                 accounts = accounts,
                                 transactions = transactions,
@@ -996,41 +1342,48 @@ fun SpendTrackApp(
                             onBack = { overlay = Overlay.NONE }
                         )
                     }
-                    Overlay.TRANSACTION_DRAFTS -> TransactionDraftsScreen(
-                        drafts = pendingDrafts,
-                        accounts = accounts,
-                        categories = categories,
-                        defaultAccountId = defaultAccountId,
-                        people = people,
-                        owed = owed,
-                        onBack = { overlay = Overlay.NONE },
-                        onOpenSettings = {
-                            autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
-                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                        },
-                        onApprove = { draftId, linkPersonId ->
-                            val target = pendingDrafts.find { it.id == draftId }
-                            if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
-                                editingDraftId = target.id
-                                editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
+                    Overlay.TRANSACTION_DRAFTS -> {
+                        val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
+                        val pendingDrafts = pendingDraftsState.orEmpty()
+                        TransactionDraftsScreen(
+                            drafts = pendingDrafts,
+                            accounts = accounts,
+                            categories = categories,
+                            defaultAccountId = defaultAccountId,
+                            people = people,
+                            owed = owed,
+                            onBack = { overlay = Overlay.NONE },
+                            onOpenSettings = {
+                                autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                            },
+                            onApprove = { draftId, linkPersonId ->
+                                val target = pendingDrafts.find { it.id == draftId }
+                                if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
+                                    editingDraftId = target.id
+                                    editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
+                                    editingDraftHasExplicitLinkChoice = true
+                                    draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                    overlay = Overlay.EDIT_DRAFT
+                                } else {
+                                    viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
+                                }
+                            },
+                            onEdit = { draft, linkPersonId ->
+                                editingDraftId = draft.id
+                                editingDraftLinkPersonId = linkPersonId
                                 editingDraftHasExplicitLinkChoice = true
                                 draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                                 overlay = Overlay.EDIT_DRAFT
-                            } else {
-                                viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
-                            }
-                        },
-                        onEdit = { draft, linkPersonId ->
-                            editingDraftId = draft.id
-                            editingDraftLinkPersonId = linkPersonId
-                            editingDraftHasExplicitLinkChoice = true
-                            draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
-                            overlay = Overlay.EDIT_DRAFT
-                        },
-                        onDismiss = viewModel::dismissDraft,
-                        onIgnoreSimilar = viewModel::ignoreSimilarAlerts
-                    )
+                            },
+                            onDismiss = viewModel::dismissDraft,
+                            onIgnoreSimilar = viewModel::ignoreSimilarAlerts
+                        )
+                    }
                     Overlay.EDIT_DRAFT -> {
+                        val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
+                        val pendingDraftsLoaded = pendingDraftsState != null
+                        val pendingDrafts = pendingDraftsState.orEmpty()
                         val draft = pendingDrafts.find { it.id == editingDraftId }
                         if (draft != null) {
                             val prefillAccountId = if (draft.type == TransactionType.TRANSFER) {
@@ -1112,592 +1465,60 @@ fun SpendTrackApp(
                             }
                         }
                     }
-                    Overlay.NOTIFICATION_AUTO_DRAFT -> NotificationAutoDraftSettingsScreen(
-                        pendingDraftCount = pendingDraftCount,
-                        mutedRules = mutedSenderRules,
-                        merchantRules = merchantRules,
-                        categories = categories,
-                        onBack = { overlay = autoDraftReturnOverlay },
-                        onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
-                        onOpenTestParser = { overlay = Overlay.TEST_PARSER_SANDBOX },
-                        onDeleteMutedRule = viewModel::deleteMutedRule,
-                        onDeleteMerchantRule = viewModel::deleteMerchantRule
-                    )
-                    Overlay.TEST_PARSER_SANDBOX -> TestParserSandboxScreen(
-                        recentListenerEvents = recentListenerEvents,
-                        onRefreshListenerEvents = viewModel::refreshRecentListenerEvents,
-                        onClearListenerEvents = viewModel::clearRecentListenerEvents,
-                        onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
-                        onEvaluate = { input, checkAllowlist, pkgEnabled, customSet, selfNames ->
-                            viewModel.evaluateSandbox(
-                                input = input,
-                                checkPackageAllowlist = checkAllowlist,
-                                isPackageEnabledInSettings = pkgEnabled,
-                                customAllowlistedPackages = customSet,
-                                selfTransferNames = selfNames
-                            )
-                        }
-                    )
-                    else -> {
-                        val haptics = rememberSpendTrackHaptics()
-                        val isCurrentRoutePinnedTab = isTopLevelTabRoute(route, activeNavDestinations)
-                        val isSubFlowActive = fdFormOpen || importFlowActive
-                        val showBottomNav = isCurrentRoutePinnedTab && overlay == Overlay.NONE && !isSubFlowActive
-                        val activePagerRoute = if (isCurrentRoutePinnedTab) {
-                            topLevelRouteForIndex(topLevelPagerState.currentPage, activeNavDestinations)
-                        } else {
-                            route
-                        }
-                        val showMaterialFab = showBottomNav &&
-                            navBarStyle == AppNavBarStyle.MATERIAL &&
-                            activePagerRoute != TopLevelDestination.Settings.route
-                        val showFloatingFab = activePagerRoute != TopLevelDestination.Settings.route
-                        val openAddAction = {
-                            transactionInitialType = TransactionType.EXPENSE
-                            overlay = if (activePagerRoute == TopLevelDestination.LoansOwed.route) {
-                                Overlay.LOAN_OWED_CHOOSER
-                            } else {
-                                Overlay.TRANSACTION
+                    Overlay.NOTIFICATION_AUTO_DRAFT -> {
+                        val mutedSenderRules by viewModel.mutedSenderRules.collectAsStateWithLifecycle()
+                        val merchantRules by viewModel.merchantRules.collectAsStateWithLifecycle()
+                        NotificationAutoDraftSettingsScreen(
+                            pendingDraftCount = pendingDraftCount,
+                            mutedRules = mutedSenderRules,
+                            merchantRules = merchantRules,
+                            categories = categories,
+                            onBack = { overlay = autoDraftReturnOverlay },
+                            onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
+                            onOpenTestParser = { overlay = Overlay.TEST_PARSER_SANDBOX },
+                            onDeleteMutedRule = viewModel::deleteMutedRule,
+                            onDeleteMerchantRule = viewModel::deleteMerchantRule
+                        )
+                    }
+                    Overlay.TEST_PARSER_SANDBOX -> {
+                        val recentListenerEvents by viewModel.recentListenerEvents.collectAsStateWithLifecycle()
+                        TestParserSandboxScreen(
+                            recentListenerEvents = recentListenerEvents,
+                            onRefreshListenerEvents = viewModel::refreshRecentListenerEvents,
+                            onClearListenerEvents = viewModel::clearRecentListenerEvents,
+                            onBack = { overlay = Overlay.NOTIFICATION_AUTO_DRAFT },
+                            onEvaluate = { input, checkAllowlist, pkgEnabled, customSet, selfNames ->
+                                viewModel.evaluateSandbox(
+                                    input = input,
+                                    checkPackageAllowlist = checkAllowlist,
+                                    isPackageEnabledInSettings = pkgEnabled,
+                                    customAllowlistedPackages = customSet,
+                                    selfTransferNames = selfNames
+                                )
                             }
-                        }
-                        val openSettingsFromRoute: (String) -> Unit = { sourceRoute ->
-                            previousRoute = sourceRoute
-                            overlay = Overlay.NONE
-                            jumpToRoute(TopLevelDestination.Settings.route)
-                        }
-                        Scaffold(
-                            modifier = Modifier.fillMaxSize(),
-                            containerColor = MaterialTheme.colorScheme.background,
-                            contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
-                            bottomBar = {
-                                AnimatedVisibility(
-                                    visible = showBottomNav && navBarStyle == AppNavBarStyle.MATERIAL,
-                                    enter = SpendTrackMotion.chromeEnter(reducedMotion),
-                                    exit = SpendTrackMotion.chromeExit(reducedMotion),
-                                ) {
-                                    MaterialNavigationBar(
-                                        destinations = activeNavDestinations,
-                                        route = activePagerRoute,
-                                        pagerState = topLevelPagerState,
-                                        pendingDraftCount = pendingDraftCount,
-                                        isTrueBlack = darkTheme && trueBlack,
-                                        onSelect = selectTopLevelTab,
-                                    )
-                                }
-                            },
-                            floatingActionButton = {
-                                AnimatedVisibility(
-                                    visible = showMaterialFab,
-                                    enter = SpendTrackMotion.fabEnter(reducedMotion),
-                                    exit = SpendTrackMotion.fabExit(reducedMotion),
-                                ) {
-                                    val (fabLabel, fabDesc) = if (activePagerRoute == TopLevelDestination.LoansOwed.route) {
-                                        "New entry" to "Add Loan or Owed Entry"
-                                    } else {
-                                        "Add" to "Add Transaction"
-                                    }
-                                    val fabInteractionSource = remember { MutableInteractionSource() }
-                                    ExtendedFloatingActionButton(
-                                        text = { Text(fabLabel, maxLines = 1, softWrap = false) },
-                                        icon = { Icon(Icons.Default.Add, contentDescription = fabDesc) },
-                                        onClick = {
-                                            haptics.click()
-                                            openAddAction()
-                                        },
-                                        interactionSource = fabInteractionSource,
-                                        shape = RoundedCornerShape(16.dp),
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.pressScale(fabInteractionSource, targetScale = SpendTrackMotion.ScaleIcon),
-                                    )
-                                }
-                            },
-                            floatingActionButtonPosition = FabPosition.End,
-                            snackbarHost = {
-                                if (navBarStyle == AppNavBarStyle.MATERIAL) {
-                                    SnackbarHost(hostState = snackbarHostState)
-                                }
-                            },
-                        ) { innerPadding ->
-                            val activeBottomContentPadding = when {
-                                !showBottomNav -> innerPadding.calculateBottomPadding() + 24.dp
-                                navBarStyle == AppNavBarStyle.MATERIAL ->
-                                    innerPadding.calculateBottomPadding() + if (showMaterialFab) 76.dp else 16.dp
-                                else -> floatingBottomContentPadding
-                            }
-                            val nonTabBottomPadding = innerPadding.calculateBottomPadding() + 24.dp
-                            val topOnlyInsets = PaddingValues(top = innerPadding.calculateTopPadding())
-                            val consumeFullInnerInsets = showBottomNav && navBarStyle == AppNavBarStyle.MATERIAL
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(topOnlyInsets)
-                                    .consumeWindowInsets(if (consumeFullInnerInsets) innerPadding else topOnlyInsets)
-                            ) {
-                                val transitionRoute = if (isCurrentRoutePinnedTab) TOP_LEVEL_PAGER_ROUTE else route
-                                val orderedRoutes = remember(activeNavDestinations) { activeNavDestinations.map { it.route } }
-                                val spendingContent: @Composable (Dp) -> Unit = { bottomPadding ->
-                                    val currentFilterType = runCatching { DateFilterType.valueOf(spendingDateFilterType) }.getOrDefault(DateFilterType.ALL_DATES)
-                                    val currentDateFilter = TransactionDateFilter(
-                                        type = currentFilterType,
-                                        customStartDateEpochDay = spendingCustomStartDay,
-                                        customEndDateEpochDay = spendingCustomEndDay
-                                    )
-                                    val currentKindFilter = runCatching { TransactionKindFilter.valueOf(spendingKindFilter) }
-                                        .getOrDefault(TransactionKindFilter.ALL)
-                                    Spending(
-                                        transactions = transactions,
-                                        categories = categories,
-                                        accounts = accounts,
-                                        owed = owed,
-                                        settlementAllocations = settlementAllocations,
-                                        people = people,
-                                        remove = { txId, deleteGroup -> viewModel.deleteTransaction(txId, deleteGroup) },
-                                        bottomContentPadding = bottomPadding,
-                                        listState = spendingListState,
-                                        query = spendingQuery,
-                                        onQueryChange = { spendingQuery = it },
-                                        categoryFilter = spendingCategoryFilter,
-                                        onCategoryFilterChange = { spendingCategoryFilter = it },
-                                        accountFilter = spendingAccountFilter,
-                                        onAccountFilterChange = { spendingAccountFilter = it },
-                                        kindFilter = currentKindFilter,
-                                        onKindFilterChange = { newKind ->
-                                            spendingKindFilter = newKind.name
-                                            val selectedCategory = categories.firstOrNull { it.id == spendingCategoryFilter }
-                                            if (selectedCategory != null &&
-                                                selectedCategory !in filterSpendingCategoryOptions(categories, newKind)
-                                            ) {
-                                                spendingCategoryFilter = null
-                                            }
-                                        },
-                                        amountRange = TransactionAmountRange(spendingMinimumPaise, spendingMaximumPaise),
-                                        onAmountRangeChange = { spendingMinimumPaise = it.minimumPaise; spendingMaximumPaise = it.maximumPaise },
-                                        dateFilter = currentDateFilter,
-                                        onDateFilterChange = { newFilter ->
-                                            spendingDateFilterType = newFilter.type.name
-                                            spendingCustomStartDay = newFilter.customStartDateEpochDay
-                                            spendingCustomEndDay = newFilter.customEndDateEpochDay
-                                        },
-                                        onEdit = { editingTransactionId = it.id; overlay = Overlay.EDIT_TRANSACTION },
-                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Spending.route) },
-                                        focusedTransactionId = focusedTransactionId,
-                                        onFocusedTransactionConsumed = { focusedTransactionId = null },
-                                        pendingDraftCount = pendingDraftCount,
-                                        onOpenDrafts = {
-                                            if (isTopLevelTabRoute(TopLevelDestination.Drafts.route, activeNavDestinations)) {
-                                                selectTopLevelTab(TopLevelDestination.Drafts.route)
-                                            } else {
-                                                overlay = Overlay.TRANSACTION_DRAFTS
-                                            }
-                                        },
-                                        onModalVisibilityChange = { spendingModalOpen = it }
-                                    )
-                                }
-                                AnimatedContent(
-                                    targetState = transitionRoute,
-                                    transitionSpec = {
-                                        SpendTrackMotion.routeTransition(initialState, targetState, reducedMotion, orderedRoutes)
-                                            .using(SizeTransform(clip = false))
-                                    },
-                                    label = "RouteTransition",
-                                ) { currentRoute ->
-                                    when (currentRoute) {
-                                        TOP_LEVEL_PAGER_ROUTE -> {
-                                            val canSwipeTabs = !isAppLocked &&
-                                                overlay == Overlay.NONE &&
-                                                isCurrentRoutePinnedTab &&
-                                                !dashboardModalOpen &&
-                                                !spendingModalOpen &&
-                                                !ledgerModalOpen &&
-                                                !isSubFlowActive
-                                            HorizontalPager(
-                                                state = topLevelPagerState,
-                                                modifier = Modifier.fillMaxSize(),
-                                                beyondViewportPageCount = 1,
-                                                userScrollEnabled = canSwipeTabs,
-                                            ) { page ->
-                                                val pageDestination = activeNavDestinations.getOrElse(page) { TopLevelDestination.Home }
-                                                when (pageDestination.route) {
-                                                    TopLevelDestination.Home.route -> Dashboard(
-                                                        uiState = dashboardUiState,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        listState = dashboardListState,
-                                                        onMonthSelected = { newMonth ->
-                                                            dashboardMonthStr = newMonth.toString()
-                                                            dashboardViewModel.selectMonth(newMonth)
-                                                        },
-                                                        onOpenNetWorthBreakdown = { overlay = Overlay.NET_WORTH_BREAKDOWN },
-                                                        onPayCard = { bill ->
-                                                            selectedCardPaymentCardId = bill.card.id
-                                                            selectedCardPaymentAmount = bill.statementAmountPaise
-                                                            cardPaymentReturnOverlay = Overlay.NONE
-                                                            overlay = Overlay.CARD_PAYMENT
-                                                        },
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Home.route) },
-                                                        onOpenDrafts = {
-                                                            if (isTopLevelTabRoute(TopLevelDestination.Drafts.route, activeNavDestinations)) {
-                                                                selectTopLevelTab(TopLevelDestination.Drafts.route)
-                                                            } else {
-                                                                overlay = Overlay.TRANSACTION_DRAFTS
-                                                            }
-                                                        },
-                                                        onModalVisibilityChange = { dashboardModalOpen = it }
-                                                    )
-                                                    TopLevelDestination.Spending.route -> spendingContent(activeBottomContentPadding)
-                                                    TopLevelDestination.LoansOwed.route -> LoansOwed(
-                                                        loans = loans,
-                                                        owed = owed,
-                                                        settlementAllocations = settlementAllocations,
-                                                        accounts = accounts,
-                                                        transactions = transactions,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        listState = ledgerListState,
-                                                        onEditLoan = { loan ->
-                                                            editingLoanId = loan.id
-                                                            overlay = Overlay.EDIT_LOAN
-                                                        },
-                                                        onRepayLoan = { loanId, accId, amount -> viewModel.repayLoan(loanId, accId, amount) },
-                                                        onOpenPersonLedger = { personKey ->
-                                                            selectedLedgerPersonKey = personKey
-                                                            overlay = Overlay.PERSON_LEDGER_DETAIL
-                                                        },
-                                                        onSquareOffPerson = viewModel::squareOffPerson,
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.LoansOwed.route) },
-                                                        onModalVisibilityChange = { ledgerModalOpen = it }
-                                                    )
-                                                    TopLevelDestination.Accounts.route -> AccountsScreen(
-                                                        accounts = accounts,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        defaultAccountId = defaultAccountId,
-                                                        onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                        onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal, isSliceAtom, parentAccountId ->
-                                                            viewModel.addAccount(
-                                                                name = name,
-                                                                card = card,
-                                                                opening = opening,
-                                                                maskedNumber = lastFour,
-                                                                creditLimit = limit,
-                                                                statementCycle = cycle,
-                                                                dueDay = due,
-                                                                minimumBalance = minBal,
-                                                                isSliceAtom = isSliceAtom,
-                                                                parentAccountId = parentAccountId,
-                                                            )
-                                                        },
-                                                        onEditAccount = { account ->
-                                                            editingAccountId = account.id
-                                                            accountEditReturnOverlay = Overlay.NONE
-                                                            overlay = Overlay.EDIT_ACCOUNT
-                                                        },
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Accounts.route) }
-                                                    )
-                                                    TopLevelDestination.Budgets.route -> BudgetsScreen(
-                                                        budgets = budgets,
-                                                        categories = categories,
-                                                        transactions = transactions,
-                                                        onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                        onSave = viewModel::saveBudget,
-                                                        onDelete = viewModel::deleteBudget,
-                                                        ensureMonth = viewModel::ensureBudgetMonth,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        applyStatusBarPadding = false,
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Budgets.route) },
-                                                    )
-                                                    TopLevelDestination.FixedDeposits.route -> FixedDepositsScreen(
-                                                        fixedDeposits = fixedDeposits,
-                                                        accounts = accounts,
-                                                        onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                        onAdd = { name, accountId, principal, rate, start, maturity, maturityAmount, desc, freq, isExisting ->
-                                                            viewModel.addFixedDeposit(name, accountId, principal, rate, start, maturity, maturityAmount, desc, freq, isExisting)
-                                                        },
-                                                        onUpdate = viewModel::updateFixedDeposit,
-                                                        onDelete = viewModel::deleteFixedDeposit,
-                                                        onMature = viewModel::matureFixedDeposit,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        applyStatusBarPadding = false,
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.FixedDeposits.route) },
-                                                        onFormVisibilityChange = { fdFormOpen = it },
-                                                    )
-                                                    TopLevelDestination.Analytics.route -> AnalyticsScreen(
-                                                        transactions = transactions,
-                                                        categories = categories,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        applyStatusBarPadding = false,
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Analytics.route) },
-                                                        onOpenCategoryInSpending = { categoryId ->
-                                                            spendingCategoryFilter = categoryId
-                                                            if (isTopLevelTabRoute(TopLevelDestination.Spending.route, activeNavDestinations)) {
-                                                                selectTopLevelTab(TopLevelDestination.Spending.route)
-                                                            } else {
-                                                                jumpToRoute(TopLevelDestination.Spending.route)
-                                                            }
-                                                        }
-                                                    )
-                                                    TopLevelDestination.Recurring.route -> RecurringTransactionsScreen(
-                                                        recurringTransactions = recurringTransactions,
-                                                        accounts = accounts,
-                                                        categories = categories,
-                                                        onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                        onAddNew = { transactionInitialType = TransactionType.EXPENSE; overlay = Overlay.TRANSACTION },
-                                                        onToggleEnable = viewModel::toggleRecurringTransaction,
-                                                        onUpdate = viewModel::updateRecurringTransaction,
-                                                        onDelete = viewModel::deleteRecurringTransaction,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        applyStatusBarPadding = false,
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Recurring.route) },
-                                                    )
-                                                    TopLevelDestination.Health.route -> DataHealthAuditScreen(
-                                                        viewModel = viewModel,
-                                                        onCreateBackup = onCreateBackup,
-                                                        onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        applyStatusBarPadding = false,
-                                                        onSettings = { openSettingsFromRoute(TopLevelDestination.Health.route) },
-                                                    )
-                                                    TopLevelDestination.Drafts.route -> TransactionDraftsScreen(
-                                                        drafts = pendingDrafts,
-                                                        accounts = accounts,
-                                                        categories = categories,
-                                                        defaultAccountId = defaultAccountId,
-                                                        people = people,
-                                                        owed = owed,
-                                                        onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                        onOpenSettings = {
-                                                            autoDraftReturnOverlay = Overlay.NONE
-                                                            overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                                                        },
-                                                        onApprove = { draftId, linkPersonId ->
-                                                            val target = pendingDrafts.find { it.id == draftId }
-                                                            if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
-                                                                editingDraftId = target.id
-                                                                editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
-                                                                editingDraftHasExplicitLinkChoice = true
-                                                                draftEditReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.EDIT_DRAFT
-                                                            } else {
-                                                                viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
-                                                            }
-                                                        },
-                                                        onEdit = { draft, linkPersonId ->
-                                                            editingDraftId = draft.id
-                                                            editingDraftLinkPersonId = linkPersonId
-                                                            editingDraftHasExplicitLinkChoice = true
-                                                            draftEditReturnOverlay = Overlay.NONE
-                                                            overlay = Overlay.EDIT_DRAFT
-                                                        },
-                                                        onDismiss = viewModel::dismissDraft,
-                                                        onIgnoreSimilar = viewModel::ignoreSimilarAlerts,
-                                                        bottomContentPadding = activeBottomContentPadding,
-                                                        applySystemBarPadding = false,
-                                                        showBackButton = false,
-                                                    )
-                                                    TopLevelDestination.Import.route -> {
-                                                        val importViewModel = rememberSpendWiseImportViewModel(context)
-                                                        com.spendtrack.app.importer.ui.ImportScreen(
-                                                            viewModel = importViewModel,
-                                                            accounts = accounts,
-                                                            categories = categories,
-                                                            existingTransactions = transactions,
-                                                            selectedUris = selectedStatementUris,
-                                                            onSelectedUrisConsumed = onStatementUrisConsumed,
-                                                            onPickFiles = onPickStatementFiles,
-                                                            onBack = { selectTopLevelTab(TopLevelDestination.Home.route) },
-                                                            bottomContentPadding = activeBottomContentPadding,
-                                                            applyTopBarInsets = false,
-                                                            showBackButton = false,
-                                                            onSettings = { openSettingsFromRoute(TopLevelDestination.Import.route) },
-                                                            onActiveFlowChange = { importFlowActive = it },
-                                                        )
-                                                    }
-                                                    else -> {
-                                                        val activeFdCount = remember(fixedDeposits) { fixedDeposits.count { it.status == FixedDepositStatus.ACTIVE } }
-                                                        val activeRecurringCount = remember(recurringTransactions) { recurringTransactions.count { it.isEnabled } }
-                                                        Settings(
-                                                            accounts.size,
-                                                            categories.size,
-                                                            activeFdCount,
-                                                            activeRecurringCount,
-                                                            activeBottomContentPadding,
-                                                            onBack = {
-                                                                val target = resolveSafeBackTarget(previousRoute, activeNavDestinations)
-                                                                overlay = Overlay.NONE
-                                                                jumpToRoute(target)
-                                                            },
-                                                            onAccounts = { overlay = Overlay.ACCOUNTS },
-                                                            onCategories = { overlay = Overlay.CATEGORIES },
-                                                            onFixedDeposits = { overlay = Overlay.FIXED_DEPOSITS },
-                                                            onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
-                                                            onBudgets = { overlay = Overlay.BUDGETS },
-                                                            onData = {
-                                                                dataReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.DATA
-                                                            },
-                                                            onDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
-                                                            onImportStatement = {
-                                                                importReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.IMPORT_STATEMENT
-                                                            },
-                                                            onReminders = { overlay = Overlay.REMINDERS },
-                                                            onAppearance = { overlay = Overlay.APPEARANCE },
-                                                            onAbout = { overlay = Overlay.ABOUT },
-                                                            onSharedExpenses = { overlay = Overlay.SHARED_EXPENSES },
-                                                            biometricEnabled = biometricEnabled,
-                                                            onBiometricPreferenceChange = onBiometricPreferenceChange,
-                                                            themeMode = themeMode,
-                                                            trueBlack = trueBlack,
-                                                            pendingDraftCount = pendingDraftCount,
-                                                            onNotificationAutoDraft = {
-                                                                autoDraftReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                                                            },
-                                                            onProfile = {
-                                                                profileReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.PROFILE
-                                                            },
-                                                            onOpenLogin = {
-                                                                loginReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.AUTH_LOGIN
-                                                            },
-                                                            onOpenSignUp = {
-                                                                signUpReturnOverlay = Overlay.NONE
-                                                                overlay = Overlay.AUTH_SIGN_UP
-                                                            },
-                                                            showBackButton = false,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        TopLevelDestination.Spending.route -> spendingContent(nonTabBottomPadding)
-                                        "accounts" -> AccountsScreen(
-                                            accounts = accounts,
-                                            bottomContentPadding = nonTabBottomPadding,
-                                            defaultAccountId = defaultAccountId,
-                                            onBack = { jumpToRoute("home") },
-                                            onAdd = { name, card, opening, lastFour, limit, cycle, due, minBal, isSliceAtom, parentAccountId ->
-                                                viewModel.addAccount(
-                                                    name = name,
-                                                    card = card,
-                                                    opening = opening,
-                                                    maskedNumber = lastFour,
-                                                    creditLimit = limit,
-                                                    statementCycle = cycle,
-                                                    dueDay = due,
-                                                    minimumBalance = minBal,
-                                                    isSliceAtom = isSliceAtom,
-                                                    parentAccountId = parentAccountId,
-                                                )
-                                            },
-                                            onEditAccount = { account ->
-                                                editingAccountId = account.id
-                                                accountEditReturnOverlay = Overlay.NONE
-                                                overlay = Overlay.EDIT_ACCOUNT
-                                            },
-                                            onSettings = { openSettingsFromRoute("accounts") }
-                                        )
-                                        else -> {
-                                            val activeFdCount = remember(fixedDeposits) { fixedDeposits.count { it.status == FixedDepositStatus.ACTIVE } }
-                                            val activeRecurringCount = remember(recurringTransactions) { recurringTransactions.count { it.isEnabled } }
-                                            Settings(
-                                                accounts.size,
-                                                categories.size,
-                                                activeFdCount,
-                                                activeRecurringCount,
-                                                nonTabBottomPadding,
-                                                onBack = {
-                                                    val target = resolveSafeBackTarget(previousRoute, activeNavDestinations)
-                                                    overlay = Overlay.NONE
-                                                    jumpToRoute(target)
-                                                },
-                                                onAccounts = { overlay = Overlay.ACCOUNTS },
-                                                onCategories = { overlay = Overlay.CATEGORIES },
-                                                onFixedDeposits = { overlay = Overlay.FIXED_DEPOSITS },
-                                                onRecurring = { overlay = Overlay.RECURRING_TRANSACTIONS },
-                                                onBudgets = { overlay = Overlay.BUDGETS },
-                                                onData = {
-                                                    dataReturnOverlay = Overlay.NONE
-                                                    overlay = Overlay.DATA
-                                                },
-                                                onDataHealthAudit = { overlay = Overlay.DATA_HEALTH_AUDIT },
-                                                onImportStatement = {
-                                                    importReturnOverlay = Overlay.NONE
-                                                    overlay = Overlay.IMPORT_STATEMENT
-                                                },
-                                                onReminders = { overlay = Overlay.REMINDERS },
-                                                onAppearance = { overlay = Overlay.APPEARANCE },
-                                                onAbout = { overlay = Overlay.ABOUT },
-                                                onSharedExpenses = { overlay = Overlay.SHARED_EXPENSES },
-                                                biometricEnabled = biometricEnabled,
-                                                onBiometricPreferenceChange = onBiometricPreferenceChange,
-                                                themeMode = themeMode,
-                                                trueBlack = trueBlack,
-                                                pendingDraftCount = pendingDraftCount,
-                                                onNotificationAutoDraft = {
-                                                    autoDraftReturnOverlay = Overlay.NONE
-                                                    overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                                                },
-                                                onProfile = {
-                                                    profileReturnOverlay = Overlay.NONE
-                                                    overlay = Overlay.PROFILE
-                                                },
-                                                onOpenLogin = {
-                                                    loginReturnOverlay = Overlay.NONE
-                                                    overlay = Overlay.AUTH_LOGIN
-                                                },
-                                                onOpenSignUp = {
-                                                    signUpReturnOverlay = Overlay.NONE
-                                                    overlay = Overlay.AUTH_SIGN_UP
-                                                },
-                                                showBackButton = true,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (overlay == Overlay.LOAN_OWED_CHOOSER) {
-                                    LoanOwedActionDialog(
-                                        onLoan = { overlay = Overlay.ADD_LOAN },
-                                        onOwed = { overlay = Overlay.ADD_OWED },
-                                        onDismiss = { overlay = Overlay.NONE }
-                                    )
-                                }
-                                AnimatedVisibility(
-                                    visible = showBottomNav && navBarStyle == AppNavBarStyle.FLOATING_PILL,
-                                    enter = SpendTrackMotion.chromeEnter(reducedMotion),
-                                    exit = SpendTrackMotion.chromeExit(reducedMotion),
-                                    modifier = Modifier.align(Alignment.BottomCenter),
-                                ) {
-                                    FloatingControls(
-                                        destinations = activeNavDestinations,
-                                        route = activePagerRoute,
-                                        pagerState = topLevelPagerState,
-                                        pendingDraftCount = pendingDraftCount,
-                                        showAddFab = showFloatingFab,
-                                        modifier = Modifier.onSizeChanged { floatingControlsHeightPx = it.height },
-                                        changeRoute = selectTopLevelTab,
-                                        add = openAddAction,
-                                    )
-                                }
-                            }
+                        )
+                    }
+                    else -> Spacer(Modifier.size(0.dp))
                         }
                     }
                 }
             }
-                if (effectiveOverlay != Overlay.NONE || navBarStyle == AppNavBarStyle.FLOATING_PILL) {
-                    val snackbarBottomPadding = when {
-                        effectiveOverlay == Overlay.NONE && isTopLevelTabRoute(route, activeNavDestinations) ->
-                            floatingBottomContentPadding
-                        effectiveOverlay == Overlay.EDIT_ACCOUNT || effectiveOverlay == Overlay.EDIT_LOAN ->
-                            navBarsBottom + 84.dp
-                        else -> navBarsBottom + 16.dp
-                    }
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = snackbarBottomPadding)
-                    )
+            val snackbarBottomPadding = when {
+                    effectiveOverlay == Overlay.NONE && isTopLevelTabRoute(route, activeNavDestinations) ->
+                        floatingBottomContentPadding
+                    effectiveOverlay == Overlay.EDIT_ACCOUNT ||
+                        effectiveOverlay == Overlay.EDIT_LOAN ||
+                        effectiveOverlay == Overlay.ADD_LOAN ||
+                        effectiveOverlay == Overlay.ADD_OWED ->
+                        navBarsBottom + 84.dp
+                    else -> navBarsBottom + 16.dp
                 }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = snackbarBottomPadding)
+                )
             }
             if (isAppLocked) {
                 Dialog(
@@ -1719,7 +1540,7 @@ fun SpendTrackApp(
 
 internal fun resolveSafeBackTarget(
     previousRoute: String,
-    activeDestinations: List<TopLevelDestination>,
+    activeDestinations: List<TopLevelDestination> = topLevelDestinations,
 ): String {
     if (previousRoute.isBlank() || previousRoute == TopLevelDestination.Settings.route) {
         return TopLevelDestination.Home.route
@@ -1809,7 +1630,7 @@ private fun NavBarDestinationIcon(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
-    val tabCount = destinations.size.coerceIn(MIN_NAV_BAR_TABS, MAX_NAV_BAR_TABS)
+    val tabCount = destinations.size.coerceAtLeast(1)
     val selectedTabIndex by remember(pagerState, destinations) {
         derivedStateOf {
             val maxTabPosition = (destinations.size - 1).coerceAtLeast(0).toFloat()
@@ -1886,7 +1707,7 @@ private fun NavBarDestinationIcon(
                                 val contentColor by animateColorAsState(
                                     targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                     animationSpec = tween(
-                                        durationMillis = if (reducedMotion) 140 else 160,
+                                        durationMillis = if (reducedMotion) 100 else SpendTrackMotion.DurationDialog,
                                         easing = SpendTrackMotion.EaseOut,
                                     ),
                                     label = "TabContentColor",
@@ -1926,24 +1747,8 @@ private fun NavBarDestinationIcon(
                 Box {
                     AnimatedVisibility(
                         visible = showAddFab,
-                        enter = if (reducedMotion) {
-                            SpendTrackMotion.fabEnter(reducedMotion = true)
-                        } else {
-                            SpendTrackMotion.fabEnter(reducedMotion = false) +
-                                expandHorizontally(
-                                    animationSpec = tween(160, easing = SpendTrackMotion.EaseOut),
-                                    expandFrom = Alignment.Start,
-                                )
-                        },
-                        exit = if (reducedMotion) {
-                            SpendTrackMotion.fabExit(reducedMotion = true)
-                        } else {
-                            SpendTrackMotion.fabExit(reducedMotion = false) +
-                                shrinkHorizontally(
-                                    animationSpec = tween(120, easing = SpendTrackMotion.EaseOut),
-                                    shrinkTowards = Alignment.Start,
-                                )
-                        },
+                        enter = SpendTrackMotion.fabEnter(reducedMotion = reducedMotion),
+                        exit = SpendTrackMotion.fabExit(reducedMotion = reducedMotion),
                     ) {
                         val fabInteractionSource = remember { MutableInteractionSource() }
                         FloatingActionButton(
@@ -2011,74 +1816,19 @@ private fun NavBarDestinationIcon(
     }
 }
 
-@Composable
-private fun MaterialNavigationBar(
-    destinations: List<TopLevelDestination>,
-    route: String,
-    pagerState: PagerState,
-    pendingDraftCount: Int,
-    isTrueBlack: Boolean,
-    onSelect: (String) -> Unit,
-) {
-    val haptics = rememberSpendTrackHaptics()
-    val selectedTabIndex by remember(pagerState, destinations) {
-        derivedStateOf {
-            val maxTabPosition = (destinations.size - 1).coerceAtLeast(0).toFloat()
-            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                .coerceIn(0f, maxTabPosition)
-                .roundToInt()
-                .coerceIn(0, destinations.lastIndex)
-        }
-    }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        if (isTrueBlack) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            )
-        }
-        NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            windowInsets = NavigationBarDefaults.windowInsets,
-        ) {
-            destinations.forEachIndexed { index, destination ->
-                val isSelected = selectedTabIndex == index
-                NavigationBarItem(
-                    selected = isSelected,
-                    alwaysShowLabel = true,
-                    onClick = {
-                        if (pagerState.currentPage != index || pagerState.isScrollInProgress || route != destination.route) {
-                            haptics.selection()
-                            onSelect(destination.route)
-                        }
-                    },
-                    icon = {
-                        NavBarDestinationIcon(
-                            destination = destination,
-                            selected = isSelected,
-                            pendingDraftCount = pendingDraftCount,
-                            useSelectedVariant = true,
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = destination.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                )
-            }
-        }
+private fun hasLegacyTier2SettlementPrefix(description: String, type: TransactionType): Boolean {
+    var start = 0
+    val len = description.length
+    while (start < len && description[start] <= ' ') start++
+    if (start >= len) return false
+    return when (type) {
+        TransactionType.INCOME ->
+            description.startsWith("Net Settlement from ", startIndex = start, ignoreCase = true) ||
+                description.startsWith("Settlement from ", startIndex = start, ignoreCase = true)
+        TransactionType.EXPENSE ->
+            description.startsWith("Net Settlement to ", startIndex = start, ignoreCase = true) ||
+                description.startsWith("Settlement to ", startIndex = start, ignoreCase = true)
+        TransactionType.TRANSFER -> false
     }
 }
 
@@ -2088,57 +1838,125 @@ internal fun resolveLinkedSettlementPersonByTxId(
     transactions: List<TransactionEntity> = emptyList(),
     people: List<PersonEntity> = emptyList(),
 ): Map<Long, String> = buildMap {
-    val activeAllocations = settlementAllocations.filter { it.deletedAt == null }
-    val activeOwed = owed.filter { it.deletedAt == null }
-    val activeOwedById = activeOwed.associateBy { it.id }
-    val activePeople = people.filter { it.deletedAt == null }
-
-    activeAllocations.forEach { alloc ->
-        val resolvedName = activeOwedById[alloc.owedId]?.personName?.takeIf { it.isNotBlank() }
-            ?: alloc.personName
-        if (resolvedName.isNotBlank()) {
-            putIfAbsent(alloc.settlementTransactionId, resolvedName)
-        }
-    }
-    activeOwed.forEach { entry ->
-        val txId = entry.linkedTransactionId ?: return@forEach
-        if (entry.personName.isNotBlank()) {
-            putIfAbsent(txId, entry.personName)
-        }
-    }
-    if (transactions.isNotEmpty()) {
-        val allocsByTxId = activeAllocations.groupBy { it.settlementTransactionId }
-        val owedByLinkedTxId = activeOwed
-            .filter { it.linkedTransactionId != null }
-            .associateBy { it.linkedTransactionId!! }
-        transactions.forEach { tx ->
-            if (tx.id !in this) {
-                val fallback = LegacySettlementFallbackResolver.resolve(
-                    tx = tx,
-                    allocationsForTx = allocsByTxId[tx.id].orEmpty(),
-                    linkedOwedForTx = owedByLinkedTxId[tx.id],
-                    owed = activeOwed,
-                    people = activePeople,
-                    normalizePersonName = PersonalLedgerCalculator::normalizePersonKey,
-                )
-                if (fallback != null && fallback.personName.isNotBlank()) {
-                    putIfAbsent(tx.id, fallback.personName)
-                }
+    var blockedTxIds: HashSet<Long>? = null
+    var activeOwedNameById: HashMap<Long, String>? = null
+    if (settlementAllocations.isNotEmpty() && owed.isNotEmpty()) {
+        for (entry in owed) {
+            if (entry.deletedAt == null && entry.personName.isNotBlank()) {
+                (activeOwedNameById ?: HashMap<Long, String>().also { activeOwedNameById = it })[entry.id] = entry.personName
             }
         }
+    }
+    for (alloc in settlementAllocations) {
+        if (alloc.deletedAt != null) continue
+        val resolvedName = activeOwedNameById?.get(alloc.owedId) ?: alloc.personName
+        if (resolvedName.isNotBlank()) {
+            putIfAbsent(alloc.settlementTransactionId, resolvedName)
+        } else {
+            (blockedTxIds ?: HashSet<Long>().also { blockedTxIds = it }).add(alloc.settlementTransactionId)
+        }
+    }
 
+    var hasSettledOwedToMe = false
+    var hasSettledIOwe = false
+    var settledSourceIds: HashSet<Long>? = null
+    for (entry in owed) {
+        if (entry.deletedAt != null) continue
+        val txId = entry.linkedTransactionId
+        if (txId != null) {
+            if (entry.personName.isNotBlank()) {
+                putIfAbsent(txId, entry.personName)
+            } else {
+                (blockedTxIds ?: HashSet<Long>().also { blockedTxIds = it }).add(txId)
+            }
+        }
+        if (!entry.isSettlement && entry.repaidAmountPaise > 0L) {
+            if (entry.direction == OwedDirection.OWED_TO_ME) {
+                hasSettledOwedToMe = true
+            } else {
+                hasSettledIOwe = true
+            }
+            val srcId = entry.sourceTransactionId
+            if (srcId != null) {
+                (settledSourceIds ?: HashSet<Long>().also { settledSourceIds = it }).add(srcId)
+            }
+        }
+    }
+
+    if (transactions.isEmpty()) return@buildMap
+
+    val canResolveFallback = hasSettledOwedToMe || hasSettledIOwe
+    var lazyActiveOwed: List<OwedEntity>? = null
+    var lazyActivePeople: List<PersonEntity>? = null
+    var lazySettledOwedBySource: HashMap<Long, MutableList<OwedEntity>>? = null
+    var groupTxs: ArrayList<TransactionEntity>? = null
+
+    for (tx in transactions) {
+        if (!tx.settlementGroupId.isNullOrBlank()) {
+            (groupTxs ?: ArrayList<TransactionEntity>().also { groupTxs = it }).add(tx)
+        }
+        if (!canResolveFallback) continue
+        if (tx.id in this || blockedTxIds?.contains(tx.id) == true) continue
+        if (!tx.isExcludedFromCalculations || tx.isLoanRepayment || tx.isSettlementRoundoff || tx.amountPaise <= 0L) {
+            continue
+        }
+        val expectedMatchesSettled = when (tx.type) {
+            TransactionType.INCOME -> hasSettledOwedToMe
+            TransactionType.EXPENSE -> hasSettledIOwe
+            TransactionType.TRANSFER -> false
+        }
+        if (!expectedMatchesSettled) continue
+
+        val srcId = tx.originalExpenseId
+        val hasTier1Candidate = srcId != null && settledSourceIds?.contains(srcId) == true
+        val maybeTier2 = hasLegacyTier2SettlementPrefix(tx.description, tx.type)
+        if (!hasTier1Candidate && !maybeTier2) continue
+
+        val activeOwed = lazyActiveOwed ?: owed.filter { it.deletedAt == null }.also { lazyActiveOwed = it }
+        val activePeople = lazyActivePeople ?: people.filter { it.deletedAt == null }.also { lazyActivePeople = it }
+        val narrowedOwed = if (!maybeTier2 && srcId != null) {
+            val map = lazySettledOwedBySource ?: HashMap<Long, MutableList<OwedEntity>>().also { map ->
+                for (entry in activeOwed) {
+                    val sId = entry.sourceTransactionId
+                    if (!entry.isSettlement && sId != null && entry.repaidAmountPaise > 0L) {
+                        map.getOrPut(sId) { ArrayList(2) }.add(entry)
+                    }
+                }
+                lazySettledOwedBySource = map
+            }
+            map[srcId].orEmpty()
+        } else {
+            activeOwed
+        }
+
+        val fallback = LegacySettlementFallbackResolver.resolve(
+            tx = tx,
+            allocationsForTx = emptyList(),
+            linkedOwedForTx = null,
+            owed = narrowedOwed,
+            people = activePeople,
+            normalizePersonName = PersonalLedgerCalculator::normalizePersonKey,
+        )
+        if (fallback != null && fallback.personName.isNotBlank()) {
+            putIfAbsent(tx.id, fallback.personName)
+        }
+    }
+
+    val grouped = groupTxs
+    if (!grouped.isNullOrEmpty() && isNotEmpty()) {
         val personByGroup = HashMap<String, String>()
-        transactions.forEach { tx ->
-            val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach
+        for (tx in grouped) {
+            val groupId = tx.settlementGroupId!!
             val resolvedPerson = this[tx.id]
             if (!resolvedPerson.isNullOrBlank()) {
                 personByGroup.putIfAbsent(groupId, resolvedPerson)
             }
         }
-        transactions.forEach { tx ->
-            val groupId = tx.settlementGroupId?.takeIf { it.isNotBlank() } ?: return@forEach
-            val groupPerson = personByGroup[groupId] ?: return@forEach
-            putIfAbsent(tx.id, groupPerson)
+        if (personByGroup.isNotEmpty()) {
+            for (tx in grouped) {
+                val groupPerson = personByGroup[tx.settlementGroupId!!] ?: continue
+                putIfAbsent(tx.id, groupPerson)
+            }
         }
     }
 }
@@ -2165,8 +1983,10 @@ fun TransactionCard(
     categoryMap: Map<Long, CategoryEntity>? = null,
     isHighlighted: Boolean = false,
     linkedSettlementPersonName: String? = null,
+    amountsHidden: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val reducedMotion = rememberReducedMotionEnabled()
     val isTransfer = transaction.type == TransactionType.TRANSFER
     val isIncome = transaction.type == TransactionType.INCOME
     val dateText = formatDate(transaction.dateEpochDay)
@@ -2209,12 +2029,22 @@ fun TransactionCard(
         else -> MaterialShapes.Clover4Leaf
     }
 
-    val cardContainer by animateColorAsState(
-        targetValue = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        else MaterialTheme.colorScheme.surfaceContainerLow,
-        animationSpec = tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
-        label = "TxHighlightContainer"
-    )
+    var hasAnimatedHighlight by remember { mutableStateOf(isHighlighted) }
+    if (isHighlighted && !hasAnimatedHighlight) {
+        hasAnimatedHighlight = true
+    }
+    val defaultCardContainer = MaterialTheme.colorScheme.surfaceContainerLow
+    val cardContainer = if (hasAnimatedHighlight) {
+        val animated by animateColorAsState(
+            targetValue = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            else defaultCardContainer,
+            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationDialog, easing = SpendTrackMotion.EaseOut),
+            label = "TxHighlightContainer"
+        )
+        animated
+    } else {
+        defaultCardContainer
+    }
     Card(
         modifier = cardModifier,
         shape = MaterialTheme.shapes.extraLarge,
@@ -2271,10 +2101,11 @@ fun TransactionCard(
                             .padding(end = 10.dp)
                     )
                     val absPaise = Math.abs(transaction.amountPaise)
+                    val maskedOrAmount = if (amountsHidden) com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK else money(absPaise)
                     val amountText = when {
-                        isTransfer -> money(absPaise)
-                        isIncome -> "+${money(absPaise)}"
-                        else -> "−${money(absPaise)}"
+                        isTransfer -> maskedOrAmount
+                        isIncome -> "+$maskedOrAmount"
+                        else -> "−$maskedOrAmount"
                     }
                     val amountColor = when {
                         isTransfer -> MaterialTheme.colorScheme.secondary
@@ -2533,3 +2364,175 @@ private val TrendTriangleDownVector: ImageVector by lazy {
 internal fun displayMonth(ym: YearMonth): String = "${ym.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault())} ${ym.year}"
 internal fun displayMonth(ymString: String): String = runCatching { displayMonth(YearMonth.parse(ymString)) }.getOrDefault(ymString)
 internal fun formatDate(epochDay: Long): String = formatEpochDate(epochDay)
+
+@Stable
+private class SpendingTabFilterHandles(
+    val query: MutableState<String>,
+    val categoryFilter: MutableState<Long?>,
+    val accountFiltersRaw: MutableState<String>,
+    val kindModeStr: MutableState<String>,
+    val lastChartSideStr: MutableState<String>,
+    val minimumPaise: MutableState<Long?>,
+    val maximumPaise: MutableState<Long?>,
+    val periodStr: MutableState<String>,
+    val includeRoundOffs: MutableState<Boolean>,
+) {
+    fun parsedAccountIds(raw: String = accountFiltersRaw.value): Set<Long> =
+        if (raw.isBlank()) emptySet()
+        else raw.split(",")
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty)?.toLongOrNull() }
+            .toSet()
+
+    fun updateAccountIds(ids: Set<Long>) {
+        accountFiltersRaw.value = ids.sorted().joinToString(",")
+    }
+
+    fun toFilterState(): SpendingFilterState = SpendingFilterState(
+        kindMode = SpendingKindMode.fromPersistedString(kindModeStr.value),
+        lastChartSide = runCatching { CategorySplitSide.valueOf(lastChartSideStr.value) }
+            .getOrDefault(CategorySplitSide.EXPENSES),
+        period = SpendingPeriodFilter.fromPersistedString(periodStr.value),
+        selectedCategoryId = categoryFilter.value,
+        selectedAccountIds = parsedAccountIds(),
+        amountRange = TransactionAmountRange(minimumPaise.value, maximumPaise.value),
+        query = query.value,
+        includeRoundOffs = includeRoundOffs.value,
+    )
+
+    fun resetToAll() {
+        query.value = ""
+        categoryFilter.value = null
+        accountFiltersRaw.value = ""
+        kindModeStr.value = SpendingKindMode.ALL.name
+        minimumPaise.value = null
+        maximumPaise.value = null
+        periodStr.value = SpendingPeriodFilter.AllDates.toPersistedString()
+        includeRoundOffs.value = true
+    }
+}
+
+@Composable
+private fun rememberSpendingTabFilterHandles(): SpendingTabFilterHandles {
+    val query = rememberSaveable { mutableStateOf("") }
+    val categoryFilter = rememberSaveable { mutableStateOf<Long?>(null) }
+    val accountFiltersRaw = rememberSaveable { mutableStateOf("") }
+    val kindModeStr = rememberSaveable { mutableStateOf(SpendingKindMode.EXPENSE.name) }
+    val lastChartSideStr = rememberSaveable { mutableStateOf(CategorySplitSide.EXPENSES.name) }
+    val minimumPaise = rememberSaveable { mutableStateOf<Long?>(null) }
+    val maximumPaise = rememberSaveable { mutableStateOf<Long?>(null) }
+    val periodStr = rememberSaveable { mutableStateOf(SpendingPeriodFilter.default().toPersistedString()) }
+    val includeRoundOffs = rememberSaveable { mutableStateOf(true) }
+    return remember {
+        SpendingTabFilterHandles(
+            query = query,
+            categoryFilter = categoryFilter,
+            accountFiltersRaw = accountFiltersRaw,
+            kindModeStr = kindModeStr,
+            lastChartSideStr = lastChartSideStr,
+            minimumPaise = minimumPaise,
+            maximumPaise = maximumPaise,
+            periodStr = periodStr,
+            includeRoundOffs = includeRoundOffs,
+        )
+    }
+}
+
+@Composable
+private fun SpendingTabRoute(
+    filters: SpendingTabFilterHandles,
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    owed: List<OwedEntity>,
+    settlementAllocations: List<SettlementAllocationEntity>,
+    people: List<PersonEntity>,
+    remove: (Long, Boolean) -> Unit,
+    bottomContentPadding: Dp,
+    listState: LazyListState,
+    onEdit: (TransactionEntity) -> Unit,
+    onSettings: () -> Unit,
+    focusedTransactionId: Long?,
+    onFocusedTransactionConsumed: () -> Unit,
+    pendingDraftCount: Int,
+    onOpenDrafts: () -> Unit,
+    onModalVisibilityChange: (Boolean) -> Unit,
+    isLoading: Boolean,
+    dataReadErrorMessage: String?,
+) {
+    val rawAccs = filters.accountFiltersRaw.value
+    val accountIds = remember(rawAccs) { filters.parsedAccountIds(rawAccs) }
+    val currentKindMode = SpendingKindMode.fromPersistedString(filters.kindModeStr.value)
+    val currentChartSide = runCatching { CategorySplitSide.valueOf(filters.lastChartSideStr.value) }
+        .getOrDefault(CategorySplitSide.EXPENSES)
+    val currentPeriod = SpendingPeriodFilter.fromPersistedString(filters.periodStr.value)
+    val currentAmountRange = TransactionAmountRange(filters.minimumPaise.value, filters.maximumPaise.value)
+
+    Spending(
+        transactions = transactions,
+        categories = categories,
+        accounts = accounts,
+        owed = owed,
+        settlementAllocations = settlementAllocations,
+        people = people,
+        remove = remove,
+        bottomContentPadding = bottomContentPadding,
+        listState = listState,
+        query = filters.query.value,
+        onQueryChange = { filters.query.value = it },
+        categoryFilter = filters.categoryFilter.value,
+        onCategoryFilterChange = { filters.categoryFilter.value = it },
+        accountFilter = accountIds.firstOrNull(),
+        onAccountFilterChange = { accId ->
+            filters.updateAccountIds(accId?.let(::setOf).orEmpty())
+        },
+        kindFilter = currentKindMode.toLegacyKindFilter(),
+        onKindFilterChange = { newKind ->
+            filters.kindModeStr.value = when (newKind) {
+                TransactionKindFilter.EXPENSE -> SpendingKindMode.EXPENSE.name
+                TransactionKindFilter.INCOME -> SpendingKindMode.INCOME.name
+                TransactionKindFilter.ALL -> SpendingKindMode.ALL.name
+            }
+        },
+        amountRange = currentAmountRange,
+        onAmountRangeChange = {
+            filters.minimumPaise.value = it.minimumPaise
+            filters.maximumPaise.value = it.maximumPaise
+        },
+        dateFilter = currentPeriod.toTransactionDateFilter(),
+        onDateFilterChange = { newFilter ->
+            filters.periodStr.value = SpendingPeriodFilter.fromTransactionDateFilter(newFilter).toPersistedString()
+        },
+        onEdit = onEdit,
+        onSettings = onSettings,
+        focusedTransactionId = focusedTransactionId,
+        onFocusedTransactionConsumed = onFocusedTransactionConsumed,
+        pendingDraftCount = pendingDraftCount,
+        onOpenDrafts = onOpenDrafts,
+        onModalVisibilityChange = onModalVisibilityChange,
+        accountFilters = accountIds,
+        onAccountFiltersChange = filters::updateAccountIds,
+        kindModeOverride = currentKindMode,
+        onKindModeOverrideChange = { newMode ->
+            filters.kindModeStr.value = newMode.name
+            newMode.primaryChartSide?.let { side ->
+                filters.lastChartSideStr.value = side.name
+            }
+        },
+        lastChartSideOverride = currentChartSide,
+        onLastChartSideChange = { side -> filters.lastChartSideStr.value = side.name },
+        periodFilterOverride = currentPeriod,
+        onPeriodFilterOverrideChange = { nextPeriod ->
+            filters.periodStr.value = nextPeriod.toPersistedString()
+        },
+        includeRoundOffsOverride = filters.includeRoundOffs.value,
+        onIncludeRoundOffsChange = { filters.includeRoundOffs.value = it },
+        isLoading = isLoading,
+        dataReadErrorMessage = dataReadErrorMessage,
+    )
+}
+
+private sealed interface ForegroundDestination {
+    data object None : ForegroundDestination
+    data class Route(val route: String) : ForegroundDestination
+    data class ModalOverlay(val overlay: Overlay) : ForegroundDestination
+}

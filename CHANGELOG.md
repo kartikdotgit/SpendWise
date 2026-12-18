@@ -5,6 +5,20 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev] - 2026-12-18
+
+> Pre-release development integration checkpoint on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Added
+- Consolidated the complete Phase 3.7 Material 3 Expressive UI/UX and performance refinement series from `ui/refinement` (`b95f1ff`) into `develop`, including Connected Bands account/card shells, Redesigned Spending & Filters, Ledger Material 3 Expressive carousel hero, Settings simplification, global financial privacy masking, persistent navigation, subtle motion, nested carousel gesture isolation, Dashboard scroll reversal fixes, in-app GitHub release version checker, and the 51-test UI/performance parity JVM suite plus Android instrumentation suites.
+
+### Changed
+- Reconciled semantic integration conflicts across `PersonalLedgerCalculator`, `FinanceViewModel`, `SpendTrackApp`, `NetWorthCalculator`, `LedgerComponents`, `LedgerAndLoansScreens`, `AddTransactionScreen`, `CategoryBreakdownDonutUiTest`, and UI instrumentation suites so financial invariants take precedence while preserving all accepted UI and performance optimisations.
+- Bumped pre-release development version metadata from `3.0.6` (`versionCode = 21`) to `3.1.0-dev` (`versionCode = 22`) while keeping `cloudTest` (`com.spendtrack.app.cloud`, `spendwise_cloud.db`), Room schema `29`, portable backup `v1`, and release signing configuration unchanged.
+
+### Fixed
+- Retained all existing financial safety engineering (`TEST-01`–`TEST-04`, `FIN-01` settlement confirmation identity, `FIN-02` wallet provenance, `FIN-26` overpayment carry-forward corrections, and `FIN-03` partial implementation + open identity regressions).
+
 ## [3.0.6] - 2026-12-15
 
 ### Fixed

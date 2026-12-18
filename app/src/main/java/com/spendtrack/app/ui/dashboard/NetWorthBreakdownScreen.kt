@@ -23,13 +23,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.ui.MetricTrendPill
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
@@ -42,7 +48,11 @@ import com.spendtrack.app.domain.money
 fun NetWorthBreakdownScreen(
     breakdown: NetWorthBreakdown,
     onBack: () -> Unit,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val deltaPrefix = if (breakdown.netWorthDeltaPaise > 0L) "+" else ""
     val comparisonLabel = remember(breakdown.comparisonDate) {
         formatEpochDate(breakdown.comparisonDate.toEpochDay())
@@ -89,7 +99,7 @@ fun NetWorthBreakdownScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = money(breakdown.netWorthPaise),
+                            text = formatMaskedMoney(breakdown.netWorthPaise, amountsHidden),
                             style = MaterialTheme.typography.headlineMedium.tabular(),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -97,10 +107,16 @@ fun NetWorthBreakdownScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        MetricTrendPill(breakdown.trend, onTintedContainer = true)
+                        if (!amountsHidden) {
+                            MetricTrendPill(breakdown.trend, onTintedContainer = true)
+                        }
                     }
                     Text(
-                        text = "$deltaPrefix${money(breakdown.netWorthDeltaPaise)} vs $comparisonLabel (${money(breakdown.previousNetWorthPaise)})",
+                        text = if (amountsHidden) {
+                            "$HIDDEN_AMOUNT_MASK vs $comparisonLabel ($HIDDEN_AMOUNT_MASK)"
+                        } else {
+                            "$deltaPrefix${money(breakdown.netWorthDeltaPaise)} vs $comparisonLabel (${money(breakdown.previousNetWorthPaise)})"
+                        },
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                     )
@@ -111,12 +127,12 @@ fun NetWorthBreakdownScreen(
                     ) {
                         HeroTotalsTile(
                             label = "Total Assets",
-                            value = money(breakdown.totalAssetsPaise),
+                            value = formatMaskedMoney(breakdown.totalAssetsPaise, amountsHidden),
                             modifier = Modifier.weight(1f),
                         )
                         HeroTotalsTile(
                             label = "Total Liabilities",
-                            value = money(breakdown.totalLiabilitiesPaise),
+                            value = formatMaskedMoney(breakdown.totalLiabilitiesPaise, amountsHidden),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -149,23 +165,23 @@ fun NetWorthBreakdownScreen(
                     )
                     BreakdownFormulaRow(
                         label = "Cash & Bank Accounts (${breakdown.cashAccounts.size})",
-                        amountText = "+ ${money(breakdown.cashTotalPaise)}",
+                        amountText = "+ ${formatMaskedMoney(breakdown.cashTotalPaise, amountsHidden)}",
                         amountColor = MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "Active Fixed Deposits (${breakdown.activeFixedDeposits.size})",
-                        amountText = "+ ${money(breakdown.activeFdPrincipalPaise)}",
+                        amountText = "+ ${formatMaskedMoney(breakdown.activeFdPrincipalPaise, amountsHidden)}",
                         amountColor = MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "Owed to You (${breakdown.owedToMePeople.size})",
-                        amountText = "+ ${money(breakdown.owedToMeTotalPaise)}",
+                        amountText = "+ ${formatMaskedMoney(breakdown.owedToMeTotalPaise, amountsHidden)}",
                         amountColor = MaterialTheme.colorScheme.onSurface,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     BreakdownFormulaRow(
                         label = "Total Assets",
-                        amountText = money(breakdown.totalAssetsPaise),
+                        amountText = formatMaskedMoney(breakdown.totalAssetsPaise, amountsHidden),
                         amountColor = MaterialTheme.colorScheme.primary,
                         emphasize = true,
                     )
@@ -179,23 +195,23 @@ fun NetWorthBreakdownScreen(
                     )
                     BreakdownFormulaRow(
                         label = "Credit Card Dues (${breakdown.creditCards.size})",
-                        amountText = "− ${money(breakdown.creditCardDuesPaise)}",
+                        amountText = "− ${formatMaskedMoney(breakdown.creditCardDuesPaise, amountsHidden)}",
                         amountColor = MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "Loans Included (${breakdown.includedLoans.size})",
-                        amountText = "− ${money(breakdown.loansOutstandingPaise)}",
+                        amountText = "− ${formatMaskedMoney(breakdown.loansOutstandingPaise, amountsHidden)}",
                         amountColor = MaterialTheme.colorScheme.onSurface,
                     )
                     BreakdownFormulaRow(
                         label = "You Owe (${breakdown.iOwePeople.size})",
-                        amountText = "− ${money(breakdown.iOweTotalPaise)}",
+                        amountText = "− ${formatMaskedMoney(breakdown.iOweTotalPaise, amountsHidden)}",
                         amountColor = MaterialTheme.colorScheme.onSurface,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     BreakdownFormulaRow(
                         label = "Total Liabilities",
-                        amountText = money(breakdown.totalLiabilitiesPaise),
+                        amountText = formatMaskedMoney(breakdown.totalLiabilitiesPaise, amountsHidden),
                         amountColor = MaterialTheme.colorScheme.error,
                         emphasize = true,
                     )
@@ -203,7 +219,7 @@ fun NetWorthBreakdownScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
                     BreakdownFormulaRow(
                         label = "Net Worth (Assets − Liabilities)",
-                        amountText = money(breakdown.netWorthPaise),
+                        amountText = formatMaskedMoney(breakdown.netWorthPaise, amountsHidden),
                         amountColor = if (breakdown.netWorthPaise >= 0L) {
                             MaterialTheme.colorScheme.primary
                         } else {

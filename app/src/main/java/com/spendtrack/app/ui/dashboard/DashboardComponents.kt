@@ -18,6 +18,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -29,26 +31,33 @@ import com.spendtrack.app.ui.components.tabular
 fun TopBudgetCategoryCard(
     item: TopBudgetItem,
     modifier: Modifier = Modifier,
+    amountsHidden: Boolean = false,
 ) {
-    val isOverBudget = item.spentPaise > item.budgetPaise
-    val pillContainer = if (isOverBudget) {
-        MaterialTheme.colorScheme.errorContainer
-    } else {
-        MaterialTheme.colorScheme.primaryContainer
+    val isOverBudget = !amountsHidden && item.spentPaise > item.budgetPaise
+    val pillContainer = when {
+        amountsHidden -> MaterialTheme.colorScheme.surfaceContainerHighest
+        isOverBudget -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
     }
-    val pillContent = if (isOverBudget) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+    val pillContent = when {
+        amountsHidden -> MaterialTheme.colorScheme.onSurfaceVariant
+        isOverBudget -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
-    val progressColor = if (isOverBudget) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.primary
+    val progressColor = when {
+        amountsHidden -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        isOverBudget -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                if (amountsHidden) {
+                    stateDescription = "Budget amounts hidden"
+                }
+            },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -76,7 +85,7 @@ fun TopBudgetCategoryCard(
                     color = pillContainer
                 ) {
                     Text(
-                        text = item.utilizationPercentageFormatted,
+                        text = if (amountsHidden) "••%" else item.utilizationPercentageFormatted,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
                         color = pillContent,
                         maxLines = 1,
@@ -86,12 +95,16 @@ fun TopBudgetCategoryCard(
                 }
             }
             ExpressiveWavyProgressBar(
-                progress = item.visualProgress,
+                progress = if (amountsHidden) 0f else item.visualProgress,
                 color = progressColor,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
             )
             Text(
-                text = "${TopBudgetsCalculator.formatCompactMoney(item.spentPaise)} / ${TopBudgetsCalculator.formatCompactMoney(item.budgetPaise)}",
+                text = if (amountsHidden) {
+                    "${com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK} / ${com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK}"
+                } else {
+                    "${TopBudgetsCalculator.formatCompactMoney(item.spentPaise)} / ${TopBudgetsCalculator.formatCompactMoney(item.budgetPaise)}"
+                },
                 style = MaterialTheme.typography.bodyMedium.tabular(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

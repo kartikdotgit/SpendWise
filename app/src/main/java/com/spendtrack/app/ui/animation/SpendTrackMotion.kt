@@ -13,8 +13,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -36,6 +34,9 @@ object SpendTrackMotion {
     const val DurationPress = 120
     const val DurationFast = 140
     const val DurationExit = 80
+    const val DurationDialog = 140
+    const val DurationSubscreen = 180
+    const val DurationSubscreenExit = 110
     const val DurationNormal = 220
     const val DurationChart = 240
 
@@ -73,8 +74,8 @@ object SpendTrackMotion {
 
     /** Gentle opacity-only transition used when system reduced-motion is active. */
     fun reducedFadeTransition(): ContentTransform =
-        fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)) togetherWith
-            fadeOut(animationSpec = tween(100, easing = EaseOut))
+        fadeIn(animationSpec = tween(110, easing = EaseOut)) togetherWith
+            fadeOut(animationSpec = tween(DurationExit, easing = EaseOut))
 
     fun routeTransition(
         from: String,
@@ -89,15 +90,17 @@ object SpendTrackMotion {
             orderedRoutes = orderedRoutes,
         )
 
-        // Composite-only opacity + gentle GPU translation with asymmetric faster exit
-        val enter = fadeIn(animationSpec = tween(170, easing = EaseOut)) +
-            slideInHorizontally(animationSpec = tween(170, easing = EaseOut)) {
-                if (forward) it / 18 else -it / 18
+        // Subtle opacity + minimal directional translation (~6-10dp), no scale reveal or overshoot
+        val enter = fadeIn(animationSpec = tween(DurationSubscreen, easing = EaseOut)) +
+            slideInHorizontally(animationSpec = tween(DurationSubscreen, easing = EaseOut)) {
+                val shift = (it / 64).coerceAtLeast(1)
+                if (forward) shift else -shift
             }
 
-        val exit = fadeOut(animationSpec = tween(100, easing = EaseOut)) +
-            slideOutHorizontally(animationSpec = tween(100, easing = EaseOut)) {
-                if (forward) -it / 20 else it / 20
+        val exit = fadeOut(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) +
+            slideOutHorizontally(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) {
+                val shift = (it / 96).coerceAtLeast(1)
+                if (forward) -shift else shift
             }
 
         return enter togetherWith exit
@@ -141,9 +144,8 @@ object SpendTrackMotion {
     }
 
     /**
-     * Overlay transition distinguishing open (modal rises over anchored base),
-     * dismiss (modal exits off anchored base without scaling base from 0.95f),
-     * and horizontal push/pop between stacked overlays.
+     * Restrained overlay transition emphasizing immediate responsiveness and subtle fades
+     * paired with minimal directional offset (~6-10dp), without zoom/scale reveals.
      */
     fun overlayTransition(
         fromOverlayName: String = "NONE",
@@ -153,31 +155,41 @@ object SpendTrackMotion {
         if (reducedMotion) return reducedFadeTransition()
         return when (classifyOverlayTransition(fromOverlayName, toOverlayName)) {
             OverlayTransitionType.OPEN -> ContentTransform(
-                targetContentEnter = fadeIn(animationSpec = tween(DurationNormal, easing = EaseOut)) +
-                    scaleIn(initialScale = 0.95f, animationSpec = tween(DurationNormal, easing = EaseOut)) +
-                    slideInVertically(animationSpec = tween(DurationNormal, easing = EaseOut)) { it / 10 },
-                initialContentExit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)),
+                targetContentEnter = fadeIn(animationSpec = tween(DurationSubscreen, easing = EaseOut)) +
+                    slideInVertically(animationSpec = tween(DurationSubscreen, easing = EaseOut)) {
+                        (it / 88).coerceAtLeast(1)
+                    },
+                initialContentExit = fadeOut(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)),
                 targetContentZIndex = 1f,
             )
             OverlayTransitionType.DISMISS -> ContentTransform(
-                targetContentEnter = fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)),
-                initialContentExit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)) +
-                    scaleOut(targetScale = 0.97f, animationSpec = tween(DurationFast, easing = EaseOut)) +
-                    slideOutVertically(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 12 },
+                targetContentEnter = fadeIn(animationSpec = tween(DurationDialog, easing = EaseOut)),
+                initialContentExit = fadeOut(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) +
+                    slideOutVertically(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) {
+                        (it / 96).coerceAtLeast(1)
+                    },
                 targetContentZIndex = -1f,
             )
             OverlayTransitionType.PUSH -> ContentTransform(
-                targetContentEnter = fadeIn(animationSpec = tween(180, easing = EaseOut)) +
-                    slideInHorizontally(animationSpec = tween(180, easing = EaseOut)) { it / 8 },
-                initialContentExit = fadeOut(animationSpec = tween(DurationExit, easing = EaseOut)) +
-                    slideOutHorizontally(animationSpec = tween(120, easing = EaseOut)) { -it / 12 },
+                targetContentEnter = fadeIn(animationSpec = tween(DurationSubscreen, easing = EaseOut)) +
+                    slideInHorizontally(animationSpec = tween(DurationSubscreen, easing = EaseOut)) {
+                        (it / 56).coerceAtLeast(1)
+                    },
+                initialContentExit = fadeOut(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) +
+                    slideOutHorizontally(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) {
+                        -(it / 96).coerceAtLeast(1)
+                    },
                 targetContentZIndex = 1f,
             )
             OverlayTransitionType.POP -> ContentTransform(
-                targetContentEnter = fadeIn(animationSpec = tween(160, easing = EaseOut)) +
-                    slideInHorizontally(animationSpec = tween(160, easing = EaseOut)) { -it / 12 },
-                initialContentExit = fadeOut(animationSpec = tween(DurationFast, easing = EaseOut)) +
-                    slideOutHorizontally(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 8 },
+                targetContentEnter = fadeIn(animationSpec = tween(DurationSubscreen, easing = EaseOut)) +
+                    slideInHorizontally(animationSpec = tween(DurationSubscreen, easing = EaseOut)) {
+                        -(it / 80).coerceAtLeast(1)
+                    },
+                initialContentExit = fadeOut(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) +
+                    slideOutHorizontally(animationSpec = tween(DurationSubscreenExit, easing = EaseOut)) {
+                        (it / 64).coerceAtLeast(1)
+                    },
                 targetContentZIndex = -1f,
             )
         }
@@ -185,71 +197,60 @@ object SpendTrackMotion {
 
     fun chromeEnter(reducedMotion: Boolean = false): EnterTransition =
         if (reducedMotion) {
-            fadeIn(animationSpec = tween(DurationFast, easing = EaseOut))
+            fadeIn(animationSpec = tween(DurationDialog, easing = EaseOut))
         } else {
-            fadeIn(animationSpec = tween(180, easing = EaseOut)) +
-                slideInVertically(animationSpec = tween(180, easing = EaseOut)) { it / 2 }
+            fadeIn(animationSpec = tween(150, easing = EaseOut)) +
+                slideInVertically(animationSpec = tween(150, easing = EaseOut)) { (it / 5).coerceAtLeast(1) }
         }
 
     fun chromeExit(reducedMotion: Boolean = false): ExitTransition =
         if (reducedMotion) {
-            fadeOut(animationSpec = tween(100, easing = EaseOut))
+            fadeOut(animationSpec = tween(DurationExit, easing = EaseOut))
         } else {
-            fadeOut(animationSpec = tween(120, easing = EaseOut)) +
-                slideOutVertically(animationSpec = tween(120, easing = EaseOut)) { it / 2 }
+            fadeOut(animationSpec = tween(100, easing = EaseOut)) +
+                slideOutVertically(animationSpec = tween(100, easing = EaseOut)) { (it / 5).coerceAtLeast(1) }
         }
 
     fun fabEnter(reducedMotion: Boolean = false): EnterTransition =
-        if (reducedMotion) {
-            fadeIn(animationSpec = tween(DurationFast, easing = EaseOut))
-        } else {
-            fadeIn(animationSpec = tween(160, easing = EaseOut)) +
-                scaleIn(initialScale = 0.92f, animationSpec = tween(160, easing = EaseOut))
-        }
+        fadeIn(animationSpec = tween(if (reducedMotion) 110 else DurationDialog, easing = EaseOut))
 
     fun fabExit(reducedMotion: Boolean = false): ExitTransition =
-        if (reducedMotion) {
-            fadeOut(animationSpec = tween(100, easing = EaseOut))
-        } else {
-            fadeOut(animationSpec = tween(100, easing = EaseOut)) +
-                scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = EaseOut))
-        }
+        fadeOut(animationSpec = tween(DurationExit, easing = EaseOut))
 
-    /** Asymmetric numeric counter transition: crisp 140ms enter paired with fast 80ms exit. */
+    /** Subtle numeric transition: quick 120ms fade with minimal vertical settle. */
     fun numberTransition(reducedMotion: Boolean = false): ContentTransform {
         if (reducedMotion) return reducedFadeTransition()
-        val enter = fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)) +
-            slideInVertically(animationSpec = tween(DurationFast, easing = EaseOut)) { it / 5 }
+        val enter = fadeIn(animationSpec = tween(DurationPress, easing = EaseOut)) +
+            slideInVertically(animationSpec = tween(DurationPress, easing = EaseOut)) { (it / 8).coerceAtLeast(1) }
 
         val exit = fadeOut(animationSpec = tween(DurationExit, easing = EaseOut)) +
-            slideOutVertically(animationSpec = tween(DurationExit, easing = EaseOut)) { -it / 5 }
+            slideOutVertically(animationSpec = tween(DurationExit, easing = EaseOut)) { -(it / 8).coerceAtLeast(1) }
 
         return enter togetherWith exit
     }
 
     fun expandEnter(reducedMotion: Boolean = false): EnterTransition =
         if (reducedMotion) {
-            fadeIn(animationSpec = tween(DurationFast, easing = EaseOut))
+            fadeIn(animationSpec = tween(DurationDialog, easing = EaseOut))
         } else {
-            fadeIn(animationSpec = tween(DurationFast, easing = EaseOut)) +
-                expandVertically(animationSpec = tween(180, easing = EaseOut))
+            fadeIn(animationSpec = tween(DurationDialog, easing = EaseOut)) +
+                expandVertically(animationSpec = tween(160, easing = EaseOut))
         }
 
     fun expandExit(reducedMotion: Boolean = false): ExitTransition =
         if (reducedMotion) {
-            fadeOut(animationSpec = tween(100, easing = EaseOut))
+            fadeOut(animationSpec = tween(DurationExit, easing = EaseOut))
         } else {
-            fadeOut(animationSpec = tween(100, easing = EaseOut)) +
-                shrinkVertically(animationSpec = tween(120, easing = EaseOut))
+            fadeOut(animationSpec = tween(DurationExit, easing = EaseOut)) +
+                shrinkVertically(animationSpec = tween(110, easing = EaseOut))
         }
 
     fun sizeSpec(reducedMotion: Boolean = false): FiniteAnimationSpec<IntSize> =
-        if (reducedMotion) snap() else tween(durationMillis = 180, easing = EaseOut)
+        if (reducedMotion) snap() else tween(durationMillis = 160, easing = EaseOut)
 }
 
 /**
- * Tactile press scale modifier (Emil Kowalski principle: buttons must feel responsive).
- * Scales to [targetScale] (default 0.97f) on press with strong ease-out, returning with a snappy physical spring.
+ * Restrained tactile press feedback without decorative bounce or overshoot.
  * Disabled automatically when system reduced-motion is active.
  */
 @Composable
@@ -263,9 +264,9 @@ fun Modifier.pressScale(
     val scale by animateFloatAsState(
         targetValue = if (isPressed) targetScale else 1.0f,
         animationSpec = if (isPressed) {
-            tween(durationMillis = SpendTrackMotion.DurationPress, easing = SpendTrackMotion.EaseOut)
+            tween(durationMillis = 90, easing = SpendTrackMotion.EaseOut)
         } else {
-            spring(dampingRatio = 0.80f, stiffness = 620f)
+            spring(dampingRatio = 1.0f, stiffness = 700f)
         },
         label = "PressScale"
     )

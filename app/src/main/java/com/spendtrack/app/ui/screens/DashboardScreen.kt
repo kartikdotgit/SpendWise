@@ -1,15 +1,18 @@
 package com.spendtrack.app.ui.screens
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -56,7 +60,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,11 +72,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -89,6 +91,7 @@ import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.isolateHorizontalCarouselGestures
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.DashboardSkeleton
 import com.spendtrack.app.ui.dashboard.DashboardUiState
@@ -108,26 +111,38 @@ import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.abs
 
+private val DashboardDayMonthYearFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+private val DashboardDayMonthFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CreditCardBillAlertSection(
     pendingBills: List<PendingBill>,
     onPayCard: (PendingBill) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    amountsHidden: Boolean = false,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
     val pagerState = rememberPagerState(pageCount = { pendingBills.size })
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxWidth(),
-            pageSpacing = 12.dp
-        ) { page ->
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .isolateHorizontalCarouselGestures()
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("DashboardCreditCardBillCarousel"),
+                pageSpacing = 12.dp
+            ) { page ->
             val bill = pendingBills[page]
             val card = bill.card
             val payInteraction = remember { MutableInteractionSource() }
@@ -171,12 +186,14 @@ private fun CreditCardBillAlertSection(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
-                                val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
-                                val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
-                                val cycleInfo = "$startLabel - $endLabel"
+                                val cycleSubtitle = remember(card.maskedNumber, bill.prevStatementDate, bill.currStatementDate) {
+                                    val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                                    val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
+                                    val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
+                                    listOfNotNull(masked, "$startLabel - $endLabel").joinToString(" · ")
+                                }
                                 Text(
-                                    text = listOfNotNull(masked, cycleInfo).joinToString(" · "),
+                                    text = cycleSubtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -190,7 +207,7 @@ private fun CreditCardBillAlertSection(
                                     haptics.selection()
                                     val nextPage = (page + 1) % pendingBills.size
                                     coroutineScope.launch {
-                                        pagerState.animateScrollToPage(nextPage)
+                                        if (reducedMotion) pagerState.scrollToPage(nextPage) else pagerState.animateScrollToPage(nextPage)
                                     }
                                 },
                                 shape = RoundedCornerShape(100),
@@ -229,7 +246,7 @@ private fun CreditCardBillAlertSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = money(bill.statementAmountPaise),
+                                text = com.spendtrack.app.domain.formatMaskedMoney(bill.statementAmountPaise, amountsHidden),
                                 style = MaterialTheme.typography.titleLarge.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
@@ -256,6 +273,7 @@ private fun CreditCardBillAlertSection(
                         }
                     }
                 }
+            }
             }
         }
 
@@ -300,11 +318,18 @@ private fun CreditCardBillAlertSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun rememberDashboardLazyListState(): LazyListState =
+    rememberLazyListState(
+        cacheWindow = LazyLayoutCacheWindow(ahead = 640.dp, behind = 720.dp)
+    )
+
 @Composable
 internal fun Dashboard(
     uiState: DashboardUiState,
     bottomContentPadding: Dp,
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberDashboardLazyListState(),
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
@@ -318,10 +343,14 @@ internal fun Dashboard(
     val isReady = uiState is DashboardUiState.Ready
     Crossfade(
         targetState = isReady,
-        animationSpec = tween(
-            durationMillis = if (reducedMotion) SpendTrackMotion.DurationPress else SpendTrackMotion.DurationNormal,
-            easing = SpendTrackMotion.EaseOut
-        ),
+        animationSpec = if (reducedMotion) {
+            snap()
+        } else {
+            tween(
+                durationMillis = SpendTrackMotion.DurationDialog,
+                easing = SpendTrackMotion.EaseOut,
+            )
+        },
         label = "DashboardHydrationCrossfade",
         modifier = Modifier.fillMaxSize()
     ) { ready ->
@@ -357,7 +386,7 @@ internal fun Dashboard(
 private fun DashboardContent(
     state: DashboardUiState.Ready,
     bottomContentPadding: Dp,
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberDashboardLazyListState(),
     amountsHidden: Boolean = false,
     onToggleAmountsHidden: () -> Unit = {},
     onMonthSelected: (YearMonth) -> Unit,
@@ -395,11 +424,14 @@ private fun DashboardContent(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp)
+            .testTag("DashboardLazyColumn"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "dashboard_header", contentType = "dashboard_header") {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -408,7 +440,9 @@ private fun DashboardContent(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = LocalIndication.current
                     ) {
-                        coroutineScope.launch { listState.animateScrollToItem(0) }
+                        coroutineScope.launch {
+                            if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                        }
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -438,10 +472,10 @@ private fun DashboardContent(
                         ) {
                             val dayOfWeek = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
                             val dateText = if (isCurrentMonthBadge) {
-                                "$dayOfWeek, ${today.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))}"
+                                "$dayOfWeek, ${today.format(DashboardDayMonthYearFormatter)}"
                             } else {
                                 val shortDay = today.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-                                "${displayMonth(selectedMonth)} ($shortDay, ${today.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))})"
+                                "${displayMonth(selectedMonth)} ($shortDay, ${today.format(DashboardDayMonthFormatter)})"
                             }
                             Text(
                                 text = dateText,
@@ -499,72 +533,94 @@ private fun DashboardContent(
                 }
             }
         }
-        item {
+        item(key = "dashboard_net_worth", contentType = "dashboard_summary_card") {
             SummaryCard(
                 title = "Net Worth",
                 value = if (amountsHidden) "₹••••" else money(state.netWorthBreakdown.netWorthPaise),
                 sub = "",
-                trend = state.netWorthBreakdown.trend,
+                trend = if (amountsHidden) null else state.netWorthBreakdown.trend,
                 onClick = onOpenNetWorthBreakdown
             )
         }
         if (state.pendingDraftCount > 0) {
-            item {
+            item(key = "dashboard_drafts_banner", contentType = "dashboard_drafts_banner") {
                 PendingDraftsBanner(
                     pendingCount = state.pendingDraftCount,
                     onClick = onOpenDrafts
                 )
             }
         }
-        item {
+        item(key = "dashboard_metrics_row_1", contentType = "dashboard_metrics_row") {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric(if (isCurrentMonth) "This Month" else "Spending", if (amountsHidden) "₹••••" else money(state.monthSpendingPaise), Modifier.weight(1f).fillMaxHeight(), state.spendingTrend)
-                SmallMetric("Income", if (amountsHidden) "₹••••" else money(state.monthIncomePaise), Modifier.weight(1f).fillMaxHeight(), state.incomeTrend)
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallMetric("Savings", if (amountsHidden) "₹••••" else money(state.availableSavingsPaise), Modifier.weight(1f).fillMaxHeight(), state.savingsTrend)
-                SmallMetric("Card Dues", if (amountsHidden) "₹••••" else money(state.cardDuesPaise), Modifier.weight(1f).fillMaxHeight(), state.cardDuesTrend)
-            }
-        }
-        if (state.pendingBills.isNotEmpty()) {
-            item {
-                CreditCardBillAlertSection(
-                    pendingBills = state.pendingBills,
-                    onPayCard = onPayCard
+                SmallMetric(
+                    if (isCurrentMonth) "This Month" else "Spending",
+                    if (amountsHidden) "₹••••" else money(state.monthSpendingPaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.spendingTrend,
+                )
+                SmallMetric(
+                    "Income",
+                    if (amountsHidden) "₹••••" else money(state.monthIncomePaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.incomeTrend,
                 )
             }
         }
-        item {
+        item(key = "dashboard_metrics_row_2", contentType = "dashboard_metrics_row") {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallMetric(
+                    "Savings",
+                    if (amountsHidden) "₹••••" else money(state.availableSavingsPaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.savingsTrend,
+                )
+                SmallMetric(
+                    "Card Dues",
+                    if (amountsHidden) "₹••••" else money(state.cardDuesPaise),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    if (amountsHidden) null else state.cardDuesTrend,
+                )
+            }
+        }
+        if (state.pendingBills.isNotEmpty()) {
+            item(key = "dashboard_cc_bills", contentType = "dashboard_cc_bills") {
+                CreditCardBillAlertSection(
+                    pendingBills = state.pendingBills,
+                    onPayCard = onPayCard,
+                    amountsHidden = amountsHidden,
+                )
+            }
+        }
+        item(key = "dashboard_daily_chart", contentType = "dashboard_daily_chart") {
             DailyTransactionBarChart(
                 transactions = state.allTransactions,
                 selectedMonth = selectedMonth,
                 precomputedSeries = state.dailySpendingSeries,
-                reducedMotion = reducedMotion
+                reducedMotion = reducedMotion,
+                amountsHidden = amountsHidden,
             )
         }
-        item {
+        item(key = "dashboard_budgets_title", contentType = "dashboard_section_title") {
             ExpressiveSectionTitle(
                 title = "Top Budgets",
                 badgeText = if (state.topBudgets.isNotEmpty()) "${state.topBudgets.size}" else null
             )
         }
         if (state.topBudgets.isEmpty()) {
-            item { TopBudgetCategoriesEmptyCard() }
+            item(key = "dashboard_budgets_empty", contentType = "dashboard_empty_card") { TopBudgetCategoriesEmptyCard() }
         } else {
-            items(state.topBudgets, key = { "top_budget_${it.categoryId}" }) { item ->
-                TopBudgetCategoryCard(item)
+            items(state.topBudgets, key = { "top_budget_${it.categoryId}" }, contentType = { "dashboard_top_budget" }) { item ->
+                TopBudgetCategoryCard(item, amountsHidden = amountsHidden)
             }
         }
-        item {
+        item(key = "dashboard_recent_title", contentType = "dashboard_section_title") {
             ExpressiveSectionTitle(
                 title = "Recent Activity",
                 badgeText = if (state.totalTransactionCount > 0) "${minOf(state.totalTransactionCount, 5)}" else null
             )
         }
         if (state.recentTransactions.isEmpty()) {
-            item {
+            item(key = "dashboard_recent_empty", contentType = "dashboard_empty_card") {
                 ExpressiveEmptyStateCard(
                     title = "No Transactions Yet",
                     message = "Tap + to record your first transaction",
@@ -572,20 +628,21 @@ private fun DashboardContent(
                 )
             }
         } else {
-            items(state.recentTransactions, key = { "recent_tx_${it.id}" }) { t ->
+            items(state.recentTransactions, key = { "recent_tx_${it.id}" }, contentType = { "dashboard_recent_tx" }) { t ->
                 TransactionCard(
                     transaction = t,
                     accounts = state.accounts,
                     categories = state.categories,
                     accountMap = state.accountMap,
-                    categoryMap = state.categoryMap
+                    categoryMap = state.categoryMap,
+                    amountsHidden = amountsHidden,
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryCard(
     title: String,
@@ -597,27 +654,9 @@ private fun SummaryCard(
     val isNetWorth = title == "Net Worth"
     val haptics = rememberSpendTrackHaptics()
     val cardInteraction = remember { MutableInteractionSource() }
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val valueStyle = (if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
         .copy(fontWeight = FontWeight.Bold)
         .tabular()
-    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
-    var innerWidthPx by remember { mutableIntStateOf(0) }
-    val gapPx = with(density) { 8.dp.roundToPx() }
-    val pillArrowPx = with(density) { 10.dp.roundToPx() }
-    val pillExtraPx = with(density) { 14.dp.roundToPx() }
-    val fullValuePx = remember(value, valueStyle, textMeasurer, density) {
-        textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
-    }
-    val pillPx = remember(trend, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
-        if (trend == null) 0 else {
-            pillArrowPx +
-                textMeasurer.measure("${trend.percentage}%", style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
-                pillExtraPx
-        }
-    }
-    val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
 
     val cardShape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge
     Card(
@@ -652,9 +691,7 @@ private fun SummaryCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .onSizeChanged { innerWidthPx = it.width },
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -666,37 +703,32 @@ private fun SummaryCard(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    val reducedMotion = rememberReducedMotionEnabled()
-                    AnimatedContent(
-                        targetState = value,
-                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                        label = "SummaryCardValue",
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) { targetVal ->
-                        Text(
-                            targetVal,
-                            style = valueStyle,
-                            color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            autoSize = TextAutoSize.StepBased(
+                    Text(
+                        value,
+                        style = valueStyle,
+                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = if (value == "₹••••") {
+                            null
+                        } else {
+                            TextAutoSize.StepBased(
                                 minFontSize = 16.sp,
                                 maxFontSize = valueStyle.fontSize,
-                                stepSize = 0.5.sp
+                                stepSize = 1.sp
                             )
-                        )
-                    }
-                    if (trend != null && !stackTrendBelow) {
+                        }
+                    )
+                    if (trend != null) {
                         MetricTrendPill(trend, onTintedContainer = isNetWorth)
                     }
-                }
-                if (trend != null && stackTrendBelow) {
-                    MetricTrendPill(trend, onTintedContainer = isNetWorth)
                 }
                 if (sub.isNotBlank()) {
                     Text(
@@ -782,28 +814,24 @@ internal fun SmallMetric(
                     MetricTrendPill(trend)
                 }
             }
-            val reducedMotion = rememberReducedMotionEnabled()
-            AnimatedContent(
-                targetState = value,
-                transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                label = "SmallMetricValue",
-                modifier = Modifier.fillMaxWidth()
-            ) { targetVal ->
-                Text(
-                    targetVal,
-                    style = valueStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                    autoSize = TextAutoSize.StepBased(
+            Text(
+                value,
+                style = valueStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+                autoSize = if (value == "₹••••") {
+                    null
+                } else {
+                    TextAutoSize.StepBased(
                         minFontSize = 11.sp,
                         maxFontSize = valueStyle.fontSize,
-                        stepSize = 0.25.sp
+                        stepSize = 1.sp
                     )
-                )
-            }
+                }
+            )
         }
     }
 }

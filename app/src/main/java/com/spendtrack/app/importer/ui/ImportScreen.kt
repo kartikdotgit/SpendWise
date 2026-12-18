@@ -7,8 +7,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -187,10 +185,8 @@ fun ImportScreen(
                     if (reducedMotion) {
                         SpendTrackMotion.reducedFadeTransition()
                     } else {
-                        (fadeIn(tween(180, easing = SpendTrackMotion.EaseOut)) +
-                            scaleIn(initialScale = 0.97f, animationSpec = tween(180, easing = SpendTrackMotion.EaseOut))) togetherWith
-                            (fadeOut(tween(120, easing = SpendTrackMotion.EaseOut)) +
-                                scaleOut(targetScale = 0.98f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut)))
+                        fadeIn(tween(SpendTrackMotion.DurationSubscreen, easing = SpendTrackMotion.EaseOut)) togetherWith
+                            fadeOut(tween(SpendTrackMotion.DurationSubscreenExit, easing = SpendTrackMotion.EaseOut))
                     }
                 },
                 label = "ImportStageTransition"

@@ -1,6 +1,5 @@
 package com.spendtrack.app.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,6 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.animation.ChartAnimationState
-import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.SmoothLineAreaChart
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
@@ -73,14 +71,22 @@ fun computeDailySpendingSeries(
             (6 downTo 0).map { lastDay.minusDays(it.toLong()) }
         }
     }
-    val epochDayToAmount = HashMap<Long, Long>()
-    val dateSet = dates.mapTo(HashSet()) { it.toEpochDay() }
-    for (t in transactions) {
-        if (t.type == TransactionType.EXPENSE && !t.isExcludedFromCalculations && t.dateEpochDay in dateSet) {
-            epochDayToAmount[t.dateEpochDay] = (epochDayToAmount[t.dateEpochDay] ?: 0L) + (t.mySharePaise ?: t.amountPaise)
+    val values: List<Long>
+    if (dates.isEmpty()) {
+        values = emptyList()
+    } else {
+        val startEpoch = dates.first().toEpochDay()
+        val numDays = dates.size
+        val bucketTotals = LongArray(numDays)
+        for (t in transactions) {
+            if (t.type != TransactionType.EXPENSE || t.isExcludedFromCalculations) continue
+            val dayOffset = t.dateEpochDay - startEpoch
+            if (dayOffset in 0 until numDays) {
+                bucketTotals[dayOffset.toInt()] += (t.mySharePaise ?: t.amountPaise)
+            }
         }
+        values = bucketTotals.asList()
     }
-    val values = dates.map { date -> epochDayToAmount[date.toEpochDay()] ?: 0L }
     val maxValue = max(values.maxOrNull() ?: 0L, 1L)
     val totalPaise = values.sum()
     val dailyAveragePaise = if (values.isNotEmpty() && totalPaise > 0L) {
@@ -108,6 +114,7 @@ fun DailyTransactionBarChart(
     modifier: Modifier = Modifier,
     precomputedSeries: DailySpendingSeries? = null,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
+    amountsHidden: Boolean = false,
 ) {
     val chartData = precomputedSeries ?: remember(transactions, selectedMonth) {
         computeDailySpendingSeries(transactions, selectedMonth)
@@ -169,6 +176,7 @@ fun DailyTransactionBarChart(
                         Text(
                             text = "${dates.first().format(labelFormatter)} – ${dates.last().format(labelFormatter)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
@@ -191,20 +199,14 @@ fun DailyTransactionBarChart(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AnimatedContent(
-                        targetState = formatIndianMoney(displayAmount),
-                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                        label = "DailyChartAmount",
-                    ) { targetMoney ->
-                        Text(
-                            text = targetMoney,
-                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                    Text(
+                        text = com.spendtrack.app.domain.formatMaskedMoney(displayAmount, amountsHidden),
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                     if (displayDateChip != null) {
                         Surface(
                             onClick = {
@@ -222,7 +224,7 @@ fun DailyTransactionBarChart(
                                 Text(
                                     text = displayDateChip,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = colors.onSecondaryContainer,
                                     maxLines = 1,
                                     softWrap = false,
@@ -259,7 +261,6 @@ fun DailyTransactionBarChart(
                 val dayInitials = remember(dates) {
                     dates.map { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault()) }
                 }
-                val animKey = remember(values) { values.joinToString(",") }
 
                 SmoothLineAreaChart(
                     values = values,
@@ -274,9 +275,10 @@ fun DailyTransactionBarChart(
                         selectedIndex = scrubbed
                     },
                     shouldAnimateEntrance = shouldAnimate,
-                    entranceAnimKey = animKey,
+                    entranceAnimKey = values,
                     reducedMotion = reducedMotion,
                     chartHeight = 152.dp,
+                    amountsHidden = amountsHidden,
                 )
             }
         }

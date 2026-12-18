@@ -201,7 +201,7 @@ fun SpendTrackTheme(
     CompositionLocalProvider(LocalSpendTrackSemanticColors provides semanticColors) {
         MaterialExpressiveTheme(
             colorScheme = appliedColorScheme,
-            motionScheme = MotionScheme.expressive(),
+            motionScheme = MotionScheme.standard(),
             shapes = SpendTrackExpressiveShapes,
             typography = SpendTrackExpressiveTypography,
             content = content

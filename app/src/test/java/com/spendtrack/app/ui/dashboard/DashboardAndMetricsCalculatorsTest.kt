@@ -8,12 +8,16 @@ import com.spendtrack.app.data.local.FixedDepositStatus
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.SplitDetails
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.computeDailySpendingSeries
+import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -710,6 +714,151 @@ class DashboardAndMetricsCalculatorsTest {
         assertFalse(ready.cardDuesTrend.isUp)
         assertTrue(ready.cardDuesTrend.isPositive)
         assertEquals(60, ready.cardDuesTrend.percentage)
+    }
+
+    @Test
+    fun computeDailySpendingSeries_buildsExactTrailingSevenDayWindowAndValues() {
+        val today = LocalDate.of(2026, 12, 17)
+        val dec11 = LocalDate.of(2026, 12, 11).toEpochDay()
+        val dec16 = LocalDate.of(2026, 12, 16).toEpochDay()
+        val dec17 = today.toEpochDay()
+        val dec10 = LocalDate.of(2026, 12, 10).toEpochDay()
+
+        val txns = listOf(
+            TestFixtures.tx(id = 1L, type = TransactionType.EXPENSE, amountPaise = 500_00L, dateEpochDay = dec11),
+            TestFixtures.tx(
+                id = 2L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 1_000_00L,
+                isShared = true,
+                mySharePaise = 400_00L,
+                dateEpochDay = dec16,
+            ),
+            TestFixtures.tx(
+                id = 3L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 999_00L,
+                dateEpochDay = dec16,
+                isExcludedFromCalculations = true,
+            ),
+            TestFixtures.tx(id = 4L, type = TransactionType.INCOME, amountPaise = 5_000_00L, dateEpochDay = dec17),
+            TestFixtures.tx(id = 5L, type = TransactionType.EXPENSE, amountPaise = 300_00L, dateEpochDay = dec10),
+        )
+
+        val currentSeries = computeDailySpendingSeries(txns, YearMonth.of(2026, 12), today = today)
+        assertTrue(currentSeries.isCurrentMonth)
+        assertFalse(currentSeries.isFutureMonth)
+        assertEquals(7, currentSeries.dates.size)
+        assertEquals(LocalDate.of(2026, 12, 11), currentSeries.dates.first())
+        assertEquals(LocalDate.of(2026, 12, 17), currentSeries.dates.last())
+        assertEquals(listOf(500_00L, 0L, 0L, 0L, 0L, 400_00L, 0L), currentSeries.values)
+        assertEquals(900_00L, currentSeries.totalPaise)
+
+        val pastSeries = computeDailySpendingSeries(txns, YearMonth.of(2026, 11), today = today)
+        assertFalse(pastSeries.isCurrentMonth)
+        assertEquals(LocalDate.of(2026, 11, 24), pastSeries.dates.first())
+        assertEquals(LocalDate.of(2026, 11, 30), pastSeries.dates.last())
+
+        val futureSeries = computeDailySpendingSeries(txns, YearMonth.of(2027, 1), today = today)
+        assertTrue(futureSeries.isFutureMonth)
+        assertTrue(futureSeries.dates.isEmpty())
+    }
+
+    @Test
+    fun normalizePersonKey_and_resolveLinkedSettlementPersonByTxId_preserveExactParity() {
+        assertEquals("rohan sharma", PersonalLedgerCalculator.normalizePersonKey("  Rohan\t \n  Sharma "))
+        assertEquals("meera", PersonalLedgerCalculator.normalizePersonKey("Meera"))
+        assertEquals("", PersonalLedgerCalculator.normalizePersonKey("   \t "))
+
+        val day = TestFixtures.FIXED_TODAY.toEpochDay()
+        val people = listOf(
+            PersonEntity(id = 1L, name = "Rohan Sharma", normalizedName = "rohan sharma"),
+            PersonEntity(id = 2L, name = "Deleted Person", normalizedName = "deleted person", deletedAt = day),
+        )
+        val owed = listOf(
+            // Direct linked settlement row
+            OwedEntity(id = 10L, personName = "Priya", amountPaise = 500_00L, direction = OwedDirection.OWED_TO_ME, isSettlement = true, linkedTransactionId = 100L),
+            // Legacy Tier 1 settled source IOU
+            OwedEntity(id = 11L, personName = "Anand", amountPaise = 0L, originalAmountPaise = 800_00L, repaidAmountPaise = 800_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 50L),
+            // Renamed person IOU whose allocation still carries stale old name
+            OwedEntity(id = 14L, personName = "Anand Current", amountPaise = 0L, originalAmountPaise = 200_00L, repaidAmountPaise = 200_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 51L),
+            // Legacy Tier 2 settled IOU
+            OwedEntity(id = 12L, personName = "Rohan Sharma", amountPaise = 0L, originalAmountPaise = 300_00L, repaidAmountPaise = 300_00L, direction = OwedDirection.I_OWE),
+            // Soft-deleted row must be ignored
+            OwedEntity(id = 13L, personName = "Ghost", amountPaise = 100_00L, direction = OwedDirection.OWED_TO_ME, isSettlement = true, linkedTransactionId = 105L, deletedAt = day),
+        )
+        val allocations = listOf(
+            SettlementAllocationEntity(id = 1L, settlementTransactionId = 101L, owedId = 11L, personName = "Anand", appliedPaise = 400_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = day),
+            // Unresolvable active allocation with blank name blocks legacy fallback resolution for tx 106
+            SettlementAllocationEntity(id = 2L, settlementTransactionId = 106L, owedId = 999L, personName = "   ", appliedPaise = 100_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = day),
+            // FIN-03: active OwedEntity.personName takes precedence over stale copied allocation personName
+            SettlementAllocationEntity(id = 3L, settlementTransactionId = 107L, owedId = 14L, personName = "Anand Old", appliedPaise = 200_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = day),
+        )
+        val txs = listOf(
+            TestFixtures.tx(id = 100L, type = TransactionType.INCOME, amountPaise = 500_00L, dateEpochDay = day, isExcludedFromCalculations = true),
+            TestFixtures.tx(id = 101L, type = TransactionType.INCOME, amountPaise = 400_00L, dateEpochDay = day, isExcludedFromCalculations = true, settlementGroupId = "grp_1"),
+            // Round-off paired via settlementGroupId
+            TestFixtures.tx(id = 102L, type = TransactionType.EXPENSE, amountPaise = 50_00L, dateEpochDay = day, isExcludedFromCalculations = true, isSettlementRoundoff = true, settlementGroupId = "grp_1"),
+            // Tier 1 fallback by originalExpenseId = 50L
+            TestFixtures.tx(id = 103L, type = TransactionType.INCOME, amountPaise = 800_00L, description = "Settlement from Anand: Lunch", dateEpochDay = day, originalExpenseId = 50L, isExcludedFromCalculations = true),
+            // Tier 2 fallback by Net Settlement prefix
+            TestFixtures.tx(id = 104L, type = TransactionType.EXPENSE, amountPaise = 300_00L, description = "Net Settlement to Rohan   Sharma: Trip", dateEpochDay = day, isExcludedFromCalculations = true),
+            // Soft-deleted linked row + non-excluded tx must remain unresolved
+            TestFixtures.tx(id = 105L, type = TransactionType.INCOME, amountPaise = 100_00L, dateEpochDay = day, isExcludedFromCalculations = true),
+            TestFixtures.tx(id = 106L, type = TransactionType.INCOME, amountPaise = 100_00L, description = "Payment from Anand", dateEpochDay = day, originalExpenseId = 50L, isExcludedFromCalculations = true),
+            TestFixtures.tx(id = 107L, type = TransactionType.INCOME, amountPaise = 200_00L, dateEpochDay = day, isExcludedFromCalculations = true),
+        )
+
+        val resolved = resolveLinkedSettlementPersonByTxId(owed, allocations, txs, people)
+        assertEquals("Priya", resolved[100L])
+        assertEquals("Anand", resolved[101L])
+        assertEquals("Anand", resolved[102L])
+        assertEquals("Anand", resolved[103L])
+        assertEquals("Rohan Sharma", resolved[104L])
+        assertNull(resolved[105L])
+        assertNull(resolved[106L])
+        assertEquals("Anand Current", resolved[107L])
+    }
+
+    @Test
+    fun netWorthCalculator_carryOverSourceTxLookupAndMultiTxRollback_remainsExact() {
+        val today = LocalDate.of(2026, 12, 18)
+        val dec15 = LocalDate.of(2026, 12, 15).toEpochDay()
+        val dec01 = LocalDate.of(2026, 12, 1).toEpochDay()
+        val accounts = listOf(
+            TestFixtures.account(id = 1L, name = "Checking", isCreditCard = false, balancePaise = 50_000_00L),
+            TestFixtures.account(id = 2L, name = "Card", isCreditCard = true, balancePaise = 10_000_00L),
+        )
+        val splitJson = SharedExpenseHelper.serialize(
+            SplitDetails(payer = "You", participants = listOf("You", "Rohan"), shares = mapOf("You" to 1_000_00L, "Rohan" to 1_000_00L))
+        )!!
+        val txns = listOf(
+            // Dec 01 shared expense whose carry-over IOU is allocated -> must look up tx #1's dateEpochDay (dec01 > cutoff Nov 18)
+            TestFixtures.tx(id = 1L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 2_000_00L, mySharePaise = 1_000_00L, isShared = true, splitDetails = splitJson, dateEpochDay = dec01),
+            // Dec 15 expense on checking + transfer to card
+            TestFixtures.tx(id = 2L, accountId = 2L, type = TransactionType.EXPENSE, amountPaise = 3_000_00L, dateEpochDay = dec15),
+            TestFixtures.tx(id = 3L, accountId = 1L, destinationAccountId = 2L, type = TransactionType.TRANSFER, amountPaise = 1_000_00L, dateEpochDay = dec15),
+        )
+        val owed = listOf(
+            OwedEntity(id = 10L, personName = "Rohan", amountPaise = 600_00L, originalAmountPaise = 1_000_00L, repaidAmountPaise = 400_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 1L, dateEpochDay = null),
+        )
+        val allocs = listOf(
+            SettlementAllocationEntity(id = 1L, settlementTransactionId = 1L, owedId = 10L, personName = "Rohan", appliedPaise = 400_00L, direction = OwedDirection.OWED_TO_ME, dateEpochDay = dec15),
+        )
+        val nw = NetWorthCalculator.calculate(
+            accounts = accounts,
+            transactions = txns,
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = owed,
+            selectedMonth = YearMonth.of(2026, 12),
+            todayDate = today,
+            settlementAllocations = allocs,
+        )
+        // Current: Checking 50k + Rohan owed 600 - Card 10k = 40,600
+        assertEquals(40_600_00L, nw.netWorthPaise)
+        // Rollback to Nov 18 (compareCutoffEpoch): checking rolls back tx#1(+2000) + tx#3(+1000) = 53,000; card rolls back tx#2(-3000) + tx#3(+1000) = 8,000; owed rolls back created(1000) & alloc(400) -> 0
+        assertEquals(53_000_00L - 8_000_00L, nw.previousNetWorthPaise)
     }
 
     private class FakeDashboardDataSource(

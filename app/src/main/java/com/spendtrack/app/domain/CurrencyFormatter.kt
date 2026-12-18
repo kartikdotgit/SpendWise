@@ -42,8 +42,16 @@ fun formatIndianWholeRupees(paise: Long, rounded: Boolean = false): String {
 /**
  * Formats paise with Indian grouping, omitting `.00` when the amount is a whole rupee.
  */
+const val HIDDEN_AMOUNT_MASK: String = "₹••••"
+
 fun formatIndianTrimmedMoney(paise: Long): String =
     if (paise % 100L == 0L) formatIndianWholeRupees(paise, rounded = false) else formatIndianMoney(paise)
+
+fun formatMaskedMoney(paise: Long, amountsHidden: Boolean): String =
+    if (amountsHidden) HIDDEN_AMOUNT_MASK else formatIndianMoney(paise)
+
+fun formatMaskedTrimmedMoney(paise: Long, amountsHidden: Boolean): String =
+    if (amountsHidden) HIDDEN_AMOUNT_MASK else formatIndianTrimmedMoney(paise)
 
 fun money(paise: Long): String = formatIndianMoney(paise)
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -85,9 +86,11 @@ fun ExpressiveScreenHeader(
     subtitleMaxLines: Int = 1,
     onBack: (() -> Unit)? = null,
     backContentDescription: String = "Back",
+    enforceMinTouchTargets: Boolean = false,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     val haptics = rememberSpendTrackHaptics()
+    val backButtonSize = if (enforceMinTouchTargets) 48.dp else 44.dp
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -107,7 +110,7 @@ fun ExpressiveScreenHeader(
                 ),
                 interactionSource = interactionSource,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(backButtonSize)
                     .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleIcon)
             ) {
                 Icon(
@@ -353,9 +356,10 @@ fun ExpressiveTonalIconBadge(
     size: Dp = 44.dp,
     iconSize: Dp = 20.dp
 ) {
+    val badgeShape = if (polygon === MaterialShapes.Circle) CircleShape else polygon.toShape()
     Surface(
         modifier = modifier.size(size),
-        shape = polygon.toShape(),
+        shape = badgeShape,
         color = containerColor
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -379,7 +383,8 @@ fun ExpressiveWavyProgressBar(
     progress: Float,
     color: Color,
     trackColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateWave: Boolean = false,
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     val clamped = progress.coerceIn(0f, 1f)
@@ -394,7 +399,7 @@ fun ExpressiveWavyProgressBar(
         color = color,
         trackColor = trackColor,
         amplitude = { p -> if (p <= 0.01f || p >= 0.995f) 0f else 0.7f },
-        waveSpeed = if (reducedMotion) 0.dp else 12.dp,
+        waveSpeed = if (reducedMotion || !animateWave) 0.dp else 12.dp,
         gapSize = WavyProgressIndicatorDefaults.LinearIndicatorTrackGapSize
     )
 }

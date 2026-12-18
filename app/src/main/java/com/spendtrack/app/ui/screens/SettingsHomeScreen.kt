@@ -9,8 +9,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,15 +17,16 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,9 +42,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Category
@@ -55,10 +52,14 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -74,7 +75,6 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -94,15 +95,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.DatabaseProvider
 import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.notifications.NotificationAutoDraftPreferences
+import com.spendtrack.app.reminders.ReminderPreferences
 import com.spendtrack.app.sync.SyncCoordinatorProvider
 import com.spendtrack.app.sync.remote.CloudAuthManagerProvider
 import com.spendtrack.app.sync.remote.CloudAuthState
 import com.spendtrack.app.sync.worker.SyncUiState
 import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
-import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
@@ -112,18 +114,20 @@ import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSettingsGroupCard
 import com.spendtrack.app.ui.components.ExpressiveSettingsRow
 import com.spendtrack.app.ui.components.ExpressiveSettingsSectionHeader
+import com.spendtrack.app.ui.components.ExpressiveSettingsSwitchRow
 import com.spendtrack.app.ui.components.ExpressiveSplitActionBar
-import com.spendtrack.app.ui.components.ExpressiveSwitch
 import com.spendtrack.app.ui.components.expressiveSegmentShape
+import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.theme.AppThemeMode
+import com.spendtrack.app.ui.theme.SpendTrackThemeTokens
 
 private enum class SettingsFilterChip(val label: String) {
     ALL("All"),
-    MONEY("Money"),
+    FINANCIAL("Financial"),
     PREFERENCES("Preferences"),
-    DATA("Data"),
+    BACKUP_DATA("Backup & Data"),
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -153,7 +157,8 @@ private fun SettingsSculptedHeroTile(
                 onClick()
             },
         shape = tileShape,
-        color = containerColor
+        color = containerColor,
+        border = spendTrackTonalBorder(),
     ) {
         Column(
             modifier = Modifier
@@ -226,7 +231,8 @@ private fun SettingsFixedDepositBanner(
                 onClick()
             },
         shape = bannerShape,
-        color = colors.tertiaryContainer
+        color = colors.tertiaryContainer,
+        border = spendTrackTonalBorder(),
     ) {
         Row(
             modifier = Modifier
@@ -305,7 +311,8 @@ private fun SettingsUtilityTile(
                 onClick()
             },
         shape = utilityShape,
-        color = colors.surfaceContainerLow
+        color = colors.surfaceContainerLow,
+        border = spendTrackTonalBorder(),
     ) {
         Column(
             modifier = Modifier
@@ -420,16 +427,21 @@ internal fun Settings(
     var autoDraftEnabled by remember {
         mutableStateOf(NotificationAutoDraftPreferences.isAutoDraftEnabled(context))
     }
+    var remindersEnabled by remember {
+        mutableStateOf(ReminderPreferences.isNotificationsEnabled(context))
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = NotificationAutoDraftPreferences.isNotificationAccessGranted(context)
                 autoDraftEnabled = NotificationAutoDraftPreferences.isAutoDraftEnabled(context)
+                remindersEnabled = ReminderPreferences.isNotificationsEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
     val appVersion = remember(context) {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
             .getOrDefault("")
@@ -448,64 +460,16 @@ internal fun Settings(
         val onClick: () -> Unit,
     )
 
-    data class PreferenceSpec(
-        val title: String,
-        val sub: String,
-        val icon: ImageVector,
-        val iconContainerColor: Color,
-        val iconTintColor: Color,
-        val trailing: (@Composable () -> Unit)? = null,
-        val onClick: () -> Unit,
-    )
-
     val colors = MaterialTheme.colorScheme
     val query = searchQuery.trim().lowercase()
     val effectiveChip = if (query.isNotEmpty()) SettingsFilterChip.ALL else selectedChip
 
-    fun matches(title: String, sub: String): Boolean {
+    fun matches(title: String, sub: String, extraKeywords: String = ""): Boolean {
         if (query.isEmpty()) return true
-        return title.lowercase().contains(query) || sub.lowercase().contains(query)
+        return title.lowercase().contains(query) ||
+            sub.lowercase().contains(query) ||
+            extraKeywords.lowercase().contains(query)
     }
-
-    val showAccountsHero = matches("Accounts", "Bank accounts, wallets & cards")
-    val showCategoriesHero = matches("Categories", "Expense & income labels")
-    val showFdBanner = matches("Fixed Deposits", "Track maturity & interest yield")
-
-    val utilityItems = listOf(
-        MoneyUtilitySpec(
-            title = "Shared Expenses",
-            sub = "Participants for splits",
-            icon = Icons.Outlined.People,
-            iconContainerColor = colors.tertiaryContainer,
-            iconTintColor = colors.onTertiaryContainer,
-            onClick = { haptics.click(); onSharedExpenses() }
-        ),
-        MoneyUtilitySpec(
-            title = "Budget",
-            sub = "Monthly spending limits",
-            icon = Icons.Outlined.PieChart,
-            iconContainerColor = colors.secondaryContainer,
-            iconTintColor = colors.onSecondaryContainer,
-            onClick = { haptics.click(); onBudgets() }
-        ),
-        MoneyUtilitySpec(
-            title = "Recurring Transactions",
-            sub = "Schedules & EMIs",
-            icon = Icons.Outlined.Repeat,
-            iconContainerColor = colors.primaryContainer,
-            iconTintColor = colors.onPrimaryContainer,
-            badgeText = "$activeRecurringCount",
-            onClick = { haptics.click(); onRecurring() }
-        ),
-        MoneyUtilitySpec(
-            title = "Alerts and Reminders",
-            sub = "Card bills & loan alerts",
-            icon = Icons.Outlined.Notifications,
-            iconContainerColor = colors.tertiaryContainer,
-            iconTintColor = colors.onTertiaryContainer,
-            onClick = { haptics.click(); onReminders() }
-        ),
-    ).filter { matches(it.title, it.sub) }
 
     val activeThemeLabel = when {
         themeMode == AppThemeMode.DARK && trueBlack -> "True Black"
@@ -514,109 +478,114 @@ internal fun Settings(
         else -> "System"
     }
 
-    val preferenceItems = listOf(
-        PreferenceSpec(
-            title = "Appearance",
-            sub = "Theme, true black & nav bar",
-            icon = Icons.Outlined.Palette,
-            iconContainerColor = colors.primaryContainer,
-            iconTintColor = colors.onPrimaryContainer,
-            trailing = {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceContainerHigh
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(colors.primary)
-                        )
-                        Text(
-                            text = activeThemeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurfaceVariant
-                        )
-                    }
-                }
-            },
-            onClick = { haptics.click(); onAppearance() }
+    // Group visibility checks
+    val showProfileCard = matches(
+        "Local Profile",
+        "Account identity display name offline email sign in",
+        "appearance personalisation",
+    )
+    val showAppearanceRow = matches(
+        "Theme & True Black",
+        "$activeThemeLabel OLED contrast appearance dark light system",
+        "personalisation",
+    )
+    val showDisplayNameRow = matches(
+        "Display Name & Identity",
+        userProfile.resolvedDisplayName,
+        "profile personalisation",
+    )
+
+    val showAccountsHero = matches("Accounts", "Bank accounts, wallets & cards", "default account financial")
+    val showCategoriesHero = matches("Categories", "Expense & income labels", "financial")
+    val showFdBanner = matches("Fixed Deposits", "Track maturity & interest yield", "financial")
+    val utilityItems = listOf(
+        MoneyUtilitySpec(
+            title = "Shared Expenses",
+            sub = "Participants for splits",
+            icon = Icons.Outlined.People,
+            iconContainerColor = colors.tertiaryContainer,
+            iconTintColor = colors.onTertiaryContainer,
+            onClick = { haptics.click(); onSharedExpenses() },
         ),
-        PreferenceSpec(
-            title = "Notification Auto-Draft",
-            sub = when {
-                !hasNotificationAccess -> "Notification Access: Not Granted · Tap to enable"
-                !autoDraftEnabled -> "Notification Access: Granted · Capture paused"
-                pendingDraftCount > 0 -> "Notification Access: Granted · $pendingDraftCount pending drafts"
-                else -> "Notification Access: Granted · Offline UPI & bank alerts"
-            },
-            icon = Icons.Outlined.NotificationsActive,
-            iconContainerColor = if (hasNotificationAccess) colors.tertiaryContainer else colors.errorContainer,
-            iconTintColor = if (hasNotificationAccess) colors.onTertiaryContainer else colors.onErrorContainer,
-            trailing = {
-                Surface(
-                    shape = CircleShape,
-                    color = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer
-                ) {
-                    Text(
-                        text = if (hasNotificationAccess) "Granted" else "Not Granted",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            },
-            onClick = { haptics.click(); onNotificationAutoDraft() }
-        ),
-        PreferenceSpec(
-            title = "Biometric Authentication",
-            sub = "Require biometrics to open SpendWise",
-            icon = Icons.Outlined.Fingerprint,
+        MoneyUtilitySpec(
+            title = "Budget",
+            sub = "Monthly spending limits",
+            icon = Icons.Outlined.PieChart,
             iconContainerColor = colors.secondaryContainer,
             iconTintColor = colors.onSecondaryContainer,
-            trailing = {
-                ExpressiveSwitch(
-                    checked = biometricEnabled,
-                    onCheckedChange = onBiometricPreferenceChange,
-                )
-            },
-            onClick = { haptics.selection(); onBiometricPreferenceChange(!biometricEnabled) }
+            onClick = { haptics.click(); onBudgets() },
         ),
-    ).filter { matches(it.title, it.sub) }
+        MoneyUtilitySpec(
+            title = "Recurring Transactions",
+            sub = "Schedules & EMIs",
+            icon = Icons.Outlined.Repeat,
+            iconContainerColor = colors.primaryContainer,
+            iconTintColor = colors.onPrimaryContainer,
+            badgeText = "$activeRecurringCount",
+            onClick = { haptics.click(); onRecurring() },
+        ),
+    ).filter { matches(it.title, it.sub, "financial") }
 
-    val showProfileCard = matches("Profile & Sync", "Account identity display name cloud sync offline email sign in")
-    val showDataCard = matches("Data", "Statement import, backup & restore Import Backup and Restore")
-    val showDataHealthCard = matches("Data Health & Balance Audit", "Ledger balance daily interest category direction orphan repair")
-    val showAboutCard = matches("About", "App version, links & release info")
+    val showAutoDraftRow = matches(
+        "Notification Auto-Draft",
+        "offline UPI bank alerts email hyper island drafts",
+        "automation",
+    )
+    val showRemindersRow = matches(
+        "Alerts & Reminders",
+        "Card bills loan lead times notifications",
+        "automation",
+    )
+    val showBiometricRow = matches(
+        "Biometric Authentication",
+        "Require biometrics fingerprint face lock security",
+        "privacy",
+    )
+    val showDataCard = matches(
+        "Data, Import & Backups",
+        "Statement PDF import JSON backup restore",
+        "data management",
+    )
+    val showDataHealthCard = matches(
+        "Data Health & Balance Audit",
+        "Ledger balance daily interest category direction orphan repair",
+        "backup data management",
+    )
+    val showAboutCard = matches(
+        "About SpendWise",
+        "App version, links & release info",
+        "application information",
+    )
 
-    val hasMoneyContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.MONEY) &&
-        (showAccountsHero || showCategoriesHero || showFdBanner || utilityItems.isNotEmpty())
-    val hasPreferencesContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.PREFERENCES) &&
-        preferenceItems.isNotEmpty()
-    val hasAdvancedContent = (effectiveChip == SettingsFilterChip.ALL || effectiveChip == SettingsFilterChip.DATA) &&
-        (showDataCard || showDataHealthCard || showAboutCard)
+    val isAll = effectiveChip == SettingsFilterChip.ALL
+    val isPreferencesChip = isAll || effectiveChip == SettingsFilterChip.PREFERENCES
+    val isFinancialChip = isAll || effectiveChip == SettingsFilterChip.FINANCIAL
+    val isBackupChip = isAll || effectiveChip == SettingsFilterChip.BACKUP_DATA
+
+    val hasAppearanceSection = isPreferencesChip && (showAppearanceRow || showDisplayNameRow)
+    val hasFinancialSection = isFinancialChip && (showAccountsHero || showCategoriesHero || showFdBanner || utilityItems.isNotEmpty())
+    val hasNotificationsSection = isPreferencesChip && (showAutoDraftRow || showRemindersRow)
+    val hasSecuritySection = isPreferencesChip && showBiometricRow
+    val hasBackupSection = isBackupChip && (showDataCard || showDataHealthCard)
+    val hasAppInfoSection = isBackupChip && showAboutCard
+    val showHeroCard = (isAll || effectiveChip == SettingsFilterChip.PREFERENCES) && showProfileCard
 
     LazyColumn(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 20.dp)
+            .testTag("SettingsLazyColumn"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        item {
+        item(key = "settings_header") {
             ExpressiveScreenHeader(
                 title = "Settings",
                 subtitle = "Workspace & preferences",
                 titleStyle = MaterialTheme.typography.headlineMedium,
                 subtitleMaxLines = 2,
                 onBack = if (showBackButton) onBack else null,
+                enforceMinTouchTargets = true,
                 trailingContent = {
                     val helpInteraction = remember { MutableInteractionSource() }
                     FilledTonalIconButton(
@@ -628,80 +597,89 @@ internal fun Settings(
                         ),
                         interactionSource = helpInteraction,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .pressScale(helpInteraction, targetScale = SpendTrackMotion.ScaleIcon)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
-                            contentDescription = "Help",
+                            contentDescription = "About SpendWise",
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 },
-                modifier = Modifier.padding(bottom = 6.dp)
+                modifier = Modifier.padding(bottom = 4.dp)
             )
         }
 
         // Pill Search Bar + Filter Chip Rail
-        item {
+        item(key = "settings_search_and_chips") {
             Column(
                 modifier = Modifier.animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion)),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceContainer,
+                    border = spendTrackTonalBorder(),
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = {
-                        Text(
-                            "Search settings",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = "Search",
-                            tint = colors.onSurfaceVariant
-                        )
-                    },
-                    trailingIcon = {
-                        AnimatedVisibility(
-                            visible = searchQuery.isNotEmpty(),
-                            enter = if (reducedMotion) {
-                                fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
-                            } else {
-                                fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) +
-                                    scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut))
-                            },
-                            exit = if (reducedMotion) {
-                                fadeOut(tween(100, easing = SpendTrackMotion.EaseOut))
-                            } else {
-                                fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) +
-                                    scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = {
+                            Text(
+                                "Search settings",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurfaceVariant
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = colors.onSurfaceVariant
+                            )
+                        },
+                        trailingIcon = {
+                            AnimatedVisibility(
+                                visible = searchQuery.isNotEmpty(),
+                                enter = if (reducedMotion) {
+                                    fadeIn(snap())
+                                } else {
+                                    fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
+                                },
+                                exit = if (reducedMotion) {
+                                    fadeOut(snap())
+                                } else {
+                                    fadeOut(tween(90, easing = SpendTrackMotion.EaseOut))
+                                }
+                            ) {
+                                IconButton(
+                                    onClick = { haptics.click(); searchQuery = "" },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Clear",
+                                        tint = colors.onSurfaceVariant
+                                    )
+                                }
                             }
-                        ) {
-                            IconButton(onClick = { haptics.click(); searchQuery = "" }) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Clear",
-                                    tint = colors.onSurfaceVariant
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(28.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surfaceContainer,
-                        unfocusedContainerColor = colors.surfaceContainer,
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
+                        },
+                        singleLine = true,
+                        shape = CircleShape,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                        )
                     )
-                )
+                }
 
                 LazyRow(
+                    modifier = Modifier.testTag("SettingsFilterChipsRow"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
@@ -721,6 +699,7 @@ internal fun Settings(
                         val chipInteraction = remember { MutableInteractionSource() }
                         Surface(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .pressScale(chipInteraction, targetScale = SpendTrackMotion.ScaleButton)
                                 .clip(chipShape)
                                 .clickable(interactionSource = chipInteraction, indication = LocalIndication.current) {
@@ -729,10 +708,11 @@ internal fun Settings(
                                     if (query.isNotEmpty()) searchQuery = ""
                                 },
                             shape = chipShape,
-                            color = chipContainerColor
+                            color = chipContainerColor,
+                            border = if (isSelected) null else spendTrackTonalBorder(),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -758,10 +738,15 @@ internal fun Settings(
             }
         }
 
-        if (!(effectiveChip == SettingsFilterChip.ALL && showProfileCard) &&
-            !hasMoneyContent && !hasPreferencesContent && !hasAdvancedContent
+        if (!showHeroCard &&
+            !hasAppearanceSection &&
+            !hasFinancialSection &&
+            !hasNotificationsSection &&
+            !hasSecuritySection &&
+            !hasBackupSection &&
+            !hasAppInfoSection
         ) {
-            item {
+            item(key = "settings_empty") {
                 ExpressiveEmptyStateCard(
                     title = "No settings found",
                     message = "Nothing matched \"$searchQuery\". Try another keyword.",
@@ -770,8 +755,8 @@ internal fun Settings(
                 )
             }
         } else {
-            if (effectiveChip == SettingsFilterChip.ALL && showProfileCard) {
-                item {
+            if (showHeroCard) {
+                item(key = "settings_profile_hero") {
                     val signedInEmail = (authState as? CloudAuthState.SignedIn)?.email
                     val initials = UserProfilePreferences.initialsFor(userProfile.displayName, signedInEmail)
                     val semanticColors = SpendTrackThemeTokens.semanticColors
@@ -796,14 +781,14 @@ internal fun Settings(
                     }
                     val metaText = when (authState) {
                         is CloudAuthState.SignedIn -> when {
-                            syncUiState.isSyncing -> "· Syncing…"
-                            syncUiState.pendingCount > 0 -> "· ${syncUiState.pendingCount} pending"
-                            else -> "· Just now"
+                            syncUiState.isSyncing -> "Syncing…"
+                            syncUiState.pendingCount > 0 -> "${syncUiState.pendingCount} pending"
+                            else -> "Just now"
                         }
-                        is CloudAuthState.CrossAccountConflict -> "· Action needed"
+                        is CloudAuthState.CrossAccountConflict -> "Action needed"
                         CloudAuthState.SignedOut,
                         CloudAuthState.Disabled,
-                        CloudAuthState.Unconfigured -> "· Raw PDFs on-device"
+                        CloudAuthState.Unconfigured -> "On-device PDFs"
                     }
                     val profileInteraction = remember { MutableInteractionSource() }
                     Surface(
@@ -822,7 +807,6 @@ internal fun Settings(
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            // Tier 1 — Identity Header
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -880,12 +864,11 @@ internal fun Settings(
                                 }
                             }
 
-                            // Tier 2 — Integrated Sync & Action Strip
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = colors.surfaceContainerHigh,
                             ) {
                                 Row(
@@ -895,10 +878,11 @@ internal fun Settings(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Surface(
                                             shape = CircleShape,
@@ -917,8 +901,8 @@ internal fun Settings(
                                             text = metaText,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            softWrap = true,
+                                            maxLines = 2,
                                         )
                                     }
                                     when (authState) {
@@ -933,10 +917,10 @@ internal fun Settings(
                                                 enabled = !syncUiState.isSyncing,
                                                 shape = CircleShape,
                                                 color = colors.primaryContainer,
-                                                modifier = Modifier.height(32.dp),
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
@@ -973,10 +957,10 @@ internal fun Settings(
                                                 },
                                                 shape = CircleShape,
                                                 color = colors.primaryContainer,
-                                                modifier = Modifier.height(32.dp),
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                                             ) {
                                                 Box(
-                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(
@@ -998,10 +982,10 @@ internal fun Settings(
                                                 },
                                                 shape = CircleShape,
                                                 color = colors.surfaceContainerHighest,
-                                                modifier = Modifier.height(32.dp),
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                                             ) {
                                                 Box(
-                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(
@@ -1021,10 +1005,67 @@ internal fun Settings(
                     }
                 }
             }
-            if (hasMoneyContent) {
-                item { ExpressiveSettingsSectionHeader("Money") }
+
+            // 1. Appearance and personalisation
+            if (hasAppearanceSection) {
+                item(key = "header_appearance") {
+                    ExpressiveSettingsSectionHeader("Appearance & Personalisation")
+                }
+                item(key = "group_appearance") {
+                    val count = (if (showAppearanceRow) 1 else 0) + (if (showDisplayNameRow) 1 else 0)
+                    var idx = 0
+                    ExpressiveSettingsGroupCard {
+                        if (showAppearanceRow) {
+                            ExpressiveSettingsRow(
+                                title = "Theme & True Black",
+                                sub = if (themeMode == AppThemeMode.DARK && trueBlack) {
+                                    "True Black OLED surfaces active"
+                                } else {
+                                    "Light, Dark, System & OLED surface contrast"
+                                },
+                                icon = Icons.Outlined.Palette,
+                                iconContainerColor = colors.primaryContainer,
+                                iconTintColor = colors.onPrimaryContainer,
+                                shape = expressiveSegmentShape(idx++, count),
+                                trailing = {
+                                    ExpressiveCountBadge(
+                                        text = activeThemeLabel,
+                                        containerColor = colors.surfaceContainerHigh,
+                                        contentColor = colors.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = { haptics.click(); onAppearance() },
+                            )
+                        }
+                        if (showDisplayNameRow) {
+                            ExpressiveSettingsRow(
+                                title = "Display Name & Identity",
+                                sub = userProfile.resolvedDisplayName,
+                                icon = Icons.Outlined.Person,
+                                iconContainerColor = colors.secondaryContainer,
+                                iconTintColor = colors.onSecondaryContainer,
+                                shape = expressiveSegmentShape(idx, count),
+                                trailing = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = colors.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = { haptics.click(); onProfile() },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Financial preferences
+            if (hasFinancialSection) {
+                item(key = "header_financial") {
+                    ExpressiveSettingsSectionHeader("Financial Preferences")
+                }
                 if (showAccountsHero || showCategoriesHero) {
-                    item {
+                    item(key = "financial_heroes") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1069,22 +1110,23 @@ internal fun Settings(
                     }
                 }
                 if (showFdBanner) {
-                    item {
+                    item(key = "financial_fd_banner") {
                         SettingsFixedDepositBanner(
                             activeFdCount = activeFdCount,
                             onClick = onFixedDeposits
                         )
                     }
                 }
-                utilityItems.chunked(2).forEach { rowItems ->
-                    item {
+                val pairItems = utilityItems.take(2)
+                if (pairItems.isNotEmpty()) {
+                    item(key = "financial_utility_pair") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            rowItems.forEach { util ->
+                            pairItems.forEach { util ->
                                 SettingsUtilityTile(
                                     title = util.title,
                                     subtitle = util.sub,
@@ -1098,40 +1140,134 @@ internal fun Settings(
                                         .fillMaxHeight()
                                 )
                             }
-                            if (rowItems.size == 1) {
+                            if (pairItems.size == 1) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
                     }
                 }
-            }
-
-            if (hasPreferencesContent) {
-                item { ExpressiveSettingsSectionHeader("Preferences") }
-                item {
-                    ExpressiveSettingsGroupCard(
-                        modifier = Modifier.animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion))
-                    ) {
-                        preferenceItems.forEachIndexed { index, item ->
+                val thirdUtility = utilityItems.getOrNull(2)
+                if (thirdUtility != null) {
+                    item(key = "financial_utility_recurring") {
+                        ExpressiveSettingsGroupCard {
                             ExpressiveSettingsRow(
-                                title = item.title,
-                                sub = item.sub,
-                                icon = item.icon,
-                                iconContainerColor = item.iconContainerColor,
-                                iconTintColor = item.iconTintColor,
-                                shape = expressiveSegmentShape(index, preferenceItems.size),
-                                trailing = item.trailing,
-                                onClick = item.onClick
+                                title = thirdUtility.title,
+                                sub = thirdUtility.sub,
+                                icon = thirdUtility.icon,
+                                iconContainerColor = thirdUtility.iconContainerColor,
+                                iconTintColor = thirdUtility.iconTintColor,
+                                shape = expressiveSegmentShape(0, 1),
+                                trailing = thirdUtility.badgeText?.let { badge ->
+                                    { ExpressiveCountBadge(badge) }
+                                },
+                                onClick = thirdUtility.onClick,
                             )
                         }
                     }
                 }
             }
 
-            if (hasAdvancedContent) {
-                item { ExpressiveSettingsSectionHeader("Advanced") }
+            // 4. Notifications and automation
+            if (hasNotificationsSection) {
+                item(key = "header_notifications") {
+                    ExpressiveSettingsSectionHeader("Notifications & Automation")
+                }
+                item(key = "group_notifications") {
+                    val count = (if (showAutoDraftRow) 1 else 0) + (if (showRemindersRow) 1 else 0)
+                    var idx = 0
+                    ExpressiveSettingsGroupCard(
+                        modifier = Modifier.animateContentSize(SpendTrackMotion.sizeSpec(reducedMotion))
+                    ) {
+                        if (showAutoDraftRow) {
+                            ExpressiveSettingsRow(
+                                title = "Notification Auto-Draft",
+                                sub = when {
+                                    !hasNotificationAccess -> "Notification Access: Not Granted · Tap to enable"
+                                    !autoDraftEnabled -> "Notification Access: Granted · Capture paused"
+                                    pendingDraftCount > 0 -> "Notification Access: Granted · $pendingDraftCount pending drafts"
+                                    else -> "Notification Access: Granted · Offline UPI & bank alerts"
+                                },
+                                icon = Icons.Outlined.NotificationsActive,
+                                iconContainerColor = if (hasNotificationAccess) colors.tertiaryContainer else colors.errorContainer,
+                                iconTintColor = if (hasNotificationAccess) colors.onTertiaryContainer else colors.onErrorContainer,
+                                shape = expressiveSegmentShape(idx++, count),
+                                trailing = {
+                                    ExpressiveCountBadge(
+                                        text = if (hasNotificationAccess) "Granted" else "Not Granted",
+                                        containerColor = if (hasNotificationAccess) colors.primaryContainer else colors.errorContainer,
+                                        contentColor = if (hasNotificationAccess) colors.onPrimaryContainer else colors.onErrorContainer,
+                                    )
+                                },
+                                onClick = { haptics.click(); onNotificationAutoDraft() },
+                            )
+                        }
+                        if (showRemindersRow) {
+                            ExpressiveSettingsRow(
+                                title = "Alerts & Reminders",
+                                sub = "Card bills & loan EMI lead times",
+                                icon = Icons.Outlined.Notifications,
+                                iconContainerColor = colors.secondaryContainer,
+                                iconTintColor = colors.onSecondaryContainer,
+                                shape = expressiveSegmentShape(idx, count),
+                                trailing = {
+                                    ExpressiveCountBadge(
+                                        text = if (remindersEnabled) "On" else "Off",
+                                        containerColor = if (remindersEnabled) colors.primaryContainer else colors.surfaceContainerHigh,
+                                        contentColor = if (remindersEnabled) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = { haptics.click(); onReminders() },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Security and privacy
+            if (hasSecuritySection) {
+                item(key = "header_security") {
+                    ExpressiveSettingsSectionHeader("Security & Privacy")
+                }
+                item(key = "group_security") {
+                    ExpressiveSettingsGroupCard {
+                        if (showBiometricRow) {
+                            ExpressiveSettingsSwitchRow(
+                                title = "Biometric Authentication",
+                                sub = "Require biometrics to open SpendWise",
+                                checked = biometricEnabled,
+                                onCheckedChange = onBiometricPreferenceChange,
+                                icon = Icons.Outlined.Fingerprint,
+                                iconContainerColor = colors.secondaryContainer,
+                                iconTintColor = colors.onSecondaryContainer,
+                                shape = expressiveSegmentShape(0, 1),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Backup and data management
+            if (hasBackupSection) {
+                item(key = "header_backup_data") {
+                    ExpressiveSettingsSectionHeader("Backup & Data Management")
+                }
+                if (showDataHealthCard) {
+                    item(key = "group_backup_data_rows") {
+                        ExpressiveSettingsGroupCard {
+                            ExpressiveSettingsRow(
+                                title = "Data Health & Balance Audit",
+                                sub = "Verify balances, interest gaps, categories & orphans",
+                                icon = Icons.Outlined.HealthAndSafety,
+                                iconContainerColor = colors.tertiaryContainer,
+                                iconTintColor = colors.onTertiaryContainer,
+                                shape = expressiveSegmentShape(0, 1),
+                                onClick = { haptics.click(); onDataHealthAudit() },
+                            )
+                        }
+                    }
+                }
                 if (showDataCard) {
-                    item {
+                    item(key = "backup_data_card") {
                         val cardInteraction = remember { MutableInteractionSource() }
                         val dataShape = RoundedCornerShape(24.dp)
                         Surface(
@@ -1144,7 +1280,8 @@ internal fun Settings(
                                     onData()
                                 },
                             shape = dataShape,
-                            color = colors.surfaceContainerLow
+                            color = colors.surfaceContainerLow,
+                            border = spendTrackTonalBorder(),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1175,13 +1312,13 @@ internal fun Settings(
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
-                                            text = "Data",
+                                            text = "Data, Import & Backups",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.onSurface
                                         )
                                         Text(
-                                            text = "Statement import, backup & restore",
+                                            text = "Statement PDF import, portable JSON backup & restore",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant
                                         )
@@ -1201,30 +1338,22 @@ internal fun Settings(
                         }
                     }
                 }
-                if (showDataHealthCard) {
-                    item {
-                        ExpressiveSettingsRow(
-                            title = "Data Health & Balance Audit",
-                            sub = "Verify balances, interest gaps, categories & orphans",
-                            icon = Icons.Outlined.HealthAndSafety,
-                            iconContainerColor = colors.tertiaryContainer,
-                            iconTintColor = colors.onTertiaryContainer,
-                            shape = RoundedCornerShape(24.dp),
-                            containerColor = colors.surfaceContainerLow,
-                            onClick = { haptics.click(); onDataHealthAudit() }
-                        )
-                    }
+            }
+
+            // 7. Application information
+            if (hasAppInfoSection) {
+                item(key = "header_app_info") {
+                    ExpressiveSettingsSectionHeader("Application Information")
                 }
-                if (showAboutCard) {
-                    item {
+                item(key = "group_app_info") {
+                    ExpressiveSettingsGroupCard {
                         ExpressiveSettingsRow(
-                            title = "About",
-                            sub = "App version, links & release info",
+                            title = "About SpendWise",
+                            sub = "App version, release notes & resources",
                             icon = Icons.Outlined.Info,
                             iconContainerColor = colors.surfaceContainerHighest,
                             iconTintColor = colors.onSurfaceVariant,
-                            shape = RoundedCornerShape(24.dp),
-                            containerColor = colors.surfaceContainerLow,
+                            shape = expressiveSegmentShape(0, 1),
                             trailing = if (appVersion.isNotBlank()) {
                                 { ExpressiveCountBadge("v$appVersion") }
                             } else null,

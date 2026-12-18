@@ -80,43 +80,43 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
         fixedDeposits: List<FixedDepositEntity> = emptyList(),
     ): List<AccountEntity> {
-        val effects = settlementAllocations.allocationEffectsByTransaction()
-        val postComparisonTxns = transactions.filter {
-            it.dateEpochDay > compareCutoffEpoch && it.walletEffect(effects[it.id]) == WalletEffect.CASH
-        }
+        val effects = if (settlementAllocations.isEmpty()) emptyMap() else settlementAllocations.allocationEffectsByTransaction()
         val hasPostComparisonFds = fixedDeposits.any {
             (!it.isExisting && it.startDateEpochDay > compareCutoffEpoch) ||
                 (it.status == FixedDepositStatus.MATURED && it.maturityDateEpochDay > compareCutoffEpoch)
         }
-        if (postComparisonTxns.isEmpty() && !hasPostComparisonFds) return accounts
+        if (accounts.isEmpty()) return accounts
 
-        return accounts.map { acc ->
-            var historicalBalance = acc.balancePaise
-            for (tx in postComparisonTxns) {
-                if (acc.isCreditCard) {
-                    if (tx.accountId == acc.id) {
-                        when (tx.type) {
-                            TransactionType.EXPENSE -> historicalBalance -= tx.amountPaise
-                            TransactionType.INCOME -> historicalBalance += tx.amountPaise
-                            TransactionType.TRANSFER -> historicalBalance -= tx.amountPaise
-                        }
-                    }
-                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
-                        historicalBalance += tx.amountPaise
-                    }
-                } else {
-                    if (tx.accountId == acc.id) {
-                        when (tx.type) {
-                            TransactionType.EXPENSE -> historicalBalance += tx.amountPaise
-                            TransactionType.INCOME -> historicalBalance -= tx.amountPaise
-                            TransactionType.TRANSFER -> historicalBalance += tx.amountPaise
-                        }
-                    }
-                    if (tx.destinationAccountId == acc.id && tx.type == TransactionType.TRANSFER) {
-                        historicalBalance -= tx.amountPaise
-                    }
+        val indexByAccountId = HashMap<Long, Int>(accounts.size * 2)
+        for (i in accounts.indices) {
+            indexByAccountId[accounts[i].id] = i
+        }
+        // Positive cashDelta follows non-credit-card sign (+exp, -inc, +transferOut, -transferIn); credit cards negate it.
+        val cashSignDelta = LongArray(accounts.size)
+        var anyPostComparisonTx = false
+        for (tx in transactions) {
+            if (tx.dateEpochDay <= compareCutoffEpoch || tx.walletEffect(effects[tx.id]) != WalletEffect.CASH) continue
+            anyPostComparisonTx = true
+            val srcIdx = indexByAccountId[tx.accountId]
+            if (srcIdx != null) {
+                cashSignDelta[srcIdx] += when (tx.type) {
+                    TransactionType.EXPENSE -> tx.amountPaise
+                    TransactionType.INCOME -> -tx.amountPaise
+                    TransactionType.TRANSFER -> tx.amountPaise
                 }
             }
+            if (tx.type == TransactionType.TRANSFER) {
+                val dstId = tx.destinationAccountId
+                val dstIdx = if (dstId != null) indexByAccountId[dstId] else null
+                if (dstIdx != null) {
+                    cashSignDelta[dstIdx] -= tx.amountPaise
+                }
+            }
+        }
+        if (!anyPostComparisonTx && !hasPostComparisonFds) return accounts
+
+        return accounts.mapIndexed { idx, acc ->
+            var historicalBalance = acc.balancePaise + if (acc.isCreditCard) -cashSignDelta[idx] else cashSignDelta[idx]
             if (!acc.isCreditCard) {
                 for (fd in fixedDeposits) {
                     if (fd.linkedAccountId != acc.id) continue
@@ -317,18 +317,32 @@ object NetWorthCalculator {
         return adjustedLoans to (adjustedLoans.sumOf { it.currentOutstandingPaise } + unattributedRepaid)
     }
 
+    private fun collectNeededOriginTxIds(owed: List<OwedEntity>): Set<Long> {
+        if (owed.isEmpty()) return emptySet()
+        var needed: HashSet<Long>? = null
+        for (entry in owed) {
+            entry.linkedTransactionId?.let { (needed ?: HashSet<Long>().also { needed = it }).add(it) }
+            entry.sourceTransactionId?.let { (needed ?: HashSet<Long>().also { needed = it }).add(it) }
+        }
+        return needed ?: emptySet()
+    }
+
     // Reverse creation at the origin date, including a fully consumed legacy carry.
     // Subsequent repayments are reversed independently by their allocation dates.
     private fun carryOrigin(
-        entry: OwedEntity, txMap: Map<Long, TransactionEntity>, allocatedTxIds: Set<Long>,
+        entry: OwedEntity,
+        originTxMap: Map<Long, TransactionEntity>,
+        allocatedTxIds: Set<Long>,
     ): Long? {
         val id = entry.linkedTransactionId ?: entry.sourceTransactionId ?: return null
-        val origin = txMap[id]
+        val origin = originTxMap[id]
         if (!PersonalLedgerCalculator.isPrincipal(entry, origin)) return null
         if (id in allocatedTxIds) return id
-        return id.takeIf { origin != null && !origin.isShared && origin.amountPaise == entry.originalAmountPaise &&
-            ((origin.type == TransactionType.INCOME && entry.direction == OwedDirection.I_OWE) ||
-                (origin.type == TransactionType.EXPENSE && entry.direction == OwedDirection.OWED_TO_ME)) }
+        return id.takeIf {
+            origin != null && !origin.isShared && origin.amountPaise == entry.originalAmountPaise &&
+                ((origin.type == TransactionType.INCOME && entry.direction == OwedDirection.I_OWE) ||
+                    (origin.type == TransactionType.EXPENSE && entry.direction == OwedDirection.OWED_TO_ME))
+        }
     }
 
     private fun reconstructNetOwedAtCutoff(
@@ -338,27 +352,35 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity>,
         cutoffEpoch: Long,
     ): Long {
-        val txMap = transactions.associateBy { it.id }
-        val allocatedTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        val allocatedTxIds = if (settlementAllocations.isEmpty()) {
+            emptySet()
+        } else {
+            settlementAllocations.mapTo(HashSet(settlementAllocations.size * 2)) { it.settlementTransactionId }
+        }
+        val neededOriginTxIds = collectNeededOriginTxIds(owed)
+        val originTxById = if (neededOriginTxIds.isEmpty()) null else HashMap<Long, TransactionEntity>(neededOriginTxIds.size * 2)
 
-        val sharedOwedCreatedAfterCutoff = transactions.sumOf { tx ->
-            if (tx.dateEpochDay <= cutoffEpoch ||
-                tx.type != TransactionType.EXPENSE ||
-                !tx.isShared ||
-                tx.isExcludedFromCalculations ||
-                tx.id in allocatedTxIds
+        var sharedOwedCreatedAfterCutoff = 0L
+        for (tx in transactions) {
+            if (originTxById != null && tx.id in neededOriginTxIds) {
+                originTxById[tx.id] = tx
+            }
+            if (tx.dateEpochDay > cutoffEpoch &&
+                tx.type == TransactionType.EXPENSE &&
+                tx.isShared &&
+                !tx.isExcludedFromCalculations &&
+                tx.id !in allocatedTxIds
             ) {
-                0L
-            } else {
-                estimateNetOwedCreatedBySharedExpense(tx)
+                sharedOwedCreatedAfterCutoff += estimateNetOwedCreatedBySharedExpense(tx)
             }
         }
+        val originTxMap = originTxById ?: emptyMap()
         val carryOverOwedCreatedAfterCutoff = owed.sumOf { entry ->
-            val srcId = carryOrigin(entry, txMap, allocatedTxIds)
+            val srcId = carryOrigin(entry, originTxMap, allocatedTxIds)
             if (srcId == null) {
                 0L
             } else {
-                val effectiveEpoch = txMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
+                val effectiveEpoch = originTxMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
                 if (effectiveEpoch <= cutoffEpoch) {
                     0L
                 } else {
@@ -385,7 +407,7 @@ object NetWorthCalculator {
         val legacyLinkedSettlementsAfterCutoff = owed.sumOf { entry ->
             val linkedTxId = entry.linkedTransactionId
             if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds ||
-                PersonalLedgerCalculator.isPrincipal(entry, txMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) {
+                PersonalLedgerCalculator.isPrincipal(entry, originTxMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) {
                 0L
             } else when (entry.direction) {
                 OwedDirection.OWED_TO_ME -> entry.amountPaise
@@ -403,8 +425,13 @@ object NetWorthCalculator {
         settlementAllocations: List<SettlementAllocationEntity>,
         cutoffEpoch: Long,
     ): List<PersonLedgerSummary> {
-        val txMap = transactions.associateBy { it.id }
-        val allocatedTxIds = settlementAllocations.mapTo(HashSet()) { it.settlementTransactionId }
+        val allocatedTxIds = if (settlementAllocations.isEmpty()) {
+            emptySet()
+        } else {
+            settlementAllocations.mapTo(HashSet(settlementAllocations.size * 2)) { it.settlementTransactionId }
+        }
+        val neededOriginTxIds = collectNeededOriginTxIds(owed)
+        val originTxById = if (neededOriginTxIds.isEmpty()) null else HashMap<Long, TransactionEntity>(neededOriginTxIds.size * 2)
         val deltaByKey = HashMap<String, Long>()
         val displayNameByKey = HashMap<String, String>()
 
@@ -418,6 +445,9 @@ object NetWorthCalculator {
         }
 
         for (tx in transactions) {
+            if (originTxById != null && tx.id in neededOriginTxIds) {
+                originTxById[tx.id] = tx
+            }
             if (tx.dateEpochDay <= cutoffEpoch ||
                 tx.type != TransactionType.EXPENSE ||
                 !tx.isShared ||
@@ -428,15 +458,16 @@ object NetWorthCalculator {
                 addDelta(personName, -createdDelta)
             }
         }
+        val originTxMap = originTxById ?: emptyMap()
         for (entry in owed) {
-            val srcId = carryOrigin(entry, txMap, allocatedTxIds) ?: continue
-            val effectiveEpoch = txMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
+            val srcId = carryOrigin(entry, originTxMap, allocatedTxIds) ?: continue
+            val effectiveEpoch = originTxMap[srcId]?.dateEpochDay ?: entry.dateEpochDay ?: 0L
             if (effectiveEpoch <= cutoffEpoch) continue
             val createdPaise = if (entry.originalAmountPaise > 0L) entry.originalAmountPaise else entry.amountPaise + entry.repaidAmountPaise
             val createdDelta = if (entry.direction == OwedDirection.OWED_TO_ME) createdPaise else -createdPaise
             addDelta(entry.personName, -createdDelta)
         }
-        val owedById = owed.associateBy { it.id }
+        val owedById = if (settlementAllocations.isEmpty()) emptyMap() else owed.associateBy { it.id }
         for (alloc in settlementAllocations) {
             if (alloc.dateEpochDay <= cutoffEpoch) continue
             val settledDelta = if (alloc.direction == OwedDirection.OWED_TO_ME) alloc.appliedPaise else -alloc.appliedPaise
@@ -446,7 +477,7 @@ object NetWorthCalculator {
         for (entry in owed) {
             val linkedTxId = entry.linkedTransactionId
             if (!entry.isSettlement || linkedTxId == null || linkedTxId in allocatedTxIds ||
-                PersonalLedgerCalculator.isPrincipal(entry, txMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) continue
+                PersonalLedgerCalculator.isPrincipal(entry, originTxMap[linkedTxId]) || (entry.dateEpochDay ?: 0L) <= cutoffEpoch) continue
             val settledDelta = if (entry.direction == OwedDirection.OWED_TO_ME) entry.amountPaise else -entry.amountPaise
             addDelta(entry.personName, settledDelta)
         }

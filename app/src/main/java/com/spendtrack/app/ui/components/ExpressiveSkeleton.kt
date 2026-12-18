@@ -15,11 +15,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -45,6 +47,14 @@ data class SkeletonColors(
  * or `-1f` when reduced motion is enabled and placeholders should remain static.
  */
 val LocalSkeletonShimmerProgress = compositionLocalOf { -1f }
+
+private val StaticReducedShimmerState: State<Float> = mutableFloatStateOf(-1f)
+
+/**
+ * Draw-phase state handle for skeleton shimmer so sweeping frames invalidate draw only
+ * without recomposing the entire skeleton tree.
+ */
+internal val LocalSkeletonShimmerState = staticCompositionLocalOf<State<Float>> { StaticReducedShimmerState }
 
 object ExpressiveSkeletonDefaults {
     @Composable
@@ -79,10 +89,14 @@ fun ProvideSkeletonShimmer(
     content: @Composable () -> Unit,
 ) {
     if (reducedMotion) {
-        CompositionLocalProvider(LocalSkeletonShimmerProgress provides -1f, content = content)
+        CompositionLocalProvider(
+            LocalSkeletonShimmerProgress provides -1f,
+            LocalSkeletonShimmerState provides StaticReducedShimmerState,
+            content = content,
+        )
     } else {
         val transition = rememberInfiniteTransition(label = "ExpressiveSkeletonShimmer")
-        val progress by transition.animateFloat(
+        val progressState = transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -94,7 +108,11 @@ fun ProvideSkeletonShimmer(
             ),
             label = "ShimmerSweepProgress",
         )
-        CompositionLocalProvider(LocalSkeletonShimmerProgress provides progress, content = content)
+        CompositionLocalProvider(
+            LocalSkeletonShimmerProgress provides 0f,
+            LocalSkeletonShimmerState provides progressState,
+            content = content,
+        )
     }
 }
 
@@ -108,22 +126,29 @@ fun SkeletonPlaceholder(
     shape: Shape = RoundedCornerShape(100),
     colors: SkeletonColors = ExpressiveSkeletonDefaults.neutralColors(),
 ) {
-    val progress = LocalSkeletonShimmerProgress.current
+    val progressState = LocalSkeletonShimmerState.current
     Box(
-        modifier = modifier.drawBehind {
+        modifier = modifier.drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            if (progress < 0f || size.width <= 0f || size.height <= 0f) {
-                drawOutline(outline = outline, color = colors.base)
-            } else {
-                val shimmerSpan = maxOf(size.width * 1.35f, 160.dp.toPx())
-                val travel = size.width + shimmerSpan * 2f
-                val startX = -shimmerSpan + travel * progress
-                val brush = Brush.linearGradient(
-                    colors = listOf(colors.base, colors.highlight, colors.base),
-                    start = Offset(startX, 0f),
-                    end = Offset(startX + shimmerSpan, size.height * 0.65f),
-                )
-                drawOutline(outline = outline, brush = brush)
+            val emptySize = size.width <= 0f || size.height <= 0f
+            val shimmerSpan = maxOf(size.width * 1.35f, 160.dp.toPx())
+            val travel = size.width + shimmerSpan * 2f
+            val endY = size.height * 0.65f
+            val shimmerColors = listOf(colors.base, colors.highlight, colors.base)
+
+            onDrawBehind {
+                val progress = progressState.value
+                if (progress < 0f || emptySize) {
+                    drawOutline(outline = outline, color = colors.base)
+                } else {
+                    val startX = -shimmerSpan + travel * progress
+                    val brush = Brush.linearGradient(
+                        colors = shimmerColors,
+                        start = Offset(startX, 0f),
+                        end = Offset(startX + shimmerSpan, endY),
+                    )
+                    drawOutline(outline = outline, brush = brush)
+                }
             }
         }
     )

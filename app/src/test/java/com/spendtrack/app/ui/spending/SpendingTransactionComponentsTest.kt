@@ -1,0 +1,155 @@
+package com.spendtrack.app.ui.spending
+
+import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
+import com.spendtrack.app.data.local.SplitDetails
+import com.spendtrack.app.data.local.SplitMethod
+import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.testutil.TestFixtures
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.time.LocalDate
+import java.util.Locale
+
+class SpendingTransactionComponentsTest {
+
+    private val today = LocalDate.of(2026, 12, 16)
+
+    @Test
+    fun dateHeadingAndAmountFormatters_handleTodayYesterdayPrivacyAndSigns() {
+        assertEquals("Today", formatSpendingDateHeading(today.toEpochDay(), today, Locale.ENGLISH))
+        assertEquals("Yesterday", formatSpendingDateHeading(today.minusDays(1).toEpochDay(), today, Locale.ENGLISH))
+        assertEquals("14 Dec 2026", formatSpendingDateHeading(today.minusDays(2).toEpochDay(), today, Locale.ENGLISH))
+        assertEquals("—", formatSpendingDateHeading(Long.MAX_VALUE, today, Locale.ENGLISH))
+
+        assertEquals("−₹1,480.00", formatTransactionRowAmount(1_480_00L, TransactionType.EXPENSE, amountsHidden = false))
+        assertEquals("−₹••••", formatTransactionRowAmount(1_480_00L, TransactionType.EXPENSE, amountsHidden = true))
+        assertEquals("+₹78,000.00", formatTransactionRowAmount(78_000_00L, TransactionType.INCOME, amountsHidden = false))
+        assertEquals("+₹••••", formatTransactionRowAmount(78_000_00L, TransactionType.INCOME, amountsHidden = true))
+        assertEquals("₹5,000.00", formatTransactionRowAmount(5_000_00L, TransactionType.TRANSFER, amountsHidden = false))
+        assertEquals("₹••••", formatTransactionRowAmount(5_000_00L, TransactionType.TRANSFER, amountsHidden = true))
+
+        assertEquals("−₹1,200.00", formatSummaryTotalText(-1_200_00L, 0L, isTransferOnly = false, amountsHidden = false))
+        assertEquals("+₹2,500.00", formatSummaryTotalText(2_500_00L, 0L, isTransferOnly = false, amountsHidden = false))
+        assertEquals("₹5,000.00 transferred", formatSummaryTotalText(0L, 5_000_00L, isTransferOnly = true, amountsHidden = false))
+        assertEquals("₹•••• transferred", formatSummaryTotalText(0L, 5_000_00L, isTransferOnly = true, amountsHidden = true))
+    }
+
+    @Test
+    fun connectedCardPositions_mapSingleFirstMiddleAndLastCleanly() {
+        assertEquals(ConnectedCardPosition.SINGLE, connectedCardPosition(index = 0, size = 1))
+        assertEquals(ConnectedCardPosition.FIRST, connectedCardPosition(index = 0, size = 3))
+        assertEquals(ConnectedCardPosition.MIDDLE, connectedCardPosition(index = 1, size = 3))
+        assertEquals(ConnectedCardPosition.LAST, connectedCardPosition(index = 2, size = 3))
+    }
+
+    @Test
+    fun categoryIconResolution_coversAllCanonicalAndSpecialTransactionTypes() {
+        val transfer = TestFixtures.tx(id = 1L, type = TransactionType.TRANSFER)
+        assertEquals(SpendingCategoryVisualKey.TRANSFER, resolveCategoryVisualKey(null, transfer))
+
+        val roundoff = TestFixtures.tx(id = 2L, isSettlementRoundoff = true)
+        assertEquals(SpendingCategoryVisualKey.ROUNDOFF, resolveCategoryVisualKey(null, roundoff))
+
+        val groceries = CategoryEntity(id = 1L, name = "Groceries")
+        assertEquals(SpendingCategoryVisualKey.GROCERIES, resolveCategoryVisualKey(groceries, TestFixtures.tx()))
+
+        val food = CategoryEntity(id = 2L, name = "Food and Dining")
+        assertEquals(SpendingCategoryVisualKey.FOOD_DINING, resolveCategoryVisualKey(food, TestFixtures.tx()))
+
+        val salary = CategoryEntity(id = 3L, name = "Salary", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.SALARY, resolveCategoryVisualKey(salary, TestFixtures.tx(type = TransactionType.INCOME)))
+    }
+
+    @Test
+    fun sharedTransactionBadge_resolvesParticipantsGracefullyWithoutInventingNames() {
+        val singleTx = TestFixtures.tx(
+            id = 10L,
+            isShared = true,
+            mySharePaise = 400_00L,
+            sharedWith = "Person A",
+        )
+        assertEquals(listOf("Person A"), resolveSharedTransactionParticipants(singleTx))
+        assertEquals("Shared Transaction with Person A", formatSharedTransactionBadgeLabel(singleTx))
+
+        val multiTx = TestFixtures.tx(
+            id = 11L,
+            isShared = true,
+            mySharePaise = 300_00L,
+            sharedWith = " Person A , You , person a , Person B , Me , ",
+        )
+        assertEquals(listOf("Person A", "Person B"), resolveSharedTransactionParticipants(multiTx))
+        assertEquals("Shared Transaction with Person A, Person B", formatSharedTransactionBadgeLabel(multiTx))
+
+        val splitOnlyTx = TestFixtures.tx(
+            id = 12L,
+            isShared = true,
+            sharedWith = "",
+            splitDetails = SharedExpenseHelper.serialize(
+                SplitDetails(
+                    payer = "You",
+                    splitMethod = SplitMethod.EQUAL,
+                    participants = listOf("You", "Ananya", "Rohan"),
+                    shares = mapOf("You" to 300_00L, "Ananya" to 300_00L, "Rohan" to 300_00L),
+                ),
+            ),
+        )
+        assertEquals(listOf("Ananya", "Rohan"), resolveSharedTransactionParticipants(splitOnlyTx))
+        assertEquals("Shared Transaction with Ananya, Rohan", formatSharedTransactionBadgeLabel(splitOnlyTx))
+
+        val owedFallbackTx = TestFixtures.tx(id = 13L, isShared = true, sharedWith = "", splitDetails = "")
+        val owedRows = listOf(
+            OwedEntity(id = 1L, personName = "Vikram", amountPaise = 200_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 13L),
+            OwedEntity(id = 2L, personName = "Deleted Person", amountPaise = 100_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 13L, deletedAt = 12345L),
+            OwedEntity(id = 3L, personName = "Other Tx", amountPaise = 100_00L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 99L),
+        )
+        assertEquals(listOf("Vikram"), resolveSharedTransactionParticipants(owedFallbackTx, owedRows))
+        assertEquals("Shared Transaction with Vikram", formatSharedTransactionBadgeLabel(owedFallbackTx, owedRows))
+
+        val missingMetaTx = TestFixtures.tx(id = 14L, isShared = true, sharedWith = "", splitDetails = "")
+        assertEquals(emptyList<String>(), resolveSharedTransactionParticipants(missingMetaTx))
+        assertEquals("Shared Transaction", formatSharedTransactionBadgeLabel(missingMetaTx))
+
+        val longNamesTx = TestFixtures.tx(
+            id = 15L,
+            isShared = true,
+            sharedWith = "Alexandria Montgomery-Fitzgerald, Bartholomew Kensington",
+        )
+        assertEquals(
+            "Shared Transaction with Alexandria Montgomery-Fitzgerald, Bartholomew Kensington",
+            formatSharedTransactionBadgeLabel(longNamesTx),
+        )
+    }
+
+    @Test
+    fun periodOptionAmountFormatter_respectsPrivacyMaskingAndScopes() {
+        assertEquals("₹••••", formatPeriodOptionAmount(12_500_00L, SpendingKindMode.EXPENSE, amountsHidden = true))
+        assertEquals("₹••••", formatPeriodOptionAmount(-4_500_00L, SpendingKindMode.ALL, amountsHidden = true))
+        assertEquals("₹12,500.00", formatPeriodOptionAmount(12_500_00L, SpendingKindMode.EXPENSE, amountsHidden = false))
+        assertEquals("−₹4,500.00", formatPeriodOptionAmount(-4_500_00L, SpendingKindMode.ALL, amountsHidden = false))
+        assertEquals("+₹4,500.00", formatPeriodOptionAmount(4_500_00L, SpendingKindMode.ALL, amountsHidden = false))
+    }
+
+    @Test
+    fun categoryOnlyIconResolution_mapsStandardAndCustomCategoriesWithoutConflictingWithTxResolution() {
+        val roundOffCat = CategoryEntity(id = 10L, name = "Net Settlement Round-off", isSystemCategory = true)
+        assertEquals(SpendingCategoryVisualKey.ROUNDOFF, resolveCategoryVisualKey(roundOffCat))
+
+        val refundCat = CategoryEntity(id = 11L, name = "Refund", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.REFUND_RETURN, resolveCategoryVisualKey(refundCat))
+
+        val dividendCat = CategoryEntity(id = 12L, name = "Dividend", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.INTEREST_SAVINGS, resolveCategoryVisualKey(dividendCat))
+
+        val cashbackCat = CategoryEntity(id = 13L, name = "Cashback", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.CASHBACK_GIFT, resolveCategoryVisualKey(cashbackCat))
+
+        val customIncome = CategoryEntity(id = 14L, name = "Side Gig", isIncomeCategory = true)
+        assertEquals(SpendingCategoryVisualKey.INCOME_GENERIC, resolveCategoryVisualKey(customIncome))
+
+        val customExpense = CategoryEntity(id = 15L, name = "Subscriptions", isIncomeCategory = false)
+        assertEquals(SpendingCategoryVisualKey.EXPENSE_GENERIC, resolveCategoryVisualKey(customExpense))
+    }
+}

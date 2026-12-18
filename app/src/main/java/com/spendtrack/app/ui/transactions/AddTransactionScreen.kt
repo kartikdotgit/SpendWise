@@ -5,16 +5,16 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -23,14 +23,25 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateMap
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.*
 import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
+import com.spendtrack.app.domain.EligibleSettlementPerson
+import com.spendtrack.app.domain.PersonLedgerSummary
+import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.domain.SettlementTransactionMatcher
+import com.spendtrack.app.domain.money
+import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.DefaultAccountPreferences
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -41,17 +52,11 @@ import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveSelectionField
 import com.spendtrack.app.ui.components.tabular
-import com.spendtrack.app.domain.EligibleSettlementPerson
-import com.spendtrack.app.domain.PersonLedgerSummary
-import com.spendtrack.app.domain.PersonalLedgerCalculator
-import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.ui.formatFullEpochDate
-import com.spendtrack.app.domain.money
-import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import com.spendtrack.app.ui.recurring.RecurrenceFrequencySelector
-import java.time.LocalDate
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
 
@@ -85,6 +90,22 @@ fun AddTransactionScreen(
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
+    val context = LocalContext.current
+    val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val fontScale = LocalDensity.current.fontScale
+    val largeFontMode = fontScale > 1.3f
+    val connectedGroupHeight = if (largeFontMode) 48.dp else 42.dp
+    val connectedGroupTextStyle = if (largeFontMode) {
+        MaterialTheme.typography.labelLarge.copy(fontSize = (18f / fontScale).coerceAtLeast(9f).sp)
+    } else {
+        MaterialTheme.typography.labelLarge
+    }
+    val connectedGroupPadding = if (largeFontMode) {
+        PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+    } else {
+        PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+    }
+
     var description by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.description.orEmpty()) }
     var amount by rememberSaveable(initial?.id, draftId) {
         mutableStateOf(
@@ -238,15 +259,18 @@ fun AddTransactionScreen(
         mutableStateOf(resolved?.id)
     }
     // Category selection (only for Income/Expense)
-    var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType, categories) { mutableIntStateOf(
-        if (transactionType == TransactionType.TRANSFER) 0
-        else resolveCategoryIndex(
-            categories = categories,
-            isIncome = transactionType == TransactionType.INCOME,
-            initialCategoryId = initial?.categoryId
+    var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType, categories) {
+        mutableIntStateOf(
+            if (transactionType == TransactionType.TRANSFER) 0
+            else resolveCategoryIndex(
+                categories = categories,
+                isIncome = transactionType == TransactionType.INCOME,
+                initialCategoryId = initial?.categoryId
+            )
         )
-    ) }
-    var accountMenuExpanded by remember { mutableStateOf(false) }; var categoryMenuExpanded by remember { mutableStateOf(false) }
+    }
+    var accountMenuExpanded by remember { mutableStateOf(false) }
+    var categoryMenuExpanded by remember { mutableStateOf(false) }
     // Transfer-specific: source and destination accounts (From allows all accounts; To shows Slice Atom only when From is main Slice savings)
     val transferFromAccounts = remember(accounts) {
         SliceAccountPolicy.filterTransferSourceAccounts(accounts)
@@ -281,7 +305,8 @@ fun AddTransactionScreen(
         }
         mutableStateOf(initToId)
     }
-    var fromMenuExpanded by remember { mutableStateOf(false) }; var toMenuExpanded by remember { mutableStateOf(false) }
+    var fromMenuExpanded by remember { mutableStateOf(false) }
+    var toMenuExpanded by remember { mutableStateOf(false) }
 
     val dbLinkedPerson = remember(linkedSettlement, linkedSettlementAllocations, owedEntries, people, initial?.id, initial?.isShared) {
         val owedById = owedEntries.associateBy { it.id }
@@ -376,18 +401,25 @@ fun AddTransactionScreen(
         transferToAccounts.firstOrNull { it.id == selectedToAccountId }
     }
     val paise = parsePaise(amount) ?: 0L
-    val baseOwedEntries = remember(owedEntries, linkedSettlement) {
-        if (linkedSettlement != null) owedEntries.filterNot { it.id == linkedSettlement.id }
+    val canShowSettlementLinkCard = initial?.isLoanRepayment != true &&
+        (isEditExisting || isDraftReview || isSettlementLinked)
+    val baseOwedEntries = remember(owedEntries, linkedSettlement, canShowSettlementLinkCard) {
+        if (!canShowSettlementLinkCard) emptyList()
+        else if (linkedSettlement != null) owedEntries.filterNot { it.id == linkedSettlement.id }
         else owedEntries
     }
-    val matchingPeople = remember(transactionType, paise, description, people, baseOwedEntries) {
-        SettlementTransactionMatcher.findMatchingPeopleForTransaction(
-            transactionType = transactionType,
-            amountPaise = paise,
-            description = description,
-            people = people,
-            owedEntries = baseOwedEntries,
-        )
+    val matchingPeople = remember(canShowSettlementLinkCard, transactionType, paise, description, people, baseOwedEntries) {
+        if (!canShowSettlementLinkCard) {
+            emptyList()
+        } else {
+            SettlementTransactionMatcher.findMatchingPeopleForTransaction(
+                transactionType = transactionType,
+                amountPaise = paise,
+                description = description,
+                people = people,
+                owedEntries = baseOwedEntries,
+            )
+        }
     }
     val strongPersonMatch = remember(matchingPeople) {
         matchingPeople.firstOrNull { it.isBestMatch }
@@ -399,23 +431,31 @@ fun AddTransactionScreen(
             stageSettlementLink(strongPersonMatch.person.id)
         }
     }
-    val activeLinkedSummary = remember(activeLinkedPerson, baseOwedEntries) {
-        activeLinkedPerson?.let { person ->
+    val activeLinkedSummary = remember(canShowSettlementLinkCard, activeLinkedPerson, baseOwedEntries) {
+        if (!canShowSettlementLinkCard) null
+        else activeLinkedPerson?.let { person ->
             PersonalLedgerCalculator.forDisplay(baseOwedEntries)
                 .firstOrNull { it.normalizedName == person.normalizedName }
         }
     }
-    val equalShares = remember(paise, selectedParticipants) {
-        SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
+    val equalShares = remember(shared, isIncome, isTransfer, paise, selectedParticipants) {
+        if (!shared || isIncome || isTransfer) emptyMap()
+        else SharedExpenseHelper.calculateEqualSplit(paise, selectedParticipants.toList())
     }
-    val parsedCustomShares = selectedParticipants.associateWith { parsePaise(customShares[it].orEmpty()) }
+    val parsedCustomShares = if (shared && !isIncome && !isTransfer && splitMethod == SplitMethod.CUSTOM) {
+        selectedParticipants.associateWith { parsePaise(customShares[it].orEmpty()) }
+    } else {
+        emptyMap()
+    }
     var customSum: Long? = 0L
-    for (share in parsedCustomShares.values) {
-        val subtotal = customSum
-        customSum = if (share == null || subtotal == null || share < 0L || share > Long.MAX_VALUE - subtotal) {
-            null
-        } else {
-            subtotal + share
+    if (parsedCustomShares.isNotEmpty()) {
+        for (share in parsedCustomShares.values) {
+            val subtotal = customSum
+            customSum = if (share == null || subtotal == null || share < 0L || share > Long.MAX_VALUE - subtotal) {
+                null
+            } else {
+                subtotal + share
+            }
         }
     }
     val isSplitValid = !shared || (
@@ -454,6 +494,8 @@ fun AddTransactionScreen(
         paise > 0 && targetValid && category != null && isSplitValid && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
     }
 
+    var isSubmitting by remember(initial?.id, draftId) { mutableStateOf(false) }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -471,7 +513,8 @@ fun AddTransactionScreen(
                 initial == null -> "Add Transaction"
                 else -> "Edit Transaction"
             },
-            onBack = onCancel
+            onBack = onCancel,
+            enforceMinTouchTargets = true,
         )
         if (!originalNotificationText.isNullOrBlank() || !originalNotificationTitle.isNullOrBlank()) {
             Card(
@@ -485,6 +528,7 @@ fun AddTransactionScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
                             .clickable {
                                 haptics.selection()
                                 originalPreviewExpanded = !originalPreviewExpanded
@@ -554,6 +598,9 @@ fun AddTransactionScreen(
             options = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER),
             selected = transactionType,
             enabled = !isAmountOrTypeOrAccountLocked,
+            height = connectedGroupHeight,
+            textStyle = connectedGroupTextStyle,
+            contentPadding = connectedGroupPadding,
             onSelect = { selectedType ->
                 if (isAmountOrTypeOrAccountLocked) {
                     haptics.reject()
@@ -698,7 +745,7 @@ fun AddTransactionScreen(
                 }
             }
         } else {
-            // Standard Income/Expense fields
+            // Standard Income/Expense fields (Account first, then Category)
             if (isGroupedSettlementCashTx) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -732,7 +779,14 @@ fun AddTransactionScreen(
                     selectedAccountId = selectableSingleAccounts.getOrNull(idx)?.id
                 }
             }
-            SelectionMenu("Category", category?.name ?: "No matching category", categoryNames, categoryNames.isNotEmpty(), categoryMenuExpanded, { categoryMenuExpanded = it }) { categoryIndex = it }
+            SelectionMenu(
+                "Category",
+                category?.name ?: "No matching category",
+                categoryNames,
+                categoryNames.isNotEmpty(),
+                categoryMenuExpanded,
+                { categoryMenuExpanded = it }
+            ) { categoryIndex = it }
             if (initial?.isLoanRepayment != true && (isEditExisting || isDraftReview || isSettlementLinked)) {
                 if (isDraftReview && (strongPersonMatch != null || isSettlementLinked)) {
                     val chipPerson = activeLinkedPerson ?: strongPersonMatch?.person
@@ -745,7 +799,7 @@ fun AddTransactionScreen(
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
                             ) {
                                 Text(
-                                    text = "Matches Personal Ledger: ${chipSummary.displayName} $dirLabel ${money(chipSummary.netAmountPaise)}",
+                                    text = "Matches Personal Ledger: ${chipSummary.displayName} $dirLabel ${formatTxAmountDisplay(chipSummary.netAmountPaise, amountsHidden)}",
                                     style = MaterialTheme.typography.bodySmall.tabular(),
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
@@ -774,6 +828,7 @@ fun AddTransactionScreen(
                 PersonalLedgerSettlementCard(
                     isIncome = isIncome,
                     paise = paise,
+                    amountsHidden = amountsHidden,
                     linkedPerson = activeLinkedPerson,
                     linkedSummary = activeLinkedSummary,
                     linkedAllocatedPaise = if (hasActiveDbLink && stagedLinkPersonId == null && !unlinkedInSession) {
@@ -801,12 +856,22 @@ fun AddTransactionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { haptics.selection(); shared = !shared }
+                            .defaultMinSize(minHeight = 48.dp)
+                            .toggleable(
+                                value = shared,
+                                role = Role.Checkbox,
+                                onValueChange = { next ->
+                                    haptics.selection()
+                                    shared = next
+                                },
+                            )
                             .padding(vertical = 4.dp)
                     ) {
-                        Checkbox(checked = shared, onCheckedChange = { haptics.selection(); shared = it })
+                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            Checkbox(checked = shared, onCheckedChange = null)
+                        }
                         Spacer(Modifier.width(8.dp))
-                        Text("Shared expense", style = MaterialTheme.typography.bodyLarge)
+                        Text("Is Shared?", style = MaterialTheme.typography.bodyLarge)
                     }
                     AnimatedVisibility(
                         visible = shared,
@@ -842,6 +907,7 @@ fun AddTransactionScreen(
                                 AssistChip(
                                     onClick = {
                                         haptics.click()
+                                        newParticipantName = ""
                                         showCreateParticipantDialog = true
                                     },
                                     label = { Text("+ Create New") },
@@ -862,6 +928,9 @@ fun AddTransactionScreen(
                             ExpressiveConnectedButtonGroup(
                                 options = listOf(SplitMethod.EQUAL, SplitMethod.CUSTOM),
                                 selected = splitMethod,
+                                height = connectedGroupHeight,
+                                textStyle = connectedGroupTextStyle,
+                                contentPadding = connectedGroupPadding,
                                 onSelect = { splitMethod = it },
                                 label = { if (it == SplitMethod.EQUAL) "Equal Split" else "Custom Split" },
                                 modifier = Modifier.fillMaxWidth()
@@ -878,7 +947,11 @@ fun AddTransactionScreen(
                                         selectedParticipants.forEach { person ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text(person, style = MaterialTheme.typography.bodyMedium)
-                                                Text(money(equalShares[person] ?: 0L), style = MaterialTheme.typography.bodyMedium.tabular(), fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    formatTxAmountDisplay(equalShares[person] ?: 0L, amountsHidden),
+                                                    style = MaterialTheme.typography.bodyMedium.tabular(),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
                                             }
                                         }
                                     }
@@ -900,7 +973,13 @@ fun AddTransactionScreen(
                                     }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("Total allocated:", style = MaterialTheme.typography.bodySmall)
-                                        Text("${customSum?.let(::money) ?: "Invalid amount"} of ${money(paise)}", style = MaterialTheme.typography.bodySmall.tabular(), color = if (customSum == paise) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                                        val allocatedText = customSum?.let { formatTxAmountDisplay(it, amountsHidden) } ?: "Invalid amount"
+                                        val totalText = formatTxAmountDisplay(paise, amountsHidden)
+                                        Text(
+                                            "$allocatedText of $totalText",
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = if (customSum == paise) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        )
                                     }
                                     if (customSum != paise) {
                                         Text("Shares must equal the transaction amount.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -924,7 +1003,7 @@ fun AddTransactionScreen(
 
         if (canMakeRecurring && !isRoundOffTx) {
             TransactionToggleCard(
-                title = "Make Recurring",
+                title = "Is Recurring?",
                 description = if (isSettlementLinked) {
                     "Disabled while linked to a settlement"
                 } else {
@@ -939,53 +1018,63 @@ fun AddTransactionScreen(
                     }
                 }
             ) {
-                    AnimatedVisibility(
-                        visible = isRecurring,
-                        enter = SpendTrackMotion.expandEnter(reducedMotion),
-                        exit = SpendTrackMotion.expandExit(reducedMotion),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Frequency", style = MaterialTheme.typography.bodyMedium)
-                            RecurrenceFrequencySelector(
-                                selectedFrequency = frequency,
-                                onFrequencySelected = { frequency = it }
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Set End Date", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = hasEndDate, onCheckedChange = { haptics.selection(); hasEndDate = it })
-                            }
-                            AnimatedVisibility(
-                                visible = hasEndDate,
-                                enter = SpendTrackMotion.expandEnter(reducedMotion),
-                                exit = SpendTrackMotion.expandExit(reducedMotion),
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ExpressiveDateButton(
-                                        label = "End Date",
-                                        dateText = formatFullEpochDate(endDateEpochDay),
-                                        onClick = { showEndDatePicker = true }
-                                    )
-                                    if (endDateEpochDay < dateEpochDay) {
-                                        Text("End date cannot be before start date.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                    }
+                AnimatedVisibility(
+                    visible = isRecurring,
+                    enter = SpendTrackMotion.expandEnter(reducedMotion),
+                    exit = SpendTrackMotion.expandExit(reducedMotion),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Frequency", style = MaterialTheme.typography.bodyMedium)
+                        RecurrenceFrequencySelector(
+                            selectedFrequency = frequency,
+                            onFrequencySelected = { frequency = it }
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .toggleable(
+                                    value = hasEndDate,
+                                    role = Role.Switch,
+                                    onValueChange = {
+                                        haptics.selection()
+                                        hasEndDate = it
+                                    },
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Set End Date", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = hasEndDate, onCheckedChange = null)
+                        }
+                        AnimatedVisibility(
+                            visible = hasEndDate,
+                            enter = SpendTrackMotion.expandEnter(reducedMotion),
+                            exit = SpendTrackMotion.expandExit(reducedMotion),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ExpressiveDateButton(
+                                    label = "End Date",
+                                    dateText = formatFullEpochDate(endDateEpochDay),
+                                    onClick = { showEndDatePicker = true }
+                                )
+                                if (endDateEpochDay < dateEpochDay) {
+                                    Text("End date cannot be before start date.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            val summary = RecurringTransactionScheduler.formatRecurrenceSummary(
-                                frequency = frequency,
-                                startDate = LocalDate.ofEpochDay(dateEpochDay),
-                                endDate = if (hasEndDate) LocalDate.ofEpochDay(endDateEpochDay) else null
-                            )
-                            Text(
-                                text = summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
                         }
+                        val summary = RecurringTransactionScheduler.formatRecurrenceSummary(
+                            frequency = frequency,
+                            startDate = LocalDate.ofEpochDay(dateEpochDay),
+                            endDate = if (hasEndDate) LocalDate.ofEpochDay(endDateEpochDay) else null
+                        )
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
+                }
             }
         }
 
@@ -993,188 +1082,200 @@ fun AddTransactionScreen(
         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         val saveInteraction = remember { MutableInteractionSource() }
         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-        Button({
-            haptics.confirm()
+        Button(
+            onClick = {
+                if (isSubmitting) return@Button
 
-            val resolvedRecordAsIncome = when {
-                !isIncome -> true
-                isSettlementLinked -> false
-                else -> category?.recordAsIncome ?: initial?.recordAsIncome ?: true
-            }
-
-            val finalSplitDetails = if (shared && !isIncome && !isTransfer) {
-                val sharesPaise = if (splitMethod == SplitMethod.EQUAL) {
-                    equalShares
-                } else {
-                    parsedCustomShares.mapValues { (_, share) -> requireNotNull(share) }
+                val resolvedRecordAsIncome = when {
+                    !isIncome -> true
+                    isSettlementLinked -> false
+                    else -> category?.recordAsIncome ?: initial?.recordAsIncome ?: true
                 }
-                SharedExpenseHelper.serialize(
-                    SplitDetails(
-                        payer = "You",
-                        splitMethod = splitMethod,
-                        participants = selectedParticipants.toList(),
-                        shares = sharesPaise
-                    )
-                )
-            } else ""
 
-            val finalSharedWith = if (shared && !isIncome && !isTransfer) {
-                selectedParticipants.filter {
-                    !it.equals("You", ignoreCase = true) &&
-                    !it.equals("Me", ignoreCase = true)
-                }.joinToString(", ")
-            } else ""
-
-            val myShareFinal = if (shared && !isIncome && !isTransfer) {
-                if (splitMethod == SplitMethod.EQUAL) {
-                    equalShares["You"] ?: equalShares["Me"]
-                        ?: if (selectedParticipants.isNotEmpty()) paise / selectedParticipants.size else paise
-                } else {
-                    (parsedCustomShares["You"] ?: parsedCustomShares["Me"]) ?: 0L
-                }
-            } else null
-
-            fun buildTransferTx(fromId: Long, toId: Long?, keepInBalance: Boolean): TransactionEntity =
-                (initial ?: TransactionEntity(
-                    dateEpochDay = dateEpochDay,
-                    description = description.trim(),
-                    amountPaise = paise,
-                    categoryId = 0L,
-                    accountId = fromId,
-                )).copy(
-                    id = initial?.id ?: 0L,
-                    dateEpochDay = dateEpochDay,
-                    description = description.trim(),
-                    amountPaise = paise,
-                    categoryId = 0L,
-                    accountId = fromId,
-                    type = TransactionType.TRANSFER,
-                    isShared = false,
-                    mySharePaise = null,
-                    sharedWith = "",
-                    destinationAccountId = toId,
-                    isExcludedFromCalculations = isExcludedFromCalculations,
-                    originalExpenseId = null,
-                    isLoanRepayment = false,
-                    splitDetails = "",
-                    recordAsIncome = true,
-                    keepInAccountBalance = keepInBalance,
-                )
-
-            fun buildStandardTx(
-                accId: Long,
-                catId: Long,
-                savedAmount: Long,
-                savedType: TransactionType,
-            ): TransactionEntity =
-                (initial ?: TransactionEntity(
-                    dateEpochDay = dateEpochDay,
-                    description = description.trim(),
-                    amountPaise = savedAmount,
-                    categoryId = catId,
-                    accountId = accId,
-                )).copy(
-                    id = initial?.id ?: 0L,
-                    dateEpochDay = dateEpochDay,
-                    description = description.trim(),
-                    amountPaise = savedAmount,
-                    categoryId = catId,
-                    accountId = accId,
-                    type = savedType,
-                    isShared = shared && !isIncome,
-                    mySharePaise = myShareFinal,
-                    sharedWith = finalSharedWith,
-                    destinationAccountId = null,
-                    isExcludedFromCalculations = isExcludedFromCalculations,
-                    originalExpenseId = initial?.originalExpenseId,
-                    isLoanRepayment = initial?.isLoanRepayment ?: false,
-                    splitDetails = finalSplitDetails,
-                    recordAsIncome = resolvedRecordAsIncome,
-                    keepInAccountBalance = initial?.keepInAccountBalance ?: false,
-                    settlementGroupId = initial?.settlementGroupId,
-                    isSettlementRoundoff = initial?.isSettlementRoundoff ?: false,
-                    affectsWalletBalance = initial?.affectsWalletBalance ?: true,
-                    originalPendingPaise = initial?.originalPendingPaise,
-                    actualSettledPaise = initial?.actualSettledPaise,
-                )
-
-            if (isRecurring && canMakeRecurring) {
-                val recurringAccountId = if (isTransfer) {
-                    fromAccount?.id ?: initial?.accountId
-                } else {
-                    account?.id ?: initial?.accountId
-                } ?: return@Button
-                val recurringCategoryId = if (isTransfer) {
-                    0L
-                } else {
-                    category?.id ?: initial?.categoryId ?: return@Button
-                }
-                val recurringDestinationAccountId = if (isTransfer) {
-                    toAccount?.id ?: initial?.destinationAccountId ?: return@Button
-                } else {
-                    null
-                }
-                val recurring = RecurringTransactionEntity(
-                    description = description.trim(),
-                    amountPaise = paise,
-                    categoryId = recurringCategoryId,
-                    accountId = recurringAccountId,
-                    type = transactionType,
-                    frequency = frequency,
-                    startDateEpochDay = dateEpochDay,
-                    endDateEpochDay = if (hasEndDate) endDateEpochDay else null,
-                    nextOccurrenceEpochDay = dateEpochDay,
-                    isEnabled = true,
-                    isShared = shared && !isIncome && !isTransfer,
-                    mySharePaise = myShareFinal,
-                    sharedWith = finalSharedWith,
-                    destinationAccountId = recurringDestinationAccountId,
-                )
-                if (isEditExisting) {
-                    val editedTx = if (isTransfer) {
-                        val fromId = fromAccount?.id ?: initial.accountId
-                        val toId = toAccount?.id ?: initial.destinationAccountId
-                        buildTransferTx(fromId, toId, keepInBalance = initial.keepInAccountBalance)
+                val finalSplitDetails = if (shared && !isIncome && !isTransfer) {
+                    val sharesPaise = if (splitMethod == SplitMethod.EQUAL) {
+                        equalShares
                     } else {
-                        val accId = account?.id ?: initial.accountId
-                        val catId = category?.id ?: initial.categoryId
-                        val savedType = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
-                        buildStandardTx(accId, catId, paise, savedType)
+                        parsedCustomShares.mapValues { (_, share) -> requireNotNull(share) }
                     }
-                    onSaveEditWithRecurring?.invoke(editedTx, recurring)
-                } else {
-                    onSaveRecurring?.invoke(recurring)
-                }
-            } else if (isTransfer) {
-                val fromId = fromAccount?.id ?: initial?.accountId ?: 0L
-                val toId = toAccount?.id ?: initial?.destinationAccountId
-                onSaved(buildTransferTx(fromId, toId, keepInBalance = initial?.keepInAccountBalance ?: false))
-            } else if (isRoundOffTx) {
-                val previous = initial
-                onSaved(
-                    SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
-                        previous = previous,
-                        editedDescription = description,
-                        editedDateEpochDay = dateEpochDay,
+                    SharedExpenseHelper.serialize(
+                        SplitDetails(
+                            payer = "You",
+                            splitMethod = splitMethod,
+                            participants = selectedParticipants.toList(),
+                            shares = sharesPaise
+                        )
                     )
-                )
-            } else {
-                val accId = if (isGroupedSettlementCashTx) initial.accountId else (account?.id ?: initial?.accountId ?: 0L)
-                val catId = category?.id ?: initial?.categoryId ?: 0L
-                val savedAmount = if (isGroupedSettlementCashTx) initial.amountPaise else paise
-                val savedType = if (isGroupedSettlementCashTx) initial.type else if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
-                val txToSave = buildStandardTx(accId, catId, savedAmount, savedType)
-                if (onSavedWithSettlementLink != null) {
-                    onSavedWithSettlementLink(txToSave, activeLinkedPersonId)
+                } else ""
+
+                val finalSharedWith = if (shared && !isIncome && !isTransfer) {
+                    selectedParticipants.filter {
+                        !it.equals("You", ignoreCase = true) &&
+                            !it.equals("Me", ignoreCase = true)
+                    }.joinToString(", ")
+                } else ""
+
+                val myShareFinal = if (shared && !isIncome && !isTransfer) {
+                    if (splitMethod == SplitMethod.EQUAL) {
+                        equalShares["You"] ?: equalShares["Me"]
+                            ?: if (selectedParticipants.isNotEmpty()) paise / selectedParticipants.size else paise
+                    } else {
+                        (parsedCustomShares["You"] ?: parsedCustomShares["Me"]) ?: 0L
+                    }
+                } else null
+
+                fun buildTransferTx(fromId: Long, toId: Long?, keepInBalance: Boolean): TransactionEntity =
+                    (initial ?: TransactionEntity(
+                        dateEpochDay = dateEpochDay,
+                        description = description.trim(),
+                        amountPaise = paise,
+                        categoryId = 0L,
+                        accountId = fromId,
+                    )).copy(
+                        id = initial?.id ?: 0L,
+                        dateEpochDay = dateEpochDay,
+                        description = description.trim(),
+                        amountPaise = paise,
+                        categoryId = 0L,
+                        accountId = fromId,
+                        type = TransactionType.TRANSFER,
+                        isShared = false,
+                        mySharePaise = null,
+                        sharedWith = "",
+                        destinationAccountId = toId,
+                        isExcludedFromCalculations = isExcludedFromCalculations,
+                        originalExpenseId = null,
+                        isLoanRepayment = false,
+                        splitDetails = "",
+                        recordAsIncome = true,
+                        keepInAccountBalance = keepInBalance,
+                    )
+
+                fun buildStandardTx(
+                    accId: Long,
+                    catId: Long,
+                    savedAmount: Long,
+                    savedType: TransactionType,
+                ): TransactionEntity =
+                    (initial ?: TransactionEntity(
+                        dateEpochDay = dateEpochDay,
+                        description = description.trim(),
+                        amountPaise = savedAmount,
+                        categoryId = catId,
+                        accountId = accId,
+                    )).copy(
+                        id = initial?.id ?: 0L,
+                        dateEpochDay = dateEpochDay,
+                        description = description.trim(),
+                        amountPaise = savedAmount,
+                        categoryId = catId,
+                        accountId = accId,
+                        type = savedType,
+                        isShared = shared && !isIncome,
+                        mySharePaise = myShareFinal,
+                        sharedWith = finalSharedWith,
+                        destinationAccountId = null,
+                        isExcludedFromCalculations = isExcludedFromCalculations,
+                        originalExpenseId = initial?.originalExpenseId,
+                        isLoanRepayment = initial?.isLoanRepayment ?: false,
+                        splitDetails = finalSplitDetails,
+                        recordAsIncome = resolvedRecordAsIncome,
+                        keepInAccountBalance = initial?.keepInAccountBalance ?: false,
+                        settlementGroupId = initial?.settlementGroupId,
+                        isSettlementRoundoff = initial?.isSettlementRoundoff ?: false,
+                        affectsWalletBalance = initial?.affectsWalletBalance ?: true,
+                        originalPendingPaise = initial?.originalPendingPaise,
+                        actualSettledPaise = initial?.actualSettledPaise,
+                    )
+
+                if (isRecurring && canMakeRecurring) {
+                    val recurringAccountId = if (isTransfer) {
+                        fromAccount?.id ?: initial?.accountId
+                    } else {
+                        account?.id ?: initial?.accountId
+                    } ?: return@Button
+                    val recurringCategoryId = if (isTransfer) {
+                        0L
+                    } else {
+                        category?.id ?: initial?.categoryId ?: return@Button
+                    }
+                    val recurringDestinationAccountId = if (isTransfer) {
+                        toAccount?.id ?: initial?.destinationAccountId ?: return@Button
+                    } else {
+                        null
+                    }
+                    val recurring = RecurringTransactionEntity(
+                        description = description.trim(),
+                        amountPaise = paise,
+                        categoryId = recurringCategoryId,
+                        accountId = recurringAccountId,
+                        type = transactionType,
+                        frequency = frequency,
+                        startDateEpochDay = dateEpochDay,
+                        endDateEpochDay = if (hasEndDate) endDateEpochDay else null,
+                        nextOccurrenceEpochDay = dateEpochDay,
+                        isEnabled = true,
+                        isShared = shared && !isIncome && !isTransfer,
+                        mySharePaise = myShareFinal,
+                        sharedWith = finalSharedWith,
+                        destinationAccountId = recurringDestinationAccountId,
+                    )
+                    isSubmitting = true
+                    haptics.confirm()
+                    if (isEditExisting) {
+                        val editedTx = if (isTransfer) {
+                            val fromId = fromAccount?.id ?: initial.accountId
+                            val toId = toAccount?.id ?: initial.destinationAccountId
+                            buildTransferTx(fromId, toId, keepInBalance = initial.keepInAccountBalance)
+                        } else {
+                            val accId = account?.id ?: initial.accountId
+                            val catId = category?.id ?: initial.categoryId
+                            val savedType = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
+                            buildStandardTx(accId, catId, paise, savedType)
+                        }
+                        onSaveEditWithRecurring?.invoke(editedTx, recurring)
+                    } else {
+                        onSaveRecurring?.invoke(recurring)
+                    }
+                } else if (isTransfer) {
+                    val fromId = fromAccount?.id ?: initial?.accountId ?: 0L
+                    val toId = toAccount?.id ?: initial?.destinationAccountId
+                    isSubmitting = true
+                    haptics.confirm()
+                    onSaved(buildTransferTx(fromId, toId, keepInBalance = initial?.keepInAccountBalance ?: false))
+                } else if (isRoundOffTx) {
+                    val previous = initial
+                    isSubmitting = true
+                    haptics.confirm()
+                    onSaved(
+                        SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
+                            previous = previous,
+                            editedDescription = description,
+                            editedDateEpochDay = dateEpochDay,
+                        )
+                    )
                 } else {
-                    onSaved(txToSave)
+                    val accId = if (isGroupedSettlementCashTx) initial.accountId else (account?.id ?: initial?.accountId ?: 0L)
+                    val catId = category?.id ?: initial?.categoryId ?: 0L
+                    val savedAmount = if (isGroupedSettlementCashTx) initial.amountPaise else paise
+                    val savedType = if (isGroupedSettlementCashTx) initial.type else if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
+                    val txToSave = buildStandardTx(accId, catId, savedAmount, savedType)
+                    isSubmitting = true
+                    haptics.confirm()
+                    if (onSavedWithSettlementLink != null) {
+                        onSavedWithSettlementLink(txToSave, activeLinkedPersonId)
+                    } else {
+                        onSaved(txToSave)
+                    }
                 }
-            }
-        },
-        modifier = Modifier.fillMaxWidth().height(54.dp).pressScale(saveInteraction),
-        enabled = canSave,
-        shapes = ButtonDefaults.shapes(),
-        interactionSource = saveInteraction
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 54.dp)
+                .pressScale(saveInteraction),
+            enabled = canSave && !isSubmitting,
+            shapes = ButtonDefaults.shapes(),
+            interactionSource = saveInteraction
         ) {
             Text(
                 when {
@@ -1243,6 +1344,7 @@ fun AddTransactionScreen(
         LinkPersonBottomSheet(
             isIncome = isIncome,
             txAmountPaise = paise,
+            amountsHidden = amountsHidden,
             candidates = matchingPeople,
             onSelect = { personId ->
                 stageSettlementLink(personId)
@@ -1252,6 +1354,9 @@ fun AddTransactionScreen(
         )
     }
 }
+
+internal fun formatTxAmountDisplay(paise: Long, amountsHidden: Boolean): String =
+    if (amountsHidden) "₹••••" else money(paise)
 
 @Composable
 private fun TransactionToggleCard(
@@ -1270,7 +1375,15 @@ private fun TransactionToggleCard(
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .toggleable(
+                        value = checked,
+                        enabled = enabled,
+                        role = Role.Switch,
+                        onValueChange = onCheckedChange,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1286,7 +1399,7 @@ private fun TransactionToggleCard(
                         Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+                Switch(checked = checked, onCheckedChange = null, enabled = enabled)
             }
             content()
         }
@@ -1298,6 +1411,7 @@ private fun TransactionToggleCard(
 private fun PersonalLedgerSettlementCard(
     isIncome: Boolean,
     paise: Long,
+    amountsHidden: Boolean,
     linkedPerson: PersonEntity?,
     linkedSummary: PersonLedgerSummary?,
     linkedAllocatedPaise: Long = 0L,
@@ -1363,7 +1477,7 @@ private fun PersonalLedgerSettlementCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Suggested match: ${strongMatch.summary.displayName} · $directionText ${money(strongMatch.summary.netAmountPaise)}",
+                                    text = "Suggested match: ${strongMatch.summary.displayName} · $directionText ${formatTxAmountDisplay(strongMatch.summary.netAmountPaise, amountsHidden)}",
                                     style = MaterialTheme.typography.labelMedium.tabular(),
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1372,7 +1486,7 @@ private fun PersonalLedgerSettlementCard(
                                     onClick = { onApplyMatch(strongMatch.person.id) },
                                     shapes = ButtonDefaults.shapes(),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 ) {
                                     Text("Link")
                                 }
@@ -1382,7 +1496,7 @@ private fun PersonalLedgerSettlementCard(
                     FilledTonalButton(
                         onClick = onOpenPicker,
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -1393,11 +1507,13 @@ private fun PersonalLedgerSettlementCard(
                 val owedBeforeThisTx = (linkedSummary?.netAmountPaise ?: 0L) + linkedAllocatedPaise
                 val remaining = owedBeforeThisTx - paise
                 val isOverSettled = paise > 0L && owedBeforeThisTx > 0L && remaining < 0L
+                val txAmtText = formatTxAmountDisplay(paise, amountsHidden)
+                val owedText = formatTxAmountDisplay(owedBeforeThisTx, amountsHidden)
                 val statusText = when {
-                    owedBeforeThisTx <= 0L -> "Linked (${money(paise)})"
-                    remaining == 0L -> "Settles ${money(paise)} of ${money(owedBeforeThisTx)} (Paid in full)"
-                    remaining > 0L -> "Settles ${money(paise)} of ${money(owedBeforeThisTx)} (${money(remaining)} remaining)"
-                    else -> "Settles ${money(paise)} of ${money(owedBeforeThisTx)} (Exceeds by ${money(-remaining)})"
+                    owedBeforeThisTx <= 0L -> "Linked ($txAmtText)"
+                    remaining == 0L -> "Settles $txAmtText of $owedText (Paid in full)"
+                    remaining > 0L -> "Settles $txAmtText of $owedText (${formatTxAmountDisplay(remaining, amountsHidden)} remaining)"
+                    else -> "Settles $txAmtText of $owedText (Exceeds by ${formatTxAmountDisplay(-remaining, amountsHidden)})"
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1438,7 +1554,7 @@ private fun PersonalLedgerSettlementCard(
                                 contentColor = MaterialTheme.colorScheme.onSurface
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         ) {
                             Text("Unlink")
                         }
@@ -1463,7 +1579,7 @@ private fun PersonalLedgerSettlementCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Warning: ${money(paise)} exceeds ${linkedPerson.name}'s current owed balance of ${money(owedBeforeThisTx)}.",
+                                text = "Warning: $txAmtText exceeds ${linkedPerson.name}'s current owed balance of $owedText.",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -1480,6 +1596,7 @@ private fun PersonalLedgerSettlementCard(
 private fun LinkPersonBottomSheet(
     isIncome: Boolean,
     txAmountPaise: Long,
+    amountsHidden: Boolean,
     candidates: List<EligibleSettlementPerson>,
     onSelect: (Long) -> Unit,
     onDismiss: () -> Unit,
@@ -1498,7 +1615,7 @@ private fun LinkPersonBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1520,7 +1637,13 @@ private fun LinkPersonBottomSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = {
+                        haptics.click()
+                        onDismiss()
+                    },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
                     Icon(Icons.Default.Close, contentDescription = "Close")
                 }
             }
@@ -1547,9 +1670,9 @@ private fun LinkPersonBottomSheet(
                         val remaining = currentBalance - txAmountPaise
                         val previewText = when {
                             txAmountPaise <= 0L -> null
-                            remaining == 0L -> "Full settlement · Remaining: ₹0.00"
-                            remaining > 0L -> "Partial settlement · Remaining: ${money(remaining)}"
-                            else -> "Over-settlement warning · Exceeds by ${money(-remaining)}"
+                            remaining == 0L -> "Full settlement · Remaining: ${if (amountsHidden) "₹••••" else "₹0.00"}"
+                            remaining > 0L -> "Partial settlement · Remaining: ${formatTxAmountDisplay(remaining, amountsHidden)}"
+                            else -> "Over-settlement warning · Exceeds by ${formatTxAmountDisplay(-remaining, amountsHidden)}"
                         }
                         val isOver = txAmountPaise > currentBalance && txAmountPaise > 0L
                         Card(
@@ -1601,7 +1724,7 @@ private fun LinkPersonBottomSheet(
                                         }
                                     }
                                     Text(
-                                        text = money(currentBalance),
+                                        text = formatTxAmountDisplay(currentBalance, amountsHidden),
                                         style = MaterialTheme.typography.titleMedium.tabular(),
                                         fontWeight = FontWeight.Bold,
                                         color = if (isIncome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
@@ -1623,7 +1746,16 @@ private fun LinkPersonBottomSheet(
     }
 }
 
-@Composable private fun SelectionMenu(label: String, value: String, options: List<String>, enabled: Boolean, expanded: Boolean, setExpanded: (Boolean) -> Unit, select: (Int) -> Unit) {
+@Composable
+private fun SelectionMenu(
+    label: String,
+    value: String,
+    options: List<String>,
+    enabled: Boolean,
+    expanded: Boolean,
+    setExpanded: (Boolean) -> Unit,
+    select: (Int) -> Unit,
+) {
     val haptics = rememberSpendTrackHaptics()
     Box(Modifier.fillMaxWidth()) {
         ExpressiveSelectionField(
@@ -1654,15 +1786,25 @@ private fun ExcludeFromCalculationsSection(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { haptics.selection(); onToggle(!checked) }
+                .defaultMinSize(minHeight = 48.dp)
+                .toggleable(
+                    value = checked,
+                    role = Role.Checkbox,
+                    onValueChange = { next ->
+                        haptics.selection()
+                        onToggle(next)
+                    },
+                )
                 .padding(vertical = 4.dp)
         ) {
-            Checkbox(
-                checked = checked,
-                onCheckedChange = { haptics.selection(); onToggle(it) }
-            )
+            Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = null
+                )
+            }
             Spacer(Modifier.width(8.dp))
-            Text("Exclude from calculations", style = MaterialTheme.typography.bodyLarge)
+            Text("Is Excluded?", style = MaterialTheme.typography.bodyLarge)
         }
         if (isSettlementLinked && checked) {
             Text(

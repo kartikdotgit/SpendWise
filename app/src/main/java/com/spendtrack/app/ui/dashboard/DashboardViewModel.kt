@@ -180,13 +180,37 @@ class DashboardViewModel(
         val startEpoch = selectedMonth.atDay(1).toEpochDay()
         val endEpoch = selectedMonth.atEndOfMonth().toEpochDay()
 
-        val inMonth = transactions.filter { it.dateEpochDay in startEpoch..endEpoch }
-        val monthSpendingPaise = inMonth
-            .filter { it.type == TransactionType.EXPENSE && !it.isExcludedFromCalculations }
-            .sumOf { it.mySharePaise ?: it.amountPaise }
-        val monthIncomePaise = inMonth
-            .filter { it.type == TransactionType.INCOME && !it.isExcludedFromCalculations && it.recordAsIncome }
-            .sumOf { it.amountPaise }
+        val comparisonDate = NetWorthCalculator.resolveComparisonDate(selectedMonth, todayDate)
+        val prevMonthEndEpoch = if (isCompletedPastMonth) {
+            selectedMonth.minusMonths(1).atEndOfMonth().toEpochDay()
+        } else {
+            comparisonDate.toEpochDay()
+        }
+        val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
+
+        var monthSpendingPaise = 0L
+        var monthIncomePaise = 0L
+        var prevSpending = 0L
+        var prevIncome = 0L
+        for (tx in transactions) {
+            if (tx.isExcludedFromCalculations) continue
+            val day = tx.dateEpochDay
+            val inSelectedMonth = day in startEpoch..endEpoch
+            val inPrevMonth = day in prevMonthStartEpoch..prevMonthEndEpoch
+            if (!inSelectedMonth && !inPrevMonth) continue
+            when (tx.type) {
+                TransactionType.EXPENSE -> {
+                    val amt = tx.mySharePaise ?: tx.amountPaise
+                    if (inSelectedMonth) monthSpendingPaise += amt
+                    if (inPrevMonth) prevSpending += amt
+                }
+                TransactionType.INCOME -> if (tx.recordAsIncome) {
+                    if (inSelectedMonth) monthIncomePaise += tx.amountPaise
+                    if (inPrevMonth) prevIncome += tx.amountPaise
+                }
+                TransactionType.TRANSFER -> Unit
+            }
+        }
 
         val snapshotDate = NetWorthCalculator.resolveSnapshotDate(selectedMonth, todayDate)
         val snapshotAccounts = if (snapshotDate == null) {
@@ -203,7 +227,6 @@ class DashboardViewModel(
         val availableSavingsPaise = SavingsCalculator.calculateAvailableSavingsPaise(snapshotAccounts)
         val cardDuesPaise = snapshotAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }
 
-        val comparisonDate = NetWorthCalculator.resolveComparisonDate(selectedMonth, todayDate)
         val historicalAccounts = NetWorthCalculator.reconstructHistoricalAccounts(
             accounts = accounts,
             transactions = transactions,
@@ -223,26 +246,6 @@ class DashboardViewModel(
             settlementAllocations = extras.settlementAllocations,
             snapshotAccountsOverride = snapshotAccounts,
         )
-
-        val prevMonthEndEpoch = if (isCompletedPastMonth) {
-            selectedMonth.minusMonths(1).atEndOfMonth().toEpochDay()
-        } else {
-            comparisonDate.toEpochDay()
-        }
-        val prevMonthStartEpoch = comparisonDate.withDayOfMonth(1).toEpochDay()
-
-        val prevSpending = transactions.filter {
-            it.type == TransactionType.EXPENSE &&
-                !it.isExcludedFromCalculations &&
-                it.dateEpochDay in prevMonthStartEpoch..prevMonthEndEpoch
-        }.sumOf { it.mySharePaise ?: it.amountPaise }
-
-        val prevIncome = transactions.filter {
-            it.type == TransactionType.INCOME &&
-                !it.isExcludedFromCalculations &&
-                it.recordAsIncome &&
-                it.dateEpochDay in prevMonthStartEpoch..prevMonthEndEpoch
-        }.sumOf { it.amountPaise }
 
         val prevSavings = SavingsCalculator.calculateAvailableSavingsPaise(historicalAccounts)
         val prevCards = historicalAccounts.filter { it.isCreditCard }.sumOf { it.balancePaise.coerceAtLeast(0L) }

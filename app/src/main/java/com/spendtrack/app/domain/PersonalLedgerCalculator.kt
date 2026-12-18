@@ -33,8 +33,31 @@ data class PersonLedgerSummary(
 
 object PersonalLedgerCalculator {
 
-    fun normalizePersonKey(name: String): String =
-        name.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+    private val MULTI_WHITESPACE_REGEX = Regex("\\s+")
+
+    fun normalizePersonKey(name: String): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return ""
+        var needsCollapse = false
+        var prevSpace = false
+        for (i in 0 until trimmed.length) {
+            val c = trimmed[i]
+            if (c == ' ') {
+                if (prevSpace) {
+                    needsCollapse = true
+                    break
+                }
+                prevSpace = true
+            } else if (c.isWhitespace() || c <= ' ') {
+                needsCollapse = true
+                break
+            } else {
+                prevSpace = false
+            }
+        }
+        val lower = trimmed.lowercase(Locale.ROOT)
+        return if (needsCollapse) MULTI_WHITESPACE_REGEX.replace(lower, " ") else lower
+    }
 
     // v2.6.1 stored excess as an opposite-direction linked IOU with original principal.
     // Older deduction-only rows have no principal or match the payment direction. A row-only

@@ -32,13 +32,18 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveConnectedButtonGroup
+import com.spendtrack.app.ui.components.ExpressiveConfirmationDialog
 import com.spendtrack.app.ui.components.ExpressiveDateButton
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.formatEpochDate
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
 import java.time.Instant
@@ -60,7 +65,11 @@ fun RecurringTransactionsScreen(
     bottomContentPadding: Dp = 16.dp,
     applyStatusBarPadding: Boolean = true,
     onSettings: (() -> Unit)? = null,
+    amountsHiddenOverride: Boolean? = null,
 ) {
+    val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Active, 1: Paused
     var editingSchedule by remember { mutableStateOf<RecurringTransactionEntity?>(null) }
@@ -214,7 +223,7 @@ fun RecurringTransactionsScreen(
                                 modifier = Modifier.weight(1f).padding(end = 10.dp)
                             )
                             Text(
-                                money(schedule.amountPaise),
+                                formatMaskedMoney(schedule.amountPaise, amountsHidden),
                                 style = MaterialTheme.typography.titleMedium.tabular(),
                                 fontWeight = FontWeight.Bold,
                                 color = when (schedule.type) {
@@ -314,7 +323,7 @@ fun RecurringTransactionsScreen(
                             }
                             FilledTonalIconButton(
                                 onClick = {
-                                    haptics.reject()
+                                    haptics.click()
                                     scheduleToDelete = schedule
                                 },
                                 shapes = IconButtonDefaults.shapes(),
@@ -334,35 +343,21 @@ fun RecurringTransactionsScreen(
 
     // Delete Confirmation Dialog
     scheduleToDelete?.let { schedule ->
-        AlertDialog(
-            onDismissRequest = { scheduleToDelete = null },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Delete recurring schedule?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Text("This will stop future recurring occurrences. Transactions already created by this schedule will NOT be deleted.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        haptics.confirm()
-                        onDelete(schedule)
-                        scheduleToDelete = null
-                    },
-                    shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
-                ) {
-                    Text("Delete")
+        var deleteSubmitted by remember(schedule.id) { mutableStateOf(false) }
+        ExpressiveConfirmationDialog(
+            title = "Delete recurring schedule?",
+            confirmLabel = "Delete",
+            message = "This stops future recurring occurrences. Transactions already created by this schedule will not be deleted.",
+            isDestructive = true,
+            isSubmitting = deleteSubmitted,
+            onDismiss = { scheduleToDelete = null },
+            onConfirm = {
+                if (!deleteSubmitted) {
+                    deleteSubmitted = true
+                    onDelete(schedule)
+                    scheduleToDelete = null
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { scheduleToDelete = null }, shapes = ButtonDefaults.shapes()) {
-                    Text("Cancel")
-                }
-            }
         )
     }
 
