@@ -64,9 +64,15 @@ class RoomEditorTest {
 
     @Test fun ir04_staleEditorResolvesRenamedCounterpartyWithoutTouchingReusedOldName() = roomTest {
         val ledger = ledger()
-        val beaOwedId = ledger.dinner()
+        val beaOwedId = dinner()
+        checkMoney()
+        assertEquals(4_000L, db.accounts().getById(1L)!!.balancePaise)
+
         val receiptId = ledger.collect(beaOwedId, 1_000)
         oracle.post("collect", Paise.settlement(1_000))
+        checkMoney()
+        assertEquals(5_000L, db.accounts().getById(1L)!!.balancePaise)
+
         val avaId = db.people().getByNormalizedName("ava")!!.id
         val staleInitial = ledger.tx(receiptId)
 
@@ -108,13 +114,22 @@ class RoomEditorTest {
                 expense(3_000).copy(description = "Coffee", isShared = true, mySharePaise = 1_000, sharedWith = "Ava")
             )
             oracle.post("ava2", Paise.sharedExpense(3_000, 1_000, 2_000))
-            val newAvaOwed = db.owed().getBySourceTransactionId(avaTxId).single().id
+            checkMoney()
+            assertEquals(2_000L, db.accounts().getById(1L)!!.balancePaise)
+            val newAvaOwed = db.owed().getBySourceTransactionId(avaTxId).single()
+            val beaOwedPrefix = db.owed().getById(beaOwedId)!!
+            assertEquals("Bea", beaOwedPrefix.personName)
+            assertEquals(3_000L, beaOwedPrefix.amountPaise)
+            assertEquals(1_000L, beaOwedPrefix.repaidAmountPaise)
+            assertEquals("Ava", newAvaOwed.personName)
+            assertEquals(2_000L, newAvaOwed.amountPaise)
+            assertEquals(0L, newAvaOwed.repaidAmountPaise)
             peopleState.value = db.people().observeAll().first()
             obligationsState.value = db.owed().getAll()
             linkedOwedState.value = db.owed().getById(beaOwedId)
             // Keep stale copied allocation personName ("Ava") in UI snapshot to prove owedId resolution wins.
             linksState.value = db.settlementAllocations().getByTransactionId(receiptId).map { it.copy(personName = "Ava") }
-            newAvaOwed
+            newAvaOwed.id
         }
 
         compose.waitForIdle()
@@ -127,22 +142,33 @@ class RoomEditorTest {
 
         oracle.post("editReceipt", Paise.settlement(500))
         checkMoney()
-        ledger.allocations(receiptId, beaOwedId to 1_500L)
+        assertEquals(2_500L, db.accounts().getById(1L)!!.balancePaise)
+        ledger.allocations(receiptId, beaOwedId to 1_500L, name = "Bea")
+        val beaPerson = db.people().getById(avaId)!!
+        val newAvaPerson = db.people().getByNormalizedName("ava")!!
         val beaOwed = db.owed().getById(beaOwedId)!!
         val newAvaOwed = db.owed().getById(newAvaOwedId)!!
+        assertEquals("Bea", beaPerson.name)
+        assertEquals("Ava", newAvaPerson.name)
+        assertNotEquals(beaPerson.id, newAvaPerson.id)
+        assertEquals(beaOwedId, beaOwed.id)
         assertEquals("Bea", beaOwed.personName)
         assertEquals(2_500L, beaOwed.amountPaise)
         assertEquals(1_500L, beaOwed.repaidAmountPaise)
+        assertEquals("Bea", db.transactions().getById(beaOwed.sourceTransactionId!!)!!.sharedWith)
+        assertEquals(newAvaOwedId, newAvaOwed.id)
         assertEquals("Ava", newAvaOwed.personName)
         assertEquals(2_000L, newAvaOwed.amountPaise)
         assertEquals(0L, newAvaOwed.repaidAmountPaise)
+        assertEquals("Ava", db.transactions().getById(newAvaOwed.sourceTransactionId!!)!!.sharedWith)
         assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
         reopen(db.snapshot())
     }
 
     @Test fun ir04_openSharedExpenseEditorSyncsParticipantsOnExternalRename() = roomTest {
         val ledger = ledger()
-        val dinnerOwedId = ledger.dinner()
+        val dinnerOwedId = dinner()
+        checkMoney()
         val dinnerTxId = db.owed().getById(dinnerOwedId)!!.sourceTransactionId!!
         val avaId = db.people().getByNormalizedName("ava")!!.id
         val staleDinner = ledger.tx(dinnerTxId)
@@ -179,12 +205,18 @@ class RoomEditorTest {
 
         runBlocking(Dispatchers.IO) {
             repo.renamePerson(avaId, "Bea")
+            val preRefusalSnapshot = db.snapshot()
             // Verify stale shared-expense snapshot save cannot revert renamed counterparty.
             try {
                 repo.updateTransaction(staleDinner.copy(description = "Stale Overwrite"))
                 fail("Expected stale shared expense update to be rejected")
-            } catch (_: IllegalArgumentException) {
+            } catch (e: IllegalStateException) {
+                assertEquals(
+                    "This shared expense changed since the editor opened. Refresh before saving.",
+                    e.message,
+                )
             }
+            assertSnapshotEquals("editor.staleRefusal", preRefusalSnapshot, db.snapshot())
             initialState.value = db.transactions().getById(dinnerTxId)!!
             peopleState.value = db.people().observeAll().first()
             participantsState.value = peopleState.value.map { it.name }

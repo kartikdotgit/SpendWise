@@ -335,17 +335,33 @@ class RoomSettlementWriterTest {
         val owed = dinner()
         val personId = db.people().getByNormalizedName("ava")!!.id
         val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1)
-        val receiptId = race(bankAfterFirst = 5_000, first = { confirmSettlement(command).cashTransactionId!! }) {
+        var createdAllocId = 0L
+        var createdAllocSyncId = ""
+        val receiptId = race(bankAfterFirst = 5_000, first = {
+            val id = confirmSettlement(command).cashTransactionId!!
+            val created = db.settlementAllocations().getByTransactionId(id).single()
+            createdAllocId = created.id
+            createdAllocSyncId = created.syncId
+            id
+        }) {
             renamePerson(personId, "Bea")
         }
         oracle.post("receipt", Paise.settlement(1_000))
         l.mark("concurrent settlement then rename")
         checkMoney()
-        l.allocations(receiptId, owed to 1_000L)
+        l.allocations(receiptId, owed to 1_000L, name = "Bea")
+        val updatedOwed = db.owed().getById(owed)!!
+        val updatedAlloc = db.settlementAllocations().getByTransactionId(receiptId).single()
+        assertEquals(owed, updatedOwed.id)
+        assertEquals(createdAllocId, updatedAlloc.id)
+        assertEquals(createdAllocSyncId, updatedAlloc.syncId)
+        assertEquals(owed, updatedAlloc.owedId)
+        assertEquals(0L, db.scalar("SELECT count(*) FROM settlement_allocations WHERE deletedAt IS NOT NULL"))
         assertEquals("Bea", db.people().getById(personId)!!.name)
-        assertEquals("Bea", db.owed().getById(owed)!!.personName)
-        assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
+        assertEquals("Bea", updatedOwed.personName)
+        assertEquals("Bea", updatedAlloc.personName)
         assertEquals("Bea", db.transactions().getById(1L)!!.sharedWith)
+        assertNull(db.people().observeAll().first().firstOrNull { it.normalizedName == "ava" })
     }
 
     @Test fun ir04_concurrentRenameThenReceiptEditResolvesBea() = roomTest {
@@ -355,6 +371,8 @@ class RoomSettlementWriterTest {
             SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1)
         ).cashTransactionId!!
         oracle.post("receipt", Paise.settlement(1_000))
+        val initialAlloc = db.settlementAllocations().getByTransactionId(receiptId).single()
+        assertEquals(owed, initialAlloc.owedId)
         val personId = db.people().getByNormalizedName("ava")!!.id
         val staleReceiptTx = l.tx(receiptId)
         raceRename(personId, "Bea") {
@@ -363,10 +381,18 @@ class RoomSettlementWriterTest {
         oracle.post("edit", Paise.settlement(500))
         l.mark("concurrent rename then stale receipt edit")
         checkMoney()
-        l.allocations(receiptId, owed to 1_500L)
-        assertEquals(2_500L, db.owed().getById(owed)!!.amountPaise)
-        assertEquals("Bea", db.owed().getById(owed)!!.personName)
-        assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
+        l.allocations(receiptId, owed to 1_500L, name = "Bea")
+        val updatedOwed = db.owed().getById(owed)!!
+        val updatedAlloc = db.settlementAllocations().getByTransactionId(receiptId).single()
+        assertEquals(owed, updatedOwed.id)
+        assertEquals(2_500L, updatedOwed.amountPaise)
+        assertEquals(1_500L, updatedOwed.repaidAmountPaise)
+        assertEquals("Bea", updatedOwed.personName)
+        assertEquals(owed, updatedAlloc.owedId)
+        assertEquals(receiptId, updatedAlloc.settlementTransactionId)
+        assertEquals("Bea", updatedAlloc.personName)
+        assertEquals("Bea", db.people().getById(personId)!!.name)
+        assertEquals("Bea", db.transactions().getById(1L)!!.sharedWith)
         assertNull(db.people().observeAll().first().firstOrNull { it.normalizedName == "ava" })
     }
 

@@ -729,6 +729,7 @@ class RoomRollbackTest {
 
                     val abortActive = AtomicBoolean(true)
                     val cancelActive = AtomicBoolean(false)
+                    var expectedCancelReaderSnapshot = before
                     val reachedAllocations = CountDownLatch(1)
                     val releaseAbort = CountDownLatch(1)
                     onWrite { table ->
@@ -744,7 +745,7 @@ class RoomRollbackTest {
                         if (cancelActive.get() && table == SyncTables.PEOPLE) {
                             check(db.openHelper.writableDatabase.inTransaction())
                             assertEquals("Bea", db.textScalar("SELECT name FROM people WHERE id=$personId"))
-                            assertEquals(before, reader.snapshot())
+                            assertSnapshotEquals("cancel.barrier.reader", expectedCancelReaderSnapshot, reader.snapshot())
                             throw CancellationException("TEST03 direct rename cancel after people")
                         }
                     }
@@ -756,7 +757,7 @@ class RoomRollbackTest {
                         }
                     }
                     check(reachedAllocations.await(15, TimeUnit.SECONDS)) { "Did not reach SETTLEMENT_ALLOCATIONS boundary" }
-                    assertEquals(before, reader.snapshot())
+                    assertSnapshotEquals("abort.barrier.reader", before, reader.snapshot())
                     assertEquals("Ava", reader.people().observeAll().first().single { it.id == personId }.name)
                     assertEquals("Ava", reader.owed().observeAll().first().single { it.id == owed }.personName)
                     assertEquals("Ava", reader.settlementAllocations().observeAll().first().single().personName)
@@ -773,26 +774,43 @@ class RoomRollbackTest {
                     abortActive.set(false)
                     SyncCoordinatorProvider.reset()
 
-                    assertEquals(before, reader.snapshot())
-                    assertEquals(before, db.snapshot())
+                    assertSnapshotEquals("abort.post.reader", before, reader.snapshot())
+                    assertSnapshotEquals("abort.post.db", before, db.snapshot())
+                    assertEquals(0, db.syncQueries().observePendingCount().first())
                     assertTrue(dbPeopleEmissions.all { it == "Ava" })
                     assertTrue(dbOwedEmissions.all { it == "Ava" })
                     assertTrue(dbAllocationEmissions.all { it == "Ava" })
                     assertTrue(dbTxnEmissions.all { it == "Ava" })
                     assertTrue(dbPendingEmissions.all { it == 0 })
                     assertTrue("Observer saw uncommitted state after rename abort: $violations", violations.isEmpty())
+
+                    val preAbortSyncMeta = reader.syncMetadata().getAll().associateBy { it.tableName }
                     assertTrue(SyncEngine(reader, transport, env).syncNow() is SyncOutcome.Success)
                     assertTrue("Sync published uncommitted rename rows after abort: $pushed", pushed.isEmpty())
+                    val postAbortSyncMeta = reader.syncMetadata().getAll().associateBy { it.tableName }
+                    assertCleanSyncMetadataDelta(
+                        label = "abort.postsync",
+                        preMeta = preAbortSyncMeta,
+                        postMeta = postAbortSyncMeta,
+                        expectGlobalCreated = true,
+                    )
+                    assertSnapshotEquals(
+                        "abort.postsync.reader",
+                        before,
+                        reader.snapshot(),
+                        excludedTables = setOf("sync_metadata"),
+                    )
+                    assertSnapshotEquals(
+                        "abort.postsync.db",
+                        before,
+                        db.snapshot(),
+                        excludedTables = setOf("sync_metadata"),
+                    )
 
+                    val preCancelSnapshot = db.snapshot()
+                    assertSnapshotEquals("cancel.pre.reader", preCancelSnapshot, reader.snapshot())
+                    expectedCancelReaderSnapshot = preCancelSnapshot
                     cancelActive.set(true)
-                    onWrite { table ->
-                        if (cancelActive.get() && table == SyncTables.PEOPLE) {
-                            check(db.openHelper.writableDatabase.inTransaction())
-                            assertEquals("Bea", db.textScalar("SELECT name FROM people WHERE id=$personId"))
-                            assertEquals(before, reader.snapshot())
-                            throw CancellationException("TEST03 direct rename cancel after people")
-                        }
-                    }
                     try {
                         repo.renamePerson(personId, "Bea")
                         fail("Expected CancellationException at PEOPLE boundary")
@@ -801,11 +819,45 @@ class RoomRollbackTest {
                     cancelActive.set(false)
                     SyncCoordinatorProvider.reset()
 
-                    assertEquals(before, reader.snapshot())
-                    assertEquals(before, db.snapshot())
+                    assertSnapshotEquals("cancel.post.reader", preCancelSnapshot, reader.snapshot())
+                    assertSnapshotEquals("cancel.post.db", preCancelSnapshot, db.snapshot())
+                    assertTrue(reader.syncQueries().getDirtyPeople().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtyOwed().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtySettlementAllocations().isEmpty())
+                    assertTrue(reader.syncQueries().getDirtyTransactions().isEmpty())
+                    assertEquals(0, reader.syncQueries().observePendingCount().first())
+                    assertEquals(0, db.syncQueries().observePendingCount().first())
                     assertTrue("Observer saw uncommitted state after rename cancel: $violations", violations.isEmpty())
+
+                    val preCancelSyncMeta = reader.syncMetadata().getAll().associateBy { it.tableName }
                     assertTrue(SyncEngine(reader, transport, env).syncNow() is SyncOutcome.Success)
                     assertTrue("Sync published uncommitted rename rows after cancel: $pushed", pushed.isEmpty())
+                    val postCancelSyncMeta = reader.syncMetadata().getAll().associateBy { it.tableName }
+                    assertCleanSyncMetadataDelta(
+                        label = "cancel.postsync",
+                        preMeta = preCancelSyncMeta,
+                        postMeta = postCancelSyncMeta,
+                        expectGlobalCreated = false,
+                    )
+                    assertSnapshotEquals(
+                        "cancel.postsync.reader",
+                        preCancelSnapshot,
+                        reader.snapshot(),
+                        excludedTables = setOf("sync_metadata"),
+                    )
+                    assertSnapshotEquals(
+                        "cancel.postsync.db",
+                        preCancelSnapshot,
+                        db.snapshot(),
+                        excludedTables = setOf("sync_metadata"),
+                    )
+                    val postCancelSnapshot = db.snapshot()
+                    val freshHandle = open()
+                    try {
+                        assertSnapshotEquals("cancel.restart.handle", postCancelSnapshot, freshHandle.snapshot())
+                    } finally {
+                        freshHandle.close()
+                    }
 
                     allowCommit.set(true)
                     repo.renamePerson(personId, "Bea")
@@ -845,9 +897,30 @@ class RoomRollbackTest {
         repo.updateTransaction(db.transactions().getById(receiptId)!!.copy(amountPaise = 1_500L))
         oracle.post("editReceipt", Paise.settlement(500))
         checkMoney()
-        ledger().allocations(receiptId, owed to 1_500L)
+        ledger().allocations(receiptId, owed to 1_500L, name = "Bea")
         assertEquals("Bea", db.settlementAllocations().getByTransactionId(receiptId).single().personName)
         reopen(db.snapshot())
+    }
+
+    private fun assertCleanSyncMetadataDelta(
+        label: String,
+        preMeta: Map<String, SyncMetadataEntity>,
+        postMeta: Map<String, SyncMetadataEntity>,
+        expectGlobalCreated: Boolean,
+    ) {
+        if (expectGlobalCreated) {
+            assertNull("$label: __global__ already existed before sync", preMeta["__global__"])
+        } else {
+            assertNotNull("$label: __global__ missing before sync", preMeta["__global__"])
+        }
+        assertEquals(preMeta.keys + "__global__", postMeta.keys)
+        for (table in SyncOrder.TABLES) {
+            assertEquals("$label: sync_metadata mutated for table $table", preMeta[table], postMeta[table])
+        }
+        val global = requireNotNull(postMeta["__global__"]) { "$label: missing __global__ after sync" }
+        assertTrue("$label: __global__ timestamp not set", (global.lastSyncedAtEpochMs ?: 0L) > 0L)
+        assertEquals(0L, global.lastServerUpdatedAt)
+        assertNull("$label: unexpected __global__ error=${global.lastError}", global.lastError)
     }
 
     private suspend fun RoomLab.markGraphSynced(serverTs: Long) = db.withTransaction {

@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 
 internal fun report(value: String) {
     Log.i("SpendWiseTEST03", value)
@@ -134,11 +135,11 @@ internal class RoomLab(private val name: String) : AutoCloseable {
     }
 
     fun reopen(expected: Snapshot) {
-        assertEquals(expected, db.snapshot())
+        assertSnapshotEquals("reopen.pre", expected, db.snapshot())
         close()
         check(context.getDatabasePath(name).isFile)
         db = open()
-        assertEquals(expected, db.snapshot())
+        assertSnapshotEquals("reopen.post", expected, db.snapshot())
         report("reopened ${expected.digest()}")
     }
 }
@@ -148,6 +149,74 @@ internal class RoomLab(private val name: String) : AutoCloseable {
 internal data class Snapshot(val tables: Map<String, String>) {
     fun digest() = MessageDigest.getInstance("SHA-256").digest(tables.toString().toByteArray())
         .joinToString("") { "%02x".format(it) }
+}
+
+internal data class SnapshotDiff(
+    val table: String,
+    val rowIndex: Int,
+    val field: String,
+    val expectedDigest: String,
+    val actualDigest: String,
+)
+
+internal fun findFirstSnapshotDifference(
+    expected: Snapshot,
+    actual: Snapshot,
+    excludedTables: Set<String> = emptySet(),
+): SnapshotDiff? {
+    val expDigest = expected.digest()
+    val actDigest = actual.digest()
+    val allTables = (expected.tables.keys + actual.tables.keys - excludedTables).sorted()
+    for (table in allTables) {
+        val expRaw = expected.tables[table]
+            ?: return SnapshotDiff(table, -1, "<missing_expected_table>", expDigest, actDigest)
+        val actRaw = actual.tables[table]
+            ?: return SnapshotDiff(table, -1, "<missing_actual_table>", expDigest, actDigest)
+        if (expRaw == actRaw) continue
+        val expRows = JSONArray(expRaw)
+        val actRows = JSONArray(actRaw)
+        val cols = expRows.getJSONArray(0)
+        val maxRows = maxOf(expRows.length(), actRows.length())
+        for (r in 1 until maxRows) {
+            if (r >= expRows.length()) {
+                return SnapshotDiff(table, r - 1, "<added_row>", expDigest, actDigest)
+            }
+            if (r >= actRows.length()) {
+                return SnapshotDiff(table, r - 1, "<removed_row>", expDigest, actDigest)
+            }
+            val expRow = expRows.getJSONArray(r)
+            val actRow = actRows.getJSONArray(r)
+            for (c in 0 until cols.length()) {
+                val tIdx = 2 * c
+                val vIdx = tIdx + 1
+                if (tIdx + 1 >= expRow.length() || tIdx + 1 >= actRow.length()) {
+                    return SnapshotDiff(table, r - 1, cols.optString(c, "col[$c]"), expDigest, actDigest)
+                }
+                if (expRow.getInt(tIdx) != actRow.getInt(tIdx) ||
+                    expRow.optString(vIdx) != actRow.optString(vIdx)
+                ) {
+                    return SnapshotDiff(table, r - 1, cols.optString(c, "col[$c]"), expDigest, actDigest)
+                }
+            }
+            return SnapshotDiff(table, r - 1, "<row_shape_mismatch>", expDigest, actDigest)
+        }
+        return SnapshotDiff(table, -1, "<table_header_mismatch>", expDigest, actDigest)
+    }
+    return null
+}
+
+internal fun assertSnapshotEquals(
+    label: String,
+    expected: Snapshot,
+    actual: Snapshot,
+    excludedTables: Set<String> = emptySet(),
+) {
+    val diff = findFirstSnapshotDifference(expected, actual, excludedTables) ?: return
+    val message =
+        "$label mismatch: table=${diff.table} row=${diff.rowIndex} field=${diff.field} " +
+            "expectedDigest=${diff.expectedDigest} actualDigest=${diff.actualDigest}"
+    report(message)
+    fail(message)
 }
 
 internal fun SpendTrackDatabase.snapshot(): Snapshot {
