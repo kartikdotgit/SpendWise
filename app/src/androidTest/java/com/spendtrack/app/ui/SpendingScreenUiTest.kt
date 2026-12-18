@@ -2,6 +2,7 @@ package com.spendtrack.app.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import kotlin.math.abs
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
@@ -888,5 +890,133 @@ class SpendingScreenUiTest {
         compose.onNodeWithTag("FilterScope_INCOME").performScrollTo().performClick()
         compose.onNodeWithTag("SpendingFiltersApply").performClick()
         compose.onNodeWithText("Total Income").assertIsDisplayed()
+    }
+
+    @Test
+    fun categoryBreakdownHeader_hidesPeriodSubtitle_preservesPeriodSelectorDonutBadgeAndAlignment() {
+        val decToday = LocalDate.of(2026, 12, 18)
+        val decEpoch = decToday.toEpochDay()
+        val decTransactions = listOf(
+            TransactionEntity(
+                id = 501L,
+                dateEpochDay = decEpoch,
+                description = "Groceries",
+                amountPaise = 148_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            ),
+            TransactionEntity(
+                id = 502L,
+                dateEpochDay = decEpoch - 1L,
+                description = "Metro Card",
+                amountPaise = 50_000L,
+                categoryId = 2L,
+                accountId = 2L,
+                type = TransactionType.EXPENSE,
+            ),
+            TransactionEntity(
+                id = 503L,
+                dateEpochDay = decEpoch - 2L,
+                description = "December Salary",
+                amountPaise = 5_000_000L,
+                categoryId = 3L,
+                accountId = 1L,
+                type = TransactionType.INCOME,
+                recordAsIncome = true,
+            ),
+        )
+        var darkTheme by mutableStateOf(true)
+        var trueBlack by mutableStateOf(true)
+        var fontScale by mutableStateOf(1.0f)
+        var viewportWidth by mutableStateOf(396.dp)
+
+        compose.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = fontScale),
+            ) {
+                Box(modifier = Modifier.requiredWidth(viewportWidth).fillMaxSize()) {
+                    TestSpendingHost(
+                        txList = decTransactions,
+                        initialPeriod = SpendingPeriodFilter.default(),
+                        darkTheme = darkTheme,
+                        trueBlack = trueBlack,
+                        todayOverride = decToday,
+                    )
+                }
+            }
+        }
+
+        // Main period selector remains above the chart and period badge remains inside donut center
+        compose.onAllNodesWithText("December 2026", useUnmergedTree = true).assertCountEquals(1)
+        compose.onNode(
+            hasTestTag("SpendingPeriodTrigger") and hasText("December 2026"),
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("Dec 2026") and hasAnyAncestor(hasTestTag("DonutCenterReadout")),
+        ).assertIsDisplayed()
+        compose.onNodeWithText("Total Expense").assertIsDisplayed()
+
+        // Subtitle beneath Category Breakdown heading and its extra vertical space are removed
+        compose.onNodeWithTag("BreakdownHeaderSubtitle", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(
+            hasAnyAncestor(hasTestTag("BreakdownHeaderMeta")) and hasText("December 2026"),
+            useUnmergedTree = true,
+        ).assertDoesNotExist()
+        compose.onNodeWithTag("BreakdownHeaderMeta", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Category Breakdown").assertIsDisplayed()
+
+        // Expense/Income toggle stays aligned on the right and vertically centered with Category Breakdown
+        val triggerBounds = compose.onNodeWithTag("SpendingPeriodTrigger").getUnclippedBoundsInRoot()
+        val metaBounds = compose.onNodeWithTag("BreakdownHeaderMeta", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val trackBounds = compose.onNodeWithTag("FlowChipTrack", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val donutBounds = compose.onNodeWithTag("CategoryDonutChart").getUnclippedBoundsInRoot()
+        assertTrue("Expected horizontal toggle right of heading: meta=$metaBounds track=$trackBounds", metaBounds.right <= trackBounds.left)
+        val metaMidY = (metaBounds.top + metaBounds.bottom).value / 2f
+        val trackMidY = (trackBounds.top + trackBounds.bottom).value / 2f
+        assertTrue("Expected vertical alignment between heading and toggle: metaMid=$metaMidY trackMid=$trackMidY", abs(metaMidY - trackMidY) <= 4f)
+        assertTrue("Expected trimmed gap below period selector (${trackBounds.top - triggerBounds.bottom})", (trackBounds.top - triggerBounds.bottom) <= 16.dp)
+        assertTrue("Expected trimmed gap above donut (${donutBounds.top - trackBounds.bottom})", (donutBounds.top - trackBounds.bottom) <= 12.dp)
+
+        UiCaptureSupport.captureIfRequested(compose, "p37_spending_oled_default")
+
+        // Income switch still updates chart calculations & filtering cleanly
+        compose.onNodeWithTag("FlowChip_INCOME").performClick()
+        compose.onNodeWithText("Total Income").assertIsDisplayed()
+        compose.onNodeWithText("₹50,000.00").assertIsDisplayed()
+        compose.onNodeWithTag("FlowChip_EXPENSES").performClick()
+        compose.onNodeWithText("Total Expense").assertIsDisplayed()
+        compose.onNodeWithText("₹1,980.00").assertIsDisplayed()
+
+        // Narrow 360dp viewport falls back cleanly to 2-row left-aligned toggle with compact vertical rhythm
+        compose.runOnIdle { viewportWidth = 360.dp }
+        val narrowMeta = compose.onNodeWithTag("BreakdownHeaderMeta", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val narrowTrack = compose.onNodeWithTag("FlowChipTrack", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val narrowDonut = compose.onNodeWithTag("CategoryDonutChart").getUnclippedBoundsInRoot()
+        assertTrue("Expected narrow 2-row alignment: meta=$narrowMeta track=$narrowTrack", narrowTrack.top >= narrowMeta.bottom)
+        assertTrue("Expected left-aligned stacked toggle", abs((narrowTrack.left - narrowMeta.left).value) <= 2f)
+        assertTrue("Expected compact stacked gap (${narrowTrack.top - narrowMeta.bottom})", (narrowTrack.top - narrowMeta.bottom) <= 12.dp)
+        assertTrue("Expected trimmed gap above donut (${narrowDonut.top - narrowTrack.bottom})", (narrowDonut.top - narrowTrack.bottom) <= 12.dp)
+
+        compose.runOnIdle {
+            viewportWidth = 396.dp
+            darkTheme = false
+            trueBlack = false
+        }
+        UiCaptureSupport.captureIfRequested(compose, "p37_spending_light_default")
+
+        compose.runOnIdle {
+            viewportWidth = 360.dp
+            darkTheme = true
+            trueBlack = true
+            fontScale = 2.0f
+        }
+        compose.onNodeWithTag("BreakdownHeaderSubtitle", useUnmergedTree = true).assertDoesNotExist()
+        compose.onAllNodesWithText("December 2026", useUnmergedTree = true).assertCountEquals(1)
+        compose.onNode(
+            hasText("Dec 2026") and hasAnyAncestor(hasTestTag("DonutCenterReadout")),
+        ).assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_spending_200pct")
     }
 }

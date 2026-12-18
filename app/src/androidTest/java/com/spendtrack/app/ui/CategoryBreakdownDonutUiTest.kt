@@ -31,6 +31,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.ui.animation.LocalReducedMotion
+import com.spendtrack.app.ui.charts.AnalyticsScreen
 import com.spendtrack.app.ui.charts.SpendingAnalyticsCard
 import com.spendtrack.app.ui.theme.SpendTrackTheme
 import java.time.LocalDate
@@ -312,5 +313,31 @@ class CategoryBreakdownDonutUiTest {
         assertFits("₹23,516.48")
         compose.onNodeWithTag("FlowChip_EXPENSES").performClick()
         assertFits("Total Expense")
+    }
+
+    @Test
+    fun standaloneAnalyticsScreen_preservesCategoryBreakdownSubtitle() {
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = false) {
+                    AnalyticsScreen(
+                        transactions = sampleTransactions(),
+                        categories = sampleCategories(),
+                        bottomContentPadding = 24.dp,
+                        amountsHiddenOverride = false,
+                        onSettings = {},
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Analytics").assertIsDisplayed()
+        compose.onNodeWithText("Categories").performClick()
+        compose.onNodeWithTag("BreakdownHeaderSubtitle", useUnmergedTree = true).assertIsDisplayed()
+        assertFits("Category Breakdown")
+        compose.onNodeWithText("Week").assertIsDisplayed()
+        compose.onNodeWithText("Month").assertIsDisplayed()
+        compose.onNodeWithText("Year").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_analytics_categories_dark")
     }
 }

@@ -330,6 +330,7 @@ data class ExternalCategoryDonutConfig(
     val hasRoundOffs: Boolean = false,
     val includeRoundOffs: Boolean = true,
     val onIncludeRoundOffsChange: (Boolean) -> Unit = {},
+    val showHeaderSubtitle: Boolean = true,
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -455,6 +456,7 @@ fun SpendingAnalyticsCard(
     val selectedCategoryId = externalDonutConfig?.selectedCategoryId ?: internalSelectedCategoryId
     val hasRoundOffs = externalDonutConfig?.hasRoundOffs ?: hasInternalRoundOffs
     val activeIncludeRoundOffs = externalDonutConfig?.includeRoundOffs ?: includeRoundOffs
+    val showHeaderSubtitle = externalDonutConfig?.showHeaderSubtitle ?: true
 
     val activeHeaderTitle = when {
         externalDonutConfig != null -> externalDonutConfig.headerTitle
@@ -490,7 +492,13 @@ fun SpendingAnalyticsCard(
             } else {
                 Modifier.padding(20.dp)
             },
-            verticalArrangement = Arrangement.spacedBy(if (mode == SpendingChartMode.CATEGORIES) 12.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(
+                when {
+                    mode != SpendingChartMode.CATEGORIES -> 14.dp
+                    showHeaderSubtitle -> 12.dp
+                    else -> 2.dp
+                },
+            ),
         ) {
             val modeDensity = LocalDensity.current
             // 1. Primary Mode Switcher (Expenses | Categories) - M3 Expressive Connected Button Group
@@ -874,6 +882,7 @@ fun SpendingAnalyticsCard(
                                 palette = palette,
                                 isDark = isDark,
                                 isTrueBlackOled = isTrueBlackOled,
+                                showHeaderSubtitle = showHeaderSubtitle,
                                 reducedMotion = reducedMotion,
                                 amountsHidden = amountsHidden,
                             )
@@ -1148,7 +1157,7 @@ private fun CompactFlowChips(
 @Composable
 private fun ResponsiveCategoryBreakdownHeader(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     splitSide: CategorySplitSide,
     onSplitSideChange: (CategorySplitSide) -> Unit,
     isDark: Boolean,
@@ -1164,29 +1173,46 @@ private fun ResponsiveCategoryBreakdownHeader(
     val subtitleStyle = MaterialTheme.typography.labelSmall.copy(
         color = colors.onSurfaceVariant,
     )
+    val hasSubtitle = !subtitle.isNullOrBlank()
 
-    val metaWidthPx = remember(title, subtitle, titleStyle, subtitleStyle, textMeasurer, density) {
-        maxOf(
-            textMeasurer.measure(title, style = titleStyle, softWrap = false, maxLines = 1).size.width,
-            textMeasurer.measure(subtitle, style = subtitleStyle, softWrap = false, maxLines = 1).size.width,
-        )
+    val metaWidthPx = remember(title, subtitle, hasSubtitle, titleStyle, subtitleStyle, textMeasurer, density) {
+        val titleWidth = textMeasurer.measure(title, style = titleStyle, softWrap = false, maxLines = 1).size.width
+        if (hasSubtitle) {
+            maxOf(
+                titleWidth,
+                textMeasurer.measure(subtitle.orEmpty(), style = subtitleStyle, softWrap = false, maxLines = 1).size.width,
+            )
+        } else {
+            titleWidth
+        }
     }
 
     Layout(
         modifier = Modifier.fillMaxWidth(),
         content = {
-            Column(
-                modifier = Modifier.testTag("BreakdownHeaderMeta"),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+            if (hasSubtitle) {
+                Column(
+                    modifier = Modifier.testTag("BreakdownHeaderMeta"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = titleStyle,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = subtitle.orEmpty(),
+                        style = subtitleStyle,
+                        modifier = Modifier.testTag("BreakdownHeaderSubtitle"),
+                    )
+                }
+            } else {
                 Text(
                     text = title,
                     style = titleStyle,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = subtitle,
-                    style = subtitleStyle,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("BreakdownHeaderMeta"),
                 )
             }
             CompactFlowChips(
@@ -1251,6 +1277,7 @@ private fun CategoryBreakdownDonutSection(
     palette: List<Color>,
     isDark: Boolean,
     isTrueBlackOled: Boolean,
+    showHeaderSubtitle: Boolean = true,
     reducedMotion: Boolean = rememberReducedMotionEnabled(),
     amountsHidden: Boolean = false,
 ) {
@@ -1260,10 +1287,10 @@ private fun CategoryBreakdownDonutSection(
     val selectedItem = selectedCategoryId?.let { id -> splits.find { it.categoryId == id } }
     val selectedColor = selectedItem?.let { resolveCategoryColor(it.colorIndex, it.colorHex, palette) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (showHeaderSubtitle) 8.dp else 0.dp)) {
         ResponsiveCategoryBreakdownHeader(
             title = "Category Breakdown",
-            subtitle = scopeLabel,
+            subtitle = if (showHeaderSubtitle) scopeLabel else null,
             splitSide = splitSide,
             onSplitSideChange = onSplitSideChange,
             isDark = isDark,
@@ -1273,7 +1300,7 @@ private fun CategoryBreakdownDonutSection(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
+                .padding(top = if (showHeaderSubtitle) 2.dp else 0.dp, bottom = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             val fontScale = density.fontScale

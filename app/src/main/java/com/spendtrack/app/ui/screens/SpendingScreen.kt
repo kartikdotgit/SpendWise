@@ -731,6 +731,7 @@ internal fun Spending(
                     hasRoundOffs = presentation.hasRoundOffs,
                     includeRoundOffs = activeIncludeRoundOffs,
                     onIncludeRoundOffsChange = { applyIncludeRoundOffs(it) },
+                    showHeaderSubtitle = false,
                 ),
             )
         }
