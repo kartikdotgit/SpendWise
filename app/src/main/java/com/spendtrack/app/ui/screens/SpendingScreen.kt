@@ -331,6 +331,7 @@ internal fun Spending(
         accounts,
         isLoading,
         today,
+        amountsHidden,
     ) {
         SpendingDerivationKey(
             filterState = unifiedState,
@@ -339,6 +340,7 @@ internal fun Spending(
             accounts = accounts,
             isLoading = isLoading,
             today = today,
+            amountsHidden = amountsHidden,
         )
     }
     val derivedResultState = if (transactions.size <= 1_500) {
@@ -350,6 +352,7 @@ internal fun Spending(
                 accounts = accounts,
                 isLoading = isLoading,
                 today = today,
+                amountsHidden = amountsHidden,
             )
         }
     } else {
@@ -361,6 +364,7 @@ internal fun Spending(
                 accounts = accounts,
                 isLoading = isLoading,
                 today = today,
+                amountsHidden = amountsHidden,
             )
         }
         val asyncDerived by produceState(
@@ -376,6 +380,7 @@ internal fun Spending(
                         accounts = accounts,
                         isLoading = isLoading,
                         today = today,
+                        amountsHidden = amountsHidden,
                         isActive = { isActive },
                     )
                 }
@@ -486,6 +491,7 @@ internal fun Spending(
             matchingTransactionCount = presentation.summaryCount,
             expenseScopeCount = presentation.expenseScopeCount,
             hasRoundOffs = presentation.hasRoundOffs,
+            amountsHidden = amountsHidden,
             onSelectKindMode = { applyKindMode(it) },
             onToggleAccount = { accId ->
                 val next = if (accId in activeAccountIds) activeAccountIds - accId else activeAccountIds + accId
@@ -648,6 +654,7 @@ internal fun Spending(
                 SpendingActiveFilterChipsRow(
                     chips = presentation.activeChips,
                     showClearAll = presentation.showClearAllChip,
+                    amountsHidden = amountsHidden,
                     onRemoveChip = { chip ->
                         when (chip) {
                             is SpendingActiveChip.CategoryChip -> onCategoryFilterChange(null)
@@ -908,6 +915,7 @@ private data class SpendingDerivationKey(
     val accounts: List<AccountEntity>,
     val isLoading: Boolean,
     val today: LocalDate,
+    val amountsHidden: Boolean,
 )
 
 /**

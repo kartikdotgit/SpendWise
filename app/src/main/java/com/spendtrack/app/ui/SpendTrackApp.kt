@@ -127,6 +127,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.activity.compose.BackHandler
 import android.net.Uri
 import com.spendtrack.app.data.local.*
+import com.spendtrack.app.domain.formatMaskedTransactionTitle
 import com.spendtrack.app.data.repository.LegacySettlementFallbackResolver
 import com.spendtrack.app.ui.transactions.AddTransactionScreen
 import com.spendtrack.app.ui.fd.FixedDepositsScreen
@@ -2084,13 +2085,12 @@ fun TransactionCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val title = if (isTransfer && transaction.description.isNotBlank()) {
-                        transaction.description
-                    } else if (isTransfer) {
-                        "Transfer"
-                    } else {
-                        transaction.description.ifBlank { "Transaction" }
-                    }
+                    val title = formatMaskedTransactionTitle(
+                        transaction = transaction,
+                        amountsHidden = amountsHidden,
+                        linkedPersonName = linkedSettlementPersonName,
+                        fallback = if (isTransfer) "Transfer" else "Transaction",
+                    )
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
@@ -2135,7 +2135,15 @@ fun TransactionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val metadata = if (transaction.description.isNotBlank()) "$dateText · ${transaction.description}" else dateText
+                    val maskedDesc = if (transaction.description.isNotBlank()) {
+                        formatMaskedTransactionTitle(
+                            transaction = transaction,
+                            amountsHidden = amountsHidden,
+                            linkedPersonName = linkedSettlementPersonName,
+                            fallback = "",
+                        )
+                    } else ""
+                    val metadata = if (maskedDesc.isNotBlank()) "$dateText · $maskedDesc" else dateText
                     Text(
                         text = metadata,
                         style = MaterialTheme.typography.bodySmall,

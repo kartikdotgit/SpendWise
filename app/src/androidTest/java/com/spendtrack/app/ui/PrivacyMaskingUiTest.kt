@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -28,12 +30,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.BudgetEntity
 import com.spendtrack.app.data.local.CategoryEntity
@@ -45,10 +50,21 @@ import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurrenceFrequency
 import com.spendtrack.app.data.local.RecurringTransactionEntity
+import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.data.repository.SettlementLedgerManager
+import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
 import com.spendtrack.app.domain.PersonalLedgerCalculator
+import com.spendtrack.app.importer.detector.StatementFormat
+import com.spendtrack.app.importer.model.Direction
+import com.spendtrack.app.importer.model.ImportBatch
+import com.spendtrack.app.importer.model.ImporterTransactionType
+import com.spendtrack.app.importer.model.NormalizedTransaction
+import com.spendtrack.app.importer.model.StatementFileEntry
+import com.spendtrack.app.importer.ui.ReviewFilter
+import com.spendtrack.app.importer.ui.ReviewStage
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.charts.AnalyticsScreen
 import com.spendtrack.app.ui.dashboard.DashboardUiState
@@ -63,6 +79,13 @@ import com.spendtrack.app.ui.screens.AccountsScreen
 import com.spendtrack.app.ui.screens.BudgetsScreen
 import com.spendtrack.app.ui.screens.CardPaymentScreen
 import com.spendtrack.app.ui.screens.Dashboard
+import com.spendtrack.app.ui.screens.PersonLedgerDetailScreen
+import com.spendtrack.app.ui.screens.Spending
+import com.spendtrack.app.ui.spending.SpendingPeriodFilter
+import com.spendtrack.app.ui.spending.TransactionAmountRange
+import com.spendtrack.app.ui.spending.TransactionDateFilter
+import com.spendtrack.app.ui.spending.TransactionDeleteConfirmationDialog
+import com.spendtrack.app.ui.spending.TransactionKindFilter
 import com.spendtrack.app.ui.screens.LoansOwed
 import com.spendtrack.app.ui.screens.PersonLedgerDetailScreen
 import com.spendtrack.app.ui.screens.SharedExpensesPeopleScreen
@@ -698,5 +721,445 @@ class PrivacyMaskingUiTest {
         assertNoUnmaskedCurrencyMatches("8,765.43")
         compose.runOnIdle { hiddenState = false }
         compose.onNodeWithText("−₹8,765.43").assertIsDisplayed()
+    }
+
+    @Test
+    fun settlementRoundoffAndWriteoff_maskHistorySearchViewerDeleteAndRestore_inBothDirections() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = UserProfilePreferences.isAmountsHidden(context)
+        UserProfilePreferences.setAmountsHidden(context, true)
+        try {
+            val today = LocalDate.now().toEpochDay()
+            val accounts = listOf(AccountEntity(id = 1L, name = "Salary Bank", balancePaise = 90_000_00L))
+            val roundOffCategory = CategoryEntity(
+                id = 99L,
+                name = SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME,
+                isSystemCategory = true,
+            )
+            val underpayDesc = SettlementLedgerManager.buildRoundOffNoteWithPayment(4_000L, 3_700L, "Ava", 300L)
+            val overpayDesc = SettlementLedgerManager.buildRoundOffNoteWithPayment(2_000L, 2_550L, "Ava", 550L)
+            val writeOffDesc = SettlementLedgerManager.buildZeroCashWriteOffNote(500L, "Ava")
+
+            val underpayCash = TransactionEntity(
+                id = 101L,
+                accountId = 1L,
+                categoryId = 0L,
+                type = TransactionType.INCOME,
+                amountPaise = 3_700L,
+                dateEpochDay = today,
+                description = "Settlement from Ava",
+                isExcludedFromCalculations = true,
+                settlementGroupId = "grp-under",
+                originalPendingPaise = 4_000L,
+                actualSettledPaise = 3_700L,
+            )
+            val underpayRoundOff = TransactionEntity(
+                id = 102L,
+                accountId = 0L,
+                categoryId = 99L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 300L,
+                dateEpochDay = today,
+                description = underpayDesc,
+                isSettlementRoundoff = true,
+                affectsWalletBalance = false,
+                settlementGroupId = "grp-under",
+                originalPendingPaise = 4_000L,
+                actualSettledPaise = 3_700L,
+            )
+            val overpayCash = TransactionEntity(
+                id = 103L,
+                accountId = 1L,
+                categoryId = 0L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 2_550L,
+                dateEpochDay = today,
+                description = "Settlement to Ava",
+                isExcludedFromCalculations = true,
+                settlementGroupId = "grp-over",
+                originalPendingPaise = 2_000L,
+                actualSettledPaise = 2_550L,
+            )
+            val overpayRoundOff = TransactionEntity(
+                id = 104L,
+                accountId = 0L,
+                categoryId = 99L,
+                type = TransactionType.INCOME,
+                amountPaise = 550L,
+                dateEpochDay = today,
+                description = overpayDesc,
+                isSettlementRoundoff = true,
+                affectsWalletBalance = false,
+                settlementGroupId = "grp-over",
+                originalPendingPaise = 2_000L,
+                actualSettledPaise = 2_550L,
+            )
+            val writeOffTx = TransactionEntity(
+                id = 105L,
+                accountId = 0L,
+                categoryId = 99L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 500L,
+                dateEpochDay = today,
+                description = writeOffDesc,
+                isSettlementRoundoff = true,
+                affectsWalletBalance = false,
+                originalPendingPaise = 500L,
+                actualSettledPaise = 0L,
+            )
+            val transactions = listOf(underpayCash, underpayRoundOff, overpayCash, overpayRoundOff, writeOffTx)
+            val owedEntries = listOf(
+                OwedEntity(
+                    id = 1L,
+                    personName = "Ava",
+                    amountPaise = 0L,
+                    repaidAmountPaise = 4_000L,
+                    originalAmountPaise = 4_000L,
+                    direction = OwedDirection.OWED_TO_ME,
+                    note = "Dinner",
+                    linkedTransactionId = 101L,
+                ),
+                OwedEntity(
+                    id = 2L,
+                    personName = "Ava",
+                    amountPaise = 0L,
+                    repaidAmountPaise = 2_000L,
+                    originalAmountPaise = 2_000L,
+                    direction = OwedDirection.I_OWE,
+                    note = "Cab",
+                    linkedTransactionId = 103L,
+                ),
+            )
+            val allocations = listOf(
+                SettlementAllocationEntity(
+                    id = 1L,
+                    settlementTransactionId = 101L,
+                    owedId = 1L,
+                    personName = "Ava",
+                    direction = OwedDirection.OWED_TO_ME,
+                    appliedPaise = 3_700L,
+                    dateEpochDay = today,
+                    affectedAccountBalance = true,
+                ),
+                SettlementAllocationEntity(
+                    id = 2L,
+                    settlementTransactionId = 102L,
+                    owedId = 1L,
+                    personName = "Ava",
+                    direction = OwedDirection.OWED_TO_ME,
+                    appliedPaise = 300L,
+                    dateEpochDay = today,
+                    affectedAccountBalance = false,
+                ),
+                SettlementAllocationEntity(
+                    id = 3L,
+                    settlementTransactionId = 103L,
+                    owedId = 2L,
+                    personName = "Ava",
+                    direction = OwedDirection.I_OWE,
+                    appliedPaise = 2_000L,
+                    dateEpochDay = today,
+                    affectedAccountBalance = true,
+                ),
+                SettlementAllocationEntity(
+                    id = 4L,
+                    settlementTransactionId = 104L,
+                    owedId = 2L,
+                    personName = "Ava",
+                    direction = OwedDirection.I_OWE,
+                    appliedPaise = 550L,
+                    dateEpochDay = today,
+                    affectedAccountBalance = false,
+                ),
+            )
+            val summary = PersonalLedgerCalculator.consolidateByPerson(owedEntries, allocations).first()
+
+            var surface by mutableStateOf("ledger")
+            var searchQuery by mutableStateOf("round-off")
+            var hiddenOverride by mutableStateOf<Boolean?>(null)
+            val deletePolicy = SettlementRoundOffPolicy.resolveDeletePolicy(underpayCash, transactions, "Ava")
+
+            compose.setContent {
+                CompositionLocalProvider(LocalReducedMotion provides true) {
+                    SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = false) {
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            when (surface) {
+                                "ledger" -> PersonLedgerDetailScreen(
+                                    summary = summary,
+                                    personId = 1L,
+                                    owedEntries = owedEntries,
+                                    settlementAllocations = allocations,
+                                    transactions = transactions,
+                                    accounts = accounts,
+                                    bottomContentPadding = 16.dp,
+                                    onBack = {},
+                                    onUpdateOwed = {},
+                                    onDeleteOwed = {},
+                                    onConfirmSettlement = {},
+                                    onLinkExistingTransaction = { _, _ -> },
+                                    onUnlinkSettlement = {},
+                                    onSquareOffPerson = {},
+                                    onNavigateToOriginalTransaction = {},
+                                    amountsHiddenOverride = hiddenOverride,
+                                )
+                                "spending" -> Spending(
+                                    transactions = transactions,
+                                    categories = listOf(roundOffCategory),
+                                    accounts = accounts,
+                                    owed = owedEntries,
+                                    settlementAllocations = allocations,
+                                    people = listOf(PersonEntity(id = 1L, name = "Ava", normalizedName = "ava")),
+                                    remove = { _, _ -> },
+                                    bottomContentPadding = 16.dp,
+                                    listState = rememberLazyListState(),
+                                    query = searchQuery,
+                                    onQueryChange = { searchQuery = it },
+                                    categoryFilter = null,
+                                    onCategoryFilterChange = {},
+                                    accountFilter = null,
+                                    onAccountFilterChange = {},
+                                    kindFilter = TransactionKindFilter.ALL,
+                                    onKindFilterChange = {},
+                                    amountRange = TransactionAmountRange(),
+                                    onAmountRangeChange = {},
+                                    dateFilter = TransactionDateFilter(),
+                                    onDateFilterChange = {},
+                                    onEdit = {},
+                                    onSettings = {},
+                                    kindModeOverride = com.spendtrack.app.ui.spending.SpendingKindMode.ALL,
+                                    periodFilterOverride = SpendingPeriodFilter.AllDates,
+                                    amountsHiddenOverride = hiddenOverride,
+                                )
+                                else -> TransactionDeleteConfirmationDialog(
+                                    transaction = underpayCash,
+                                    linkedPersonName = "Ava",
+                                    deletePolicy = deletePolicy,
+                                    amountsHidden = hiddenOverride ?: UserProfilePreferences.isAmountsHidden(context),
+                                    onConfirm = { _, _ -> },
+                                    onDismiss = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1. Ledger history hides round-off & zero-cash values under hidden-first startup
+            compose.onAllNodesWithText("Settled ₹•••• with ₹•••• (Ava) — ₹•••• round-off").onFirst().assertIsDisplayed()
+            assertNoUnmaskedCurrencyMatches("₹40", "₹37", "₹3", "₹20", "₹25.50", "₹5.50", "₹5")
+
+            // 2. Spending Search + Transaction Viewer mask generated titles and settlement metadata
+            compose.runOnIdle { surface = "spending" }
+            compose.onNodeWithTag("SpendingTxCard_102").assertIsDisplayed()
+            compose.onNodeWithTag("SpendingTxCard_104").assertIsDisplayed()
+            compose.onNodeWithTag("SpendingTxCard_105").assertIsDisplayed()
+            assertNoUnmaskedCurrencyMatches("₹40", "₹37", "₹3", "₹20", "₹25.50", "₹5.50", "₹5")
+
+            compose.onNodeWithTag("SpendingTxCard_102").performClick()
+            compose.onNodeWithTag("TransactionViewerSheet").assertIsDisplayed()
+            compose.onNodeWithText("Pending ₹•••• · Settled ₹••••").assertIsDisplayed()
+            assertNoUnmaskedCurrencyMatches("₹40", "₹37", "₹3")
+            compose.onNodeWithContentDescription("Close details").performClick()
+
+            // 3. Paired delete confirmation copy masks sibling generated description & original pending
+            compose.runOnIdle { surface = "delete" }
+            compose.onNodeWithText("Settled ₹•••• with ₹•••• (Ava) — ₹•••• round-off", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Restores original ₹•••• pending balance for Ava.", substring = true).assertIsDisplayed()
+            assertNoUnmaskedCurrencyMatches("₹40", "₹37", "₹3")
+
+            // 4. Reveal toggle restores exact stored descriptions without mutating database models
+            compose.runOnIdle {
+                UserProfilePreferences.setAmountsHidden(context, false)
+                hiddenOverride = false
+            }
+            compose.onNodeWithText(underpayDesc, substring = true).assertIsDisplayed()
+            assertTrue(underpayRoundOff.description == underpayDesc)
+            assertTrue(writeOffTx.description == writeOffDesc)
+        } finally {
+            UserProfilePreferences.setAmountsHidden(context, original)
+        }
+    }
+
+    @Test
+    fun spendingCustomFilterBounds_andChipAccessibilityActions_maskAndRevealAcrossRestoration() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = UserProfilePreferences.isAmountsHidden(context)
+        UserProfilePreferences.setAmountsHidden(context, true)
+        try {
+            val restorationTester = StateRestorationTester(compose)
+            var amountRange by mutableStateOf(TransactionAmountRange(minimumPaise = 1_234L, maximumPaise = 5_678L))
+            val tx = TransactionEntity(
+                id = 201L,
+                accountId = 1L,
+                categoryId = 1L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 2_500L,
+                dateEpochDay = LocalDate.now().toEpochDay(),
+                description = "Coffee",
+            )
+            restorationTester.setContent {
+                CompositionLocalProvider(LocalReducedMotion provides true) {
+                    SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = false) {
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            Spending(
+                                transactions = listOf(tx),
+                                categories = listOf(CategoryEntity(id = 1L, name = "Food")),
+                                accounts = listOf(AccountEntity(id = 1L, name = "Bank", balancePaise = 50_000L)),
+                                remove = { _, _ -> },
+                                bottomContentPadding = 16.dp,
+                                listState = rememberLazyListState(),
+                                query = "",
+                                onQueryChange = {},
+                                categoryFilter = null,
+                                onCategoryFilterChange = {},
+                                accountFilter = null,
+                                onAccountFilterChange = {},
+                                kindFilter = TransactionKindFilter.ALL,
+                                onKindFilterChange = {},
+                                amountRange = amountRange,
+                                onAmountRangeChange = { amountRange = it },
+                                dateFilter = TransactionDateFilter(),
+                                onDateFilterChange = {},
+                                onEdit = {},
+                                onSettings = {},
+                                periodFilterOverride = SpendingPeriodFilter.AllDates,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Masked custom range chip & semantics (text, contentDescription, onClickLabel)
+            val amountChip = compose.onNodeWithTag("ActiveFilterChip_chip_amount")
+            amountChip.assertIsDisplayed()
+            amountChip.assert(SemanticsMatcher("Masked filter chip semantics") { node ->
+                val cd = node.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null }?.joinToString(" ").orEmpty()
+                val clickLabel = node.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label.orEmpty()
+                cd.contains("₹•••• – ₹••••") && clickLabel == "Remove filter ₹•••• – ₹••••"
+            })
+            assertNoUnmaskedCurrencyMatches("12.34", "56.78")
+
+            // Simulate process/state restoration while hidden remains true
+            restorationTester.emulateSavedInstanceStateRestore()
+            compose.onNodeWithTag("ActiveFilterChip_chip_amount").assertIsDisplayed()
+            assertNoUnmaskedCurrencyMatches("12.34", "56.78")
+
+            // Open filters sheet -> header label and range slider StateDescription mask bounds
+            compose.onNodeWithText("Filters").performClick()
+            compose.onNodeWithTag("SpendingFiltersBottomSheet").assertIsDisplayed()
+            compose.onAllNodesWithText("₹•••• – ₹••••").onFirst().assertIsDisplayed()
+            compose.onNodeWithTag("FilterAmountRangeSlider").assert(hasStateDescriptionContaining("₹•••• – ₹••••"))
+            compose.onNodeWithContentDescription("Close filters").performClick()
+
+            // Toggle to visible -> reveals exact bounds in chip, action label, and filter slider
+            compose.runOnIdle { UserProfilePreferences.setAmountsHidden(context, false) }
+            compose.onNodeWithTag("ActiveFilterChip_chip_amount").assert(SemanticsMatcher("Visible filter chip semantics") { node ->
+                val cd = node.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null }?.joinToString(" ").orEmpty()
+                val clickLabel = node.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label.orEmpty()
+                cd.contains("₹12.34 – ₹56.78") && clickLabel == "Remove filter ₹12.34 – ₹56.78"
+            })
+        } finally {
+            UserProfilePreferences.setAmountsHidden(context, original)
+        }
+    }
+
+    @Test
+    fun importStatementPreview_andCardPaymentCustomPlaceholder_maskAndPreserveDeliberateInput() {
+        val today = LocalDate.now().toEpochDay()
+        val accounts = listOf(
+            AccountEntity(id = 1L, name = "Salary Bank", balancePaise = 2_34_567_89L),
+            AccountEntity(
+                id = 2L,
+                name = "Atlas Card",
+                balancePaise = 14_321_10L,
+                isCreditCard = true,
+                creditLimitPaise = 1_00_000_00L,
+                statementCycleDay = 15,
+                dueDay = 25,
+            ),
+        )
+        val categories = listOf(CategoryEntity(id = 1L, name = "Interest", isIncomeCategory = true))
+        val batch = ImportBatch(
+            files = listOf(StatementFileEntry(filename = "slice.csv", format = StatementFormat.SLICE_SAVINGS, transactionCount = 1)),
+            accountMappings = mapOf("slice.csv" to 1L),
+            transactions = listOf(
+                NormalizedTransaction(
+                    dateEpochDay = today,
+                    amountPaise = 43_210_00L,
+                    direction = Direction.CREDIT,
+                    rawNarration = "MONTHLY INTEREST CREDIT",
+                    normalizedMerchant = "Slice Interest",
+                    referenceNumber = null,
+                    transactionType = ImporterTransactionType.INTEREST,
+                    sourceAccountId = 1L,
+                    sourceFilename = "slice.csv",
+                    parserIdentifier = "SLICE",
+                    duplicateFingerprint = "fp-1",
+                    categoryId = 1L,
+                    calculatedInterestPaise = 4_567_89L,
+                    interestMismatchPaise = 123_45L,
+                ),
+            ),
+        )
+        var screenMode by mutableStateOf("import")
+        var hiddenState by mutableStateOf(true)
+
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = true, dynamicColor = false, trueBlack = false) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        if (screenMode == "import") {
+                            ReviewStage(
+                                batch = batch,
+                                currentFilter = ReviewFilter.ALL,
+                                accounts = accounts,
+                                categories = categories,
+                                amountsHidden = hiddenState,
+                                onFilterSelected = {},
+                                onAccept = {},
+                                onRemove = {},
+                                onUndo = {},
+                                onEdit = {},
+                                onAcceptAllHighConfidence = {},
+                                onRemoveAllDuplicates = {},
+                                onDiscard = {},
+                                onConfirmImport = {},
+                            )
+                        } else {
+                            CardPaymentScreen(
+                                accounts = accounts,
+                                onBack = {},
+                                onPay = { _, _, _ -> },
+                                amountsHiddenOverride = hiddenState,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Import preview hides amount, mismatch diff, and calculated interest until revealed
+        compose.onNodeWithText("+₹••••").assertIsDisplayed()
+        compose.onNodeWithText("Interest check: differs by ₹•••• vs calculated ₹••••").assertIsDisplayed()
+        assertNoUnmaskedCurrencyMatches("43,210", "123.45", "4,567.89")
+
+        compose.runOnIdle { hiddenState = false }
+        compose.onNodeWithText("+₹43,210.00").assertIsDisplayed()
+        compose.onNodeWithText("Interest check: differs by +₹123.45 vs calculated ₹4,567.89").assertIsDisplayed()
+
+        // Card Payment Custom tab masks placeholder ("Enter amount", never statement 14321.10) while permitting deliberate entry
+        compose.runOnIdle {
+            hiddenState = true
+            screenMode = "cardpay"
+        }
+        compose.onNodeWithText("Custom").performClick()
+        val customInput = compose.onNode(hasSetTextAction())
+        customInput.performScrollTo().performClick()
+        compose.onNodeWithText("Enter amount", useUnmergedTree = true).assertIsDisplayed()
+        assertNoUnmaskedCurrencyMatches("14321.10", "14,321.10")
+
+        customInput.performTextInput("500")
+        compose.onNodeWithText("Pay ₹500.00").assertIsDisplayed()
+        compose.onNodeWithText("Statement: ₹••••").assertIsDisplayed()
     }
 }

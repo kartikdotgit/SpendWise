@@ -4,6 +4,7 @@ import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.ui.charts.CategorySplitItem
 import com.spendtrack.app.ui.charts.CategorySplitSide
 import com.spendtrack.app.ui.charts.SpendingChartPeriod
@@ -524,8 +525,11 @@ sealed interface SpendingActiveChip {
 
     data class AmountChip(
         override val label: String,
+        val range: TransactionAmountRange = TransactionAmountRange(),
     ) : SpendingActiveChip {
         override val id: String = "chip_amount"
+        fun displayLabel(amountsHidden: Boolean): String =
+            if (range.isActive) formatAmountRangeChipLabel(range, amountsHidden) else label
     }
 
     data class QueryChip(
@@ -654,6 +658,7 @@ fun deriveSpendingPresentation(
     isLoading: Boolean = false,
     today: LocalDate = LocalDate.now(),
     locale: Locale = Locale.getDefault(),
+    amountsHidden: Boolean = false,
 ): SpendingDerivedPresentation = deriveSpendingPresentationImpl(
     filterState = filterState,
     transactions = transactions,
@@ -662,6 +667,7 @@ fun deriveSpendingPresentation(
     isLoading = isLoading,
     today = today,
     locale = locale,
+    amountsHidden = amountsHidden,
     isActive = null,
 )
 
@@ -673,6 +679,7 @@ internal fun deriveSpendingPresentationCancellable(
     isLoading: Boolean = false,
     today: LocalDate = LocalDate.now(),
     locale: Locale = Locale.getDefault(),
+    amountsHidden: Boolean = false,
     isActive: () -> Boolean,
 ): SpendingDerivedPresentation = deriveSpendingPresentationImpl(
     filterState = filterState,
@@ -682,6 +689,7 @@ internal fun deriveSpendingPresentationCancellable(
     isLoading = isLoading,
     today = today,
     locale = locale,
+    amountsHidden = amountsHidden,
     isActive = isActive,
 )
 
@@ -693,6 +701,7 @@ private fun deriveSpendingPresentationImpl(
     isLoading: Boolean,
     today: LocalDate,
     locale: Locale,
+    amountsHidden: Boolean,
     isActive: (() -> Boolean)?,
 ): SpendingDerivedPresentation {
     if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
@@ -709,6 +718,7 @@ private fun deriveSpendingPresentationImpl(
             categoryById = categoryMap,
             accountById = accountMap,
             nonCashOnZeroOrNonPositive = true,
+            amountsHidden = amountsHidden,
         )
     }
 
@@ -903,7 +913,12 @@ private fun deriveSpendingPresentationImpl(
             add(SpendingActiveChip.AccountChip(accId, accLabel))
         }
         if (filterState.amountRange.isActive) {
-            add(SpendingActiveChip.AmountChip(formatAmountRangeChipLabel(filterState.amountRange)))
+            add(
+                SpendingActiveChip.AmountChip(
+                    label = formatAmountRangeChipLabel(filterState.amountRange, amountsHidden = amountsHidden),
+                    range = filterState.amountRange,
+                )
+            )
         }
         if (trimmedQuery.isNotEmpty()) {
             add(SpendingActiveChip.QueryChip(trimmedQuery, "“$trimmedQuery”"))
@@ -939,10 +954,21 @@ private fun deriveSpendingPresentationImpl(
     )
 }
 
-internal fun formatAmountRangeChipLabel(range: TransactionAmountRange): String {
-    SpendingAmountPreset.matchingPreset(range)?.let { return it.label }
+internal fun formatAmountRangeChipLabel(
+    range: TransactionAmountRange,
+    amountsHidden: Boolean = false,
+): String {
     val min = range.minimumPaise
     val max = range.maximumPaise
+    if (amountsHidden) {
+        return when {
+            min != null && max != null -> "$HIDDEN_AMOUNT_MASK – $HIDDEN_AMOUNT_MASK"
+            min != null -> "From $HIDDEN_AMOUNT_MASK"
+            max != null -> "Up to $HIDDEN_AMOUNT_MASK"
+            else -> "Amount"
+        }
+    }
+    SpendingAmountPreset.matchingPreset(range)?.let { return it.label }
     return when {
         min != null && max != null -> "${com.spendtrack.app.domain.money(min)} – ${com.spendtrack.app.domain.money(max)}"
         min != null -> "From ${com.spendtrack.app.domain.money(min)}"

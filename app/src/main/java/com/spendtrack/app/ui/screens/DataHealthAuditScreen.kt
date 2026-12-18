@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.data.repository.DataHealthReport
 import com.spendtrack.app.domain.formatMaskedMoney
+import com.spendtrack.app.domain.formatMaskedTransactionTitle
 import com.spendtrack.app.ui.FinanceViewModel
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -410,8 +411,13 @@ internal fun DataHealthAuditScreen(
                             val targetLabel = mismatch.suggestedCategory?.let {
                                 "${it.name} (#${it.id}, ${if (it.isIncomeCategory) "Income" else "Expense"})"
                             } ?: "Re-categorize"
+                            val mismatchDesc = formatMaskedTransactionTitle(
+                                transaction = mismatch.transaction,
+                                amountsHidden = amountsHidden,
+                                fallback = "Transaction",
+                            )
                             Text(
-                                text = "${mismatch.transaction.description} · $dateStr · ${formatMaskedMoney(mismatch.transaction.amountPaise, amountsHidden)} -> remap '${mismatch.currentCategory.name}' (#${mismatch.currentCategory.id}) to $targetLabel",
+                                text = "$mismatchDesc · $dateStr · ${formatMaskedMoney(mismatch.transaction.amountPaise, amountsHidden)} -> remap '${mismatch.currentCategory.name}' (#${mismatch.currentCategory.id}) to $targetLabel",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.error,
                             )

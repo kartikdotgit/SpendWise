@@ -5,6 +5,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.domain.formatMaskedTransactionTitle
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.Month
@@ -340,6 +341,7 @@ internal class PreparedTransactionQueryMatcher(
     private val categoryById: Map<Long, CategoryEntity>? = null,
     private val accountById: Map<Long, AccountEntity>? = null,
     private val nonCashOnZeroOrNonPositive: Boolean = false,
+    private val amountsHidden: Boolean = false,
 ) {
     private val q = rawQuery.trim()
     val isEmpty: Boolean = q.isEmpty()
@@ -389,7 +391,12 @@ internal class PreparedTransactionQueryMatcher(
         if (isEmpty) return true
 
         // 1. Description, category name, account / payment method names
-        if (t.description.contains(q, ignoreCase = true)) return true
+        val searchableDesc = if (amountsHidden) {
+            formatMaskedTransactionTitle(t, amountsHidden = true, fallback = "")
+        } else {
+            t.description
+        }
+        if (searchableDesc.contains(q, ignoreCase = true)) return true
         val catName = categoryById?.get(t.categoryId)?.name
         if (!catName.isNullOrBlank() && catName.contains(q, ignoreCase = true)) return true
         if (accountById != null) {
@@ -406,8 +413,8 @@ internal class PreparedTransactionQueryMatcher(
             }
         }
 
-        // 2. Amount & share
-        if (couldMatchNumeric) {
+        // 2. Amount & share (disabled while Hide Amounts is active to prevent probing hidden amounts)
+        if (!amountsHidden && couldMatchNumeric) {
             if (matchesPaise(t.amountPaise)) return true
             val share = t.mySharePaise
             if (share != null && matchesPaise(share)) return true

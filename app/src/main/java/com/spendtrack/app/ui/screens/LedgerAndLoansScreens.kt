@@ -115,6 +115,8 @@ import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.domain.SettlementTransactionMatcher
 import com.spendtrack.app.domain.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatMaskedTransactionTitle
+import com.spendtrack.app.domain.formatMaskedZeroCashWriteOffNote
 import com.spendtrack.app.domain.formatPaiseInput
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
@@ -669,7 +671,14 @@ internal fun PersonLedgerDetailScreen(
                                     )
                                 }
                                 Text(
-                                    text = linkedTx?.description?.ifBlank { entry.note } ?: entry.note.ifBlank { "Linked settlement" },
+                                    text = linkedTx?.let {
+                                        formatMaskedTransactionTitle(
+                                            transaction = it,
+                                            amountsHidden = amountsHidden,
+                                            linkedPersonName = entry.personName,
+                                            fallback = entry.note.ifBlank { "Linked settlement" },
+                                        )
+                                    } ?: entry.note.ifBlank { "Linked settlement" },
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -796,7 +805,16 @@ internal fun PersonLedgerDetailScreen(
                                     )
                                 }
                                 Text(
-                                    entry.note.ifBlank { originTx?.description?.ifBlank { "Shared entry" } ?: "Ledger entry" },
+                                    entry.note.ifBlank {
+                                        originTx?.let {
+                                            formatMaskedTransactionTitle(
+                                                transaction = it,
+                                                amountsHidden = amountsHidden,
+                                                linkedPersonName = entry.personName,
+                                                fallback = "Shared entry",
+                                            )
+                                        } ?: "Ledger entry"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -819,8 +837,14 @@ internal fun PersonLedgerDetailScreen(
                             )
                         }
                         if (originTx != null) {
+                            val originTitle = formatMaskedTransactionTitle(
+                                transaction = originTx,
+                                amountsHidden = amountsHidden,
+                                linkedPersonName = entry.personName,
+                                fallback = "Transaction",
+                            )
                             Text(
-                                "Source tx: ${originTx.description.ifBlank { "Transaction" }} · ${formatDate(originTx.dateEpochDay)} · ${formatLedgerAmount(originTx.amountPaise, amountsHidden)}",
+                                "Source tx: $originTitle · ${formatDate(originTx.dateEpochDay)} · ${formatLedgerAmount(originTx.amountPaise, amountsHidden)}",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -948,7 +972,12 @@ internal fun PersonLedgerDetailScreen(
                                 )
                             }
                             Text(
-                                text = roundOffTx.description.ifBlank { SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME },
+                                text = formatMaskedTransactionTitle(
+                                    transaction = roundOffTx,
+                                    amountsHidden = amountsHidden,
+                                    linkedPersonName = summary.displayName,
+                                    fallback = SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME,
+                                ),
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
@@ -1131,7 +1160,11 @@ private fun SettlementAllocationRecordRow(
                         )
                     }
                     Text(
-                        text = tx.description.ifBlank { "Settlement round-off" },
+                        text = formatMaskedTransactionTitle(
+                            transaction = tx,
+                            amountsHidden = amountsHidden,
+                            fallback = "Settlement round-off",
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = contentColor,
                         maxLines = 3,
@@ -1144,7 +1177,13 @@ private fun SettlementAllocationRecordRow(
                         color = contentColor.copy(alpha = 0.85f)
                     )
                 } else {
-                    val allocLabel = tx?.description?.ifBlank { "Linked transaction" } ?: "Linked settlement"
+                    val allocLabel = tx?.let {
+                        formatMaskedTransactionTitle(
+                            transaction = it,
+                            amountsHidden = amountsHidden,
+                            fallback = "Linked transaction",
+                        )
+                    } ?: "Linked settlement"
                     Text(
                         text = "Linked: $allocLabel",
                         style = MaterialTheme.typography.labelMedium,
@@ -1189,7 +1228,7 @@ private fun QuickCloseConfirmDialog(
     onConfirm: () -> Unit,
 ) {
     val entryTypeLabel = if (isIncoming) "Expense" else "Income"
-    val previewNote = SettlementLedgerManager.buildZeroCashWriteOffNote(amountPaise, displayName)
+    val previewNote = formatMaskedZeroCashWriteOffNote(amountPaise, displayName, amountsHidden)
     var confirmSubmitted by remember(displayName, amountPaise, isIncoming) { mutableStateOf(false) }
     val displayAmt = formatLedgerAmount(amountPaise, amountsHidden)
     ExpressiveConfirmationDialog(
@@ -1224,13 +1263,11 @@ private fun QuickCloseConfirmDialog(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (!amountsHidden) {
-                        Text(
-                            text = previewNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = previewNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             Text(
@@ -2781,7 +2818,11 @@ private fun SettleBalanceBottomSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = tx.description.ifBlank { "Transaction" },
+                                            text = formatMaskedTransactionTitle(
+                                                transaction = tx,
+                                                amountsHidden = amountsHidden,
+                                                fallback = "Transaction",
+                                            ),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,

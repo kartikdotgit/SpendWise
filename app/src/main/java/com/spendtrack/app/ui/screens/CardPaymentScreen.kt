@@ -287,7 +287,7 @@ internal fun CardPaymentScreen(
                             onValueChange = { customAmount = it },
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("Payment amount (₹)") },
-                            placeholder = { Text(formatPaiseInput(statementAmountPaise)) },
+                            placeholder = { Text(if (amountsHidden) "Enter amount" else formatPaiseInput(statementAmountPaise)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             shape = MaterialTheme.shapes.medium

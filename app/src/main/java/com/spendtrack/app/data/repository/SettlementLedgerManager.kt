@@ -16,7 +16,8 @@ import com.spendtrack.app.sync.*
 import com.spendtrack.app.domain.EligibleSettlementTransaction
 import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.domain.SettlementTransactionMatcher
-import com.spendtrack.app.domain.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatMaskedRoundOffNoteWithPayment
+import com.spendtrack.app.domain.formatMaskedZeroCashWriteOffNote
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.util.Locale
@@ -1149,13 +1150,21 @@ internal class SettlementLedgerManager(
             actualSettledPaise: Long,
             personName: String,
             diffPaise: Long,
-        ): String =
-            "Settled ${formatIndianTrimmedMoney(originalPendingPaise)} with ${formatIndianTrimmedMoney(actualSettledPaise)} ($personName) — ${formatIndianTrimmedMoney(diffPaise)} round-off"
+        ): String = formatMaskedRoundOffNoteWithPayment(
+            originalPendingPaise = originalPendingPaise,
+            actualSettledPaise = actualSettledPaise,
+            personName = personName,
+            diffPaise = diffPaise,
+            amountsHidden = false,
+        )
 
         fun buildZeroCashWriteOffNote(
             originalPendingPaise: Long,
             personName: String,
-        ): String =
-            "Closed pending ${formatIndianTrimmedMoney(originalPendingPaise)} balance ($personName) — written off"
+        ): String = formatMaskedZeroCashWriteOffNote(
+            originalPendingPaise = originalPendingPaise,
+            personName = personName,
+            amountsHidden = false,
+        )
     }
 }

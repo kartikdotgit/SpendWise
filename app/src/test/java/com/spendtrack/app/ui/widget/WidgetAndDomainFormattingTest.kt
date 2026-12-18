@@ -5,8 +5,12 @@ import com.spendtrack.app.data.local.PendingTransactionEntity
 import com.spendtrack.app.data.local.PendingTransactionStatus
 import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatMaskedMoney
+import com.spendtrack.app.domain.formatMaskedRoundOffNoteWithPayment
+import com.spendtrack.app.domain.formatMaskedTransactionTitle
 import com.spendtrack.app.domain.formatMaskedTrimmedMoney
+import com.spendtrack.app.domain.formatMaskedZeroCashWriteOffNote
 import com.spendtrack.app.testutil.FakeSpendTrackDatabase
+import com.spendtrack.app.testutil.TestFixtures
 import com.spendtrack.app.ui.TOP_LEVEL_PAGER_ROUTE
 import com.spendtrack.app.ui.TopLevelDestination
 import com.spendtrack.app.ui.animation.ChartAnimationState
@@ -175,5 +179,95 @@ class WidgetAndDomainFormattingTest {
         ChartAnimationState.resetForTesting()
         assertFalse(ChartAnimationState.hasAnimated("spending_bar"))
         assertTrue(ChartAnimationState.shouldAnimate("spending_bar"))
+    }
+
+    @Test
+    fun maskedTransactionTitles_hideSystemRoundoffAndWriteOffValues_andPreserveStoredTextAndUserNotes() {
+        val underpayRoundOffDesc = formatMaskedRoundOffNoteWithPayment(
+            originalPendingPaise = 4_000L,
+            actualSettledPaise = 3_700L,
+            personName = "A",
+            diffPaise = 300L,
+            amountsHidden = false,
+        )
+        assertEquals("Settled ₹40 with ₹37 (A) — ₹3 round-off", underpayRoundOffDesc)
+        val underpayRoundOffTx = TestFixtures.tx(
+            id = 1L,
+            type = com.spendtrack.app.data.local.TransactionType.EXPENSE,
+            amountPaise = 300L,
+            description = underpayRoundOffDesc,
+            isSettlementRoundoff = true,
+            affectsWalletBalance = false,
+            originalPendingPaise = 4_000L,
+            actualSettledPaise = 3_700L,
+            settlementGroupId = "grp-underpay",
+        )
+        assertEquals(
+            "Settled ₹•••• with ₹•••• (A) — ₹•••• round-off",
+            formatMaskedTransactionTitle(underpayRoundOffTx, amountsHidden = true),
+        )
+        assertEquals(
+            underpayRoundOffDesc,
+            formatMaskedTransactionTitle(underpayRoundOffTx, amountsHidden = false),
+        )
+
+        val overpayRoundOffDesc = formatMaskedRoundOffNoteWithPayment(
+            originalPendingPaise = 2_000L,
+            actualSettledPaise = 2_550L,
+            personName = "A (Work)",
+            diffPaise = 550L,
+            amountsHidden = false,
+        )
+        val overpayTx = TestFixtures.tx(
+            id = 2L,
+            type = com.spendtrack.app.data.local.TransactionType.INCOME,
+            amountPaise = 550L,
+            description = overpayRoundOffDesc,
+            isSettlementRoundoff = true,
+            affectsWalletBalance = false,
+            originalPendingPaise = 2_000L,
+            actualSettledPaise = 2_550L,
+            settlementGroupId = "grp-overpay",
+        )
+        assertEquals(
+            "Settled ₹•••• with ₹•••• (A (Work)) — ₹•••• round-off",
+            formatMaskedTransactionTitle(overpayTx, amountsHidden = true),
+        )
+
+        val writeOffDesc = formatMaskedZeroCashWriteOffNote(
+            originalPendingPaise = 500L,
+            personName = "A",
+            amountsHidden = false,
+        )
+        assertEquals("Closed pending ₹5 balance (A) — written off", writeOffDesc)
+        val writeOffTx = TestFixtures.tx(
+            id = 3L,
+            type = com.spendtrack.app.data.local.TransactionType.EXPENSE,
+            amountPaise = 500L,
+            description = writeOffDesc,
+            isSettlementRoundoff = true,
+            affectsWalletBalance = false,
+            originalPendingPaise = 500L,
+            actualSettledPaise = 0L,
+        )
+        assertEquals(
+            "Closed pending ₹•••• balance (A) — written off",
+            formatMaskedTransactionTitle(writeOffTx, amountsHidden = true),
+        )
+        // Stored description on entity must remain unchanged.
+        assertEquals("Closed pending ₹5 balance (A) — written off", writeOffTx.description)
+
+        val blankZeroCash = writeOffTx.copy(description = "")
+        assertEquals(
+            "Closed pending ₹•••• balance (Bea) — written off",
+            formatMaskedTransactionTitle(blankZeroCash, amountsHidden = true, linkedPersonName = "Bea"),
+        )
+
+        val userNoteTx = TestFixtures.tx(
+            id = 4L,
+            description = "Lunch at Cafe",
+            amountPaise = 250_00L,
+        )
+        assertEquals("Lunch at Cafe", formatMaskedTransactionTitle(userNoteTx, amountsHidden = true))
     }
 }

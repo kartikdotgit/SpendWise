@@ -151,6 +151,7 @@ internal fun SpendingSheetDragHandle() {
 internal fun SpendingActiveFilterChipsRow(
     chips: List<SpendingActiveChip>,
     showClearAll: Boolean,
+    amountsHidden: Boolean = false,
     onRemoveChip: (SpendingActiveChip) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
@@ -189,6 +190,11 @@ internal fun SpendingActiveFilterChipsRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items(chips, key = { it.id }) { chip ->
+                    val chipLabel = if (chip is SpendingActiveChip.AmountChip) {
+                        chip.displayLabel(amountsHidden)
+                    } else {
+                        chip.label
+                    }
                     val catColor = (chip as? SpendingActiveChip.CategoryChip)?.let {
                         resolveCategoryColor(it.colorIndex, it.colorHex, palette)
                     }
@@ -207,12 +213,12 @@ internal fun SpendingActiveFilterChipsRow(
                             .clip(CircleShape)
                             .clickable(
                                 role = Role.Button,
-                                onClickLabel = "Remove filter ${chip.label}",
+                                onClickLabel = "Remove filter $chipLabel",
                             ) {
                                 haptics.selection()
                                 onRemoveChip(chip)
                             }
-                            .semantics { contentDescription = "Active filter: ${chip.label}. Double tap to remove." }
+                            .semantics { contentDescription = "Active filter: $chipLabel. Double tap to remove." }
                             .testTag("ActiveFilterChip_${chip.id}"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -235,7 +241,7 @@ internal fun SpendingActiveFilterChipsRow(
                                     )
                                 }
                                 Text(
-                                    text = chip.label,
+                                    text = chipLabel,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.onSurface,
@@ -302,6 +308,7 @@ internal fun SpendingFiltersBottomSheet(
     matchingTransactionCount: Int,
     hasRoundOffs: Boolean,
     expenseScopeCount: Int = matchingTransactionCount,
+    amountsHidden: Boolean = false,
     onSelectKindMode: (SpendingKindMode) -> Unit,
     onToggleAccount: (Long) -> Unit,
     onAmountRangeChange: (TransactionAmountRange) -> Unit,
@@ -329,6 +336,7 @@ internal fun SpendingFiltersBottomSheet(
             matchingTransactionCount = matchingTransactionCount,
             hasRoundOffs = hasRoundOffs,
             expenseScopeCount = expenseScopeCount,
+            amountsHidden = amountsHidden,
             onSelectKindMode = onSelectKindMode,
             onToggleAccount = onToggleAccount,
             onAmountRangeChange = onAmountRangeChange,
@@ -509,6 +517,7 @@ internal fun SpendingFiltersSheetContent(
     matchingTransactionCount: Int,
     hasRoundOffs: Boolean,
     expenseScopeCount: Int = matchingTransactionCount,
+    amountsHidden: Boolean = false,
     onSelectKindMode: (SpendingKindMode) -> Unit,
     onToggleAccount: (Long) -> Unit,
     onAmountRangeChange: (TransactionAmountRange) -> Unit,
@@ -592,6 +601,7 @@ internal fun SpendingFiltersSheetContent(
                 amountDraft = amountDraft,
                 hasRoundOffs = hasRoundOffs,
                 includeRoundOffs = filterState.includeRoundOffs,
+                amountsHidden = amountsHidden,
                 isOled = isOled,
                 reducedMotion = reducedMotion,
                 fontScale = fontScale,
@@ -1319,6 +1329,7 @@ private fun AmountRangeCardSection(
     amountDraft: AmountRangeDraftState,
     hasRoundOffs: Boolean,
     includeRoundOffs: Boolean,
+    amountsHidden: Boolean,
     isOled: Boolean,
     reducedMotion: Boolean,
     fontScale: Float,
@@ -1358,7 +1369,10 @@ private fun AmountRangeCardSection(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
                 )
-                AmountRangeHeaderLabel(amountDraft = amountDraft)
+                AmountRangeHeaderLabel(
+                    amountDraft = amountDraft,
+                    amountsHidden = amountsHidden,
+                )
             }
 
             AmountPresetChipsFlow(
@@ -1379,6 +1393,7 @@ private fun AmountRangeCardSection(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 AmountRangeSliderControl(
                     amountDraft = amountDraft,
+                    amountsHidden = amountsHidden,
                     sliderColors = sliderColors,
                     startInteraction = startInteraction,
                     endInteraction = endInteraction,
@@ -1428,9 +1443,12 @@ private fun AmountRangeCardSection(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AmountRangeHeaderLabel(amountDraft: AmountRangeDraftState) {
+private fun AmountRangeHeaderLabel(
+    amountDraft: AmountRangeDraftState,
+    amountsHidden: Boolean,
+) {
     Text(
-        text = formatAmountRangeChipLabel(amountDraft.draftAmountRange),
+        text = formatAmountRangeChipLabel(amountDraft.draftAmountRange, amountsHidden = amountsHidden),
         style = MaterialTheme.typography.labelMedium.tabular(),
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
@@ -1443,6 +1461,7 @@ private fun AmountRangeHeaderLabel(amountDraft: AmountRangeDraftState) {
 @Composable
 private fun AmountRangeSliderControl(
     amountDraft: AmountRangeDraftState,
+    amountsHidden: Boolean,
     sliderColors: SliderColors,
     startInteraction: MutableInteractionSource,
     endInteraction: MutableInteractionSource,
@@ -1494,7 +1513,7 @@ private fun AmountRangeSliderControl(
             .testTag("FilterAmountRangeSlider")
             .semantics {
                 contentDescription = "Amount range slider"
-                stateDescription = formatAmountRangeChipLabel(amountDraft.draftAmountRange)
+                stateDescription = formatAmountRangeChipLabel(amountDraft.draftAmountRange, amountsHidden = amountsHidden)
             },
     )
 }

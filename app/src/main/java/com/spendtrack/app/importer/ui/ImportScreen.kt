@@ -57,6 +57,7 @@ import com.spendtrack.app.data.local.CategoryEntity
 import com.spendtrack.app.data.local.SliceAccountPolicy
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.importer.detector.StatementFormat
 import com.spendtrack.app.importer.model.Direction
 import com.spendtrack.app.importer.model.ImportBatch
@@ -65,7 +66,9 @@ import com.spendtrack.app.importer.model.ImporterTransactionType
 import com.spendtrack.app.importer.model.NormalizedTransaction
 import com.spendtrack.app.importer.model.ReviewStatus
 import com.spendtrack.app.importer.model.StatementFileEntry
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatIndianMoney
+import com.spendtrack.app.domain.formatMaskedMoney
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -89,9 +92,12 @@ fun ImportScreen(
     showBackButton: Boolean = true,
     onSettings: (() -> Unit)? = null,
     onActiveFlowChange: (Boolean) -> Unit = {},
+    amountsHiddenOverride: Boolean? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
+    val amountsHidden = amountsHiddenOverride ?: observedHidden
 
     val isActiveFlow = state !is ImportState.Idle
     LaunchedEffect(isActiveFlow) {
@@ -224,6 +230,7 @@ fun ImportScreen(
                         currentFilter = s.currentFilter,
                         accounts = accounts,
                         categories = categories,
+                        amountsHidden = amountsHidden,
                         onFilterSelected = viewModel::setReviewFilter,
                         onAccept = viewModel::acceptTransaction,
                         onRemove = viewModel::removeTransaction,
@@ -526,11 +533,12 @@ private fun AccountMappingStage(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ReviewStage(
+internal fun ReviewStage(
     batch: ImportBatch,
     currentFilter: ReviewFilter,
     accounts: List<AccountEntity>,
     categories: List<CategoryEntity>,
+    amountsHidden: Boolean,
     onFilterSelected: (ReviewFilter) -> Unit,
     onAccept: (String) -> Unit,
     onRemove: (String) -> Unit,
@@ -705,6 +713,7 @@ private fun ReviewStage(
                         transaction = tx,
                         accountName = accountName,
                         categoryName = categoryName,
+                        amountsHidden = amountsHidden,
                         onAccept = { onAccept(tx.id) },
                         onRemove = { onRemove(tx.id) },
                         onUndo = { onUndo(tx.id) },
@@ -763,6 +772,7 @@ private fun TransactionReviewCard(
     transaction: NormalizedTransaction,
     accountName: String,
     categoryName: String,
+    amountsHidden: Boolean,
     onAccept: () -> Unit,
     onRemove: () -> Unit,
     onUndo: () -> Unit,
@@ -798,8 +808,7 @@ private fun TransactionReviewCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Format paise correctly using formatIndianMoney
-                val formattedAmount = formatIndianMoney(transaction.amountPaise)
+                val formattedAmount = formatMaskedMoney(transaction.amountPaise, amountsHidden)
                 val (signPrefix, isPositiveColor) = resolveReviewDisplaySign(transaction)
 
                 Text(
@@ -832,9 +841,13 @@ private fun TransactionReviewCard(
             }
             val mismatchPaise = transaction.interestMismatchPaise
             if (mismatchPaise != null && mismatchPaise != 0L) {
-                val calcText = transaction.calculatedInterestPaise?.let { formatIndianMoney(it) }
-                val sign = if (mismatchPaise > 0L) "+" else "-"
-                val diffText = "$sign${formatIndianMoney(kotlin.math.abs(mismatchPaise))}"
+                val calcText = transaction.calculatedInterestPaise?.let { formatMaskedMoney(it, amountsHidden) }
+                val diffText = if (amountsHidden) {
+                    HIDDEN_AMOUNT_MASK
+                } else {
+                    val sign = if (mismatchPaise > 0L) "+" else "-"
+                    "$sign${formatIndianMoney(kotlin.math.abs(mismatchPaise))}"
+                }
                 Text(
                     text = if (calcText != null) "Interest check: differs by $diffText vs calculated $calcText" else "Interest check: differs by $diffText",
                     style = MaterialTheme.typography.labelSmall.tabular(),

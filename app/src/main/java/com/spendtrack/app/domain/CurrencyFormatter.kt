@@ -1,5 +1,6 @@
 package com.spendtrack.app.domain
 
+import com.spendtrack.app.data.local.TransactionEntity
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -54,6 +55,92 @@ fun formatMaskedTrimmedMoney(paise: Long, amountsHidden: Boolean): String =
     if (amountsHidden) HIDDEN_AMOUNT_MASK else formatIndianTrimmedMoney(paise)
 
 fun money(paise: Long): String = formatIndianMoney(paise)
+
+private val ROUND_OFF_DESC_REGEX = Regex(
+    """^Settled\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+with\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+\((.+)\)\s+[—-]\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+round-off$"""
+)
+private val ZERO_CASH_WRITE_OFF_DESC_REGEX = Regex(
+    """^Closed pending\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+balance\s+\((.+)\)\s+[—-]\s+written off$"""
+)
+private val GENERATED_RUPEE_AMOUNT_REGEX = Regex("""[−-]?\s*₹\s*[\d,]+(?:\.\d{1,2})?""")
+
+fun formatMaskedRoundOffNoteWithPayment(
+    originalPendingPaise: Long,
+    actualSettledPaise: Long,
+    personName: String,
+    diffPaise: Long,
+    amountsHidden: Boolean,
+): String {
+    val pendingStr = formatMaskedTrimmedMoney(originalPendingPaise, amountsHidden)
+    val settledStr = formatMaskedTrimmedMoney(actualSettledPaise, amountsHidden)
+    val diffStr = formatMaskedTrimmedMoney(diffPaise, amountsHidden)
+    return "Settled $pendingStr with $settledStr ($personName) — $diffStr round-off"
+}
+
+fun formatMaskedZeroCashWriteOffNote(
+    originalPendingPaise: Long,
+    personName: String,
+    amountsHidden: Boolean,
+): String {
+    val pendingStr = formatMaskedTrimmedMoney(originalPendingPaise, amountsHidden)
+    return "Closed pending $pendingStr balance ($personName) — written off"
+}
+
+fun formatMaskedTransactionDescription(
+    description: String,
+    isSettlementRoundoff: Boolean = false,
+    originalPendingPaise: Long? = null,
+    actualSettledPaise: Long? = null,
+    linkedPersonName: String? = null,
+    hasSettlementMetadata: Boolean = false,
+    amountsHidden: Boolean = false,
+    fallback: String = "Transaction",
+): String {
+    if (!amountsHidden) return description.ifBlank { fallback }
+    val trimmed = description.trim()
+    ROUND_OFF_DESC_REGEX.matchEntire(trimmed)?.let { match ->
+        val person = match.groupValues[1].ifBlank { linkedPersonName.orEmpty() }
+        val suffix = person.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return "Settled $HIDDEN_AMOUNT_MASK with $HIDDEN_AMOUNT_MASK$suffix — $HIDDEN_AMOUNT_MASK round-off"
+    }
+    ZERO_CASH_WRITE_OFF_DESC_REGEX.matchEntire(trimmed)?.let { match ->
+        val person = match.groupValues[1].ifBlank { linkedPersonName.orEmpty() }
+        val suffix = person.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return "Closed pending $HIDDEN_AMOUNT_MASK balance$suffix — written off"
+    }
+    val hasSystemSettlementContext =
+        isSettlementRoundoff || hasSettlementMetadata || originalPendingPaise != null || actualSettledPaise != null
+    if (isSettlementRoundoff && trimmed.isBlank()) {
+        val personSuffix = linkedPersonName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return when {
+            actualSettledPaise == 0L ->
+                "Closed pending $HIDDEN_AMOUNT_MASK balance$personSuffix — written off"
+            originalPendingPaise != null && actualSettledPaise != null ->
+                "Settled $HIDDEN_AMOUNT_MASK with $HIDDEN_AMOUNT_MASK$personSuffix — $HIDDEN_AMOUNT_MASK round-off"
+            else -> fallback
+        }
+    }
+    if (hasSystemSettlementContext && trimmed.isNotEmpty()) {
+        return trimmed.replace(GENERATED_RUPEE_AMOUNT_REGEX, HIDDEN_AMOUNT_MASK)
+    }
+    return description.ifBlank { fallback }
+}
+
+fun formatMaskedTransactionTitle(
+    transaction: TransactionEntity,
+    amountsHidden: Boolean,
+    linkedPersonName: String? = null,
+    fallback: String = "Transaction",
+): String = formatMaskedTransactionDescription(
+    description = transaction.description,
+    isSettlementRoundoff = transaction.isSettlementRoundoff,
+    originalPendingPaise = transaction.originalPendingPaise,
+    actualSettledPaise = transaction.actualSettledPaise,
+    linkedPersonName = linkedPersonName ?: transaction.sharedWith.takeIf { it.isNotBlank() },
+    hasSettlementMetadata = !transaction.settlementGroupId.isNullOrBlank(),
+    amountsHidden = amountsHidden,
+    fallback = fallback,
+)
 
 /**
  * Parses a percentage string (e.g. "1.15" or "7.75%") into exact integer basis points via BigDecimal.

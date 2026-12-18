@@ -7,8 +7,10 @@ import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.SplitDetails
 import com.spendtrack.app.data.local.SplitMethod
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.SettlementLedgerManager
 import com.spendtrack.app.testutil.TestFixtures
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.util.Locale
@@ -151,5 +153,76 @@ class SpendingTransactionComponentsTest {
 
         val customExpense = CategoryEntity(id = 15L, name = "Subscriptions", isIncomeCategory = false)
         assertEquals(SpendingCategoryVisualKey.EXPENSE_GENERIC, resolveCategoryVisualKey(customExpense))
+    }
+
+    @Test
+    fun amountRangeChipLabelAndSpendingSearch_maskBoundsAndBlockNumericProbingWhenHidden() {
+        val custom = TransactionAmountRange(minimumPaise = 1_234L, maximumPaise = 5_678L)
+        assertEquals("₹•••• – ₹••••", formatAmountRangeChipLabel(custom, amountsHidden = true))
+        assertEquals("₹12.34 – ₹56.78", formatAmountRangeChipLabel(custom, amountsHidden = false))
+        assertEquals("From ₹••••", formatAmountRangeChipLabel(TransactionAmountRange(minimumPaise = 1_234L), amountsHidden = true))
+        assertEquals("Up to ₹••••", formatAmountRangeChipLabel(TransactionAmountRange(maximumPaise = 5_678L), amountsHidden = true))
+        assertEquals("₹•••• – ₹••••", formatAmountRangeChipLabel(TransactionAmountRange(100_00L, 500_00L), amountsHidden = true))
+
+        val roundOff = TestFixtures.tx(
+            id = 50L,
+            type = TransactionType.EXPENSE,
+            amountPaise = 300L,
+            dateEpochDay = today.toEpochDay(),
+            description = SettlementLedgerManager.buildRoundOffNoteWithPayment(4_000L, 3_700L, "Ava", 300L),
+            isSettlementRoundoff = true,
+            affectsWalletBalance = false,
+            originalPendingPaise = 4_000L,
+            actualSettledPaise = 3_700L,
+        )
+        val hiddenRangePresentation = deriveSpendingPresentation(
+            filterState = SpendingFilterState(
+                period = SpendingPeriodFilter.AllDates,
+                amountRange = custom,
+            ),
+            transactions = listOf(roundOff),
+            categories = emptyList(),
+            accounts = emptyList(),
+            today = today,
+            amountsHidden = true,
+        )
+        val amountChip = hiddenRangePresentation.activeChips.filterIsInstance<SpendingActiveChip.AmountChip>().single()
+        assertEquals("₹•••• – ₹••••", amountChip.label)
+        assertEquals("₹•••• – ₹••••", amountChip.displayLabel(amountsHidden = true))
+        assertEquals("₹12.34 – ₹56.78", amountChip.displayLabel(amountsHidden = false))
+
+        // While Hide Amounts is active, searching by text ("round-off"/"Ava") works,
+        // while numeric queries ("37", "40", "3") cannot be used to infer hidden amounts.
+        val hiddenTextSearch = deriveSpendingPresentation(
+            filterState = SpendingFilterState(period = SpendingPeriodFilter.AllDates, query = "round-off"),
+            transactions = listOf(roundOff),
+            categories = emptyList(),
+            accounts = emptyList(),
+            today = today,
+            amountsHidden = true,
+        )
+        assertEquals(listOf(50L), hiddenTextSearch.finalTransactions.map { it.id })
+
+        listOf("37", "40", "3").forEach { probe ->
+            val hiddenNumericSearch = deriveSpendingPresentation(
+                filterState = SpendingFilterState(period = SpendingPeriodFilter.AllDates, query = probe),
+                transactions = listOf(roundOff),
+                categories = emptyList(),
+                accounts = emptyList(),
+                today = today,
+                amountsHidden = true,
+            )
+            assertTrue("Query '$probe' must not disclose hidden transaction amount", hiddenNumericSearch.finalTransactions.isEmpty())
+
+            val visibleNumericSearch = deriveSpendingPresentation(
+                filterState = SpendingFilterState(period = SpendingPeriodFilter.AllDates, query = probe),
+                transactions = listOf(roundOff),
+                categories = emptyList(),
+                accounts = emptyList(),
+                today = today,
+                amountsHidden = false,
+            )
+            assertEquals(listOf(50L), visibleNumericSearch.finalTransactions.map { it.id })
+        }
     }
 }

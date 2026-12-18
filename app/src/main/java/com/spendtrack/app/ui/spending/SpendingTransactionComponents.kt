@@ -97,6 +97,7 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.SettlementDeleteMode
 import com.spendtrack.app.data.repository.SettlementDeletePolicy
+import com.spendtrack.app.domain.formatMaskedTransactionTitle
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
@@ -536,12 +537,12 @@ internal fun ConnectedTransactionCard(
     }
     val interactionSource = remember { MutableInteractionSource() }
 
-    val primaryTitle = when {
-        isTransfer && transaction.description.isNotBlank() -> transaction.description
-        isTransfer -> "Transfer"
-        transaction.description.isNotBlank() -> transaction.description
-        else -> category?.name ?: "Transaction"
-    }
+    val primaryTitle = formatMaskedTransactionTitle(
+        transaction = transaction,
+        amountsHidden = amountsHidden,
+        linkedPersonName = linkedSettlementPersonName,
+        fallback = if (isTransfer) "Transfer" else category?.name ?: "Transaction",
+    )
     val categoryName = category?.name ?: "Other"
     val metadataLine = if (isTransfer) {
         val src = accountMap[transaction.accountId]?.name
@@ -774,11 +775,12 @@ internal fun TransactionViewerBottomSheet(
     }
     val iconVector = resolveCategoryVisualKey(category, transaction).toIcon()
 
-    val titleText = when {
-        transaction.description.isNotBlank() -> transaction.description
-        isTransfer -> "Transfer"
-        else -> category?.name ?: "Transaction"
-    }
+    val titleText = formatMaskedTransactionTitle(
+        transaction = transaction,
+        amountsHidden = amountsHidden,
+        linkedPersonName = linkedSettlementPersonName,
+        fallback = if (isTransfer) "Transfer" else category?.name ?: "Transaction",
+    )
     val amountText = formatTransactionRowAmount(transaction.amountPaise, transaction.type, amountsHidden)
     val amountColor = when {
         isTransfer -> colors.secondary
@@ -1103,10 +1105,26 @@ internal fun TransactionDeleteConfirmationDialog(
     val hasPairedGroup = pairedSibling != null
     val allowSingleDelete = deletePolicy.mode == SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED
     val targetPerson = linkedPersonName ?: "this person"
-    val txLabel = transaction.description.ifBlank {
-        if (transaction.type == TransactionType.TRANSFER) "Transfer" else "Transaction"
-    }
+    val txLabel = formatMaskedTransactionTitle(
+        transaction = transaction,
+        amountsHidden = amountsHidden,
+        linkedPersonName = linkedPersonName,
+        fallback = if (transaction.type == TransactionType.TRANSFER) "Transfer" else "Transaction",
+    )
+    val siblingDesc = pairedSibling?.let {
+        formatMaskedTransactionTitle(
+            transaction = it,
+            amountsHidden = amountsHidden,
+            linkedPersonName = linkedPersonName,
+            fallback = "Paired entry",
+        )
+    } ?: "Paired entry"
     val txAmountText = if (amountsHidden) "₹••••" else money(transaction.amountPaise)
+    val siblingAmountText = if (amountsHidden) "₹••••" else money(pairedSibling?.amountPaise ?: 0L)
+    val originalPendingNote = transaction.originalPendingPaise?.let { pending ->
+        val pAmt = if (amountsHidden) "₹••••" else money(pending)
+        " Restores original $pAmt pending balance for $targetPerson."
+    }.orEmpty()
 
     val dialogTitle = when (deletePolicy.mode) {
         SettlementDeleteMode.PAIR_ATOMIC_ONLY -> "Delete Overpayment Settlement Pair?"
@@ -1120,24 +1138,10 @@ internal fun TransactionDeleteConfirmationDialog(
     }
 
     val dialogBody = when (deletePolicy.mode) {
-        SettlementDeleteMode.PAIR_ATOMIC_ONLY -> {
-            val siblingDesc = pairedSibling?.description?.ifBlank { "Paired entry" } ?: "Paired entry"
-            val siblingAmount = if (amountsHidden) "₹••••" else money(pairedSibling?.amountPaise ?: 0L)
-            val originalNote = transaction.originalPendingPaise?.let { pending ->
-                val pAmt = if (amountsHidden) "₹••••" else money(pending)
-                " Restores original $pAmt pending balance for $targetPerson."
-            }.orEmpty()
-            "This overpayment settlement and its round-off entry are locked together so cash never becomes untracked in P&L:\n• Selected: $txLabel ($txAmountText)\n• Linked: $siblingDesc ($siblingAmount)\n\nDeleting will atomically remove both entries and restore the ledger.$originalNote"
-        }
-        SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED -> {
-            val siblingDesc = pairedSibling?.description?.ifBlank { "Paired entry" } ?: "Paired entry"
-            val siblingAmount = if (amountsHidden) "₹••••" else money(pairedSibling?.amountPaise ?: 0L)
-            val originalNote = transaction.originalPendingPaise?.let { pending ->
-                val pAmt = if (amountsHidden) "₹••••" else money(pending)
-                " Restores original $pAmt pending balance for $targetPerson."
-            }.orEmpty()
-            "This entry is paired via settlement round-off:\n• Selected: $txLabel ($txAmountText)\n• Linked: $siblingDesc ($siblingAmount)\n\nDelete both linked entries together (recommended to avoid orphaned round-offs), or delete only the selected entry?$originalNote"
-        }
+        SettlementDeleteMode.PAIR_ATOMIC_ONLY ->
+            "This overpayment settlement and its round-off entry are locked together so cash never becomes untracked in P&L:\n• Selected: $txLabel ($txAmountText)\n• Linked: $siblingDesc ($siblingAmountText)\n\nDeleting will atomically remove both entries and restore the ledger.$originalPendingNote"
+        SettlementDeleteMode.PAIR_ALLOW_BOTH_OR_SELECTED ->
+            "This entry is paired via settlement round-off:\n• Selected: $txLabel ($txAmountText)\n• Linked: $siblingDesc ($siblingAmountText)\n\nDelete both linked entries together (recommended to avoid orphaned round-offs), or delete only the selected entry?$originalPendingNote"
         SettlementDeleteMode.LINKED_SINGLE -> if (transaction.isSettlementRoundoff) {
             "Deleting \"$txLabel\" ($txAmountText) will undo the write-off and restore $targetPerson's pending balance. No wallet balance will change."
         } else {
