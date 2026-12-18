@@ -4,12 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -85,6 +82,7 @@ import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.SpendingChartPeriod
+import com.spendtrack.app.ui.components.isolateHorizontalCarouselGestures
 import com.spendtrack.app.ui.components.rememberIsTrueBlackOled
 import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
@@ -263,34 +261,40 @@ internal fun SpendingPeriodSheetContent(
             } else {
                 minOf((maxWidth - 48.dp).coerceAtLeast(180.dp), 202.dp)
             }
-            LazyRow(
-                state = deckState,
-                flingBehavior = snapBehavior,
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp)
-                    .selectableGroup()
-                    .testTag("SpendingPeriodList"),
+                    .isolateHorizontalCarouselGestures()
             ) {
-                itemsIndexed(options, key = { _, option -> option.id }, contentType = { _, _ -> "period_deck_card" }) { index, option ->
-                    PeriodSnapDeckCard(
-                        option = option,
-                        index = index,
-                        selected = option.filter == currentPeriod || option.isSelected,
-                        kindMode = kindMode,
-                        amountsHidden = amountsHidden,
-                        today = today,
-                        isOled = isOled,
-                        reducedMotion = reducedMotion,
-                        modifier = Modifier.width(cardWidth),
-                        onClick = {
-                            haptics.selection()
-                            onSelectPeriod(option.filter)
-                            onDismiss()
-                        },
-                    )
+                LazyRow(
+                    state = deckState,
+                    flingBehavior = snapBehavior,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp)
+                        .selectableGroup()
+                        .testTag("SpendingPeriodList"),
+                ) {
+                    itemsIndexed(options, key = { _, option -> option.id }, contentType = { _, _ -> "period_deck_card" }) { index, option ->
+                        PeriodSnapDeckCard(
+                            option = option,
+                            index = index,
+                            selected = option.filter == currentPeriod || option.isSelected,
+                            kindMode = kindMode,
+                            amountsHidden = amountsHidden,
+                            today = today,
+                            isOled = isOled,
+                            reducedMotion = reducedMotion,
+                            modifier = Modifier.width(cardWidth),
+                            onClick = {
+                                haptics.selection()
+                                onSelectPeriod(option.filter)
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -495,7 +499,7 @@ private fun PeriodSnapDeckCard(
 
     val selectionProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 480f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
         label = "PeriodDeckSelection",
     )
     val liftPx = with(LocalDensity.current) { (-4).dp.toPx() }
@@ -636,7 +640,7 @@ private fun PeriodQuickSwitchChip(
     val interactionSource = remember { MutableInteractionSource() }
     val cornerRadius by animateDpAsState(
         targetValue = if (selected) 24.dp else 14.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 520f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
         label = "QuickSwitchCorner",
     )
     val shape = RoundedCornerShape(cornerRadius)
@@ -669,8 +673,8 @@ private fun PeriodQuickSwitchChip(
         ) {
             AnimatedVisibility(
                 visible = selected,
-                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(140)) + scaleIn(initialScale = 0.7f),
-                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(100)) + scaleOut(targetScale = 0.7f),
+                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)),
+                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(80, easing = SpendTrackMotion.EaseOut)),
             ) {
                 Icon(
                     imageVector = Icons.Default.Check,
@@ -850,7 +854,7 @@ private fun DistributionBarItem(
     }
     val barHeight by animateDpAsState(
         targetValue = targetHeight,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.82f, stiffness = 500f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationDialog, easing = SpendTrackMotion.EaseOut),
         label = "DistributionBarHeight",
     )
     val barShape = if (selected) {

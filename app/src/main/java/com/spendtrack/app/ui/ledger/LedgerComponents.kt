@@ -1,6 +1,5 @@
 package com.spendtrack.app.ui.ledger
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -101,12 +100,12 @@ import com.spendtrack.app.domain.PersonLedgerSummary
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.pressScale
-import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveScreenHeader
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
 import com.spendtrack.app.ui.components.ExpressiveWavyProgressBar
 import com.spendtrack.app.ui.components.SpendTrackFormBottomBar
 import com.spendtrack.app.ui.components.expressiveSegmentShape
+import com.spendtrack.app.ui.components.isolateHorizontalCarouselGestures
 import com.spendtrack.app.ui.components.rememberIsTrueBlackOled
 import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
@@ -285,7 +284,6 @@ private fun LedgerBalanceHeroMetricCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val reducedMotion = rememberReducedMotionEnabled()
     val isDark = colors.background.luminance() < 0.5f
     val isOled = rememberIsTrueBlackOled()
 
@@ -416,37 +414,31 @@ private fun LedgerBalanceHeroMetricCard(
                     )
                 }
 
-                AnimatedContent(
-                    targetState = amountText,
-                    transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                    label = "LedgerHeroMetricValue",
+                Text(
+                    text = amountText,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = 25.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
+                    ).tabular(),
+                    color = valueColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp),
-                ) { targetAmount ->
-                    Text(
-                        text = targetAmount,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 25.sp,
-                            lineHeight = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp,
-                        ).tabular(),
-                        color = valueColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        autoSize = if (amountsHidden) {
-                            null
-                        } else {
-                            TextAutoSize.StepBased(
-                                minFontSize = 12.sp,
-                                maxFontSize = 25.sp,
-                                stepSize = 1.sp,
-                            )
-                        },
-                    )
-                }
+                    autoSize = if (amountsHidden) {
+                        null
+                    } else {
+                        TextAutoSize.StepBased(
+                            minFontSize = 12.sp,
+                            maxFontSize = 25.sp,
+                            stepSize = 1.sp,
+                        )
+                    },
+                )
             }
         }
     }
@@ -509,17 +501,23 @@ internal fun <T> ExpressiveSnapCarouselSection(
             .let { if (containerTestTag != null) it.testTag(containerTestTag) else it },
     ) {
         val cardWidth = resolveSnapCarouselCardWidth(maxWidth)
-        LazyRow(
-            state = carouselState,
-            flingBehavior = snapBehavior,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .let { if (carouselTestTag != null) it.testTag(carouselTestTag) else it },
+                .isolateHorizontalCarouselGestures()
         ) {
-            items(items, key = itemKey, contentType = { "snap_carousel_card" }) { item ->
-                itemContent(item, Modifier.width(cardWidth))
+            LazyRow(
+                state = carouselState,
+                flingBehavior = snapBehavior,
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { if (carouselTestTag != null) it.testTag(carouselTestTag) else it },
+            ) {
+                items(items, key = itemKey, contentType = { "snap_carousel_card" }) { item ->
+                    itemContent(item, Modifier.width(cardWidth))
+                }
             }
         }
     }

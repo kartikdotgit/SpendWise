@@ -1,6 +1,5 @@
 package com.spendtrack.app.ui.screens
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -10,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,7 +57,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,9 +69,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +89,7 @@ import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.components.ExpressiveEmptyStateCard
 import com.spendtrack.app.ui.components.ExpressiveSectionTitle
 import com.spendtrack.app.ui.components.ExpressiveTonalIconBadge
+import com.spendtrack.app.ui.components.isolateHorizontalCarouselGestures
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.dashboard.DashboardSkeleton
 import com.spendtrack.app.ui.dashboard.DashboardUiState
@@ -129,11 +129,18 @@ private fun CreditCardBillAlertSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxWidth(),
-            pageSpacing = 12.dp
-        ) { page ->
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .isolateHorizontalCarouselGestures()
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("DashboardCreditCardBillCarousel"),
+                pageSpacing = 12.dp
+            ) { page ->
             val bill = pendingBills[page]
             val card = bill.card
             val payInteraction = remember { MutableInteractionSource() }
@@ -177,12 +184,14 @@ private fun CreditCardBillAlertSection(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
-                                val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
-                                val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
-                                val cycleInfo = "$startLabel - $endLabel"
+                                val cycleSubtitle = remember(card.maskedNumber, bill.prevStatementDate, bill.currStatementDate) {
+                                    val masked = card.maskedNumber.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                                    val startLabel = "${bill.prevStatementDate.dayOfMonth} ${bill.prevStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
+                                    val endLabel = "${bill.currStatementDate.dayOfMonth} ${bill.currStatementDate.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)}"
+                                    listOfNotNull(masked, "$startLabel - $endLabel").joinToString(" · ")
+                                }
                                 Text(
-                                    text = listOfNotNull(masked, cycleInfo).joinToString(" · "),
+                                    text = cycleSubtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -263,6 +272,7 @@ private fun CreditCardBillAlertSection(
                     }
                 }
             }
+            }
         }
 
         if (pendingBills.size > 1) {
@@ -328,7 +338,7 @@ internal fun Dashboard(
             snap()
         } else {
             tween(
-                durationMillis = SpendTrackMotion.DurationNormal,
+                durationMillis = SpendTrackMotion.DurationDialog,
                 easing = SpendTrackMotion.EaseOut,
             )
         },
@@ -405,7 +415,10 @@ private fun DashboardContent(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp)
+            .testTag("DashboardLazyColumn"),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -638,7 +651,6 @@ private fun SummaryCard(
         .copy(fontWeight = FontWeight.Bold)
         .tabular()
     val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
-    var innerWidthPx by remember { mutableIntStateOf(0) }
     val gapPx = with(density) { 8.dp.roundToPx() }
     val pillArrowPx = with(density) { 10.dp.roundToPx() }
     val pillExtraPx = with(density) { 14.dp.roundToPx() }
@@ -654,7 +666,6 @@ private fun SummaryCard(
                 pillExtraPx
         }
     }
-    val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
 
     val cardShape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge
     Card(
@@ -688,40 +699,35 @@ private fun SummaryCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .onSizeChanged { innerWidthPx = it.width },
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                val innerWidthPx = with(density) { maxWidth.roundToPx() }
+                val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val reducedMotion = rememberReducedMotionEnabled()
-                    AnimatedContent(
-                        targetState = value,
-                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                        label = "SummaryCardValue",
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) { targetVal ->
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            targetVal,
+                            value,
                             style = valueStyle,
                             color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            autoSize = if (targetVal == "₹••••") {
+                            modifier = Modifier.weight(1f, fill = false),
+                            autoSize = if (value == "₹••••") {
                                 null
                             } else {
                                 TextAutoSize.StepBased(
@@ -731,22 +737,22 @@ private fun SummaryCard(
                                 )
                             }
                         )
+                        if (trend != null && !stackTrendBelow) {
+                            MetricTrendPill(trend, onTintedContainer = isNetWorth)
+                        }
                     }
-                    if (trend != null && !stackTrendBelow) {
+                    if (trend != null && stackTrendBelow) {
                         MetricTrendPill(trend, onTintedContainer = isNetWorth)
                     }
-                }
-                if (trend != null && stackTrendBelow) {
-                    MetricTrendPill(trend, onTintedContainer = isNetWorth)
-                }
-                if (sub.isNotBlank()) {
-                    Text(
-                        sub,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (sub.isNotBlank()) {
+                        Text(
+                            sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             if (onClick != null) {
@@ -823,32 +829,24 @@ internal fun SmallMetric(
                     MetricTrendPill(trend)
                 }
             }
-            val reducedMotion = rememberReducedMotionEnabled()
-            AnimatedContent(
-                targetState = value,
-                transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                label = "SmallMetricValue",
-                modifier = Modifier.fillMaxWidth()
-            ) { targetVal ->
-                Text(
-                    targetVal,
-                    style = valueStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                    autoSize = if (targetVal == "₹••••") {
-                        null
-                    } else {
-                        TextAutoSize.StepBased(
-                            minFontSize = 11.sp,
-                            maxFontSize = valueStyle.fontSize,
-                            stepSize = 1.sp
-                        )
-                    }
-                )
-            }
+            Text(
+                value,
+                style = valueStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+                autoSize = if (value == "₹••••") {
+                    null
+                } else {
+                    TextAutoSize.StepBased(
+                        minFontSize = 11.sp,
+                        maxFontSize = valueStyle.fontSize,
+                        stepSize = 1.sp
+                    )
+                }
+            )
         }
     }
 }

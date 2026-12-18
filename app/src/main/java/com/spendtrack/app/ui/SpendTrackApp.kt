@@ -19,12 +19,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.scale
@@ -94,6 +90,8 @@ import com.spendtrack.app.ui.dashboard.CreditCardBillCalculator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -293,7 +291,7 @@ fun SpendTrackApp(
                 if (topLevelPagerState.currentPage != targetIndex || topLevelPagerState.isScrollInProgress) {
                     topLevelPagerState.animateScrollToPage(
                         page = targetIndex,
-                        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 600f)
+                        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 1.0f, stiffness = 650f)
                     )
                 }
             }
@@ -605,11 +603,16 @@ fun SpendTrackApp(
             var pagerBeyondViewportCount by remember { mutableIntStateOf(0) }
             LaunchedEffect(isForegroundActive, activeNavDestinations) {
                 if (!isForegroundActive) {
-                    val targetBeyond = (activeNavDestinations.size - 1).coerceAtLeast(1)
+                    val targetBeyond = 1.coerceAtMost((activeNavDestinations.size - 1).coerceAtLeast(0))
                     if (pagerBeyondViewportCount != targetBeyond) {
                         withFrameNanos { }
                         withFrameNanos { }
-                        kotlinx.coroutines.delay(300)
+                        kotlinx.coroutines.delay(400)
+                        snapshotFlow {
+                            !dashboardListState.isScrollInProgress && !topLevelPagerState.isScrollInProgress
+                        }
+                            .filter { it }
+                            .first()
                         pagerBeyondViewportCount = targetBeyond
                     }
                 }
@@ -797,10 +800,11 @@ fun SpendTrackApp(
             }
 
             foregroundTransition.AnimatedContent(
+                modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     val from = initialState
                     val to = targetState
-                    when {
+                    val baseTransform = when {
                         from is ForegroundDestination.ModalOverlay && to is ForegroundDestination.ModalOverlay ->
                             SpendTrackMotion.overlayTransition(
                                 fromOverlayName = from.overlay.name,
@@ -837,15 +841,14 @@ fun SpendTrackApp(
                             val baseSpec = SpendTrackMotion.routeTransition(fromRoute, toRoute, reducedMotion, orderedRoutes)
                             when {
                                 from == ForegroundDestination.None && to is ForegroundDestination.Route ->
-                                    (baseSpec.targetContentEnter togetherWith ExitTransition.None)
-                                        .using(SizeTransform(clip = false))
+                                    baseSpec.targetContentEnter togetherWith ExitTransition.None
                                 from is ForegroundDestination.Route && to == ForegroundDestination.None ->
-                                    (EnterTransition.None togetherWith baseSpec.initialContentExit)
-                                        .using(SizeTransform(clip = false))
-                                else -> baseSpec.using(SizeTransform(clip = false))
+                                    EnterTransition.None togetherWith baseSpec.initialContentExit
+                                else -> baseSpec
                             }
                         }
                     }
+                    baseTransform.using(SizeTransform(clip = false) { _, _ -> snap() })
                 },
             ) { foreground ->
                 when (foreground) {
@@ -1709,7 +1712,7 @@ private fun NavBarDestinationIcon(
                                 val contentColor by animateColorAsState(
                                     targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                     animationSpec = tween(
-                                        durationMillis = if (reducedMotion) 140 else 160,
+                                        durationMillis = if (reducedMotion) 100 else SpendTrackMotion.DurationDialog,
                                         easing = SpendTrackMotion.EaseOut,
                                     ),
                                     label = "TabContentColor",
@@ -1749,24 +1752,8 @@ private fun NavBarDestinationIcon(
                 Box {
                     AnimatedVisibility(
                         visible = showAddFab,
-                        enter = if (reducedMotion) {
-                            SpendTrackMotion.fabEnter(reducedMotion = true)
-                        } else {
-                            SpendTrackMotion.fabEnter(reducedMotion = false) +
-                                expandHorizontally(
-                                    animationSpec = tween(160, easing = SpendTrackMotion.EaseOut),
-                                    expandFrom = Alignment.Start,
-                                )
-                        },
-                        exit = if (reducedMotion) {
-                            SpendTrackMotion.fabExit(reducedMotion = true)
-                        } else {
-                            SpendTrackMotion.fabExit(reducedMotion = false) +
-                                shrinkHorizontally(
-                                    animationSpec = tween(120, easing = SpendTrackMotion.EaseOut),
-                                    shrinkTowards = Alignment.Start,
-                                )
-                        },
+                        enter = SpendTrackMotion.fabEnter(reducedMotion = reducedMotion),
+                        exit = SpendTrackMotion.fabExit(reducedMotion = reducedMotion),
                     ) {
                         val fabInteractionSource = remember { MutableInteractionSource() }
                         FloatingActionButton(
@@ -2038,12 +2025,22 @@ fun TransactionCard(
         else -> MaterialShapes.Clover4Leaf
     }
 
-    val cardContainer by animateColorAsState(
-        targetValue = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        else MaterialTheme.colorScheme.surfaceContainerLow,
-        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationNormal, easing = SpendTrackMotion.EaseOut),
-        label = "TxHighlightContainer"
-    )
+    var hasAnimatedHighlight by remember { mutableStateOf(isHighlighted) }
+    if (isHighlighted && !hasAnimatedHighlight) {
+        hasAnimatedHighlight = true
+    }
+    val defaultCardContainer = MaterialTheme.colorScheme.surfaceContainerLow
+    val cardContainer = if (hasAnimatedHighlight) {
+        val animated by animateColorAsState(
+            targetValue = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            else defaultCardContainer,
+            animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationDialog, easing = SpendTrackMotion.EaseOut),
+            label = "TxHighlightContainer"
+        )
+        animated
+    } else {
+        defaultCardContainer
+    }
     Card(
         modifier = cardModifier,
         shape = MaterialTheme.shapes.extraLarge,

@@ -3,16 +3,12 @@ package com.spendtrack.app.ui.spending
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -81,10 +77,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -93,7 +87,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -119,12 +112,11 @@ import com.spendtrack.app.ui.animation.pressScale
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.expressiveCategoryPalette
 import com.spendtrack.app.ui.charts.resolveCategoryColor
+import com.spendtrack.app.ui.components.isolateHorizontalCarouselGestures
 import com.spendtrack.app.ui.components.rememberIsTrueBlackOled
 import com.spendtrack.app.ui.components.spendTrackTonalBorder
 import com.spendtrack.app.ui.components.tabular
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private val SpendingSheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
@@ -184,106 +176,112 @@ internal fun SpendingActiveFilterChipsRow(
         val palette = expressiveCategoryPalette(isDark)
         val haptics = rememberSpendTrackHaptics()
 
-        LazyRow(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("SpendingActiveChipsStrip"),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .isolateHorizontalCarouselGestures()
         ) {
-            items(chips, key = { it.id }) { chip ->
-                val catColor = (chip as? SpendingActiveChip.CategoryChip)?.let {
-                    resolveCategoryColor(it.colorIndex, it.colorHex, palette)
-                }
-                val bgColor = when {
-                    catColor != null -> catColor.copy(alpha = if (isDark) 0.18f else 0.14f)
-                    else -> colors.surfaceContainerHigh
-                }
-                val border = when {
-                    catColor != null -> BorderStroke(1.dp, catColor.copy(alpha = 0.45f))
-                    isOled -> BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.42f))
-                    else -> null
-                }
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = "Remove filter ${chip.label}",
-                        ) {
-                            haptics.selection()
-                            onRemoveChip(chip)
-                        }
-                        .semantics { contentDescription = "Active filter: ${chip.label}. Double tap to remove." }
-                        .testTag("ActiveFilterChip_${chip.id}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = bgColor,
-                        border = border,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (catColor != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(catColor),
-                                )
-                            }
-                            Text(
-                                text = chip.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("SpendingActiveChipsStrip"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(chips, key = { it.id }) { chip ->
+                    val catColor = (chip as? SpendingActiveChip.CategoryChip)?.let {
+                        resolveCategoryColor(it.colorIndex, it.colorHex, palette)
                     }
-                }
-            }
-
-            if (showClearAll) {
-                item(key = "clear_all_chips") {
+                    val bgColor = when {
+                        catColor != null -> catColor.copy(alpha = if (isDark) 0.18f else 0.14f)
+                        else -> colors.surfaceContainerHigh
+                    }
+                    val border = when {
+                        catColor != null -> BorderStroke(1.dp, catColor.copy(alpha = 0.45f))
+                        isOled -> BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.42f))
+                        else -> null
+                    }
                     Box(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) {
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Remove filter ${chip.label}",
+                            ) {
                                 haptics.selection()
-                                onClearAll()
+                                onRemoveChip(chip)
                             }
-                            .testTag("SpendingClearAllChips"),
+                            .semantics { contentDescription = "Active filter: ${chip.label}. Double tap to remove." }
+                            .testTag("ActiveFilterChip_${chip.id}"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = Color.Transparent,
-                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+                            color = bgColor,
+                            border = border,
                         ) {
-                            Text(
-                                text = "Clear all",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary,
-                                maxLines = 1,
-                                softWrap = false,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (catColor != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(catColor),
+                                    )
+                                }
+                                Text(
+                                    text = chip.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showClearAll) {
+                    item(key = "clear_all_chips") {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    haptics.selection()
+                                    onClearAll()
+                                }
+                                .testTag("SpendingClearAllChips"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Transparent,
+                                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+                            ) {
+                                Text(
+                                    text = "Clear all",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -523,7 +521,6 @@ internal fun SpendingFiltersSheetContent(
     val isOled = rememberIsTrueBlackOled()
     val reducedMotion = rememberReducedMotionEnabled()
     val fontScale = LocalDensity.current.fontScale
-    val coroutineScope = rememberCoroutineScope()
 
     val amountDraft = rememberSaveable(saver = AmountRangeDraftState.Saver) {
         AmountRangeDraftState(filterState.amountRange)
@@ -624,7 +621,6 @@ internal fun SpendingFiltersSheetContent(
 
         // E. Sticky Footer
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
-        val resetSpin = remember { Animatable(0f) }
         val resetInteraction = remember { MutableInteractionSource() }
         val applyInteraction = remember { MutableInteractionSource() }
         val hasSecondaryResettable by remember(filterState.selectedAccountIds, filterState.amountRange, amountDraft) {
@@ -648,14 +644,6 @@ internal fun SpendingFiltersSheetContent(
             FilledTonalIconButton(
                 onClick = {
                     haptics.selection()
-                    if (!reducedMotion) {
-                        coroutineScope.launch {
-                            resetSpin.animateTo(
-                                targetValue = resetSpin.value + 360f,
-                                animationSpec = tween(durationMillis = 320, easing = SpendTrackMotion.EaseOut),
-                            )
-                        }
-                    }
                     amountDraft.reset()
                     onResetSecondaryFilters()
                 },
@@ -674,7 +662,6 @@ internal fun SpendingFiltersSheetContent(
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = "Reset filters",
-                    modifier = Modifier.graphicsLayer { rotationZ = resetSpin.value },
                 )
             }
 
@@ -720,37 +707,6 @@ private fun FiltersSheetHeader(
     onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val badgeRotation = remember { Animatable(0f) }
-    val badgeScale = remember { Animatable(1f) }
-    var lastObservedCount by remember { mutableIntStateOf(matchingTransactionCount) }
-    var rotationStep by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(matchingTransactionCount, reducedMotion) {
-        if (matchingTransactionCount != lastObservedCount) {
-            lastObservedCount = matchingTransactionCount
-            if (reducedMotion) {
-                badgeRotation.snapTo(0f)
-                badgeScale.snapTo(1f)
-            } else {
-                rotationStep += 1
-                badgeScale.snapTo(1.12f)
-                coroutineScope {
-                    launch {
-                        badgeRotation.animateTo(
-                            targetValue = rotationStep * 90f,
-                            animationSpec = tween(durationMillis = 220, easing = SpendTrackMotion.EaseOut),
-                        )
-                    }
-                    launch {
-                        badgeScale.animateTo(
-                            targetValue = 1f,
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-                        )
-                    }
-                }
-            }
-        }
-    }
 
     Row(
         modifier = Modifier
@@ -779,11 +735,6 @@ private fun FiltersSheetHeader(
             Surface(
                 modifier = Modifier
                     .size(40.dp)
-                    .graphicsLayer {
-                        rotationZ = badgeRotation.value
-                        scaleX = badgeScale.value
-                        scaleY = badgeScale.value
-                    }
                     .semantics {
                         contentDescription = "$matchingTransactionCount matching transactions"
                     }
@@ -1001,7 +952,7 @@ private fun ExpensesHeroTile(
     val interactionSource = remember { MutableInteractionSource() }
     val cornerRadius by animateDpAsState(
         targetValue = if (selected) 18.dp else 26.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = 520f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
         label = "HeroTileCorner",
     )
     val shape = RoundedCornerShape(cornerRadius)
@@ -1126,7 +1077,7 @@ private fun ScopePillTile(
     val interactionSource = remember { MutableInteractionSource() }
     val cornerRadius by animateDpAsState(
         targetValue = if (selected) 14.dp else 28.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.78f, stiffness = 520f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
         label = "ScopePillCorner",
     )
     val shape = RoundedCornerShape(cornerRadius)
@@ -1263,7 +1214,7 @@ private fun AccountFilterChip(
     val interactionSource = remember { MutableInteractionSource() }
     val cornerRadius by animateDpAsState(
         targetValue = if (selected) 15.dp else 26.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 520f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
         label = "AccountChipCorner",
     )
     val shape = RoundedCornerShape(cornerRadius)
@@ -1314,8 +1265,8 @@ private fun AccountFilterChip(
                             if (reducedMotion) {
                                 fadeIn(snap()) togetherWith fadeOut(snap())
                             } else {
-                                (fadeIn(tween(140)) + scaleIn(initialScale = 0.7f)) togetherWith
-                                    (fadeOut(tween(90)) + scaleOut(targetScale = 0.7f))
+                                fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) togetherWith
+                                    fadeOut(tween(80, easing = SpendTrackMotion.EaseOut))
                             }
                         },
                         label = "AccountBadgeCheck",
@@ -1680,7 +1631,7 @@ private fun FilterPresetChip(
     val interactionSource = remember { MutableInteractionSource() }
     val cornerRadius by animateDpAsState(
         targetValue = if (selected) 24.dp else 14.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 520f),
+        animationSpec = if (reducedMotion) snap() else tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
         label = "PresetChipCorner",
     )
     val shape = RoundedCornerShape(cornerRadius)
