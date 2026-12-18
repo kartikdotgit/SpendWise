@@ -41,6 +41,7 @@ import com.spendtrack.app.sync.remote.SupabaseClientProvider
 import com.spendtrack.app.sync.worker.WorkManagerSyncCoordinator
 import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,7 +51,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -89,6 +89,12 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 _errorMessage.value = it.localizedMessage ?: "An unexpected error occurred"
             }
     }
+
+    private suspend fun executeMutationResult(action: suspend () -> Unit): Result<Unit> =
+        runSuspendingCatching {
+            action()
+            notifyWidgets()
+        }
 
     private val _transactionsReadError = MutableStateFlow<String?>(null)
     val transactionsReadError = _transactionsReadError.asStateFlow()
@@ -247,11 +253,15 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun addTransaction(value: TransactionEntity) = launchAction {
+        performAddTransaction(value)
+    }
+    suspend fun addTransactionResult(value: TransactionEntity): Result<Unit> =
+        executeMutationResult { performAddTransaction(value) }
+    private suspend fun performAddTransaction(value: TransactionEntity) {
         repository.addTransaction(value)
         if (value.type == com.spendtrack.app.data.local.TransactionType.TRANSFER && value.destinationAccountId != null) {
             ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, value.destinationAccountId)
         }
-        notifyWidgets()
     }
     fun deleteTransaction(id: Long, deleteLinkedSettlementGroup: Boolean = false) = launchAction {
         repository.deleteTransaction(id, deleteLinkedSettlementGroup)
@@ -261,18 +271,35 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.updateTransaction(value)
         notifyWidgets()
     }
+    suspend fun updateTransactionResult(value: TransactionEntity): Result<Unit> =
+        executeMutationResult { repository.updateTransaction(value) }
     fun linkTransactionToSettlement(transactionId: Long, personId: Long, excludeFromCalculations: Boolean = true) = launchAction {
         repository.linkTransactionToSettlement(transactionId, personId, excludeFromCalculations)
         notifyWidgets()
+    }
+    suspend fun linkTransactionToSettlementResult(
+        transactionId: Long,
+        personId: Long,
+        excludeFromCalculations: Boolean = true,
+    ): Result<Unit> = executeMutationResult {
+        repository.linkTransactionToSettlement(transactionId, personId, excludeFromCalculations)
     }
     fun updateTransactionAndLinkSettlement(value: TransactionEntity, personId: Long) = launchAction {
         repository.updateTransactionAndLinkSettlement(value, personId)
         notifyWidgets()
     }
+    suspend fun updateTransactionAndLinkSettlementResult(
+        value: TransactionEntity,
+        personId: Long,
+    ): Result<Unit> = executeMutationResult {
+        repository.updateTransactionAndLinkSettlement(value, personId)
+    }
     fun unlinkTransactionFromSettlement(transactionId: Long) = launchAction {
         repository.unlinkTransactionFromSettlement(transactionId)
         notifyWidgets()
     }
+    suspend fun unlinkTransactionFromSettlementResult(transactionId: Long): Result<Unit> =
+        executeMutationResult { repository.unlinkTransactionFromSettlement(transactionId) }
     fun addAccount(
         name: String,
         card: Boolean,
@@ -351,9 +378,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     fun deleteOwed(owed: OwedEntity) = launchAction { repository.deleteOwed(owed); notifyWidgets() }
     fun settleOwed(owed: OwedEntity, amountPaise: Long) = launchAction { repository.settleOwed(owed, amountPaise); notifyWidgets() }
     internal fun confirmSettlement(command: SettlementCommand) = launchAction {
+        performConfirmSettlement(command)
+        notifyWidgets()
+    }
+    internal suspend fun confirmSettlementResult(command: SettlementCommand): Result<Unit> =
+        executeMutationResult { performConfirmSettlement(command) }
+    private suspend fun performConfirmSettlement(command: SettlementCommand) {
         try {
             repository.confirmSettlement(command)
-            notifyWidgets()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (invalid: IllegalArgumentException) {
@@ -367,10 +399,28 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.squareOffPersonBalances(normalizedPersonName)
         notifyWidgets()
     }
+    suspend fun squareOffPersonResult(normalizedPersonName: String): Result<Unit> =
+        executeMutationResult { repository.squareOffPersonBalances(normalizedPersonName) }
     fun repayLoan(loanId: Long, accountId: Long, amountPaise: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(), note: String = "") = launchAction {
+        performRepayLoan(loanId, accountId, amountPaise, dateEpochDay, note)
+        notifyWidgets()
+    }
+    suspend fun repayLoanResult(
+        loanId: Long,
+        accountId: Long,
+        amountPaise: Long,
+        dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
+        note: String = "",
+    ): Result<Unit> = executeMutationResult { performRepayLoan(loanId, accountId, amountPaise, dateEpochDay, note) }
+    private suspend fun performRepayLoan(
+        loanId: Long,
+        accountId: Long,
+        amountPaise: Long,
+        dateEpochDay: Long,
+        note: String,
+    ) {
         repository.repayLoan(loanId, accountId, amountPaise, dateEpochDay, note)
         ReminderWorker.cancelLoanReminderIfSettled(getApplication(), database, loanId)
-        notifyWidgets()
     }
     fun postSavingsInterest(accountId: Long, amountPaise: Long, dateEpochDay: Long = java.time.LocalDate.now().toEpochDay()) = launchAction {
         repository.postSavingsInterest(accountId, amountPaise, dateEpochDay)
@@ -422,17 +472,31 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         notifyWidgets()
     }
     fun payCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) = launchAction {
-        repository.payCard(cardId, sourceId, amountPaise, dateEpochDay)
-        ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, cardId)
+        performPayCard(cardId, sourceId, amountPaise, dateEpochDay)
         notifyWidgets()
     }
+    suspend fun payCardResult(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long): Result<Unit> =
+        executeMutationResult { performPayCard(cardId, sourceId, amountPaise, dateEpochDay) }
+    private suspend fun performPayCard(cardId: Long, sourceId: Long, amountPaise: Long, dateEpochDay: Long) {
+        repository.payCard(cardId, sourceId, amountPaise, dateEpochDay)
+        ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, cardId)
+    }
     fun addRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction { repository.addRecurringTransaction(schedule); notifyWidgets() }
+    suspend fun addRecurringTransactionResult(schedule: RecurringTransactionEntity): Result<Unit> =
+        executeMutationResult { repository.addRecurringTransaction(schedule) }
     fun updateTransactionAndAddRecurring(value: TransactionEntity, schedule: RecurringTransactionEntity) = launchAction {
+        performUpdateTransactionAndAddRecurring(value, schedule)
+        notifyWidgets()
+    }
+    suspend fun updateTransactionAndAddRecurringResult(
+        value: TransactionEntity,
+        schedule: RecurringTransactionEntity,
+    ): Result<Unit> = executeMutationResult { performUpdateTransactionAndAddRecurring(value, schedule) }
+    private suspend fun performUpdateTransactionAndAddRecurring(value: TransactionEntity, schedule: RecurringTransactionEntity) {
         repository.updateTransactionAndAddRecurring(value, schedule)
         if (value.type == com.spendtrack.app.data.local.TransactionType.TRANSFER && value.destinationAccountId != null) {
             ReminderWorker.cancelCardReminderIfSettled(getApplication(), database, value.destinationAccountId)
         }
-        notifyWidgets()
     }
     fun updateRecurringTransaction(schedule: RecurringTransactionEntity) = launchAction {
         repository.updateRecurringTransaction(schedule)

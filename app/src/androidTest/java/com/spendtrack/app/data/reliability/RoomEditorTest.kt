@@ -2,10 +2,14 @@ package com.spendtrack.app.data.reliability
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -240,6 +244,110 @@ class RoomEditorTest {
         assertEquals("Bea", updatedOwed.personName)
         assertEquals(4_000L, updatedOwed.amountPaise)
         assertNull(db.people().getByNormalizedName("ava"))
+        reopen(db.snapshot())
+    }
+
+    @Test
+    fun f16_unequalCustomSharesRenameConcurrentReceiptAndRefusal_preserveDraftAndExactDeltas() = roomTest {
+        val dinnerOwedId = dinner() // 6_000 expense: myShare=2_000, Ava=4_000; bank=4_000
+        checkMoney()
+        val dinnerTxId = db.owed().getById(dinnerOwedId)!!.sourceTransactionId!!
+        val avaId = db.people().getByNormalizedName("ava")!!.id
+
+        val accounts = db.accounts().getAll()
+        val categories = db.categories().getAll()
+        val initialState = mutableStateOf(db.transactions().getById(dinnerTxId)!!)
+        val peopleState = mutableStateOf(runBlocking { db.people().observeAll().first() })
+        val participantsState = mutableStateOf(listOf("Ava"))
+        val obligationsState = mutableStateOf(runBlocking { db.owed().getAll() })
+        var refuseFirstSave = true
+        var saveCompleted = false
+
+        compose.setContent {
+            AddTransactionScreen(
+                accounts = accounts,
+                categories = categories,
+                initial = initialState.value,
+                owedParticipants = participantsState.value,
+                people = peopleState.value,
+                owedEntries = obligationsState.value,
+                onSaved = {},
+                onSavedResult = { updated ->
+                    if (refuseFirstSave) {
+                        refuseFirstSave = false
+                        Result.failure(IllegalStateException("Transient save refusal"))
+                    } else {
+                        runBlocking(Dispatchers.IO) {
+                            repo.updateTransaction(updated)
+                        }
+                        saveCompleted = true
+                        Result.success(Unit)
+                    }
+                },
+                onSavedWithSettlementLink = { _, _ -> },
+                onSavedWithSettlementLinkResult = { updated, _ ->
+                    if (refuseFirstSave) {
+                        refuseFirstSave = false
+                        Result.failure(IllegalStateException("Transient save refusal"))
+                    } else {
+                        runBlocking(Dispatchers.IO) {
+                            repo.updateTransaction(updated)
+                        }
+                        saveCompleted = true
+                        Result.success(Unit)
+                    }
+                },
+                onCancel = {},
+            )
+        }
+
+        // User switches to Custom Split and edits unequal custom shares: You = 35.00 (3_500), Ava = 25.00 (2_500)
+        // while total transaction is 60.00 (6_000).
+        compose.onNodeWithText("Custom Split").performScrollTo().performClick()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().performTextReplacement("35")
+        compose.onNodeWithTag("CustomShareInput_Ava").performScrollTo().performTextReplacement("25")
+
+        // External concurrent operations: rename Ava -> Bea + concurrent receipt of 1_500 paise.
+        runBlocking(Dispatchers.IO) {
+            repo.renamePerson(avaId, "Bea")
+            repo.settleOwed(dinnerOwedId, 1_500L, 1L, day + 1)
+            oracle.post("concurrentReceipt", Paise.settlement(1_500L))
+            checkMoney() // bank = 5_500, due = 2_500
+            peopleState.value = db.people().observeAll().first()
+            participantsState.value = peopleState.value.map { it.name }
+            obligationsState.value = db.owed().getAll()
+            initialState.value = db.transactions().getById(dinnerTxId)!!
+        }
+        compose.waitForIdle()
+
+        // Proven rename migrated Bea's dirty custom share without overwriting You=35 / Bea=25.
+        compose.onNodeWithTag("SplitConflictBanner").assertDoesNotExist()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().assert(hasText("35"))
+        compose.onNodeWithTag("CustomShareInput_Bea").performScrollTo().assert(hasText("25"))
+
+        // First save refused: editor stays open with dirty shares and displays save error banner.
+        compose.onNodeWithText("Save Changes").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertFalse(saveCompleted)
+        compose.onNodeWithTag("TransactionSaveErrorBanner").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().assert(hasText("35"))
+
+        // Retry save succeeds cleanly against Room and produces exact post-save deltas:
+        // Custom share puts Bea at 2_500 original owed, minus 1_500 concurrent receipt = 1_000 remaining due!
+        compose.onNodeWithText("Save Changes").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertTrue(saveCompleted)
+
+        oracle.post("customSplitEdit", Paise(due = -1_500L, spent = 1_500L))
+        checkMoney() // bank = 5_500, due = 1_000
+        val updatedTx = db.transactions().getById(dinnerTxId)!!
+        val updatedOwed = db.owed().getById(dinnerOwedId)!!
+        assertEquals(3_500L, updatedTx.mySharePaise)
+        assertEquals("Bea", updatedTx.sharedWith)
+        assertEquals("Bea", updatedOwed.personName)
+        assertEquals(2_500L, updatedOwed.originalAmountPaise)
+        assertEquals(1_500L, updatedOwed.repaidAmountPaise)
+        assertEquals(1_000L, updatedOwed.amountPaise)
         reopen(db.snapshot())
     }
 }

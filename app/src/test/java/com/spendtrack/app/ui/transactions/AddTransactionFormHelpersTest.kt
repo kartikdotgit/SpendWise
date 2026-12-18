@@ -1,7 +1,10 @@
 package com.spendtrack.app.ui.transactions
 
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.PersonEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AddTransactionFormHelpersTest {
@@ -51,5 +54,74 @@ class AddTransactionFormHelpersTest {
         assertEquals("₹••••", formatTxAmountDisplay(125_050L, amountsHidden = true))
         assertEquals("₹0.00", formatTxAmountDisplay(0L, amountsHidden = false))
         assertEquals("₹••••", formatTxAmountDisplay(0L, amountsHidden = true))
+    }
+
+    @Test
+    fun reconcileExternalParticipantUpdate_preservesDirtyCustomSharesOnProvenRename() {
+        val result = reconcileExternalParticipantUpdate(
+            lastSyncedParticipants = setOf("You", "Ava"),
+            lastSyncedShares = mapOf("You" to "500.00", "Ava" to "500.00"),
+            trackedPersonIds = mapOf("ava" to 7L),
+            baselineAmountPaise = 1_000_00L,
+            latestParticipants = setOf("You", "Bea"),
+            latestShares = mapOf("You" to "500.00", "Bea" to "500.00"),
+            latestAmountPaise = 1_000_00L,
+            latestPeople = listOf(PersonEntity(id = 7L, name = "Bea", normalizedName = "bea")),
+            currentSelectedParticipants = setOf("You", "Ava"),
+            currentCustomShares = mapOf("You" to "700.00", "Ava" to "300.00"),
+            isCustomSharesDirty = true,
+        )
+
+        assertNull(result.conflict)
+        assertEquals(setOf("You", "Bea"), result.nextSelectedParticipants)
+        assertEquals("700.00", result.nextCustomShares["You"])
+        assertEquals("300.00", result.nextCustomShares["Bea"])
+        assertEquals(null, result.nextCustomShares["Ava"])
+        assertEquals(7L, result.nextTrackedPersonIds["bea"])
+    }
+
+    @Test
+    fun reconcileExternalParticipantUpdate_raisesConflictWithoutOverwriteOnUnprovenReplacementOrExternalEdit() {
+        // Replacement: Ava still exists in directory and Bea has a different PersonEntity.id
+        val replaced = reconcileExternalParticipantUpdate(
+            lastSyncedParticipants = setOf("You", "Ava"),
+            lastSyncedShares = mapOf("You" to "500.00", "Ava" to "500.00"),
+            trackedPersonIds = mapOf("ava" to 7L),
+            baselineAmountPaise = 1_000_00L,
+            latestParticipants = setOf("You", "Bea"),
+            latestShares = mapOf("You" to "500.00", "Bea" to "500.00"),
+            latestAmountPaise = 1_000_00L,
+            latestPeople = listOf(
+                PersonEntity(id = 7L, name = "Ava", normalizedName = "ava"),
+                PersonEntity(id = 8L, name = "Bea", normalizedName = "bea"),
+            ),
+            currentSelectedParticipants = setOf("You", "Ava"),
+            currentCustomShares = mapOf("You" to "650.00", "Ava" to "350.00"),
+            isCustomSharesDirty = true,
+        )
+
+        assertNotNull(replaced.conflict)
+        assertEquals(SplitExternalConflictKind.PARTICIPANT_REPLACED, replaced.conflict?.kind)
+        assertEquals(setOf("You", "Ava"), replaced.nextSelectedParticipants)
+        assertEquals(mapOf("You" to "650.00", "Ava" to "350.00"), replaced.nextCustomShares)
+
+        // External share edit while dirty
+        val sharesChanged = reconcileExternalParticipantUpdate(
+            lastSyncedParticipants = setOf("You", "Ava"),
+            lastSyncedShares = mapOf("You" to "500.00", "Ava" to "500.00"),
+            trackedPersonIds = mapOf("ava" to 7L),
+            baselineAmountPaise = 1_000_00L,
+            latestParticipants = setOf("You", "Ava"),
+            latestShares = mapOf("You" to "400.00", "Ava" to "600.00"),
+            latestAmountPaise = 1_000_00L,
+            latestPeople = listOf(PersonEntity(id = 7L, name = "Ava", normalizedName = "ava")),
+            currentSelectedParticipants = setOf("You", "Ava"),
+            currentCustomShares = mapOf("You" to "650.00", "Ava" to "350.00"),
+            isCustomSharesDirty = true,
+        )
+
+        assertNotNull(sharesChanged.conflict)
+        assertEquals(SplitExternalConflictKind.EXTERNAL_SHARES_CHANGED, sharesChanged.conflict?.kind)
+        assertEquals(mapOf("You" to "650.00", "Ava" to "350.00"), sharesChanged.nextCustomShares)
     }
 }

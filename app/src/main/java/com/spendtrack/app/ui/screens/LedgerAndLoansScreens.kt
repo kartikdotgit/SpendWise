@@ -78,6 +78,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -157,8 +158,18 @@ import com.spendtrack.app.ui.ledger.LoanCarouselSection
 import com.spendtrack.app.ui.ledger.LoanRepaymentHistoryCalculator
 import com.spendtrack.app.ui.ledger.LoanRepaymentRecord
 import com.spendtrack.app.ui.ledger.PersonLedgerContactCard
+import com.spendtrack.app.ui.ledger.SettlementMaterialContext
+import com.spendtrack.app.ui.ledger.SettlementRetryTokenCache
+import com.spendtrack.app.ui.ledger.SettlementSheetTab
+import com.spendtrack.app.ui.ledger.SettlementSubmissionFingerprint
+import com.spendtrack.app.ui.ledger.detectSettlementMeaningChanges
 import com.spendtrack.app.ui.ledger.formatLedgerAmount
 import com.spendtrack.app.ui.ledger.formatPersonLedgerStatus
+import com.spendtrack.app.ui.ledger.resolveBoundAccount
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -181,6 +192,8 @@ internal fun LoansOwed(
     onSettings: () -> Unit,
     onModalVisibilityChange: (Boolean) -> Unit = {},
     amountsHiddenOverride: Boolean? = null,
+    onRepayLoanResult: (suspend (Long, Long, Long) -> Result<Unit>)? = null,
+    onSquareOffPersonResult: (suspend (String) -> Result<Unit>)? = null,
 ) {
     val context = LocalContext.current
     val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
@@ -199,15 +212,24 @@ internal fun LoansOwed(
             null
         }
     }
-    var repayingLoan by remember { mutableStateOf<LoanEntity?>(null) }
-    var historyLoan by remember { mutableStateOf<LoanEntity?>(null) }
-    var squaringOffSummary by remember { mutableStateOf<PersonLedgerSummary?>(null) }
-    val hasModalOpen = repayingLoan != null || historyLoan != null || squaringOffSummary != null
+    var repayingLoanId by remember { mutableStateOf<Long?>(null) }
+    var historyLoanId by remember { mutableStateOf<Long?>(null) }
+    var squaringOffPersonKey by remember { mutableStateOf<String?>(null) }
+    val repayingLoan = repayingLoanId?.let { id -> loans.firstOrNull { it.id == id } }
+    val historyLoan = historyLoanId?.let { id -> loans.firstOrNull { it.id == id } }
+    val squaringOffSummary = squaringOffPersonKey?.let { key ->
+        personSummaries.firstOrNull { it.normalizedName == key }
+    }
+    val hasModalOpen = repayingLoanId != null || historyLoanId != null || squaringOffPersonKey != null
     LaunchedEffect(hasModalOpen) {
         onModalVisibilityChange(hasModalOpen)
     }
     DisposableEffect(Unit) {
         onDispose { onModalVisibilityChange(false) }
+    }
+    LaunchedEffect(loans) {
+        repayingLoanId?.let { id -> if (loans.none { it.id == id }) repayingLoanId = null }
+        historyLoanId?.let { id -> if (loans.none { it.id == id }) historyLoanId = null }
     }
     LazyColumn(
         state = listState,
@@ -294,9 +316,9 @@ internal fun LoansOwed(
                 LoanCarouselSection(
                     loans = loans,
                     amountsHidden = amountsHidden,
-                    onShowHistory = { historyLoan = it },
+                    onShowHistory = { historyLoanId = it.id },
                     onEditDetails = onEditLoan,
-                    onQuickRepay = { repayingLoan = it },
+                    onQuickRepay = { repayingLoanId = it.id },
                     modifier = Modifier.padding(bottom = 14.dp),
                 )
             }
@@ -334,7 +356,7 @@ internal fun LoansOwed(
                     totalCount = visiblePersonSummaries.size,
                     onClick = { haptics.click(); onOpenPersonLedger(summary.normalizedName) },
                     onSquareOffClick = if (summary.canSquareOff) {
-                        { haptics.click(); squaringOffSummary = summary }
+                        { haptics.click(); squaringOffPersonKey = summary.normalizedName }
                     } else null,
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
@@ -353,36 +375,50 @@ internal fun LoansOwed(
             repayments = repayments,
             accounts = accounts,
             amountsHidden = amountsHidden,
-            onDismiss = { historyLoan = null },
+            onDismiss = { historyLoanId = null },
             onEditLoan = {
-                historyLoan = null
+                historyLoanId = null
                 onEditLoan(selectedLoan)
             }
         )
     }
     repayingLoan?.let { loan ->
+        val effectiveRepayResult: suspend (Long, Long) -> Result<Unit> =
+            onRepayLoanResult?.let { fn ->
+                { accId, amt -> fn(loan.id, accId, amt) }
+            } ?: { accId, amt -> runCatching { onRepayLoan(loan.id, accId, amt) } }
         LoanRepaySheet(
             loan = loan,
             accounts = accounts,
             amountsHidden = amountsHidden,
-            onDismiss = { repayingLoan = null },
-            onRepay = { accountId, amount ->
-                haptics.confirm()
-                onRepayLoan(loan.id, accountId, amount)
-                repayingLoan = null
-            }
+            onDismiss = { repayingLoanId = null },
+            onRepay = { accId, amt ->
+                val result = effectiveRepayResult(accId, amt)
+                if (result.isSuccess) {
+                    haptics.confirm()
+                    repayingLoanId = null
+                }
+                result
+            },
         )
     }
     squaringOffSummary?.let { target ->
+        val effectiveSquareOffResult: suspend (String) -> Result<Unit> =
+            onSquareOffPersonResult ?: { key -> runCatching { onSquareOffPerson(key) } }
         SquareOffConfirmDialog(
             displayName = target.displayName,
             amountPaise = target.pendingOwedToMePaise,
+            canSquareOff = target.canSquareOff,
             amountsHidden = amountsHidden,
-            onDismiss = { squaringOffSummary = null },
+            onDismiss = { squaringOffPersonKey = null },
             onConfirm = {
-                onSquareOffPerson(target.normalizedName)
-                squaringOffSummary = null
-            }
+                val result = effectiveSquareOffResult(target.normalizedName)
+                if (result.isSuccess) {
+                    haptics.confirm()
+                    squaringOffPersonKey = null
+                }
+                result
+            },
         )
     }
 }
@@ -406,6 +442,9 @@ internal fun PersonLedgerDetailScreen(
     onSquareOffPerson: (String) -> Unit,
     onNavigateToOriginalTransaction: (Long) -> Unit,
     amountsHiddenOverride: Boolean? = null,
+    onConfirmSettlementResult: (suspend (SettlementCommand) -> Result<Unit>)? = null,
+    onLinkExistingTransactionResult: (suspend (Long, Long) -> Result<Unit>)? = null,
+    onSquareOffPersonResult: (suspend (String) -> Result<Unit>)? = null,
 ) {
     val context = LocalContext.current
     val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
@@ -474,10 +513,19 @@ internal fun PersonLedgerDetailScreen(
         personGroupRoundOffs.filter { it.id !in inlineRenderedGroupRoundOffIds }
     }
     var managingOwed by remember { mutableStateOf<OwedEntity?>(null) }
-    var settlingOwed by remember { mutableStateOf<OwedEntity?>(null) }
+    var settlingOwedId by remember { mutableStateOf<Long?>(null) }
+    var settlingOwedBaseline by remember { mutableStateOf<OwedEntity?>(null) }
     var settlingNet by remember { mutableStateOf(false) }
     var confirmingSquareOff by remember { mutableStateOf(false) }
     var confirmingQuickClose by remember { mutableStateOf(false) }
+    val effectiveConfirmSettlementResult: suspend (SettlementCommand) -> Result<Unit> =
+        onConfirmSettlementResult ?: { cmd -> runCatching { onConfirmSettlement(cmd) } }
+    val effectiveLinkExistingResult: suspend (Long, Long) -> Result<Unit> =
+        onLinkExistingTransactionResult ?: { txId, targetPersonId ->
+            runCatching { onLinkExistingTransaction(txId, targetPersonId) }
+        }
+    val effectiveSquareOffResult: suspend (String) -> Result<Unit> =
+        onSquareOffPersonResult ?: { key -> runCatching { onSquareOffPerson(key) } }
 
     val netTitle = when {
         summary.needsReview -> "Review balance"
@@ -910,7 +958,11 @@ internal fun PersonLedgerDetailScreen(
                             }
                             if (!isSettled && !summary.needsReview) {
                                 OutlinedButton(
-                                    onClick = { haptics.click(); settlingOwed = entry },
+                                    onClick = {
+                                        haptics.click()
+                                        settlingOwedId = entry.id
+                                        settlingOwedBaseline = entry
+                                    },
                                     shapes = ButtonDefaults.shapes(),
                                     modifier = (if (originTx == null) Modifier.weight(1f) else Modifier)
                                         .defaultMinSize(minHeight = 48.dp)
@@ -1025,44 +1077,67 @@ internal fun PersonLedgerDetailScreen(
             onOpenSettle = {
                 val target = entry
                 managingOwed = null
-                settlingOwed = target
+                settlingOwedBaseline = target
+                settlingOwedId = target.id
             }
         )
     }
-    settlingOwed?.let { entry ->
-        val resolvedPersonId = personId
-        val canLinkForSingleEntry = resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L
-        SettleOwedDialog(
-            owed = entry,
-            accounts = accounts,
-            amountsHidden = amountsHidden,
-            personSummary = if (canLinkForSingleEntry) summary else null,
-            transactions = transactions,
-            linkedTransactionIds = linkedTransactionIds,
-            onDismiss = { settlingOwed = null },
-            onConfirm = { command ->
-                haptics.confirm()
-                onConfirmSettlement(command)
-                settlingOwed = null
-            },
-            onLinkExisting = if (resolvedPersonId != null && summary.netDirection == entry.direction && summary.netAmountPaise > 0L) {
-                { txId ->
-                    onLinkExistingTransaction(txId, resolvedPersonId)
-                    settlingOwed = null
-                }
-            } else null
-        )
+    settlingOwedId?.let { activeOwedId ->
+        val liveEntry = owedEntries.firstOrNull { it.id == activeOwedId }
+        val entryForSheet = liveEntry ?: settlingOwedBaseline
+        if (entryForSheet != null) {
+            val resolvedPersonId = personId
+            val canLinkForSingleEntry = resolvedPersonId != null && summary.netDirection == entryForSheet.direction && summary.netAmountPaise > 0L
+            SettleOwedDialog(
+                owed = entryForSheet,
+                targetRemoved = liveEntry == null || liveEntry.amountPaise <= 0L,
+                accounts = accounts,
+                amountsHidden = amountsHidden,
+                personSummary = if (canLinkForSingleEntry) summary else null,
+                transactions = transactions,
+                linkedTransactionIds = linkedTransactionIds,
+                onDismiss = {
+                    settlingOwedId = null
+                    settlingOwedBaseline = null
+                },
+                onConfirm = { command ->
+                    val result = effectiveConfirmSettlementResult(command)
+                    if (result.isSuccess) {
+                        haptics.confirm()
+                        settlingOwedId = null
+                        settlingOwedBaseline = null
+                    }
+                    result
+                },
+                onLinkExisting = if (resolvedPersonId != null && summary.netDirection == entryForSheet.direction && summary.netAmountPaise > 0L) {
+                    { txId ->
+                        val result = effectiveLinkExistingResult(txId, resolvedPersonId)
+                        if (result.isSuccess) {
+                            haptics.confirm()
+                            settlingOwedId = null
+                            settlingOwedBaseline = null
+                        }
+                        result
+                    }
+                } else null
+            )
+        }
     }
-    if (settlingNet && summary.netDirection != null && summary.netAmountPaise > 0L) {
+    if (settlingNet) {
+        val netDir = summary.netDirection
+        val netAmt = summary.netAmountPaise
+        val netRemoved = netDir == null || netAmt <= 0L
+        val effectiveDir = netDir ?: OwedDirection.OWED_TO_ME
         SettleBalanceBottomSheet(
             title = "Settle Up with ${summary.displayName}",
-            subtitle = if (summary.netDirection == OwedDirection.OWED_TO_ME) {
+            subtitle = if (effectiveDir == OwedDirection.OWED_TO_ME) {
                 "Receive settlement from ${summary.displayName}"
             } else {
                 "Pay settlement to ${summary.displayName}"
             },
-            maxAmountPaise = summary.netAmountPaise,
-            isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
+            maxAmountPaise = netAmt,
+            isIncoming = effectiveDir == OwedDirection.OWED_TO_ME,
+            targetRemoved = netRemoved,
             accounts = accounts,
             target = SettlementTarget.Person(summary.normalizedName),
             amountsHidden = amountsHidden,
@@ -1071,44 +1146,59 @@ internal fun PersonLedgerDetailScreen(
             linkedTransactionIds = linkedTransactionIds,
             onDismiss = { settlingNet = false },
             onConfirm = { command ->
-                haptics.confirm()
-                onConfirmSettlement(command)
-                settlingNet = false
+                val result = effectiveConfirmSettlementResult(command)
+                if (result.isSuccess) {
+                    haptics.confirm()
+                    settlingNet = false
+                }
+                result
             },
             onLinkExisting = personId?.let { targetPersonId ->
                 { txId ->
-                    onLinkExistingTransaction(txId, targetPersonId)
-                    settlingNet = false
+                    val result = effectiveLinkExistingResult(txId, targetPersonId)
+                    if (result.isSuccess) {
+                        haptics.confirm()
+                        settlingNet = false
+                    }
+                    result
                 }
             }
         )
     }
-    if (confirmingSquareOff && summary.canSquareOff) {
+    if (confirmingSquareOff) {
         SquareOffConfirmDialog(
             displayName = summary.displayName,
             amountPaise = summary.pendingOwedToMePaise,
+            canSquareOff = summary.canSquareOff,
             amountsHidden = amountsHidden,
             onDismiss = { confirmingSquareOff = false },
             onConfirm = {
-                onSquareOffPerson(summary.normalizedName)
-                confirmingSquareOff = false
+                val result = effectiveSquareOffResult(summary.normalizedName)
+                if (result.isSuccess) {
+                    haptics.confirm()
+                    confirmingSquareOff = false
+                }
+                result
             }
         )
     }
-    if (confirmingQuickClose && summary.netDirection != null && summary.netAmountPaise in 1L..SettlementLedgerManager.QUICK_CLOSE_MAX_PAISE) {
-        val command = remember(summary.normalizedName, summary.netDirection) {
-            lazy { SettlementCommand(SettlementTarget.Person(summary.normalizedName), summary.netDirection, 0, null, roundOff = true) }
-        }
+    if (confirmingQuickClose) {
+        val closeDirection = summary.netDirection ?: OwedDirection.OWED_TO_ME
         QuickCloseConfirmDialog(
+            target = SettlementTarget.Person(summary.normalizedName),
             displayName = summary.displayName,
             amountPaise = summary.netAmountPaise,
-            isIncoming = summary.netDirection == OwedDirection.OWED_TO_ME,
+            isIncoming = closeDirection == OwedDirection.OWED_TO_ME,
+            canQuickClose = summary.netDirection != null && summary.netAmountPaise in 1L..SettlementLedgerManager.QUICK_CLOSE_MAX_PAISE,
             amountsHidden = amountsHidden,
             onDismiss = { confirmingQuickClose = false },
-            onConfirm = {
-                haptics.confirm()
-                onConfirmSettlement(command.value)
-                confirmingQuickClose = false
+            onConfirm = { command ->
+                val result = effectiveConfirmSettlementResult(command)
+                if (result.isSuccess) {
+                    haptics.confirm()
+                    confirmingQuickClose = false
+                }
+                result
             }
         )
     }
@@ -1220,27 +1310,63 @@ private fun SettlementAllocationRecordRow(
 
 @Composable
 private fun QuickCloseConfirmDialog(
+    target: SettlementTarget.Person,
     displayName: String,
     amountPaise: Long,
     isIncoming: Boolean,
+    canQuickClose: Boolean = true,
     amountsHidden: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+    onConfirm: suspend (SettlementCommand) -> Result<Unit>,
 ) {
+    val coroutineScope = rememberCoroutineScope()
     val entryTypeLabel = if (isIncoming) "Expense" else "Income"
     val previewNote = formatMaskedZeroCashWriteOffNote(amountPaise, displayName, amountsHidden)
-    var confirmSubmitted by remember(displayName, amountPaise, isIncoming) { mutableStateOf(false) }
+    val direction = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
+    val retryCache = remember(target) { SettlementRetryTokenCache() }
+    var acknowledgedState by remember(target) { mutableStateOf(Triple(displayName, amountPaise, isIncoming)) }
+    val currentState = Triple(displayName, amountPaise, isIncoming)
+    val meaningChanged = acknowledgedState != currentState || !canQuickClose
+    var confirmSubmitted by remember(target) { mutableStateOf(false) }
+    var submitError by remember(target) { mutableStateOf<String?>(null) }
     val displayAmt = formatLedgerAmount(amountPaise, amountsHidden)
     ExpressiveConfirmationDialog(
         title = "Round off & close balance?",
         confirmLabel = "Round off & Close",
-        onDismiss = onDismiss,
+        onDismiss = { if (!confirmSubmitted) onDismiss() },
         onConfirm = {
-            if (!confirmSubmitted) {
-                confirmSubmitted = true
-                onConfirm()
+            if (confirmSubmitted || meaningChanged) return@ExpressiveConfirmationDialog
+            confirmSubmitted = true
+            submitError = null
+            val fingerprint = SettlementSubmissionFingerprint(
+                target = target,
+                direction = direction,
+                amountPaise = 0L,
+                accountId = 0L,
+                accountBalancePaise = 0L,
+                pendingAmountPaise = amountPaise,
+                roundOff = true,
+            )
+            val cmd = retryCache.commandFor(fingerprint)
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val res = try {
+                    onConfirm(cmd)
+                } catch (c: CancellationException) {
+                    if (currentCoroutineContext().isActive) {
+                        Result.failure(IllegalStateException("Confirmation was interrupted. Review and retry.", c))
+                    } else {
+                        throw c
+                    }
+                }
+                confirmSubmitted = false
+                if (res.isSuccess) {
+                    retryCache.clear()
+                } else {
+                    submitError = res.exceptionOrNull()?.message ?: "Unable to close balance. Review and retry."
+                }
             }
         },
+        confirmEnabled = !confirmSubmitted && !meaningChanged,
         isSubmitting = confirmSubmitted,
         message = if (isIncoming) {
             "$displayName owes you $displayAmt. Closing with ₹0 received will log:"
@@ -1248,6 +1374,50 @@ private fun QuickCloseConfirmDialog(
             "You owe $displayName $displayAmt. Closing with ₹0 paid will log:"
         },
         bodyContent = {
+            if (meaningChanged) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (!canQuickClose) {
+                                "This balance can no longer be closed with ₹0 write-off."
+                            } else {
+                                "The pending balance or direction changed while this dialog was open."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        if (canQuickClose) {
+                            OutlinedButton(
+                                onClick = {
+                                    acknowledgedState = currentState
+                                    submitError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Review Updated Details")
+                            }
+                        }
+                    }
+                }
+            }
+            submitError?.let { msg ->
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1283,25 +1453,94 @@ private fun QuickCloseConfirmDialog(
 private fun SquareOffConfirmDialog(
     displayName: String,
     amountPaise: Long,
+    canSquareOff: Boolean = true,
     amountsHidden: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: suspend () -> Result<Unit>
 ) {
-    var confirmSubmitted by remember(displayName, amountPaise) { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    var acknowledgedState by remember { mutableStateOf(displayName to amountPaise) }
+    val currentState = displayName to amountPaise
+    val meaningChanged = acknowledgedState != currentState || !canSquareOff
+    var confirmSubmitted by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
     val displayAmt = formatLedgerAmount(amountPaise, amountsHidden)
     ExpressiveConfirmationDialog(
         title = "Square off with $displayName?",
         confirmLabel = "Square Off",
-        onDismiss = onDismiss,
+        onDismiss = { if (!confirmSubmitted) onDismiss() },
         onConfirm = {
-            if (!confirmSubmitted) {
-                confirmSubmitted = true
-                onConfirm()
+            if (confirmSubmitted || meaningChanged) return@ExpressiveConfirmationDialog
+            confirmSubmitted = true
+            submitError = null
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val res = try {
+                    onConfirm()
+                } catch (c: CancellationException) {
+                    if (currentCoroutineContext().isActive) {
+                        Result.failure(IllegalStateException("Confirmation was interrupted. Review and retry.", c))
+                    } else {
+                        throw c
+                    }
+                }
+                confirmSubmitted = false
+                if (res.isFailure) {
+                    submitError = res.exceptionOrNull()?.message ?: "Unable to square off balances. Review and retry."
+                }
             }
         },
+        confirmEnabled = !confirmSubmitted && !meaningChanged,
         isSubmitting = confirmSubmitted,
         message = "You owe $displayAmt and $displayName owes you $displayAmt. " +
             "Squaring off will mark all pending entries for $displayName as settled with no bank transaction or balance change.",
+        bodyContent = if (meaningChanged || submitError != null) {
+            {
+                if (meaningChanged) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (!canSquareOff) {
+                                    "Opposing balances changed and are no longer eligible for equal square-off."
+                                } else {
+                                    "Pending balances changed while this confirmation was open."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            if (canSquareOff) {
+                                OutlinedButton(
+                                    onClick = {
+                                        acknowledgedState = currentState
+                                        submitError = null
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Review Updated Details")
+                                }
+                            }
+                        }
+                    }
+                }
+                submitError?.let { msg ->
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+        } else null,
     )
 }
 
@@ -1746,14 +1985,17 @@ private fun LoanRepaySheet(
     accounts: List<AccountEntity>,
     amountsHidden: Boolean,
     onDismiss: () -> Unit,
-    onRepay: (Long, Long) -> Unit,
+    onRepay: suspend (Long, Long) -> Result<Unit>,
 ) {
     val haptics = rememberSpendTrackHaptics()
-    var repayment by remember(loan.id) { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
+    var repayment by rememberSaveable(loan.id) { mutableStateOf("") }
     val paymentAccounts = remember(accounts) { accounts.filterNot { it.isCreditCard || it.isSliceAtom } }
-    var selectedAccountIndex by remember(paymentAccounts) { mutableIntStateOf(0) }
+    var selectedAccountId by rememberSaveable(loan.id) { mutableStateOf(paymentAccounts.firstOrNull()?.id) }
+    var hadInitialAccount by rememberSaveable(loan.id) { mutableStateOf(paymentAccounts.isNotEmpty()) }
     var accountMenuExpanded by remember { mutableStateOf(false) }
-    val selectedAccount = paymentAccounts.getOrNull(selectedAccountIndex)
+    val accountBinding = resolveBoundAccount(paymentAccounts, selectedAccountId)
+    val selectedAccount = accountBinding.selectedAccount
     val parsedRepaymentPaise = parsePaise(repayment)
     val repaymentPaise = (parsedRepaymentPaise ?: 0L).coerceAtMost(loan.currentOutstandingPaise)
     val emiTargetPaise = loan.emiPaise.coerceAtMost(loan.currentOutstandingPaise)
@@ -1763,12 +2005,38 @@ private fun LoanRepaySheet(
     val invalidAmount = repayment.isNotBlank() && (parsedRepaymentPaise == null || parsedRepaymentPaise <= 0L)
 
     var repaySubmitted by remember(loan.id) { mutableStateOf(false) }
+    var repayError by remember(loan.id) { mutableStateOf<String?>(null) }
+    var acknowledgedLoanState by remember(loan.id) {
+        mutableStateOf(Triple(loan.currentOutstandingPaise, selectedAccount?.id, selectedAccount?.balancePaise))
+    }
+    val currentLoanState = Triple(loan.currentOutstandingPaise, selectedAccount?.id, selectedAccount?.balancePaise)
+    val loanChanges = buildList {
+        if (accountBinding.wasSelectedAccountRemoved) add("Selected payment account is no longer available.")
+        if (acknowledgedLoanState.first != loan.currentOutstandingPaise) add("Loan outstanding balance changed.")
+        if (!accountBinding.wasSelectedAccountRemoved &&
+            acknowledgedLoanState.second != null &&
+            acknowledgedLoanState.second == selectedAccount?.id &&
+            acknowledgedLoanState.third != selectedAccount?.balancePaise
+        ) {
+            add("Selected account balance changed.")
+        }
+    }
+    val requiresReReview = loanChanges.isNotEmpty()
+    LaunchedEffect(paymentAccounts.isNotEmpty()) {
+        if (selectedAccountId == null && !hadInitialAccount && paymentAccounts.isNotEmpty()) {
+            val first = paymentAccounts.first()
+            selectedAccountId = first.id
+            hadInitialAccount = true
+            acknowledgedLoanState = Triple(loan.currentOutstandingPaise, first.id, first.balancePaise)
+        }
+    }
 
     LedgerExpressiveModalSheet(
         title = "Record Repayment",
         subtitle = loan.name,
         onDismiss = onDismiss,
         closeContentDescription = "Close repayment sheet",
+        dismissEnabled = !repaySubmitted,
         modifier = Modifier.testTag("LoanRepaySheet"),
     ) {
         SpendTrackTonalTextField(
@@ -1827,7 +2095,9 @@ private fun LoanRepaySheet(
                             text = { Text("${acc.name} ($balanceText)") },
                             onClick = {
                                 haptics.selection()
-                                selectedAccountIndex = index
+                                selectedAccountId = acc.id
+                                repayError = null
+                                acknowledgedLoanState = Triple(loan.currentOutstandingPaise, acc.id, acc.balancePaise)
                                 accountMenuExpanded = false
                             },
                         )
@@ -1869,16 +2139,72 @@ private fun LoanRepaySheet(
             }
         }
 
+        if (requiresReReview) {
+            Surface(
+                shape = LedgerInputShape,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().testTag("LoanRepayReReviewBanner"),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = loanChanges.joinToString(" "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    if (!accountBinding.wasSelectedAccountRemoved) {
+                        OutlinedButton(
+                            onClick = {
+                                acknowledgedLoanState = currentLoanState
+                                repayError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Review Updated Details")
+                        }
+                    }
+                }
+            }
+        }
+        repayError?.let { msg ->
+            Surface(
+                shape = LedgerInputShape,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
         Button(
             onClick = {
                 selectedAccount?.let { acc ->
-                    if (!repaySubmitted && repaymentPaise > 0L) {
+                    if (!repaySubmitted && !requiresReReview && repaymentPaise > 0L) {
                         repaySubmitted = true
-                        onRepay(acc.id, repaymentPaise)
+                        repayError = null
+                        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            val res = try {
+                                onRepay(acc.id, repaymentPaise)
+                            } catch (c: CancellationException) {
+                                if (currentCoroutineContext().isActive) {
+                                    Result.failure(IllegalStateException("Repayment submission was interrupted. Review and retry.", c))
+                                } else {
+                                    throw c
+                                }
+                            }
+                            repaySubmitted = false
+                            if (res.isFailure) {
+                                repayError = res.exceptionOrNull()?.message ?: "Unable to record repayment. Review and retry."
+                            }
+                        }
                     }
                 }
             },
-            enabled = !repaySubmitted && parsedRepaymentPaise != null && parsedRepaymentPaise > 0L && selectedAccount != null && loan.currentOutstandingPaise > 0L,
+            enabled = !repaySubmitted && !requiresReReview && parsedRepaymentPaise != null && parsedRepaymentPaise > 0L && selectedAccount != null && loan.currentOutstandingPaise > 0L,
             shapes = ButtonDefaults.shapes(),
             modifier = Modifier
                 .fillMaxWidth()
@@ -2316,19 +2642,20 @@ private fun OwedManageDialog(
     )
 }
 
-private enum class SettleUpTab { RECORD_NEW, LINK_EXISTING }
+
 
 @Composable
 private fun SettleOwedDialog(
     owed: OwedEntity,
+    targetRemoved: Boolean = false,
     accounts: List<AccountEntity> = emptyList(),
     amountsHidden: Boolean = false,
     personSummary: PersonLedgerSummary? = null,
     transactions: List<TransactionEntity> = emptyList(),
     linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onConfirm: (SettlementCommand) -> Unit,
-    onLinkExisting: ((Long) -> Unit)? = null,
+    onConfirm: suspend (SettlementCommand) -> Result<Unit>,
+    onLinkExisting: (suspend (Long) -> Result<Unit>)? = null,
 ) {
     val isIncoming = owed.direction == OwedDirection.OWED_TO_ME
     SettleBalanceBottomSheet(
@@ -2340,6 +2667,7 @@ private fun SettleOwedDialog(
         },
         maxAmountPaise = owed.amountPaise,
         isIncoming = isIncoming,
+        targetRemoved = targetRemoved,
         accounts = accounts,
         target = SettlementTarget.Owed(owed.id),
         amountsHidden = amountsHidden,
@@ -2359,6 +2687,7 @@ private fun SettleBalanceBottomSheet(
     subtitle: String,
     maxAmountPaise: Long,
     isIncoming: Boolean,
+    targetRemoved: Boolean = false,
     accounts: List<AccountEntity>,
     target: SettlementTarget,
     amountsHidden: Boolean,
@@ -2366,30 +2695,39 @@ private fun SettleBalanceBottomSheet(
     transactions: List<TransactionEntity> = emptyList(),
     linkedTransactionIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
-    onConfirm: (SettlementCommand) -> Unit,
-    onLinkExisting: ((Long) -> Unit)? = null,
+    onConfirm: suspend (SettlementCommand) -> Result<Unit>,
+    onLinkExisting: (suspend (Long) -> Result<Unit>)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
+    val coroutineScope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val canLinkExisting = onLinkExisting != null && personSummary != null && personSummary.netDirection != null
-    var activeTab by remember(target) { mutableStateOf(SettleUpTab.RECORD_NEW) }
+    val targetKey = remember(target) {
+        when (target) {
+            is SettlementTarget.Owed -> "owed_${target.id}"
+            is SettlementTarget.Person -> "person_${target.normalizedName}"
+        }
+    }
+    var activeTab by rememberSaveable(targetKey) { mutableStateOf(SettlementSheetTab.RECORD_NEW) }
 
     val eligibleAccounts = remember(accounts, isIncoming) {
         if (isIncoming) accounts.filterNot { it.isSliceAtom }
         else accounts.filterNot { it.isCreditCard || it.isSliceAtom }
     }
-    var selectedAccountIndex by remember(eligibleAccounts) { mutableIntStateOf(0) }
+    var selectedAccountId by rememberSaveable(targetKey) { mutableStateOf(eligibleAccounts.firstOrNull()?.id) }
+    var hadInitialAccountSelection by rememberSaveable(targetKey) { mutableStateOf(eligibleAccounts.isNotEmpty()) }
     var accountMenuExpanded by remember { mutableStateOf(false) }
-    val selectedAccount = eligibleAccounts.getOrNull(selectedAccountIndex)
+    val accountBinding = resolveBoundAccount(eligibleAccounts, selectedAccountId)
+    val selectedAccount = accountBinding.selectedAccount
 
-    // The sheet owns one confirmation. Freeze the day and details on the first dispatch.
-    var submitted by remember(target) { mutableStateOf<SettlementCommand?>(null) }
-    var amountText by remember(target) {
+    val retryCache = remember(targetKey) { SettlementRetryTokenCache() }
+    var amountText by rememberSaveable(targetKey) {
         mutableStateOf(if (amountsHidden) "" else formatPaiseInput(maxAmountPaise))
     }
-    var roundOffEnabled by remember(target) { mutableStateOf(false) }
-    var isSubmitting by remember(target) { mutableStateOf(false) }
+    var roundOffEnabled by rememberSaveable(targetKey) { mutableStateOf(false) }
+    var isSubmitting by remember(targetKey) { mutableStateOf(false) }
+    var submissionError by remember(targetKey) { mutableStateOf<String?>(null) }
     val parsedEnteredPaise = parsePaise(amountText)
     val enteredPaise = parsedEnteredPaise ?: 0L
     val invalidAmount = amountText.isNotBlank() && (parsedEnteredPaise == null || parsedEnteredPaise <= 0L)
@@ -2406,10 +2744,9 @@ private fun SettleBalanceBottomSheet(
     val isSmallDiffSuggestion = roundOffUi.isSmallDiffSuggested
     val isLargeGapWarning = roundOffUi.showLargeGapWarning
     val isRoundOffExpense = roundOffUi.isRoundOffExpense
-    val canConfirmRecordNew = parsedEnteredPaise != null && parsedEnteredPaise > 0L && selectedAccount != null
 
-    var searchQuery by remember(target) { mutableStateOf("") }
-    var selectedTxId by remember(target) { mutableStateOf<Long?>(null) }
+    var searchQuery by rememberSaveable(targetKey) { mutableStateOf("") }
+    var selectedTxId by rememberSaveable(targetKey) { mutableStateOf<Long?>(null) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val allEligibleTransactions = remember(personSummary, transactions, linkedTransactionIds) {
         SettlementTransactionMatcher.findEligibleTransactions(
@@ -2432,34 +2769,127 @@ private fun SettleBalanceBottomSheet(
                 formattedDate.contains(q, ignoreCase = true)
         }
     }
-    val selectedCandidate = remember(filteredEligibleTransactions, allEligibleTransactions, selectedTxId) {
+    val selectedCandidate = remember(allEligibleTransactions, selectedTxId) {
         selectedTxId?.let { id -> allEligibleTransactions.firstOrNull { it.transaction.id == id } }
     }
     val personOwedBalance = personSummary?.netAmountPaise ?: maxAmountPaise
+
+    val currentContext = SettlementMaterialContext(
+        tab = activeTab,
+        isIncoming = isIncoming,
+        pendingAmountPaise = maxAmountPaise,
+        accountId = selectedAccount?.id,
+        accountBalancePaise = selectedAccount?.balancePaise,
+        accountRemoved = accountBinding.wasSelectedAccountRemoved,
+        selectedTxId = selectedCandidate?.transaction?.id,
+        selectedTxAmountPaise = selectedCandidate?.transaction?.amountPaise,
+        selectedTxAccountId = selectedCandidate?.transaction?.accountId,
+        selectedTxAccountBalancePaise = selectedCandidate?.transaction?.accountId?.let { id -> accountMap[id]?.balancePaise },
+        targetRemoved = targetRemoved,
+    )
+    var acknowledgedContext by remember(targetKey) { mutableStateOf(currentContext) }
+    val meaningChanges = remember(acknowledgedContext, currentContext, amountsHidden) {
+        detectSettlementMeaningChanges(acknowledgedContext, currentContext, amountsHidden)
+    }
+    val requiresReReview = meaningChanges.isNotEmpty()
+    LaunchedEffect(eligibleAccounts) {
+        if (selectedAccountId == null && !hadInitialAccountSelection && eligibleAccounts.isNotEmpty()) {
+            val first = eligibleAccounts.first()
+            selectedAccountId = first.id
+            hadInitialAccountSelection = true
+            acknowledgedContext = currentContext.copy(
+                accountId = first.id,
+                accountBalancePaise = first.balancePaise,
+                accountRemoved = false,
+            )
+        }
+    }
+    val canConfirmRecordNew = !requiresReReview &&
+        !targetRemoved &&
+        parsedEnteredPaise != null &&
+        parsedEnteredPaise > 0L &&
+        selectedAccount != null
 
     LedgerExpressiveModalSheet(
         title = title,
         subtitle = subtitle,
         onDismiss = onDismiss,
         closeContentDescription = "Close settle up sheet",
+        dismissEnabled = !isSubmitting,
         modifier = Modifier.testTag("SettleBalanceBottomSheet"),
     ) {
+        if (requiresReReview) {
+            Surface(
+                shape = LedgerInputShape,
+                color = colors.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("SettlementReReviewBanner"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = meaningChanges.joinToString(" "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onErrorContainer,
+                    )
+                    if (!targetRemoved && !accountBinding.wasSelectedAccountRemoved) {
+                        OutlinedButton(
+                            onClick = {
+                                if (acknowledgedContext.selectedTxId != null && currentContext.selectedTxId == null) {
+                                    selectedTxId = null
+                                }
+                                acknowledgedContext = currentContext
+                                submissionError = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("SettlementReviewUpdatedButton"),
+                        ) {
+                            Text("Review Updated Details")
+                        }
+                    }
+                }
+            }
+        }
+        submissionError?.let { errorMsg ->
+            Surface(
+                shape = LedgerInputShape,
+                color = colors.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("SettlementErrorBanner"),
+            ) {
+                Text(
+                    text = errorMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
         if (canLinkExisting) {
             SpendTrackTonalConnectedSelector(
-                options = listOf(SettleUpTab.RECORD_NEW, SettleUpTab.LINK_EXISTING),
+                options = listOf(SettlementSheetTab.RECORD_NEW, SettlementSheetTab.LINK_EXISTING),
                 selected = activeTab,
-                onSelect = { activeTab = it },
+                onSelect = { tab ->
+                    activeTab = tab
+                    acknowledgedContext = acknowledgedContext.copy(tab = tab)
+                },
                 label = { tab ->
                     when (tab) {
-                        SettleUpTab.RECORD_NEW -> "Create New Entry"
-                        SettleUpTab.LINK_EXISTING -> "Link Existing Transaction"
+                        SettlementSheetTab.RECORD_NEW -> "Create New Entry"
+                        SettlementSheetTab.LINK_EXISTING -> "Link Existing Transaction"
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        if (activeTab == SettleUpTab.RECORD_NEW || !canLinkExisting) {
+        if (activeTab == SettlementSheetTab.RECORD_NEW || !canLinkExisting) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2656,7 +3086,13 @@ private fun SettleBalanceBottomSheet(
                                     text = { Text("${acc.name} ($balanceText)") },
                                     onClick = {
                                         haptics.selection()
-                                        selectedAccountIndex = index
+                                        selectedAccountId = acc.id
+                                        submissionError = null
+                                        acknowledgedContext = currentContext.copy(
+                                            accountId = acc.id,
+                                            accountBalancePaise = acc.balancePaise,
+                                            accountRemoved = false,
+                                        )
                                         accountMenuExpanded = false
                                     },
                                 )
@@ -2669,17 +3105,40 @@ private fun SettleBalanceBottomSheet(
             Button(
                 onClick = {
                     val account = selectedAccount
-                    if (!isSubmitting && enteredPaise > 0L && account != null) {
+                    if (!isSubmitting && !requiresReReview && enteredPaise > 0L && account != null) {
                         isSubmitting = true
+                        submissionError = null
                         haptics.confirm()
-                        val command = submitted ?: SettlementCommand(
+                        val fingerprint = SettlementSubmissionFingerprint(
                             target = target,
                             direction = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE,
                             amountPaise = enteredPaise,
                             accountId = account.id,
+                            accountBalancePaise = account.balancePaise,
+                            pendingAmountPaise = maxAmountPaise,
                             roundOff = differsFromPending && effectiveRoundOff,
-                        ).also { submitted = it }
-                        onConfirm(command)
+                        )
+                        val command = retryCache.commandFor(fingerprint)
+                        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            val result = try {
+                                onConfirm(command)
+                            } catch (c: CancellationException) {
+                                if (currentCoroutineContext().isActive) {
+                                    Result.failure(
+                                        IllegalStateException("Settlement submission was interrupted. Review and retry.", c)
+                                    )
+                                } else {
+                                    throw c
+                                }
+                            }
+                            isSubmitting = false
+                            if (result.isSuccess) {
+                                retryCache.clear()
+                            } else {
+                                submissionError = result.exceptionOrNull()?.message
+                                    ?: "Unable to save settlement. Review and retry."
+                            }
+                        }
                     }
                 },
                 enabled = !isSubmitting && canConfirmRecordNew,
@@ -2788,6 +3247,14 @@ private fun SettleBalanceBottomSheet(
                                 .clickable(role = Role.Button) {
                                     haptics.selection()
                                     selectedTxId = tx.id
+                                    submissionError = null
+                                    acknowledgedContext = currentContext.copy(
+                                        tab = SettlementSheetTab.LINK_EXISTING,
+                                        selectedTxId = tx.id,
+                                        selectedTxAmountPaise = tx.amountPaise,
+                                        selectedTxAccountId = tx.accountId,
+                                        selectedTxAccountBalancePaise = accountMap[tx.accountId]?.balancePaise,
+                                    )
                                 },
                             shape = LedgerInputShape,
                             border = if (isSelected) BorderStroke(2.dp, colors.primary) else spendTrackTonalBorder(),
@@ -2923,15 +3390,32 @@ private fun SettleBalanceBottomSheet(
 
             Button(
                 onClick = {
-                    if (!isSubmitting) {
-                        selectedCandidate?.let { candidate ->
-                            isSubmitting = true
-                            haptics.confirm()
-                            onLinkExisting(candidate.transaction.id)
+                    val linkFn = onLinkExisting
+                    val candidate = selectedCandidate
+                    if (!isSubmitting && !requiresReReview && candidate != null) {
+                        isSubmitting = true
+                        submissionError = null
+                        haptics.confirm()
+                        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            val result = try {
+                                linkFn(candidate.transaction.id)
+                            } catch (c: CancellationException) {
+                                if (currentCoroutineContext().isActive) {
+                                    Result.failure(
+                                        IllegalStateException("Link confirmation was interrupted. Review and retry.", c)
+                                    )
+                                } else {
+                                    throw c
+                                }
+                            }
+                            isSubmitting = false
+                            result.onFailure { err ->
+                                submissionError = err.message ?: "Unable to link settlement. Review and retry."
+                            }
                         }
                     }
                 },
-                enabled = !isSubmitting && selectedCandidate != null,
+                enabled = !isSubmitting && !requiresReReview && selectedCandidate != null,
                 shapes = ButtonDefaults.shapes(),
                 modifier = Modifier
                     .fillMaxWidth()

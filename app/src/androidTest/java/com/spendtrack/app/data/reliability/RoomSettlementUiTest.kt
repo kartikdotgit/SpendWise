@@ -13,6 +13,7 @@ import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.ui.screens.PersonLedgerDetailScreen
 import com.spendtrack.app.ui.screens.Spending
 import com.spendtrack.app.ui.spending.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -185,5 +186,88 @@ class RoomSettlementUiTest {
         compose.onNode(settle).assertExists()
         l.mark("Compose restored legacy carry")
         l.money(110_000, 55_050)
+    }
+
+    @Test
+    fun f15_roomRefusalAndRetry_preservesDraftReusesSyncIdAndMatchesOracle() = roomTest {
+        val l = ledger()
+        val owedId = l.dinner()
+        val person = db.people().getByNormalizedName("ava")!!
+        val entries = mutableStateOf(db.owed().getAll())
+        val links = mutableStateOf(db.settlementAllocations().getAll())
+        val payments = mutableStateOf(db.transactions().getAll())
+        val accounts = db.accounts().getAll().sortedBy { it.id }
+        val commands = mutableListOf<SettlementCommand>()
+        var refuseFirst = true
+        suspend fun refresh() {
+            entries.value = db.owed().getAll()
+            links.value = db.settlementAllocations().getAll()
+            payments.value = db.transactions().getAll()
+        }
+
+        compose.setContent {
+            PersonLedgerDetailScreen(
+                summary = PersonalLedgerCalculator.consolidateByPerson(entries.value, links.value, payments.value).single(),
+                personId = person.id,
+                owedEntries = entries.value,
+                settlementAllocations = links.value,
+                transactions = payments.value,
+                accounts = accounts,
+                bottomContentPadding = 0.dp,
+                onBack = {},
+                onUpdateOwed = {},
+                onDeleteOwed = {},
+                onConfirmSettlement = {},
+                onConfirmSettlementResult = { command ->
+                    commands += command
+                    if (refuseFirst) {
+                        refuseFirst = false
+                        Result.failure(IllegalStateException("Simulated Room refusal"))
+                    } else {
+                        runBlocking(Dispatchers.IO) {
+                            repo.confirmSettlement(command)
+                            refresh()
+                        }
+                        Result.success(Unit)
+                    }
+                },
+                onLinkExistingTransaction = { _, _ -> },
+                onUnlinkSettlement = {},
+                onSquareOffPerson = {},
+                onNavigateToOriginalTransaction = {},
+                amountsHiddenOverride = false,
+            )
+        }
+
+        val beforeSnapshot = db.snapshot()
+        compose.onNodeWithText("Settle").performScrollTo().performClick()
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("40")
+        compose.onNodeWithText("Confirm (₹40.00)").assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+
+        // First refusal left DB untouched and kept sheet open with user's edited draft & error message.
+        assertEquals(1, commands.size)
+        assertSnapshotEquals("f15.refusalNoWrite", beforeSnapshot, db.snapshot())
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+        compose.onNodeWithTag("SettlementErrorBanner").assertIsDisplayed()
+
+        // Retry submits exact same command (including syncId) and succeeds cleanly.
+        compose.onNodeWithText("Confirm (₹40.00)").assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(2, commands.size)
+        assertEquals(commands[0].syncId, commands[1].syncId)
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertDoesNotExist()
+        compose.onNodeWithText("All Settled").assertExists()
+
+        l.money(8_000, 0)
+        // Re-submitting identical command is idempotent at Room level.
+        val after = db.snapshot()
+        runBlocking(Dispatchers.IO) {
+            repo.confirmSettlement(commands.last())
+        }
+        assertSnapshotEquals("f15.retryIdempotent", after, db.snapshot())
     }
 }

@@ -5,6 +5,15 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.2] - 2026-12-19
+
+> Queue A batch A3 (`F15`, `F16` open-form and confirmation presentation protection) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Bound settlement, loan repayment, and card-payment confirmation sheets by stable `AccountEntity.id` instead of list index so account reordering never substitutes accounts and account removal blocks confirmation cleanly (`F15`).
+- Added explicit re-review banners (`SettlementReReviewBanner` and card/loan equivalents) when settlement direction reverses, pending balances or account balances refresh, or target entries disappear, and kept sheets/editors open on interruption or refusal while reusing one idempotent `SettlementCommand.syncId` per reviewed submission (`F15`).
+- Protected dirty unequal custom shares in `AddTransactionScreen` across external updates using `SplitSyncController` and `reconcileExternalParticipantUpdate`, preserving edits across proven `PersonEntity.id` renames while raising non-destructive conflict prompts (`SplitConflictBanner`) on unproven 1-out/1-in replacements or external share edits (`F16`).
+
 ## [3.1.0-dev.1] - 2026-12-18
 
 > Queue A batch A2 (`F01` privacy disclosure remediation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

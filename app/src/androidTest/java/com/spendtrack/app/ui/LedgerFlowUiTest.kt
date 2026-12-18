@@ -40,14 +40,19 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
+import com.spendtrack.app.data.repository.SettlementCommand
 import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.domain.PersonalLedgerCalculator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import org.junit.Assert.assertNotEquals
 import com.spendtrack.app.ui.animation.LocalReducedMotion
 import com.spendtrack.app.ui.screens.AddLoanScreen
 import com.spendtrack.app.ui.screens.AddOwedScreen
@@ -492,5 +497,198 @@ class LedgerFlowUiTest {
         assertEquals(OwedDirection.I_OWE, savedOwed.single().direction)
         assertEquals(95_000L, savedOwed.single().amountPaise)
         assertEquals("Rohan Sharma", savedOwed.single().personName)
+    }
+
+    @Test
+    fun settleUp_accountReorderRemovalAndBalanceRefresh_preventSubstitutionAndRequireReReview() {
+        val acct1 = AccountEntity(id = 1L, name = "HDFC Bank", balancePaise = 10_000_00L)
+        val acct2 = AccountEntity(id = 2L, name = "ICICI Savings", balancePaise = 50_000_00L)
+        val acct3 = AccountEntity(id = 3L, name = "Axis Wallet", balancePaise = 5_000_00L)
+        var accountsState by mutableStateOf(listOf(acct1, acct2))
+        val owedEntries = listOf(sampleOwed.first())
+        val summary = PersonalLedgerCalculator.consolidateByPerson(owedEntries).single()
+        val commands = mutableListOf<SettlementCommand>()
+
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        PersonLedgerDetailScreen(
+                            summary = summary,
+                            personId = 1L,
+                            owedEntries = owedEntries,
+                            transactions = emptyList(),
+                            accounts = accountsState,
+                            bottomContentPadding = 0.dp,
+                            onBack = {},
+                            onUpdateOwed = {},
+                            onDeleteOwed = {},
+                            onConfirmSettlement = {},
+                            onConfirmSettlementResult = { cmd ->
+                                commands += cmd
+                                Result.success(Unit)
+                            },
+                            onLinkExistingTransaction = { _, _ -> },
+                            onUnlinkSettlement = {},
+                            onSquareOffPerson = {},
+                            onNavigateToOriginalTransaction = {},
+                            amountsHiddenOverride = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Settle Up (₹4,250.00)").performClick()
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+
+        // Explicitly bind ICICI Savings (id = 2L), initially at index 1.
+        compose.onNodeWithText("HDFC Bank").performClick()
+        compose.onNodeWithText("ICICI Savings (₹50,000.00)").performClick()
+        compose.onNodeWithText("ICICI Savings").assertIsDisplayed()
+
+        // Reorder accounts and insert Axis Wallet at index 1 -> binding stays on ICICI Savings (id = 2L).
+        compose.runOnIdle {
+            accountsState = listOf(acct2, acct3, acct1)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("ICICI Savings").assertIsDisplayed()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertDoesNotExist()
+
+        // Balance refresh forces explicit re-review before Confirm is re-enabled.
+        compose.runOnIdle {
+            accountsState = listOf(acct2.copy(balancePaise = 48_000_00L), acct3, acct1)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertIsDisplayed()
+        compose.onNodeWithText("Confirm (₹4,250.00)").assertIsNotEnabled()
+        compose.onNodeWithTag("SettlementReviewUpdatedButton").performClick()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertDoesNotExist()
+        compose.onNodeWithText("Confirm (₹4,250.00)").assertIsEnabled()
+
+        // Removing ICICI Savings never silently switches to Axis Wallet or HDFC Bank.
+        compose.runOnIdle {
+            accountsState = listOf(acct3, acct1)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertIsDisplayed()
+        compose.onNodeWithText("Select account").assertIsDisplayed()
+        compose.onNodeWithText("Confirm (₹4,250.00)").assertIsNotEnabled()
+
+        // Picking HDFC Bank explicitly binds id = 1L and confirms cleanly.
+        compose.onNodeWithText("Select account").performClick()
+        compose.onNodeWithText("HDFC Bank (₹10,000.00)").performClick()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertDoesNotExist()
+        compose.onNodeWithText("Confirm (₹4,250.00)").assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+
+        assertEquals(1, commands.size)
+        assertEquals(1L, commands.single().accountId)
+    }
+
+    @Test
+    fun settleUp_directionReversalDoubleTapInterruptionFailureAndRetry_preserveDraftAndSingleRetrySyncId() {
+        val receivableEntry = sampleOwed.first() // +4,250 OWED_TO_ME
+        val payableEntry = sampleOwed[1].copy(personName = "Rohan Sharma") // -1,800 I_OWE
+        var owedEntriesState by mutableStateOf(listOf(receivableEntry))
+        val accounts = listOf(AccountEntity(id = 1L, name = "HDFC Bank", balancePaise = 25_000_00L))
+        val recordedCommands = mutableListOf<SettlementCommand>()
+        var pendingGate by mutableStateOf<CompletableDeferred<Result<Unit>>?>(null)
+        var interruptNext by mutableStateOf(false)
+
+        compose.setContent {
+            val currentSummary = PersonalLedgerCalculator.consolidateByPerson(owedEntriesState).single()
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        PersonLedgerDetailScreen(
+                            summary = currentSummary,
+                            personId = 1L,
+                            owedEntries = owedEntriesState,
+                            transactions = emptyList(),
+                            accounts = accounts,
+                            bottomContentPadding = 0.dp,
+                            onBack = {},
+                            onUpdateOwed = {},
+                            onDeleteOwed = {},
+                            onConfirmSettlement = {},
+                            onConfirmSettlementResult = { cmd ->
+                                recordedCommands += cmd
+                                if (interruptNext) {
+                                    interruptNext = false
+                                    throw CancellationException("Simulated caller interruption")
+                                }
+                                pendingGate?.await() ?: Result.success(Unit)
+                            },
+                            onLinkExistingTransaction = { _, _ -> },
+                            onUnlinkSettlement = {},
+                            onSquareOffPerson = {},
+                            onNavigateToOriginalTransaction = {},
+                            amountsHiddenOverride = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Settle Up (₹4,250.00)").performClick()
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+
+        // External direction reversal (receivable becomes payable) disables Confirm and requires re-review.
+        compose.runOnIdle {
+            owedEntriesState = listOf(payableEntry)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertIsDisplayed()
+        compose.onNodeWithText("Settlement direction reversed.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Confirm (₹4,250.00)").assertIsNotEnabled()
+        compose.onNodeWithTag("SettlementReviewUpdatedButton").performClick()
+        compose.onNodeWithTag("SettlementReReviewBanner").assertDoesNotExist()
+
+        // Edit amount to ₹1,800.00 (matching payable balance), launch suspended submission to verify
+        // sheet stays open while in-flight and rapid second tap cannot submit duplicate request.
+        val firstGate = CompletableDeferred<Result<Unit>>()
+        pendingGate = firstGate
+        compose.onNode(hasSetTextAction() and hasText("Amount paid")).performTextReplacement("1800")
+        val confirmBtn = compose.onNodeWithText("Confirm (₹1,800.00)")
+        confirmBtn.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(1, recordedCommands.size)
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+        confirmBtn.assertIsNotEnabled()
+
+        // Failure keeps sheet open with editable draft & error banner.
+        firstGate.complete(Result.failure(IllegalStateException("Network write refused")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+        compose.onNodeWithTag("SettlementErrorBanner").assertIsDisplayed()
+        compose.onNodeWithText("Network write refused").assertIsDisplayed()
+
+        // Retry after failure uses exact same syncId; interruption surfaces error without closing sheet.
+        interruptNext = true
+        pendingGate = null
+        confirmBtn.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(2, recordedCommands.size)
+        assertEquals(recordedCommands[0].syncId, recordedCommands[1].syncId)
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertIsDisplayed()
+        compose.onNodeWithTag("SettlementErrorBanner").assertIsDisplayed()
+
+        // Final retry with identical terms reuses the same syncId and closes sheet upon Result.success.
+        pendingGate = null
+        confirmBtn.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(3, recordedCommands.size)
+        assertEquals(recordedCommands[0].syncId, recordedCommands[2].syncId)
+        compose.onNodeWithTag("SettleBalanceBottomSheet").assertDoesNotExist()
+
+        // Changing terms on a fresh confirmation mints a brand-new syncId.
+        compose.onNodeWithText("Settle Up (₹1,800.00)").performClick()
+        compose.onNode(hasSetTextAction() and hasText("Amount paid")).performTextReplacement("900")
+        compose.onNodeWithText("Confirm (₹900.00)").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(4, recordedCommands.size)
+        assertNotEquals(recordedCommands[0].syncId, recordedCommands[3].syncId)
     }
 }

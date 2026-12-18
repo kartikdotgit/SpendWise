@@ -974,6 +974,7 @@ internal fun LedgerExpressiveModalSheet(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     closeContentDescription: String = "Close",
+    dismissEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val haptics = rememberSpendTrackHaptics()
@@ -984,7 +985,7 @@ internal fun LedgerExpressiveModalSheet(
     )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dismissEnabled) onDismiss() },
         sheetState = sheetState,
         shape = LedgerSheetShape,
         containerColor = colors.surfaceContainerHigh,
@@ -1029,9 +1030,12 @@ internal fun LedgerExpressiveModalSheet(
                 }
                 val closeInteraction = remember { MutableInteractionSource() }
                 FilledTonalIconButton(
+                    enabled = dismissEnabled,
                     onClick = {
-                        haptics.click()
-                        onDismiss()
+                        if (dismissEnabled) {
+                            haptics.click()
+                            onDismiss()
+                        }
                     },
                     shapes = IconButtonDefaults.shapes(),
                     colors = IconButtonDefaults.filledTonalIconButtonColors(

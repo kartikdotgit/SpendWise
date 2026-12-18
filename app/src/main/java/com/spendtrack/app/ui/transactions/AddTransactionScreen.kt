@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +60,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -87,9 +93,14 @@ fun AddTransactionScreen(
     onUnlinkSettlement: ((Long) -> Unit)? = null,
     onSavedWithSettlementLink: ((TransactionEntity, Long?) -> Unit)? = null,
     onSaveEditWithRecurring: ((TransactionEntity, RecurringTransactionEntity) -> Unit)? = null,
+    onSavedResult: (suspend (TransactionEntity) -> Result<Unit>)? = null,
+    onSavedWithSettlementLinkResult: (suspend (TransactionEntity, Long?) -> Result<Unit>)? = null,
+    onSaveRecurringResult: (suspend (RecurringTransactionEntity) -> Result<Unit>)? = null,
+    onSaveEditWithRecurringResult: (suspend (TransactionEntity, RecurringTransactionEntity) -> Result<Unit>)? = null,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val reducedMotion = rememberReducedMotionEnabled()
+    val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
     val fontScale = LocalDensity.current.fontScale
@@ -106,22 +117,32 @@ fun AddTransactionScreen(
         PaddingValues(horizontal = 12.dp, vertical = 0.dp)
     }
 
-    var description by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.description.orEmpty()) }
-    var amount by rememberSaveable(initial?.id, draftId) {
-        mutableStateOf(
-            initial?.let { java.math.BigDecimal.valueOf(it.amountPaise, 2).toPlainString() }.orEmpty()
-        )
-    }
-    var transactionType by rememberSaveable(initial?.id, draftId, initialType) { mutableStateOf(initial?.type ?: initialType) }
-    var isExcludedFromCalculations by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.isExcludedFromCalculations ?: false) }
-    var shared by rememberSaveable(initial?.id, draftId) { mutableStateOf(initial?.isShared == true) }
+    val txKey = initial?.id
+    val initDescription = initial?.description.orEmpty()
+    val initAmountText = initial?.let { java.math.BigDecimal.valueOf(it.amountPaise, 2).toPlainString() }.orEmpty()
+    val initTxType = initial?.type ?: initialType
+    val initExcluded = initial?.isExcludedFromCalculations ?: false
+    val initShared = initial?.isShared == true
+    val initAmountPaise = initial?.amountPaise
+    val initSplitDetails = initial?.splitDetails
+    val initSharedWith = initial?.sharedWith
+    val initDateEpochDay = initial?.dateEpochDay ?: LocalDate.now().toEpochDay()
+    val initAccountId = initial?.accountId
+    val initCategoryId = initial?.categoryId
+    val initDestAccountId = initial?.destinationAccountId
+
+    var description by rememberSaveable(txKey, draftId) { mutableStateOf(initDescription) }
+    var amount by rememberSaveable(txKey, draftId) { mutableStateOf(initAmountText) }
+    var transactionType by rememberSaveable(txKey, draftId, initialType) { mutableStateOf(initTxType) }
+    var isExcludedFromCalculations by rememberSaveable(txKey, draftId) { mutableStateOf(initExcluded) }
+    var shared by rememberSaveable(txKey, draftId) { mutableStateOf(initShared) }
     var originalPreviewExpanded by rememberSaveable(draftId) { mutableStateOf(false) }
 
     // Multi-participant split state comes from the central people directory.
-    val initialSplit = remember(initial?.id, initial?.splitDetails) {
-        initial?.splitDetails?.let { SharedExpenseHelper.deserialize(it) }
+    val initialSplit = remember(txKey, initSplitDetails) {
+        initSplitDetails?.let { SharedExpenseHelper.deserialize(it) }
     }
-    val availableMembers = remember(initial?.id, initial?.splitDetails, initial?.sharedWith, owedParticipants) {
+    val availableMembers = remember(txKey, initSplitDetails, initSharedWith, owedParticipants) {
         val list = mutableStateListOf<String>()
         list.add("You")
         owedParticipants.forEach { name ->
@@ -137,8 +158,8 @@ fun AddTransactionScreen(
                     list.add(trimmed)
                 }
             }
-        } else if (initial?.sharedWith?.isNotBlank() == true) {
-            initial.sharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { name ->
+        } else if (initSharedWith?.isNotBlank() == true) {
+            initSharedWith.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { name ->
                 if (!list.any { it.equals(name, ignoreCase = true) }) {
                     list.add(name)
                 }
@@ -168,13 +189,16 @@ fun AddTransactionScreen(
         }
         return set.toSet()
     }
-    var selectedParticipants by rememberSaveable(initial?.id, draftId, stateSaver = participantSetSaver) {
-        mutableStateOf(initialParticipantSet(initialSplit, initial, availableMembers))
+    val computedInitialParticipants = remember(txKey, initSplitDetails, initSharedWith, availableMembers) {
+        initialParticipantSet(initialSplit, initial, availableMembers)
     }
-    var lastSyncedParticipants by rememberSaveable(initial?.id, draftId, stateSaver = participantSetSaver) {
-        mutableStateOf(initialParticipantSet(initialSplit, initial, availableMembers))
+    var selectedParticipants by rememberSaveable(txKey, draftId, stateSaver = participantSetSaver) {
+        mutableStateOf(computedInitialParticipants)
     }
-    var splitMethod by rememberSaveable(initial?.id, draftId) { mutableStateOf(initialSplit?.splitMethod ?: SplitMethod.EQUAL) }
+    var lastSyncedParticipants by rememberSaveable(txKey, draftId, stateSaver = participantSetSaver) {
+        mutableStateOf(computedInitialParticipants)
+    }
+    var splitMethod by rememberSaveable(txKey, draftId) { mutableStateOf(initialSplit?.splitMethod ?: SplitMethod.EQUAL) }
     val customSharesSaver = remember {
         listSaver<SnapshotStateMap<String, String>, String>(
             save = { map -> map.entries.flatMap { listOf(it.key, it.value) } },
@@ -185,50 +209,84 @@ fun AddTransactionScreen(
             }
         )
     }
-    val customShares = rememberSaveable(initial?.id, draftId, saver = customSharesSaver) {
+    val customShares = rememberSaveable(txKey, draftId, saver = customSharesSaver) {
         val map = mutableStateMapOf<String, String>()
-        if (initialSplit != null && initialSplit.shares.isNotEmpty()) {
-            initialSplit.shares.forEach { (name, pa) ->
-                map[name] = "%.2f".format(Locale.US, pa / 100.0)
-            }
+        mapSplitSharesToRupeeStrings(initialSplit).forEach { (name, text) ->
+            map[name] = text
         }
         map
     }
-    LaunchedEffect(initial?.id, initial?.splitDetails, initial?.sharedWith) {
-        if (initial == null || draftId != null) return@LaunchedEffect
-        val latestParticipants = initialParticipantSet(initialSplit, initial, availableMembers)
-        if (latestParticipants != lastSyncedParticipants) {
-            if (selectedParticipants == lastSyncedParticipants) {
-                selectedParticipants = latestParticipants
-            } else {
-                val removed = (lastSyncedParticipants - latestParticipants).singleOrNull()
-                val added = (latestParticipants - lastSyncedParticipants).singleOrNull()
-                if (removed != null && added != null && removed in selectedParticipants) {
-                    selectedParticipants = (selectedParticipants - removed) + added
-                    customShares.remove(removed)?.let { shareText ->
-                        customShares[added] = shareText
+    val splitSync = rememberSplitSyncController(
+        txKey = txKey,
+        draftId = draftId,
+        initialSplit = initialSplit,
+        initialParticipants = computedInitialParticipants,
+        people = people,
+        initialAmountPaise = initAmountPaise,
+    )
+
+    LaunchedEffect(people, selectedParticipants) {
+        splitSync.trackedPersonIds = captureTrackedPersonIds(selectedParticipants, people, splitSync.trackedPersonIds)
+    }
+    LaunchedEffect(txKey, initSplitDetails, initSharedWith, initAmountPaise, people, availableMembers) {
+        if (draftId != null) return@LaunchedEffect
+        val latestParticipants = if (initial != null) {
+            initialParticipantSet(initialSplit, initial, availableMembers)
+        } else {
+            val updated = selectedParticipants.toMutableSet()
+            var changed = false
+            selectedParticipants.forEach { member ->
+                val oldKey = normalizeSplitPersonKey(member)
+                val oldId = splitSync.trackedPersonIds[oldKey]
+                if (oldId != null && people.isNotEmpty() && people.none { it.normalizedName == oldKey }) {
+                    val renamed = people.firstOrNull { it.id == oldId }
+                    if (renamed != null) {
+                        updated.remove(member)
+                        updated.add(renamed.name)
+                        changed = true
                     }
                 }
             }
-            if (initialSplit != null && initialSplit.shares.isNotEmpty() && selectedParticipants == latestParticipants) {
-                customShares.clear()
-                initialSplit.shares.forEach { (name, pa) ->
-                    customShares[name] = "%.2f".format(Locale.US, pa / 100.0)
-                }
-            }
-            lastSyncedParticipants = latestParticipants
+            if (changed) updated else lastSyncedParticipants
+        }
+        val latestShares = if (initial != null) mapSplitSharesToRupeeStrings(initialSplit) else splitSync.lastSyncedShares
+        val isDirtyNow = splitSync.hasDirtyCustomShares || customShares.toMap() != splitSync.lastSyncedShares
+        val reconciled = reconcileExternalParticipantUpdate(
+            lastSyncedParticipants = lastSyncedParticipants,
+            lastSyncedShares = splitSync.lastSyncedShares,
+            trackedPersonIds = splitSync.trackedPersonIds,
+            baselineAmountPaise = splitSync.baselineInitialAmountPaise,
+            latestParticipants = latestParticipants,
+            latestShares = latestShares,
+            latestAmountPaise = initAmountPaise,
+            latestPeople = people,
+            currentSelectedParticipants = selectedParticipants,
+            currentCustomShares = customShares.toMap(),
+            isCustomSharesDirty = isDirtyNow,
+        )
+        selectedParticipants = reconciled.nextSelectedParticipants
+        if (reconciled.nextCustomShares != customShares.toMap()) {
+            customShares.clear()
+            customShares.putAll(reconciled.nextCustomShares)
+        }
+        lastSyncedParticipants = reconciled.nextLastSyncedParticipants
+        splitSync.lastSyncedShares = reconciled.nextLastSyncedShares
+        splitSync.trackedPersonIds = reconciled.nextTrackedPersonIds
+        splitSync.baselineInitialAmountPaise = reconciled.nextBaselineAmountPaise
+        if (reconciled.conflict != null) {
+            splitSync.activeSplitConflict = reconciled.conflict
         }
     }
     var showCreateParticipantDialog by rememberSaveable { mutableStateOf(false) }
     var newParticipantName by rememberSaveable { mutableStateOf("") }
-    var dateEpochDay by rememberSaveable(initial?.id, draftId) { mutableLongStateOf(initial?.dateEpochDay ?: LocalDate.now().toEpochDay()) }
+    var dateEpochDay by rememberSaveable(txKey, draftId) { mutableLongStateOf(initDateEpochDay) }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
 
     // Recurring options
-    var isRecurring by rememberSaveable(initial?.id, draftId) { mutableStateOf(false) }
-    var frequency by rememberSaveable(initial?.id, draftId) { mutableStateOf(RecurrenceFrequency.MONTHLY) }
-    var hasEndDate by rememberSaveable(initial?.id, draftId) { mutableStateOf(false) }
-    var endDateEpochDay by rememberSaveable(initial?.id, draftId) { mutableLongStateOf(LocalDate.now().plusMonths(6).toEpochDay()) }
+    var isRecurring by rememberSaveable(txKey, draftId) { mutableStateOf(false) }
+    var frequency by rememberSaveable(txKey, draftId) { mutableStateOf(RecurrenceFrequency.MONTHLY) }
+    var hasEndDate by rememberSaveable(txKey, draftId) { mutableStateOf(false) }
+    var endDateEpochDay by rememberSaveable(txKey, draftId) { mutableLongStateOf(LocalDate.now().plusMonths(6).toEpochDay()) }
     var showEndDatePicker by rememberSaveable { mutableStateOf(false) }
 
     val isTransfer = transactionType == TransactionType.TRANSFER
@@ -241,33 +299,36 @@ fun AddTransactionScreen(
     val canMakeRecurring = if (isEditExisting) onSaveEditWithRecurring != null else onSaveRecurring != null
 
     // Account selection for Income/Expense (excludes Slice Atom pockets; pre-selects default non-Atom account)
-    val selectableSingleAccounts = remember(accounts, isIncome, isEditExisting, initial?.id, initial?.accountId, initial?.description) {
+    val selectableSingleAccounts = remember(accounts, isIncome, isEditExisting, txKey, initAccountId, initDescription) {
         if (isIncome) {
-            val allowInterestId = if (isEditExisting && initial.description.let { SavingsInterestCalculator.isAutomatedInterestDescription(it) }) {
-                initial.accountId
+            val allowInterestId = if (isEditExisting && SavingsInterestCalculator.isAutomatedInterestDescription(initDescription)) {
+                initAccountId
             } else null
             SliceAccountPolicy.filterIncomeAccounts(accounts, allowExistingInterestAccountId = allowInterestId)
         } else {
-            val allowLegacyExpenseId = if (isEditExisting) initial.accountId else null
+            val allowLegacyExpenseId = if (isEditExisting) initAccountId else null
             SliceAccountPolicy.filterExpenseAccounts(accounts, allowExistingAccountId = allowLegacyExpenseId)
         }
     }
-    var selectedAccountId by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        val resolved = selectableSingleAccounts.getOrNull(
-            DefaultAccountPreferences.resolveAccountIndex(selectableSingleAccounts, initial?.accountId, defaultAccountId)
-        )
-        mutableStateOf(resolved?.id)
+    val defaultSingleAccountId = remember(selectableSingleAccounts, initAccountId, defaultAccountId) {
+        selectableSingleAccounts.getOrNull(
+            DefaultAccountPreferences.resolveAccountIndex(selectableSingleAccounts, initAccountId, defaultAccountId)
+        )?.id
+    }
+    var selectedAccountId by rememberSaveable(txKey, draftId, defaultAccountId) {
+        mutableStateOf(defaultSingleAccountId)
     }
     // Category selection (only for Income/Expense)
-    var categoryIndex by rememberSaveable(initial?.id, draftId, transactionType, categories) {
-        mutableIntStateOf(
-            if (transactionType == TransactionType.TRANSFER) 0
-            else resolveCategoryIndex(
-                categories = categories,
-                isIncome = transactionType == TransactionType.INCOME,
-                initialCategoryId = initial?.categoryId
-            )
+    val defaultCatIndex = remember(transactionType, categories, initCategoryId) {
+        if (transactionType == TransactionType.TRANSFER) 0
+        else resolveCategoryIndex(
+            categories = categories,
+            isIncome = transactionType == TransactionType.INCOME,
+            initialCategoryId = initCategoryId
         )
+    }
+    var categoryIndex by rememberSaveable(txKey, draftId, transactionType, categories) {
+        mutableIntStateOf(defaultCatIndex)
     }
     var accountMenuExpanded by remember { mutableStateOf(false) }
     var categoryMenuExpanded by remember { mutableStateOf(false) }
@@ -275,15 +336,17 @@ fun AddTransactionScreen(
     val transferFromAccounts = remember(accounts) {
         SliceAccountPolicy.filterTransferSourceAccounts(accounts)
     }
-    var selectedFromAccountId by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        val initFromId = if (initial?.type == TransactionType.TRANSFER) {
-            initial.accountId.takeIf { id -> id > 0L && transferFromAccounts.any { it.id == id } }
+    val defaultFromAccountId = remember(transferFromAccounts, initTxType, initAccountId, defaultAccountId) {
+        if (initTxType == TransactionType.TRANSFER) {
+            initAccountId?.takeIf { id -> id > 0L && transferFromAccounts.any { it.id == id } }
         } else {
             transferFromAccounts.getOrNull(
-                DefaultAccountPreferences.resolveAccountIndex(transferFromAccounts, initial?.accountId, defaultAccountId)
+                DefaultAccountPreferences.resolveAccountIndex(transferFromAccounts, initAccountId, defaultAccountId)
             )?.id
         }
-        mutableStateOf(initFromId)
+    }
+    var selectedFromAccountId by rememberSaveable(txKey, draftId, defaultAccountId) {
+        mutableStateOf(defaultFromAccountId)
     }
     val fromAccount = remember(transferFromAccounts, selectedFromAccountId) {
         transferFromAccounts.firstOrNull { it.id == selectedFromAccountId }
@@ -291,19 +354,21 @@ fun AddTransactionScreen(
     val transferToAccounts = remember(accounts, fromAccount) {
         SliceAccountPolicy.filterTransferDestinationAccounts(accounts, fromAccount)
     }
-    var selectedToAccountId by rememberSaveable(initial?.id, draftId, defaultAccountId) {
-        val initToId = if (initial?.type == TransactionType.TRANSFER) {
-            val initFrom = initial.accountId.takeIf { it > 0L }?.let { fid -> accounts.firstOrNull { it.id == fid } }
+    val defaultToAccountId = remember(accounts, transferFromAccounts, initTxType, initAccountId, initDestAccountId, defaultAccountId) {
+        if (initTxType == TransactionType.TRANSFER) {
+            val initFrom = initAccountId?.takeIf { it > 0L }?.let { fid -> accounts.firstOrNull { it.id == fid } }
             val eligible = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, initFrom)
-            initial.destinationAccountId?.takeIf { dstId -> eligible.any { it.id == dstId } }
+            initDestAccountId?.takeIf { dstId -> eligible.any { it.id == dstId } }
         } else {
             val initFrom = transferFromAccounts.getOrNull(
-                DefaultAccountPreferences.resolveAccountIndex(transferFromAccounts, initial?.accountId, defaultAccountId)
+                DefaultAccountPreferences.resolveAccountIndex(transferFromAccounts, initAccountId, defaultAccountId)
             )
             val eligible = SliceAccountPolicy.filterTransferDestinationAccounts(accounts, initFrom)
             (eligible.firstOrNull { it.id != initFrom?.id } ?: eligible.firstOrNull())?.id
         }
-        mutableStateOf(initToId)
+    }
+    var selectedToAccountId by rememberSaveable(txKey, draftId, defaultAccountId) {
+        mutableStateOf(defaultToAccountId)
     }
     var fromMenuExpanded by remember { mutableStateOf(false) }
     var toMenuExpanded by remember { mutableStateOf(false) }
@@ -328,11 +393,11 @@ fun AddTransactionScreen(
         }
     }
     val hasActiveDbLink = linkedSettlementAllocations.isNotEmpty() || linkedSettlement != null
-    var stagedLinkPersonId by rememberSaveable(initial?.id, draftId, initialLinkPersonId) {
+    var stagedLinkPersonId by rememberSaveable(txKey, draftId, initialLinkPersonId) {
         mutableStateOf(initialLinkPersonId)
     }
-    var unlinkedInSession by rememberSaveable(initial?.id, draftId) { mutableStateOf(false) }
-    var priorExcludedFromCalculations by rememberSaveable(initial?.id, draftId) { mutableStateOf<Boolean?>(null) }
+    var unlinkedInSession by rememberSaveable(txKey, draftId) { mutableStateOf(false) }
+    var priorExcludedFromCalculations by rememberSaveable(txKey, draftId) { mutableStateOf<Boolean?>(null) }
     var showLinkPersonSheet by rememberSaveable { mutableStateOf(false) }
     var typeBlockedWarning by remember { mutableStateOf(false) }
 
@@ -464,7 +529,7 @@ fun AddTransactionScreen(
         )
     )
 
-    val canSave = if (isRoundOffTx) {
+    val canSave = splitSync.activeSplitConflict == null && if (isRoundOffTx) {
         paise > 0L
     } else if (isTransfer) {
         paise > 0 &&
@@ -494,7 +559,7 @@ fun AddTransactionScreen(
         paise > 0 && targetValid && category != null && isSplitValid && (!isRecurring || !hasEndDate || endDateEpochDay >= dateEpochDay)
     }
 
-    var isSubmitting by remember(initial?.id, draftId) { mutableStateOf(false) }
+    var isSubmitting by remember(txKey, draftId) { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -892,6 +957,7 @@ fun AddTransactionScreen(
                                         selected = isSelected,
                                         onClick = {
                                             haptics.selection()
+                                            splitSync.hasDirtyCustomShares = true
                                             selectedParticipants = if (isSelected) {
                                                 if (selectedParticipants.size > 1) selectedParticipants - member else selectedParticipants
                                             } else {
@@ -963,8 +1029,13 @@ fun AddTransactionScreen(
                                     selectedParticipants.forEach { person ->
                                         OutlinedTextField(
                                             value = customShares[person] ?: "",
-                                            onValueChange = { customShares[person] = it },
-                                            modifier = Modifier.fillMaxWidth(),
+                                            onValueChange = {
+                                                splitSync.hasDirtyCustomShares = true
+                                                customShares[person] = it
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("CustomShareInput_$person"),
                                             label = { Text("$person's share (₹)") },
                                             shape = MaterialTheme.shapes.medium,
                                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1079,12 +1150,110 @@ fun AddTransactionScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+        splitSync.activeSplitConflict?.let { conflict ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("SplitConflictBanner"),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = conflict.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                lastSyncedParticipants = conflict.latestParticipants
+                                splitSync.lastSyncedShares = conflict.latestShares
+                                splitSync.baselineInitialAmountPaise = initAmountPaise ?: splitSync.baselineInitialAmountPaise
+                                splitSync.activeSplitConflict = null
+                                splitSync.saveErrorMessage = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Keep My Split")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                selectedParticipants = conflict.latestParticipants
+                                customShares.clear()
+                                customShares.putAll(conflict.latestShares)
+                                lastSyncedParticipants = conflict.latestParticipants
+                                splitSync.lastSyncedShares = conflict.latestShares
+                                splitSync.trackedPersonIds = captureTrackedPersonIds(conflict.latestParticipants, people, splitSync.trackedPersonIds)
+                                splitSync.baselineInitialAmountPaise = initAmountPaise ?: splitSync.baselineInitialAmountPaise
+                                splitSync.hasDirtyCustomShares = false
+                                splitSync.activeSplitConflict = null
+                                splitSync.saveErrorMessage = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Use Latest")
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        splitSync.saveErrorMessage?.let { errText ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("TransactionSaveErrorBanner"),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            ) {
+                Text(
+                    text = errText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        val effectiveOnSavedResult: suspend (TransactionEntity) -> Result<Unit> =
+            onSavedResult ?: { tx -> runCatching { onSaved(tx) } }
+        val effectiveOnSavedWithLinkResult: suspend (TransactionEntity, Long?) -> Result<Unit> =
+            onSavedWithSettlementLinkResult ?: { tx, pId ->
+                onSavedWithSettlementLink?.let { runCatching { it(tx, pId) } } ?: effectiveOnSavedResult(tx)
+            }
+        val effectiveSaveRecurringResult: suspend (RecurringTransactionEntity) -> Result<Unit> =
+            onSaveRecurringResult ?: { rec -> runCatching { onSaveRecurring?.invoke(rec) } }
+        val effectiveSaveEditWithRecurringResult: suspend (TransactionEntity, RecurringTransactionEntity) -> Result<Unit> =
+            onSaveEditWithRecurringResult ?: { tx, rec -> runCatching { onSaveEditWithRecurring?.invoke(tx, rec) } }
+        fun launchSave(block: suspend () -> Result<Unit>) {
+            isSubmitting = true
+            splitSync.saveErrorMessage = null
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val res = try {
+                    block()
+                } catch (c: CancellationException) {
+                    if (currentCoroutineContext().isActive) {
+                        Result.failure(IllegalStateException("Save was interrupted. Review your draft and retry.", c))
+                    } else {
+                        throw c
+                    }
+                }
+                isSubmitting = false
+                res.onFailure { err ->
+                    splitSync.saveErrorMessage = err.message ?: "Unable to save transaction. Review your draft and retry."
+                }
+            }
+        }
         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         val saveInteraction = remember { MutableInteractionSource() }
         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
         Button(
             onClick = {
-                if (isSubmitting) return@Button
+                if (isSubmitting || splitSync.activeSplitConflict != null) return@Button
 
                 val resolvedRecordAsIncome = when {
                     !isIncome -> true
@@ -1220,7 +1389,6 @@ fun AddTransactionScreen(
                         sharedWith = finalSharedWith,
                         destinationAccountId = recurringDestinationAccountId,
                     )
-                    isSubmitting = true
                     haptics.confirm()
                     if (isEditExisting) {
                         val editedTx = if (isTransfer) {
@@ -1233,39 +1401,38 @@ fun AddTransactionScreen(
                             val savedType = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
                             buildStandardTx(accId, catId, paise, savedType)
                         }
-                        onSaveEditWithRecurring?.invoke(editedTx, recurring)
+                        launchSave { effectiveSaveEditWithRecurringResult(editedTx, recurring) }
                     } else {
-                        onSaveRecurring?.invoke(recurring)
+                        launchSave { effectiveSaveRecurringResult(recurring) }
                     }
                 } else if (isTransfer) {
                     val fromId = fromAccount?.id ?: initial?.accountId ?: 0L
                     val toId = toAccount?.id ?: initial?.destinationAccountId
-                    isSubmitting = true
                     haptics.confirm()
-                    onSaved(buildTransferTx(fromId, toId, keepInBalance = initial?.keepInAccountBalance ?: false))
+                    launchSave { effectiveOnSavedResult(buildTransferTx(fromId, toId, keepInBalance = initial?.keepInAccountBalance ?: false)) }
                 } else if (isRoundOffTx) {
                     val previous = initial
-                    isSubmitting = true
                     haptics.confirm()
-                    onSaved(
-                        SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
-                            previous = previous,
-                            editedDescription = description,
-                            editedDateEpochDay = dateEpochDay,
+                    launchSave {
+                        effectiveOnSavedResult(
+                            SettlementRoundOffPolicy.applyRoundOffEditRestrictions(
+                                previous = previous,
+                                editedDescription = description,
+                                editedDateEpochDay = dateEpochDay,
+                            )
                         )
-                    )
+                    }
                 } else {
                     val accId = if (isGroupedSettlementCashTx) initial.accountId else (account?.id ?: initial?.accountId ?: 0L)
                     val catId = category?.id ?: initial?.categoryId ?: 0L
                     val savedAmount = if (isGroupedSettlementCashTx) initial.amountPaise else paise
                     val savedType = if (isGroupedSettlementCashTx) initial.type else if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
                     val txToSave = buildStandardTx(accId, catId, savedAmount, savedType)
-                    isSubmitting = true
                     haptics.confirm()
-                    if (onSavedWithSettlementLink != null) {
-                        onSavedWithSettlementLink(txToSave, activeLinkedPersonId)
+                    if (onSavedWithSettlementLink != null || onSavedWithSettlementLinkResult != null) {
+                        launchSave { effectiveOnSavedWithLinkResult(txToSave, activeLinkedPersonId) }
                     } else {
-                        onSaved(txToSave)
+                        launchSave { effectiveOnSavedResult(txToSave) }
                     }
                 }
             },

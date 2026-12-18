@@ -768,7 +768,11 @@ fun SpendTrackApp(
                                     },
                                     onSquareOffPerson = viewModel::squareOffPerson,
                                     onSettings = { openSettingsFromRoute(TopLevelDestination.LoansOwed.route) },
-                                    onModalVisibilityChange = { ledgerModalOpen = it }
+                                    onModalVisibilityChange = { ledgerModalOpen = it },
+                                    onRepayLoanResult = { loanId, accId, amount ->
+                                        viewModel.repayLoanResult(loanId, accId, amount)
+                                    },
+                                    onSquareOffPersonResult = viewModel::squareOffPersonResult,
                                 )
                             }
                         }
@@ -1020,6 +1024,12 @@ fun SpendTrackApp(
                                 transactionInitialType = TransactionType.EXPENSE
                                 overlay = Overlay.NONE
                             },
+                            onSavedResult = { tx ->
+                                viewModel.addTransactionResult(tx).onSuccess {
+                                    transactionInitialType = TransactionType.EXPENSE
+                                    overlay = Overlay.NONE
+                                }
+                            },
                             onCancel = {
                                 transactionInitialType = TransactionType.EXPENSE
                                 overlay = Overlay.NONE
@@ -1028,6 +1038,12 @@ fun SpendTrackApp(
                                 viewModel.addRecurringTransaction(it)
                                 transactionInitialType = TransactionType.EXPENSE
                                 overlay = Overlay.NONE
+                            },
+                            onSaveRecurringResult = { rec ->
+                                viewModel.addRecurringTransactionResult(rec).onSuccess {
+                                    transactionInitialType = TransactionType.EXPENSE
+                                    overlay = Overlay.NONE
+                                }
                             },
                             owedParticipants = activeOwedParticipants,
                             onCreatePerson = viewModel::createPerson
@@ -1054,11 +1070,21 @@ fun SpendTrackApp(
                                 categories = categories,
                                 defaultAccountId = defaultAccountId,
                                 onSaved = { viewModel.updateTransaction(it); overlay = Overlay.NONE },
+                                onSavedResult = { updated ->
+                                    viewModel.updateTransactionResult(updated).onSuccess {
+                                        overlay = Overlay.NONE
+                                    }
+                                },
                                 onCancel = { overlay = Overlay.NONE },
                                 initial = transaction,
                                 onSaveEditWithRecurring = { editedTx, schedule ->
                                     viewModel.updateTransactionAndAddRecurring(editedTx, schedule)
                                     overlay = Overlay.NONE
+                                },
+                                onSaveEditWithRecurringResult = { editedTx, schedule ->
+                                    viewModel.updateTransactionAndAddRecurringResult(editedTx, schedule).onSuccess {
+                                        overlay = Overlay.NONE
+                                    }
                                 },
                                 owedParticipants = activeOwedParticipants,
                                 onCreatePerson = viewModel::createPerson,
@@ -1074,6 +1100,16 @@ fun SpendTrackApp(
                                         viewModel.updateTransaction(updatedTx)
                                     }
                                     overlay = Overlay.NONE
+                                },
+                                onSavedWithSettlementLinkResult = { updatedTx, targetPersonId ->
+                                    val result = if (targetPersonId != null && !hasExistingLink) {
+                                        viewModel.updateTransactionAndLinkSettlementResult(updatedTx, targetPersonId)
+                                    } else {
+                                        viewModel.updateTransactionResult(updatedTx)
+                                    }
+                                    result.onSuccess {
+                                        overlay = Overlay.NONE
+                                    }
                                 }
                             )
                         }
@@ -1217,6 +1253,14 @@ fun SpendTrackApp(
                             selectedCardPaymentAmount = null
                             overlay = cardPaymentReturnOverlay
                             cardPaymentReturnOverlay = Overlay.NONE
+                        },
+                        onPayResult = { cardId, sourceId, amount ->
+                            viewModel.payCardResult(cardId, sourceId, amount, LocalDate.now().toEpochDay()).onSuccess {
+                                selectedCardPaymentCardId = null
+                                selectedCardPaymentAmount = null
+                                overlay = cardPaymentReturnOverlay
+                                cardPaymentReturnOverlay = Overlay.NONE
+                            }
                         }
                     )
                     Overlay.FIXED_DEPOSITS -> FixedDepositsScreen(
@@ -1295,6 +1339,11 @@ fun SpendTrackApp(
                                     viewModel.unlinkTransactionFromSettlement(txId)
                                 },
                                 onSquareOffPerson = viewModel::squareOffPerson,
+                                onConfirmSettlementResult = viewModel::confirmSettlementResult,
+                                onLinkExistingTransactionResult = { txId, targetPersonId ->
+                                    viewModel.linkTransactionToSettlementResult(txId, targetPersonId, excludeFromCalculations = true)
+                                },
+                                onSquareOffPersonResult = viewModel::squareOffPersonResult,
                                 onNavigateToOriginalTransaction = { txId ->
                                     val targetTx = transactions.firstOrNull { it.id == txId }
                                     if (targetTx != null) {

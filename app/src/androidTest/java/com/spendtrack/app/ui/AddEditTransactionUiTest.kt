@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -28,10 +30,12 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -47,6 +51,9 @@ import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
 import com.spendtrack.app.data.local.RecurringTransactionEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
+import com.spendtrack.app.data.local.SplitDetails
+import com.spendtrack.app.data.local.SplitMethod
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.local.UserProfilePreferences
@@ -513,5 +520,205 @@ class AddEditTransactionUiTest {
         assertEquals(1, approved.size)
         assertEquals(90_000L, approved.single().amountPaise)
         assertEquals("UPI Transfer Vikram", approved.single().description)
+    }
+
+    @Test
+    fun customShares_provenRenamePreservesDirtyShares_andReplacementRaisesConflictWithoutOverwrite() {
+        val equalSplitJson = SharedExpenseHelper.serialize(
+            SplitDetails(
+                splitMethod = SplitMethod.EQUAL,
+                participants = listOf("You", "Ava"),
+                shares = mapOf("You" to 500_00L, "Ava" to 500_00L),
+            )
+        )
+        val initialTx = UiScreenshotFixtures.sampleExpense.copy(
+            id = 42L,
+            description = "Team Dinner",
+            amountPaise = 1_000_00L,
+            isShared = true,
+            mySharePaise = 500_00L,
+            sharedWith = "Ava",
+            splitDetails = equalSplitJson,
+        )
+        var initialState by mutableStateOf(initialTx)
+        var peopleState by mutableStateOf(listOf(PersonEntity(id = 7L, name = "Ava", normalizedName = "ava")))
+        var participantsState by mutableStateOf(listOf("Ava"))
+        val savedList = mutableListOf<TransactionEntity>()
+
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    AddTransactionScreen(
+                        accounts = UiScreenshotFixtures.accounts,
+                        categories = UiScreenshotFixtures.categories,
+                        initial = initialState,
+                        owedParticipants = participantsState,
+                        people = peopleState,
+                        onSaved = {},
+                        onSavedResult = { tx ->
+                            savedList += tx
+                            Result.success(Unit)
+                        },
+                        onCancel = {},
+                    )
+                }
+            }
+        }
+
+        // Switch to Custom Split and enter unequal dirty shares (700 + 300 = 1000).
+        compose.onNodeWithText("Custom Split").performScrollTo().performClick()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().performTextReplacement("700")
+        compose.onNodeWithTag("CustomShareInput_Ava").performScrollTo().performTextReplacement("300")
+
+        // Proven PersonEntity.id rename (id=7 Ava -> Bea) migrates key while preserving dirty unequal shares.
+        val renamedSplitJson = SharedExpenseHelper.serialize(
+            SplitDetails(
+                splitMethod = SplitMethod.EQUAL,
+                participants = listOf("You", "Bea"),
+                shares = mapOf("You" to 500_00L, "Bea" to 500_00L),
+            )
+        )
+        compose.runOnIdle {
+            peopleState = listOf(PersonEntity(id = 7L, name = "Bea", normalizedName = "bea"))
+            participantsState = listOf("Bea")
+            initialState = initialState.copy(sharedWith = "Bea", splitDetails = renamedSplitJson)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("SplitConflictBanner").assertDoesNotExist()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().assert(hasText("700"))
+        compose.onNodeWithTag("CustomShareInput_Bea").performScrollTo().assert(hasText("300"))
+
+        // Participant replacement (Bea still exists; Cara id=9 added) raises conflict without overwriting draft.
+        val replacedSplitJson = SharedExpenseHelper.serialize(
+            SplitDetails(
+                splitMethod = SplitMethod.EQUAL,
+                participants = listOf("You", "Cara"),
+                shares = mapOf("You" to 500_00L, "Cara" to 500_00L),
+            )
+        )
+        compose.runOnIdle {
+            peopleState = listOf(
+                PersonEntity(id = 7L, name = "Bea", normalizedName = "bea"),
+                PersonEntity(id = 9L, name = "Cara", normalizedName = "cara"),
+            )
+            participantsState = listOf("Bea", "Cara")
+            initialState = initialState.copy(sharedWith = "Cara", splitDetails = replacedSplitJson)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("SplitConflictBanner").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Save Changes").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().assert(hasText("700"))
+        compose.onNodeWithTag("CustomShareInput_Bea").performScrollTo().assert(hasText("300"))
+
+        // Resolve conflict by keeping dirty custom split -> Save submits 700 / 300 shares for Bea.
+        compose.onNodeWithText("Keep My Split").performScrollTo().performClick()
+        compose.onNodeWithTag("SplitConflictBanner").assertDoesNotExist()
+        compose.onNodeWithText("Save Changes").performScrollTo().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+
+        assertEquals(1, savedList.size)
+        val saved = savedList.single()
+        assertEquals(700_00L, saved.mySharePaise)
+        assertEquals("Bea", saved.sharedWith)
+        val parsedSplit = SharedExpenseHelper.deserialize(saved.splitDetails)!!
+        assertEquals(SplitMethod.CUSTOM, parsedSplit.splitMethod)
+        assertEquals(mapOf("You" to 700_00L, "Bea" to 300_00L), parsedSplit.shares)
+    }
+
+    @Test
+    fun customShares_rotationAndSaveRefusal_keepDirtyCustomSplitAndConflictEditable() {
+        val restorationTester = StateRestorationTester(compose)
+        val equalSplitJson = SharedExpenseHelper.serialize(
+            SplitDetails(
+                splitMethod = SplitMethod.EQUAL,
+                participants = listOf("You", "Ava"),
+                shares = mapOf("You" to 500_00L, "Ava" to 500_00L),
+            )
+        )
+        var initialState by mutableStateOf(
+            UiScreenshotFixtures.sampleExpense.copy(
+                id = 55L,
+                description = "Cab Ride",
+                amountPaise = 1_000_00L,
+                isShared = true,
+                mySharePaise = 500_00L,
+                sharedWith = "Ava",
+                splitDetails = equalSplitJson,
+            )
+        )
+        var peopleState by mutableStateOf(listOf(PersonEntity(id = 7L, name = "Ava", normalizedName = "ava")))
+        var participantsState by mutableStateOf(listOf("Ava"))
+        var failSave by mutableStateOf(true)
+        val savedList = mutableListOf<TransactionEntity>()
+
+        restorationTester.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
+                    AddTransactionScreen(
+                        accounts = UiScreenshotFixtures.accounts,
+                        categories = UiScreenshotFixtures.categories,
+                        initial = initialState,
+                        owedParticipants = participantsState,
+                        people = peopleState,
+                        onSaved = {},
+                        onSavedResult = { tx ->
+                            if (failSave) {
+                                Result.failure(IllegalStateException("Concurrent conflict refused save"))
+                            } else {
+                                savedList += tx
+                                Result.success(Unit)
+                            }
+                        },
+                        onCancel = {},
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Custom Split").performScrollTo().performClick()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().performTextReplacement("700")
+        compose.onNodeWithTag("CustomShareInput_Ava").performScrollTo().performTextReplacement("300")
+
+        // Simulate external share update while dirty -> conflict banner appears.
+        val externalCustomJson = SharedExpenseHelper.serialize(
+            SplitDetails(
+                splitMethod = SplitMethod.CUSTOM,
+                participants = listOf("You", "Ava"),
+                shares = mapOf("You" to 400_00L, "Ava" to 600_00L),
+            )
+        )
+        compose.runOnIdle {
+            initialState = initialState.copy(splitDetails = externalCustomJson)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("SplitConflictBanner").performScrollTo().assertIsDisplayed()
+
+        // Rotate / emulate SavedInstanceState recreation -> dirty unequal custom shares + conflict survive.
+        restorationTester.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        compose.onNodeWithTag("SplitConflictBanner").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().assert(hasText("700"))
+        compose.onNodeWithTag("CustomShareInput_Ava").performScrollTo().assert(hasText("300"))
+
+        // Resolve conflict by keeping user's draft, trigger save refusal -> error banner appears, form stays editable.
+        compose.onNodeWithText("Keep My Split").performScrollTo().performClick()
+        compose.onNodeWithText("Save Changes").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithTag("TransactionSaveErrorBanner").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Concurrent conflict refused save").assertIsDisplayed()
+
+        // Refine custom shares while still open after refusal, then retry save successfully.
+        failSave = false
+        compose.onNodeWithTag("CustomShareInput_You").performScrollTo().performTextReplacement("650")
+        compose.onNodeWithTag("CustomShareInput_Ava").performScrollTo().performTextReplacement("350")
+        compose.onNodeWithText("Save Changes").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+
+        assertEquals(1, savedList.size)
+        val saved = savedList.single()
+        assertEquals(650_00L, saved.mySharePaise)
+        val parsedSplit = SharedExpenseHelper.deserialize(saved.splitDetails)!!
+        assertEquals(mapOf("You" to 650_00L, "Ava" to 350_00L), parsedSplit.shares)
     }
 }

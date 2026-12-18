@@ -29,16 +29,21 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -59,6 +64,12 @@ import com.spendtrack.app.domain.formatPaiseInput
 import com.spendtrack.app.domain.money
 import com.spendtrack.app.domain.parsePaise
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
+import com.spendtrack.app.ui.ledger.resolveBoundAccount
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 private enum class CardPaymentMode { STATEMENT, FULL, CUSTOM }
 
@@ -72,25 +83,27 @@ internal fun CardPaymentScreen(
     onBack: () -> Unit,
     onPay: (Long, Long, Long) -> Unit,
     amountsHiddenOverride: Boolean? = null,
+    onPayResult: (suspend (Long, Long, Long) -> Result<Unit>)? = null,
 ) {
     val context = LocalContext.current
     val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
     val amountsHidden = amountsHiddenOverride ?: observedHidden
     val haptics = rememberSpendTrackHaptics()
+    val coroutineScope = rememberCoroutineScope()
     val cards = accounts.filter { it.isCreditCard && it.balancePaise > 0 }
     val sources = accounts.filterNot { it.isCreditCard || it.isSliceAtom }
-    val initialCardIndex = remember(cards, initialCardId) {
-        val found = cards.indexOfFirst { it.id == initialCardId }
-        if (found >= 0) found else 0
+    val initialCard = remember(cards, initialCardId) {
+        (initialCardId?.let { id -> cards.firstOrNull { it.id == id } } ?: cards.firstOrNull())?.id
     }
-    var cardIndex by remember(initialCardIndex) { mutableIntStateOf(initialCardIndex) }
-    var sourceIndex by remember { mutableIntStateOf(0) }
+    var selectedCardId by rememberSaveable(initialCardId) { mutableStateOf(initialCard) }
+    var selectedSourceId by rememberSaveable(initialCardId) { mutableStateOf(sources.firstOrNull()?.id) }
     var cardMenu by remember { mutableStateOf(false) }
     var sourceMenu by remember { mutableStateOf(false) }
 
-    val card = cards.getOrNull(cardIndex)
-    val source = sources.getOrNull(sourceIndex)
-
+    val cardBinding = resolveBoundAccount(cards, selectedCardId)
+    val sourceBinding = resolveBoundAccount(sources, selectedSourceId)
+    val card = cardBinding.selectedAccount
+    val source = sourceBinding.selectedAccount
     val pendingBill = remember(card, transactions) {
         card?.let { CreditCardBillCalculator.calculatePendingBill(it, transactions) }
     }
@@ -102,10 +115,46 @@ internal fun CardPaymentScreen(
     }
     val fullOutstandingPaise = card?.balancePaise ?: 0L
 
-    var paymentMode by remember(card?.id, statementAmountPaise) {
-        mutableStateOf(CardPaymentMode.STATEMENT)
+    var paymentMode by rememberSaveable(initialCardId) { mutableStateOf(CardPaymentMode.STATEMENT) }
+    var customAmount by rememberSaveable(initialCardId) { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+
+    var acknowledgedBalances by remember(initialCardId) {
+        mutableStateOf(Triple(card?.id to statementAmountPaise, card?.balancePaise, source?.id to source?.balancePaise))
     }
-    var customAmount by remember(card?.id) { mutableStateOf("") }
+    val currentBalances = Triple(card?.id to statementAmountPaise, card?.balancePaise, source?.id to source?.balancePaise)
+    val balanceOrAccountChanges = buildList {
+        if (cardBinding.wasSelectedAccountRemoved) add("Selected credit card is no longer available.")
+        if (sourceBinding.wasSelectedAccountRemoved) add("Selected source account is no longer available.")
+        if (!cardBinding.wasSelectedAccountRemoved &&
+            acknowledgedBalances.first.first == card?.id &&
+            card != null &&
+            (acknowledgedBalances.first.second != statementAmountPaise || acknowledgedBalances.second != card.balancePaise)
+        ) {
+            add("Credit card statement or total balance changed.")
+        }
+        if (!sourceBinding.wasSelectedAccountRemoved &&
+            acknowledgedBalances.third.first == source?.id &&
+            source != null &&
+            acknowledgedBalances.third.second != source.balancePaise
+        ) {
+            add("Source account balance changed.")
+        }
+    }
+    val requiresReReview = balanceOrAccountChanges.isNotEmpty()
+    LaunchedEffect(cards.isNotEmpty(), sources.isNotEmpty()) {
+        if (selectedCardId == null && !cardBinding.wasSelectedAccountRemoved && cards.isNotEmpty()) {
+            val nextCard = initialCardId?.let { id -> cards.firstOrNull { it.id == id } } ?: cards.first()
+            selectedCardId = nextCard.id
+            acknowledgedBalances = Triple(nextCard.id to statementAmountPaise, nextCard.balancePaise, source?.id to source?.balancePaise)
+        }
+        if (selectedSourceId == null && !sourceBinding.wasSelectedAccountRemoved && sources.isNotEmpty()) {
+            val nextSrc = sources.first()
+            selectedSourceId = nextSrc.id
+            acknowledgedBalances = Triple(card?.id to statementAmountPaise, card?.balancePaise, nextSrc.id to nextSrc.balancePaise)
+        }
+    }
 
     val amountPaise = when (paymentMode) {
         CardPaymentMode.STATEMENT -> statementAmountPaise
@@ -169,7 +218,10 @@ internal fun CardPaymentScreen(
                             },
                             onClick = {
                                 haptics.selection()
-                                cardIndex = index
+                                selectedCardId = item.id
+                                submitError = null
+                                val itemBillAmt = itemBill?.statementAmountPaise ?: item.balancePaise
+                                acknowledgedBalances = Triple(item.id to itemBillAmt, item.balancePaise, source?.id to source?.balancePaise)
                                 cardMenu = false
                             }
                         )
@@ -199,7 +251,9 @@ internal fun CardPaymentScreen(
                             },
                             onClick = {
                                 haptics.selection()
-                                sourceIndex = index
+                                selectedSourceId = item.id
+                                submitError = null
+                                acknowledgedBalances = Triple(card?.id to statementAmountPaise, card?.balancePaise, item.id to item.balancePaise)
                                 sourceMenu = false
                             }
                         )
@@ -297,16 +351,86 @@ internal fun CardPaymentScreen(
             }
         }
 
+        // Re-review or error notice if card/source account state changed externally or save failed
+        if (requiresReReview) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("CardPaymentReReviewBanner"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = balanceOrAccountChanges.joinToString(" "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    if (!cardBinding.wasSelectedAccountRemoved && !sourceBinding.wasSelectedAccountRemoved) {
+                        OutlinedButton(
+                            onClick = {
+                                acknowledgedBalances = currentBalances
+                                submitError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Review Updated Details")
+                        }
+                    }
+                }
+            }
+        }
+        submitError?.let { msg ->
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("CardPaymentErrorBanner"),
+            ) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
         // Docked Action Button at the bottom
         val payInteraction = remember { MutableInteractionSource() }
+        val effectivePayResult: suspend (Long, Long, Long) -> Result<Unit> =
+            onPayResult ?: { cId, sId, amt -> runCatching { onPay(cId, sId, amt) } }
         Button(
             onClick = {
                 val targetCard = card ?: return@Button
                 val targetSource = source ?: return@Button
+                if (isSubmitting || requiresReReview) return@Button
+                isSubmitting = true
+                submitError = null
                 haptics.confirm()
-                onPay(targetCard.id, targetSource.id, amountPaise)
+                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    val result = try {
+                        effectivePayResult(targetCard.id, targetSource.id, amountPaise)
+                    } catch (c: CancellationException) {
+                        if (currentCoroutineContext().isActive) {
+                            Result.failure(IllegalStateException("Payment submission was interrupted. Review and retry.", c))
+                        } else {
+                            throw c
+                        }
+                    }
+                    isSubmitting = false
+                    result.onFailure { err ->
+                        submitError = err.message ?: "Unable to submit card payment. Review and retry."
+                    }
+                }
             },
-            enabled = card != null && source != null && amountPaise in 1..fullOutstandingPaise,
+            enabled = !isSubmitting && !requiresReReview && card != null && source != null && amountPaise in 1..fullOutstandingPaise,
             shapes = ButtonDefaults.shapes(),
             interactionSource = payInteraction,
             modifier = Modifier

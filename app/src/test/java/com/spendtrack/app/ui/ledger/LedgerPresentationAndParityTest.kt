@@ -1,9 +1,11 @@
 package com.spendtrack.app.ui.ledger
 
 import androidx.compose.ui.unit.dp
+import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.repository.SettlementRoundOffPolicy
+import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.domain.parsePaise
@@ -109,5 +111,94 @@ class LedgerPresentationAndParityTest {
         // Negative or zero amount remains non-positive under parsePaise
         assertTrue((parsePaise("-250") ?: 0L) <= 0L)
         assertEquals(0L, parsePaise("0"))
+    }
+
+    @Test
+    fun resolveBoundAccount_bindsByStableIdAcrossReorderAndNeverSubstitutesOnRemoval() {
+        val checking = AccountEntity(id = 10L, name = "Checking", balancePaise = 50_000L)
+        val savings = AccountEntity(id = 20L, name = "Savings", balancePaise = 120_000L)
+        val wallet = AccountEntity(id = 30L, name = "Wallet", balancePaise = 5_000L)
+
+        // Reorder checking & savings: binding remains on id = 20L even when list index shifts
+        val reordered = resolveBoundAccount(listOf(wallet, savings, checking), selectedAccountId = 20L)
+        assertEquals(20L, reordered.selectedAccount?.id)
+        assertFalse(reordered.wasSelectedAccountRemoved)
+
+        // Selected account removed/ineligible: returns null and flags removal rather than picking wallet/checking
+        val removed = resolveBoundAccount(listOf(wallet, checking), selectedAccountId = 20L)
+        assertEquals(null, removed.selectedAccount)
+        assertTrue(removed.wasSelectedAccountRemoved)
+    }
+
+    @Test
+    fun detectSettlementMeaningChanges_flagsMaterialChangesRespectingHideAmounts() {
+        val base = SettlementMaterialContext(
+            tab = SettlementSheetTab.RECORD_NEW,
+            isIncoming = true,
+            pendingAmountPaise = 5_000_00L,
+            accountId = 10L,
+            accountBalancePaise = 10_000_00L,
+            accountRemoved = false,
+            selectedTxId = null,
+            selectedTxAmountPaise = null,
+            selectedTxAccountId = null,
+            selectedTxAccountBalancePaise = null,
+        )
+        assertTrue(detectSettlementMeaningChanges(base, base, amountsHidden = false).isEmpty())
+
+        val mutated = base.copy(
+            isIncoming = false,
+            pendingAmountPaise = 6_000_00L,
+            accountBalancePaise = 8_000_00L,
+        )
+        val visibleReasons = detectSettlementMeaningChanges(base, mutated, amountsHidden = false)
+        assertTrue(visibleReasons.any { "direction reversed" in it })
+        assertTrue(visibleReasons.any { "₹5,000.00" in it && "₹6,000.00" in it })
+        assertTrue(visibleReasons.any { "₹8,000.00" in it })
+
+        val maskedReasons = detectSettlementMeaningChanges(base, mutated, amountsHidden = true)
+        assertTrue(maskedReasons.any { "direction reversed" in it })
+        assertTrue(maskedReasons.none { it.contains('₹') || it.contains("5,000") || it.contains("8,000") })
+
+        val removedReasons = detectSettlementMeaningChanges(
+            base,
+            base.copy(accountId = null, accountRemoved = true),
+            amountsHidden = false,
+        )
+        assertTrue(removedReasons.any { "no longer available" in it })
+
+        val linkBase = base.copy(
+            tab = SettlementSheetTab.LINK_EXISTING,
+            selectedTxId = 99L,
+            selectedTxAmountPaise = 4_000_00L,
+            selectedTxAccountId = 10L,
+            selectedTxAccountBalancePaise = 10_000_00L,
+        )
+        val linkChanged = detectSettlementMeaningChanges(
+            linkBase,
+            linkBase.copy(selectedTxAccountBalancePaise = 7_000_00L),
+            amountsHidden = false,
+        )
+        assertEquals(listOf("Selected transaction details or account balance changed."), linkChanged)
+    }
+
+    @Test
+    fun settlementRetryTokenCache_preservesSyncIdOnRetryAndMintsNewOnChangedTerms() {
+        val cache = SettlementRetryTokenCache()
+        val fp1 = SettlementSubmissionFingerprint(
+            target = SettlementTarget.Person("ava"),
+            direction = OwedDirection.OWED_TO_ME,
+            amountPaise = 5_000_00L,
+            accountId = 1L,
+            accountBalancePaise = 20_000_00L,
+            pendingAmountPaise = 5_000_00L,
+            roundOff = false,
+        )
+        val first = cache.commandFor(fp1, dateEpochDay = 20_000L)
+        val retry = cache.commandFor(fp1, dateEpochDay = 20_000L)
+        assertEquals(first.syncId, retry.syncId)
+
+        val changed = cache.commandFor(fp1.copy(accountBalancePaise = 15_000_00L), dateEpochDay = 20_000L)
+        assertTrue(changed.syncId != first.syncId)
     }
 }

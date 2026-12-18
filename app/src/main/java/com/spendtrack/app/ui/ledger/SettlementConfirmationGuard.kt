@@ -1,0 +1,146 @@
+package com.spendtrack.app.ui.ledger
+
+import com.spendtrack.app.data.local.AccountEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.repository.SettlementCommand
+import com.spendtrack.app.data.repository.SettlementTarget
+import com.spendtrack.app.domain.money
+
+internal enum class SettlementSheetTab { RECORD_NEW, LINK_EXISTING }
+
+internal data class BoundAccountSelection(
+    val selectedAccount: AccountEntity?,
+    val wasSelectedAccountRemoved: Boolean,
+)
+
+/**
+ * Resolves a selected account strictly by stable [AccountEntity.id] rather than list position.
+ * Never falls back to another account if [selectedAccountId] was removed or became ineligible.
+ */
+internal fun resolveBoundAccount(
+    eligibleAccounts: List<AccountEntity>,
+    selectedAccountId: Long?,
+): BoundAccountSelection {
+    if (selectedAccountId == null) {
+        return BoundAccountSelection(selectedAccount = null, wasSelectedAccountRemoved = false)
+    }
+    val match = eligibleAccounts.firstOrNull { it.id == selectedAccountId }
+    return BoundAccountSelection(
+        selectedAccount = match,
+        wasSelectedAccountRemoved = match == null,
+    )
+}
+
+internal data class SettlementMaterialContext(
+    val tab: SettlementSheetTab,
+    val isIncoming: Boolean,
+    val pendingAmountPaise: Long,
+    val accountId: Long?,
+    val accountBalancePaise: Long?,
+    val accountRemoved: Boolean,
+    val selectedTxId: Long?,
+    val selectedTxAmountPaise: Long?,
+    val selectedTxAccountId: Long?,
+    val selectedTxAccountBalancePaise: Long?,
+    val targetRemoved: Boolean = false,
+)
+
+/**
+ * Computes human-readable re-review reasons when external state alters the meaning of an open
+ * settlement confirmation sheet while respecting Hide Amounts privacy rules.
+ */
+internal fun detectSettlementMeaningChanges(
+    acknowledged: SettlementMaterialContext,
+    current: SettlementMaterialContext,
+    amountsHidden: Boolean,
+): List<String> = buildList {
+    if (current.targetRemoved) {
+        add("This settlement target is no longer active. Review before continuing.")
+        return@buildList
+    }
+    if (acknowledged.isIncoming != current.isIncoming) {
+        add("Settlement direction reversed.")
+    }
+    if (acknowledged.pendingAmountPaise != current.pendingAmountPaise) {
+        if (amountsHidden) {
+            add("Pending settlement balance updated.")
+        } else {
+            add(
+                "Pending balance changed from ${money(acknowledged.pendingAmountPaise)} to ${money(current.pendingAmountPaise)}."
+            )
+        }
+    }
+    if (current.tab == SettlementSheetTab.RECORD_NEW) {
+        if (current.accountRemoved || (acknowledged.accountId != null && current.accountId == null)) {
+            add("Selected account is no longer available. Choose an account to continue.")
+        } else if (
+            acknowledged.accountId != null &&
+            acknowledged.accountId == current.accountId &&
+            acknowledged.accountBalancePaise != current.accountBalancePaise
+        ) {
+            val balText = current.accountBalancePaise?.let { bal ->
+                if (amountsHidden) "updated" else "changed to ${money(bal)}"
+            } ?: "changed"
+            add("Selected account balance $balText.")
+        }
+    } else if (acknowledged.tab == SettlementSheetTab.LINK_EXISTING && current.tab == SettlementSheetTab.LINK_EXISTING) {
+        if (acknowledged.selectedTxId != null && current.selectedTxId == null) {
+            add("Selected transaction is no longer available to link.")
+        } else if (
+            acknowledged.selectedTxId != null &&
+            acknowledged.selectedTxId == current.selectedTxId &&
+            (
+                acknowledged.selectedTxAmountPaise != current.selectedTxAmountPaise ||
+                    acknowledged.selectedTxAccountId != current.selectedTxAccountId ||
+                    acknowledged.selectedTxAccountBalancePaise != current.selectedTxAccountBalancePaise
+                )
+        ) {
+            add("Selected transaction details or account balance changed.")
+        }
+    }
+}
+
+internal data class SettlementSubmissionFingerprint(
+    val target: SettlementTarget,
+    val direction: OwedDirection,
+    val amountPaise: Long,
+    val accountId: Long,
+    val accountBalancePaise: Long,
+    val pendingAmountPaise: Long,
+    val roundOff: Boolean,
+)
+
+/**
+ * Owns one idempotent retry token for a reviewed confirmation and mints a new token
+ * only when the confirmation's material inputs or reviewed terms change.
+ */
+internal class SettlementRetryTokenCache {
+    private var lastFingerprint: SettlementSubmissionFingerprint? = null
+    private var lastCommand: SettlementCommand? = null
+
+    fun commandFor(
+        fingerprint: SettlementSubmissionFingerprint,
+        dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
+    ): SettlementCommand {
+        val cached = lastCommand
+        if (cached != null && lastFingerprint == fingerprint) {
+            return cached
+        }
+        return SettlementCommand(
+            target = fingerprint.target,
+            direction = fingerprint.direction,
+            amountPaise = fingerprint.amountPaise,
+            accountId = fingerprint.accountId,
+            roundOff = fingerprint.roundOff,
+            dateEpochDay = dateEpochDay,
+        ).also { created ->
+            lastFingerprint = fingerprint
+            lastCommand = created
+        }
+    }
+
+    fun clear() {
+        lastFingerprint = null
+        lastCommand = null
+    }
+}
