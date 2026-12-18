@@ -1,6 +1,5 @@
 package com.spendtrack.app.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,6 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.domain.formatIndianMoney
 import com.spendtrack.app.ui.animation.ChartAnimationState
-import com.spendtrack.app.ui.animation.SpendTrackMotion
 import com.spendtrack.app.ui.animation.rememberReducedMotionEnabled
 import com.spendtrack.app.ui.charts.SmoothLineAreaChart
 import com.spendtrack.app.ui.haptics.rememberSpendTrackHaptics
@@ -201,20 +199,14 @@ fun DailyTransactionBarChart(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AnimatedContent(
-                        targetState = com.spendtrack.app.domain.formatMaskedMoney(displayAmount, amountsHidden),
-                        transitionSpec = { SpendTrackMotion.numberTransition(reducedMotion) },
-                        label = "DailyChartAmount",
-                    ) { targetMoney ->
-                        Text(
-                            text = targetMoney,
-                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                    Text(
+                        text = com.spendtrack.app.domain.formatMaskedMoney(displayAmount, amountsHidden),
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                     if (displayDateChip != null) {
                         Surface(
                             onClick = {
@@ -269,7 +261,6 @@ fun DailyTransactionBarChart(
                 val dayInitials = remember(dates) {
                     dates.map { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.getDefault()) }
                 }
-                val animKey = remember(values) { values.joinToString(",") }
 
                 SmoothLineAreaChart(
                     values = values,
@@ -284,7 +275,7 @@ fun DailyTransactionBarChart(
                         selectedIndex = scrubbed
                     },
                     shouldAnimateEntrance = shouldAnimate,
-                    entranceAnimKey = animKey,
+                    entranceAnimKey = values,
                     reducedMotion = reducedMotion,
                     chartHeight = 152.dp,
                     amountsHidden = amountsHidden,

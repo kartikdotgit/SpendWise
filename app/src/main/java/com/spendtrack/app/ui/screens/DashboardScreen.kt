@@ -4,13 +4,15 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -73,7 +76,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -316,11 +318,18 @@ private fun CreditCardBillAlertSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun rememberDashboardLazyListState(): LazyListState =
+    rememberLazyListState(
+        cacheWindow = LazyLayoutCacheWindow(ahead = 640.dp, behind = 720.dp)
+    )
+
 @Composable
 internal fun Dashboard(
     uiState: DashboardUiState,
     bottomContentPadding: Dp,
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberDashboardLazyListState(),
     onMonthSelected: (YearMonth) -> Unit,
     onOpenNetWorthBreakdown: () -> Unit,
     onPayCard: (PendingBill) -> Unit,
@@ -377,7 +386,7 @@ internal fun Dashboard(
 private fun DashboardContent(
     state: DashboardUiState.Ready,
     bottomContentPadding: Dp,
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberDashboardLazyListState(),
     amountsHidden: Boolean = false,
     onToggleAmountsHidden: () -> Unit = {},
     onMonthSelected: (YearMonth) -> Unit,
@@ -633,7 +642,7 @@ private fun DashboardContent(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryCard(
     title: String,
@@ -645,27 +654,9 @@ private fun SummaryCard(
     val isNetWorth = title == "Net Worth"
     val haptics = rememberSpendTrackHaptics()
     val cardInteraction = remember { MutableInteractionSource() }
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val valueStyle = (if (isNetWorth) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
         .copy(fontWeight = FontWeight.Bold)
         .tabular()
-    val pillPctStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabular()
-    val gapPx = with(density) { 8.dp.roundToPx() }
-    val pillArrowPx = with(density) { 10.dp.roundToPx() }
-    val pillExtraPx = with(density) { 14.dp.roundToPx() }
-    val fullValuePx = remember(value, valueStyle, textMeasurer, density, trend == null) {
-        if (trend == null) 0
-        else textMeasurer.measure(value, style = valueStyle, maxLines = 1, softWrap = false).size.width
-    }
-    val pillPctText = trend?.let { "${it.percentage}%" }
-    val pillPx = remember(pillPctText, pillPctStyle, pillArrowPx, pillExtraPx, textMeasurer, density) {
-        if (pillPctText == null) 0 else {
-            pillArrowPx +
-                textMeasurer.measure(pillPctText, style = pillPctStyle, maxLines = 1, softWrap = false).size.width +
-                pillExtraPx
-        }
-    }
 
     val cardShape = if (isNetWorth) MaterialTheme.shapes.extraExtraLarge else MaterialTheme.shapes.extraLarge
     Card(
@@ -699,60 +690,54 @@ private fun SummaryCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BoxWithConstraints(modifier = Modifier.weight(1f)) {
-                val innerWidthPx = with(density) { maxWidth.roundToPx() }
-                val stackTrendBelow = trend != null && innerWidthPx > 0 && (fullValuePx + gapPx + pillPx) > innerWidthPx
-                Column(
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        value,
+                        style = valueStyle,
+                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            value,
-                            style = valueStyle,
-                            color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                            autoSize = if (value == "₹••••") {
-                                null
-                            } else {
-                                TextAutoSize.StepBased(
-                                    minFontSize = 16.sp,
-                                    maxFontSize = valueStyle.fontSize,
-                                    stepSize = 1.sp
-                                )
-                            }
-                        )
-                        if (trend != null && !stackTrendBelow) {
-                            MetricTrendPill(trend, onTintedContainer = isNetWorth)
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = if (value == "₹••••") {
+                            null
+                        } else {
+                            TextAutoSize.StepBased(
+                                minFontSize = 16.sp,
+                                maxFontSize = valueStyle.fontSize,
+                                stepSize = 1.sp
+                            )
                         }
-                    }
-                    if (trend != null && stackTrendBelow) {
+                    )
+                    if (trend != null) {
                         MetricTrendPill(trend, onTintedContainer = isNetWorth)
                     }
-                    if (sub.isNotBlank()) {
-                        Text(
-                            sub,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                }
+                if (sub.isNotBlank()) {
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isNetWorth) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             if (onClick != null) {

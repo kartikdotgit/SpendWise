@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -178,7 +179,7 @@ fun SmoothLineAreaChart(
     onTapIndex: (Int) -> Unit,
     onScrubIndex: (Int) -> Unit,
     shouldAnimateEntrance: Boolean,
-    entranceAnimKey: String,
+    entranceAnimKey: Any,
     reducedMotion: Boolean,
     modifier: Modifier = Modifier,
     chartHeight: Dp = 152.dp,
@@ -279,11 +280,13 @@ fun SmoothLineAreaChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(chartHeight)
-                .pointerInput(values, yAxisGutterPx) {
+                .testTag("SmoothLineAreaChartPlot")
+                .pointerInput(yAxisGutterPx) {
                     val touchSlop = viewConfiguration.touchSlop
-                    val holdDelayMs = 130L
+                    val holdDelayMs = viewConfiguration.longPressTimeoutMillis.coerceAtLeast(350L)
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.isConsumed) return@awaitEachGesture
                         val downPos = down.position
                         val downTime = down.uptimeMillis
                         val count = currentCount
@@ -315,7 +318,19 @@ fun SmoothLineAreaChart(
                                 }
                                 return@awaitEachGesture
                             }
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            var trackedChange = event.changes.getOrNull(0)
+                            if (trackedChange == null || trackedChange.id != down.id) {
+                                trackedChange = null
+                                for (i in event.changes.indices) {
+                                    val c = event.changes[i]
+                                    if (c.id == down.id) {
+                                        trackedChange = c
+                                        break
+                                    }
+                                }
+                            }
+                            val change = trackedChange ?: break
+                            if (change.isConsumed) return@awaitEachGesture
                             lastElapsed = change.uptimeMillis - downTime
 
                             if (!change.pressed) {
@@ -330,7 +345,7 @@ fun SmoothLineAreaChart(
                             val delta = change.position - downPos
                             if (delta.getDistance() > touchSlop) {
                                 movedPastSlop = true
-                                if (abs(delta.x) >= abs(delta.y) && downPos.x <= plotWidth) {
+                                if (abs(delta.x) > abs(delta.y) * 1.25f && downPos.x <= plotWidth) {
                                     scrubbing = true
                                     change.consume()
                                     val idx = indexAt(change.position.x)
@@ -347,7 +362,18 @@ fun SmoothLineAreaChart(
 
                         while (scrubbing) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            var trackedChange = event.changes.getOrNull(0)
+                            if (trackedChange == null || trackedChange.id != down.id) {
+                                trackedChange = null
+                                for (i in event.changes.indices) {
+                                    val c = event.changes[i]
+                                    if (c.id == down.id) {
+                                        trackedChange = c
+                                        break
+                                    }
+                                }
+                            }
+                            val change = trackedChange ?: break
                             if (!change.pressed) break
                             change.consume()
                             val idx = indexAt(change.position.x)

@@ -211,6 +211,7 @@ import com.spendtrack.app.ui.screens.RemindersScreen
 import com.spendtrack.app.ui.screens.Settings
 import com.spendtrack.app.ui.screens.SharedExpensesPeopleScreen
 import com.spendtrack.app.ui.screens.Spending
+import com.spendtrack.app.ui.screens.rememberDashboardLazyListState
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import com.spendtrack.app.data.repository.InterestBackfillPreview
 import com.spendtrack.app.data.repository.InterestBackfillResult
@@ -480,7 +481,7 @@ fun SpendTrackApp(
     LaunchedEffect(currentDashboardMonth) {
         dashboardViewModel.selectMonth(currentDashboardMonth)
     }
-    val dashboardListState = rememberLazyListState()
+    val dashboardListState = rememberDashboardLazyListState()
     val spendingListState = rememberLazyListState()
     val ledgerListState = rememberLazyListState()
     var dashboardModalOpen by remember { mutableStateOf(false) }

@@ -9,6 +9,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
 import kotlin.math.abs
@@ -38,9 +39,8 @@ internal fun Modifier.isolateHorizontalCarouselGestures(): Modifier =
             val touchSlop = viewConfiguration.touchSlop
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                val lastPositions = HashMap<PointerId, Offset>(2).apply {
-                    put(down.id, down.position)
-                }
+                var trackedId: PointerId = down.id
+                var lastPosition: Offset = down.position
                 var totalDx = 0f
                 var totalDy = 0f
                 // 0 = undecided, 1 = horizontal locked by child carousel, 2 = vertical yielded to parent
@@ -48,27 +48,36 @@ internal fun Modifier.isolateHorizontalCarouselGestures(): Modifier =
 
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Main)
-                    val pressedChanges = event.changes.filter { it.pressed }
-                    if (pressedChanges.isEmpty()) {
+                    val changes = event.changes
+                    var primaryChange: PointerInputChange? = null
+                    var firstPressed: PointerInputChange? = null
+                    for (i in changes.indices) {
+                        val candidate = changes[i]
+                        if (candidate.pressed) {
+                            if (firstPressed == null) firstPressed = candidate
+                            if (candidate.id == trackedId) primaryChange = candidate
+                        }
+                    }
+
+                    val activeChange = primaryChange ?: firstPressed
+                    if (activeChange == null) {
                         if (lockedAxis == 1) {
-                            event.changes.forEach { it.consume() }
+                            for (i in changes.indices) {
+                                changes[i].consume()
+                            }
                         }
                         break
                     }
 
-                    val primaryChange = pressedChanges.firstOrNull { lastPositions.containsKey(it.id) }
-                        ?: pressedChanges.first()
-                    val prevPos = lastPositions[primaryChange.id] ?: primaryChange.previousPosition
-                    val stepDx = primaryChange.position.x - prevPos.x
-                    val stepDy = primaryChange.position.y - prevPos.y
-
-                    for (change in event.changes) {
-                        if (change.pressed) {
-                            lastPositions[change.id] = change.position
-                        } else {
-                            lastPositions.remove(change.id)
-                        }
+                    val prevPos = if (activeChange.id == trackedId) {
+                        lastPosition
+                    } else {
+                        trackedId = activeChange.id
+                        activeChange.previousPosition
                     }
+                    val stepDx = activeChange.position.x - prevPos.x
+                    val stepDy = activeChange.position.y - prevPos.y
+                    lastPosition = activeChange.position
 
                     totalDx += stepDx
                     totalDy += stepDy
@@ -77,12 +86,14 @@ internal fun Modifier.isolateHorizontalCarouselGestures(): Modifier =
                         val absDx = abs(totalDx)
                         val absDy = abs(totalDy)
                         if (absDx > touchSlop || absDy > touchSlop) {
-                            lockedAxis = if (absDx >= absDy) 1 else 2
+                            lockedAxis = if (absDx > absDy * 1.15f) 1 else 2
                         }
                     }
 
                     if (lockedAxis == 1) {
-                        event.changes.forEach { it.consume() }
+                        for (i in changes.indices) {
+                            changes[i].consume()
+                        }
                     }
                 }
             }
