@@ -1,11 +1,10 @@
 package com.spendtrack.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -987,16 +986,14 @@ internal fun SpendingSearchAndFiltersRow(
                 AnimatedVisibility(
                     visible = query.isNotEmpty(),
                     enter = if (reducedMotion) {
-                        fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
+                        fadeIn(snap())
                     } else {
-                        fadeIn(tween(120, easing = SpendTrackMotion.EaseOut)) +
-                            scaleIn(initialScale = 0.92f, animationSpec = tween(120, easing = SpendTrackMotion.EaseOut))
+                        fadeIn(tween(120, easing = SpendTrackMotion.EaseOut))
                     },
                     exit = if (reducedMotion) {
-                        fadeOut(tween(100, easing = SpendTrackMotion.EaseOut))
+                        fadeOut(snap())
                     } else {
-                        fadeOut(tween(100, easing = SpendTrackMotion.EaseOut)) +
-                            scaleOut(targetScale = 0.92f, animationSpec = tween(100, easing = SpendTrackMotion.EaseOut))
+                        fadeOut(tween(90, easing = SpendTrackMotion.EaseOut))
                     },
                 ) {
                     IconButton(

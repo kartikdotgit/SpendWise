@@ -10,8 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
@@ -714,16 +712,10 @@ fun SpendingAnalyticsCard(
                         SpendTrackMotion.reducedFadeTransition()
                     } else {
                         val enter = fadeIn(
-                            animationSpec = tween(180, easing = SpendTrackMotion.EaseOut),
-                        ) + scaleIn(
-                            initialScale = 0.96f,
-                            animationSpec = tween(180, easing = SpendTrackMotion.EaseOut),
+                            animationSpec = tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
                         )
                         val exit = fadeOut(
-                            animationSpec = tween(120, easing = SpendTrackMotion.EaseOut),
-                        ) + scaleOut(
-                            targetScale = 0.98f,
-                            animationSpec = tween(120, easing = SpendTrackMotion.EaseOut),
+                            animationSpec = tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut),
                         )
                         enter togetherWith exit
                     }
@@ -1387,8 +1379,8 @@ private fun CategoryBreakdownDonutSection(
                     val scaleState = animateFloatAsState(
                         targetValue = if (isSelected) activeScale else 1f,
                         animationSpec = if (reducedMotion) snap() else spring(
-                            dampingRatio = 0.85f,
-                            stiffness = 550f,
+                            dampingRatio = 1.0f,
+                            stiffness = 600f,
                         ),
                         label = "DonutSliceScale_${arc.item.categoryId}",
                     )
@@ -1705,19 +1697,8 @@ private fun CategoryBreakdownDonutSection(
                         if (reducedMotion) {
                             SpendTrackMotion.reducedFadeTransition()
                         } else {
-                            (
-                                fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut)) +
-                                    scaleIn(
-                                        initialScale = 0.94f,
-                                        animationSpec = tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut),
-                                    )
-                                ) togetherWith (
-                                fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut)) +
-                                    scaleOut(
-                                        targetScale = 0.96f,
-                                        animationSpec = tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut),
-                                    )
-                                )
+                            fadeIn(tween(SpendTrackMotion.DurationFast, easing = SpendTrackMotion.EaseOut)) togetherWith
+                                fadeOut(tween(SpendTrackMotion.DurationExit, easing = SpendTrackMotion.EaseOut))
                         }
                     },
                     contentAlignment = Alignment.Center,
