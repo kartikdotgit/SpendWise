@@ -1,8 +1,13 @@
 package com.spendtrack.app.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -19,6 +24,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -95,11 +103,13 @@ class AccountsBankCardVisualUiTest {
     }
 
     @Test
-    fun cashBankAndCreditCardsSharePhysicalBankCardDimensionsAndProportions() {
+    fun cashBankAndCreditCardsShareConnectedBandsDimensionsAndStability() {
         var paidAccount: AccountEntity? = null
+        var darkTheme by mutableStateOf(false)
+        var trueBlack by mutableStateOf(false)
         compose.setContent {
-            SpendTrackTheme(darkTheme = false, dynamicColor = false, trueBlack = false) {
-                Box(modifier = Modifier.requiredWidth(360.dp)) {
+            SpendTrackTheme(darkTheme = darkTheme, dynamicColor = false, trueBlack = trueBlack) {
+                Surface(modifier = Modifier.requiredWidth(360.dp)) {
                     AccountsScreen(
                         accounts = sampleAccounts(),
                         defaultAccountId = 1L,
@@ -123,28 +133,97 @@ class AccountsBankCardVisualUiTest {
         val ccHeight = cardBounds.bottom.value - cardBounds.top.value
 
         assertTrue("Expected equal carousel card widths ($cashWidth vs $ccWidth)", abs(cashWidth - ccWidth) <= 1.0f)
-        assertTrue("Expected consistent heights between Cash & Bank ($cashHeight) and Credit Cards ($ccHeight)", abs(cashHeight - ccHeight) <= 24.0f)
+        assertTrue("Expected consistent heights between Cash & Bank ($cashHeight) and Credit Cards ($ccHeight)", abs(cashHeight - ccHeight) <= 16.0f)
 
         val cashRatio = cashWidth / cashHeight
         val ccRatio = ccWidth / ccHeight
-        assertTrue("Expected Cash & Bank near 1.586:1 ratio (was $cashRatio)", cashRatio in 1.30f..1.75f)
-        assertTrue("Expected Credit Card near 1.586:1 ratio (was $ccRatio)", ccRatio in 1.25f..1.75f)
+        assertTrue("Expected Cash & Bank Connected Bands proportion near 1.15..1.65 (was $cashRatio)", cashRatio in 1.15f..1.65f)
+        assertTrue("Expected Credit Card Connected Bands proportion near 1.15..1.65 (was $ccRatio)", ccRatio in 1.15f..1.65f)
 
         compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CashBankCarousel"))
         compose.onNode(
             hasText("AVAILABLE BALANCE") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
             useUnmergedTree = true,
         ).assertIsDisplayed()
+        compose.onNode(
+            hasText("Savings · ••4821") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("Min: ₹10,000.00 · 3.00% p.a.") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Verify Connected Bands zone vertical ordering: Name (identity) < Balance < Footer meta
+        val bankNameBounds = compose.onNode(
+            hasText("HDFC Savings") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
+            useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot()
+        val bankBalBounds = compose.onNode(
+            hasText("AVAILABLE BALANCE") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
+            useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot()
+        val bankFootBounds = compose.onNode(
+            hasText("Savings · ••4821") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
+            useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot()
+        assertTrue(bankNameBounds.bottom < bankBalBounds.top)
+        assertTrue(bankBalBounds.bottom < bankFootBounds.top)
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_light_cash")
+
         compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CreditCardsCarousel"))
         compose.onNode(
             hasText("OUTSTANDING") and hasAnyAncestor(hasTestTag("CreditCardCard_4")),
             useUnmergedTree = true,
         ).assertIsDisplayed()
-        compose.onNode(hasText("Pay Bill") and hasAnyAncestor(hasTestTag("CreditCardCard_4")))
+        compose.onNode(
+            hasText("••9012 · Due day 5") and hasAnyAncestor(hasTestTag("CreditCardCard_4")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        compose.onNode(
+            hasText("10% used of ₹1,50,000.00") and hasAnyAncestor(hasTestTag("CreditCardCard_4")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_light_card_normal")
+
+        // Swiping from normal (10%) to high-utilization (>30%) card must keep height stable
+        compose.onNodeWithTag("CreditCardsCarousel").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        val warningCardBounds = compose.onNodeWithTag("CreditCardCard_5").getUnclippedBoundsInRoot()
+        val warningCcHeight = warningCardBounds.bottom.value - warningCardBounds.top.value
+        assertTrue(
+            "Expected stable Credit Card height across 10% ($ccHeight) and 32% warning ($warningCcHeight)",
+            abs(ccHeight - warningCcHeight) <= 4.0f,
+        )
+        compose.onNodeWithText("Above 30% recommended · Stop ₹36,000.00", useUnmergedTree = true)
+            .assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_light_card_high")
+
+        compose.onNode(hasText("Pay Bill") and hasAnyAncestor(hasTestTag("CreditCardCard_5")))
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
             .performClick()
-        assertTrue(paidAccount?.id == 4L)
+        assertTrue(paidAccount?.id == 5L)
+
+        // Verify Dark & True Black OLED Connected Bands rendering on normal + high utilization
+        compose.runOnIdle { darkTheme = true; trueBlack = false }
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_dark_card_high")
+        compose.onNodeWithTag("CreditCardsCarousel").performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_dark_card_normal")
+        compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CashBankCarousel"))
+        compose.onNodeWithText("HDFC Savings").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_dark_cash")
+
+        compose.runOnIdle { darkTheme = true; trueBlack = true }
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_oled_cash")
+        compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CreditCardsCarousel"))
+        compose.onNodeWithText("Amazon Pay ICICI").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_oled_card_normal")
+        compose.onNodeWithTag("CreditCardsCarousel").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Axis Atlas").assertIsDisplayed()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_oled_card_high")
     }
 
     @Test
@@ -205,7 +284,18 @@ class AccountsBankCardVisualUiTest {
         }
 
         assertNoVisualOverflow("Primary Household Treasury Savings Account")
+        val availLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNode(
+            hasText("AVAILABLE BALANCE") and hasAnyAncestor(hasTestTag("CashBankCard_1")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(availLayouts) }
+        assertFalse("AVAILABLE BALANCE exceeded maxLines at 200%", availLayouts.first().multiParagraph.didExceedMaxLines)
+        for (i in 0 until availLayouts.first().lineCount) {
+            assertFalse("AVAILABLE BALANCE line $i ellipsized at 200%", availLayouts.first().isLineEllipsized(i))
+        }
         assertNoVisualOverflow("₹12,34,567.89")
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_200pct_cash")
 
         compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CreditCardsCarousel"))
         assertNoVisualOverflow("Premier Travel Rewards Sapphire Card")
@@ -213,6 +303,7 @@ class AccountsBankCardVisualUiTest {
         compose.onNode(hasText("Pay Bill") and hasAnyAncestor(hasTestTag("CreditCardCard_11")))
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_200pct_card")
     }
 
     @Test
@@ -238,5 +329,13 @@ class AccountsBankCardVisualUiTest {
         compose.onNodeWithTag("AccountsLazyColumn").performScrollToNode(hasTestTag("CreditCardsCarousel"))
         compose.onNodeWithText("10% used").assertDoesNotExist()
         compose.onNodeWithText("₹14,280.00").assertDoesNotExist()
+
+        // Swiping to high-utilization card must also neutralize warning guidance & amounts
+        compose.onNodeWithTag("CreditCardsCarousel").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithText("32% used").assertDoesNotExist()
+        compose.onNodeWithText("Above 30% recommended · Stop ₹36,000.00").assertDoesNotExist()
+        compose.onNodeWithText("₹38,400.00").assertDoesNotExist()
+        UiCaptureSupport.captureIfRequested(compose, "p37_connected_hidden_card_high")
     }
 }

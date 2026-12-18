@@ -98,7 +98,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -515,10 +514,12 @@ internal fun AccountsScreen(
                         "Savings"
                     }
                     val maskedTag = account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" }
-                    val subtitle = listOfNotNull(kindLabel, maskedTag, rateText, ambText).joinToString(" · ")
+                    val metaPrimary = listOfNotNull(kindLabel, maskedTag).joinToString(" · ")
+                    val metaSecondary = listOfNotNull(ambText, rateText).joinToString(" · ")
                     CashBankAccountCard(
                         name = account.name,
-                        subtitle = subtitle,
+                        metaPrimary = metaPrimary,
+                        metaSecondary = metaSecondary,
                         balanceText = if (amountsHidden) "₹••••" else money(account.balancePaise),
                         isDefault = defaultAccountId == account.id,
                         onClick = { onEditAccount(account) },
@@ -1372,19 +1373,20 @@ private fun CategoryConnectedDeckCard(
     }
 }
 
-private val PhysicalBankCardShape = RoundedCornerShape(24.dp)
+private val ConnectedBandCardShape = RoundedCornerShape(26.dp)
 
 @Composable
 private fun BankCardChipGlyph(
     tint: Color,
     isOled: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    val fill = tint.copy(alpha = if (isOled) 0.16f else 0.18f)
-    val lineColor = tint.copy(alpha = 0.42f)
+    val fill = tint.copy(alpha = if (isOled) 0.08f else 0.10f)
+    val lineColor = tint.copy(alpha = if (isOled) 0.40f else 0.44f)
     Canvas(
-        modifier = Modifier.size(width = 26.dp, height = 19.dp),
+        modifier = modifier.size(width = 25.dp, height = 19.dp),
     ) {
-        val radius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        val radius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
         drawRoundRect(
             color = fill,
             cornerRadius = radius,
@@ -1397,116 +1399,114 @@ private fun BankCardChipGlyph(
         val strokePx = 0.9.dp.toPx()
         drawLine(
             color = lineColor,
-            start = Offset(0f, size.height * 0.36f),
-            end = Offset(size.width, size.height * 0.36f),
+            start = Offset(size.width * 0.34f, 0f),
+            end = Offset(size.width * 0.34f, size.height),
             strokeWidth = strokePx,
         )
         drawLine(
             color = lineColor,
-            start = Offset(0f, size.height * 0.66f),
-            end = Offset(size.width, size.height * 0.66f),
+            start = Offset(size.width * 0.66f, 0f),
+            end = Offset(size.width * 0.66f, size.height),
             strokeWidth = strokePx,
         )
         drawLine(
             color = lineColor,
-            start = Offset(size.width * 0.5f, size.height * 0.36f),
-            end = Offset(size.width * 0.5f, size.height),
+            start = Offset(0f, size.height * 0.48f),
+            end = Offset(size.width, size.height * 0.48f),
             strokeWidth = strokePx,
         )
     }
 }
 
 @Composable
-private fun BankCardShell(
-    accentColor: Color,
+private fun ConnectedBandCardShell(
+    footerAccentColor: Color,
     isOled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    customContainerTint: Color? = null,
     border: BorderStroke? = spendTrackTonalBorder(),
-    content: @Composable ColumnScope.(innerMinHeight: Dp) -> Unit,
+    nominalMinHeight: Dp = 234.dp,
+    footerMinHeight: Dp = 0.dp,
+    topBand: @Composable () -> Unit,
+    balanceBand: @Composable () -> Unit,
+    footerBand: @Composable ColumnScope.(footerSurface: Color) -> Unit,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
     val isDark = colors.background.luminance() < 0.5f
     val cardInteraction = remember { MutableInteractionSource() }
     val stackedForLargeFont = LocalDensity.current.fontScale >= 1.5f
-    val surfaceBase = if (isOled) colors.surfaceContainer else colors.surfaceContainerLow
-    val topStartTint = (customContainerTint ?: accentColor).copy(
-        alpha = when {
-            isOled -> 0.14f
-            isDark -> 0.22f
-            else -> 0.18f
-        }
-    ).compositeOver(surfaceBase)
-    val bottomEndTint = if (isOled) {
-        colors.surfaceContainerLow
-    } else {
-        colors.surfaceContainerLowest.copy(alpha = 0.45f).compositeOver(surfaceBase)
+    val upperSurface = if (isOled) colors.surfaceContainer else colors.surfaceContainerLow
+    val footerBase = when {
+        isOled -> colors.surfaceContainerLowest
+        isDark -> colors.surfaceContainerLowest
+        else -> colors.surfaceContainer
     }
-    val cardBrush = Brush.linearGradient(
-        colors = listOf(topStartTint, surfaceBase, bottomEndTint),
-    )
-    val motifColor = accentColor.copy(
+    val footerSurface = footerAccentColor.copy(
         alpha = when {
-            isOled -> 0.08f
-            isDark -> 0.09f
-            else -> 0.06f
-        }
-    )
+            isOled -> 0.13f
+            isDark -> 0.12f
+            else -> 0.11f
+        },
+    ).compositeOver(footerBase)
 
-    val resolvedBorder = border ?: BorderStroke(
-        width = 0.85.dp,
-        color = accentColor.copy(alpha = if (isOled) 0.36f else if (isDark) 0.22f else 0.14f),
-    )
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val nominalHeight = if (stackedForLargeFont) {
-            0.dp
-        } else {
-            (maxWidth / 1.586f).coerceIn(180.dp, 224.dp)
-        }
-        val innerMinHeight = (nominalHeight - 32.dp).coerceAtLeast(0.dp)
-        Surface(
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (stackedForLargeFont) Modifier else Modifier.heightIn(min = nominalMinHeight))
+            .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
+            .clip(ConnectedBandCardShape)
+            .clickable(
+                role = Role.Button,
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = {
+                    haptics.click()
+                    onClick()
+                },
+            ),
+        shape = ConnectedBandCardShape,
+        color = upperSurface,
+        border = border,
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = nominalHeight)
-                .pressScale(cardInteraction, targetScale = SpendTrackMotion.ScaleRow)
-                .clip(PhysicalBankCardShape)
-                .clickable(
-                    role = Role.Button,
-                    interactionSource = cardInteraction,
-                    indication = LocalIndication.current,
-                    onClick = {
-                        haptics.click()
-                        onClick()
-                    },
-                ),
-            shape = PhysicalBankCardShape,
-            color = Color.Transparent,
-            border = resolvedBorder,
+                .then(if (stackedForLargeFont) Modifier else Modifier.heightIn(min = nominalMinHeight)),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                ) {
+                    topBand()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 12.dp),
+                ) {
+                    balanceBand()
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(brush = cardBrush)
-                    .drawBehind {
-                        // Subtle geometric card corner motif without shadows, blurs, or brand marks
-                        val largeRadius = size.minDimension * 0.52f
-                        drawCircle(
-                            color = motifColor,
-                            radius = largeRadius,
-                            center = Offset(size.width * 0.94f, size.height * 0.92f),
-                        )
-                        drawCircle(
-                            color = motifColor.copy(alpha = motifColor.alpha * 0.7f),
-                            radius = largeRadius * 0.62f,
-                            center = Offset(size.width * 0.88f, size.height * 0.88f),
-                        )
-                    }
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                content = { content(innerMinHeight) },
-            )
+                    .then(
+                        if (!stackedForLargeFont && footerMinHeight > 0.dp) {
+                            Modifier.heightIn(min = footerMinHeight)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .background(footerSurface)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                footerBand(footerSurface)
+            }
         }
     }
 }
@@ -1515,7 +1515,8 @@ private fun BankCardShell(
 @Composable
 private fun CashBankAccountCard(
     name: String,
-    subtitle: String,
+    metaPrimary: String,
+    metaSecondary: String,
     balanceText: String,
     isDefault: Boolean,
     onClick: () -> Unit,
@@ -1526,76 +1527,78 @@ private fun CashBankAccountCard(
     val stackedForLargeFont = LocalDensity.current.fontScale >= 1.5f
     val isMasked = balanceText == HIDDEN_AMOUNT_MASK
 
-    BankCardShell(
-        accentColor = colors.primary,
+    ConnectedBandCardShell(
+        footerAccentColor = colors.primary,
         isOled = isOled,
         onClick = onClick,
         modifier = modifier,
-    ) { innerMinHeight ->
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = innerMinHeight),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (stackedForLargeFont) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BankCardChipGlyph(tint = colors.primary, isOled = isOled)
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (isDefault) {
-                        DefaultAccountBadge()
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    BankCardChipGlyph(tint = colors.primary, isOled = isOled)
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+        nominalMinHeight = 234.dp,
+        topBand = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = if (stackedForLargeFont) Alignment.Top else Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (stackedForLargeFont) {
+                    FlowRow(
                         modifier = Modifier.weight(1f),
-                    )
-                    if (isDefault) {
-                        DefaultAccountBadge()
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = Int.MAX_VALUE,
+                        )
+                        if (isDefault) DefaultAccountBadge()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleMedium.copy(lineHeight = 20.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isDefault) DefaultAccountBadge()
                     }
                 }
+                BankCardChipGlyph(tint = colors.onSurface, isOled = isOled)
             }
-
+        },
+        balanceBand = {
             Column(
-                modifier = Modifier.padding(vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (stackedForLargeFont) Modifier else Modifier.heightIn(min = 48.dp)),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = "AVAILABLE BALANCE",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 0.7.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Bold,
                     ),
                     color = colors.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (stackedForLargeFont) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = balanceText,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
+                    ).tabular(),
                     color = colors.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -1604,23 +1607,31 @@ private fun CashBankAccountCard(
                         null
                     } else {
                         TextAutoSize.StepBased(
-                            minFontSize = 14.sp,
+                            minFontSize = if (stackedForLargeFont) 11.sp else 14.sp,
                             maxFontSize = 24.sp,
                             stepSize = 0.5.sp,
                         )
                     },
                 )
             }
-
+        },
+        footerBand = { _ ->
             Text(
-                text = subtitle,
+                text = metaPrimary,
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 color = colors.onSurfaceVariant,
-                maxLines = if (stackedForLargeFont) 6 else 3,
+                maxLines = if (stackedForLargeFont) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
+            Text(
+                text = metaSecondary,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = colors.onSurfaceVariant,
+                maxLines = if (stackedForLargeFont) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
 }
 
 @Composable
@@ -1660,7 +1671,8 @@ private fun CreditCardAccountCard(
     val isDanger = !amountsHidden && summary.hasConfiguredLimit && summary.utilizationPercent > 75f
     val isWarning = !amountsHidden && summary.hasConfiguredLimit && !isDanger && summary.isOverRecommended
     val statusColor = when {
-        !summary.hasConfiguredLimit -> colors.tertiary
+        amountsHidden -> colors.primary
+        !summary.hasConfiguredLimit -> colors.primary
         isDanger -> colors.error
         isWarning -> semantic.warning
         else -> colors.primary
@@ -1670,134 +1682,126 @@ private fun CreditCardAccountCard(
         isWarning -> semantic.warning
         else -> colors.onSurface
     }
-    val badgeBg = when {
-        !summary.hasConfiguredLimit -> colors.surfaceContainerHighest
-        isDanger -> colors.errorContainer
-        isWarning -> semantic.warning.copy(alpha = 0.18f)
-        else -> colors.primaryContainer
-    }
-    val badgeFg = when {
-        !summary.hasConfiguredLimit -> colors.onSurfaceVariant
-        isDanger -> colors.onErrorContainer
-        isWarning -> semantic.warning
-        else -> colors.onPrimaryContainer
-    }
     val accentBorder = when {
         isDanger -> colors.error
         isWarning -> semantic.warning
         else -> null
     }
-    val customTint = when {
-        isDanger -> colors.errorContainer
-        isWarning -> semantic.warning
-        else -> colors.tertiaryContainer
-    }
-    val cardBg = if (isOled) colors.surfaceContainer else colors.surfaceContainerLow
-    val trackColor = colors.surfaceContainerHighest
+    val trackColor = colors.outlineVariant.copy(alpha = 0.65f)
     val safeZoneTint = colors.primary.copy(alpha = 0.14f)
     val stopColor = colors.onSurface
 
     val balanceDisplay = if (amountsHidden) "₹••••" else money(summary.usedPaise)
     val limitDisplay = if (amountsHidden) "₹••••" else money(summary.limitPaise)
     val recommendedStopDisplay = if (amountsHidden) "₹••••" else money(summary.recommendedLimitPaise)
-    val cardSubtitle = listOfNotNull(
+    val cardPrimaryMeta = listOfNotNull(
         account.maskedNumber.takeIf { it.isNotBlank() }?.let { "••$it" },
         account.dueDay?.let { "Due day $it" },
-        if (summary.hasConfiguredLimit) {
-            if (amountsHidden) "••% used of $limitDisplay" else "${summary.utilizationPercentRounded}% used of $limitDisplay"
-        } else {
-            "No limit set"
-        },
-    ).joinToString(" · ")
+    ).ifEmpty { listOf("Credit card") }.joinToString(" · ")
+    val cardLimitMeta = if (summary.hasConfiguredLimit) {
+        if (amountsHidden) "••% used of $limitDisplay" else "${summary.utilizationPercentRounded}% used of $limitDisplay"
+    } else {
+        "No limit set"
+    }
 
-    BankCardShell(
-        accentColor = statusColor,
+    ConnectedBandCardShell(
+        footerAccentColor = statusColor,
         isOled = isOled,
         onClick = onManage,
         modifier = modifier,
-        customContainerTint = customTint,
         border = spendTrackTonalBorder(accentBorderColor = accentBorder),
-    ) { innerMinHeight ->
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = innerMinHeight),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (stackedForLargeFont) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BankCardChipGlyph(tint = statusColor, isOled = isOled)
-                    Text(
-                        text = account.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (isDefault) DefaultAccountBadge()
-                }
-                Column(
-                    modifier = Modifier.padding(top = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "OUTSTANDING",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            letterSpacing = 0.7.sp,
+        nominalMinHeight = 234.dp,
+        footerMinHeight = if (summary.hasConfiguredLimit) 120.dp else 0.dp,
+        topBand = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = if (stackedForLargeFont) Alignment.Top else Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (stackedForLargeFont) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = account.name,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = balanceDisplay,
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold).tabular(),
-                        color = amountColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        autoSize = if (amountsHidden) {
-                            null
-                        } else {
-                            TextAutoSize.StepBased(
-                                minFontSize = 14.sp,
-                                maxFontSize = 24.sp,
-                                stepSize = 0.5.sp,
-                            )
-                        },
-                    )
+                            color = colors.onSurface,
+                            maxLines = Int.MAX_VALUE,
+                        )
+                        if (isDefault) DefaultAccountBadge()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = account.name,
+                            style = MaterialTheme.typography.titleMedium.copy(lineHeight = 20.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isDefault) DefaultAccountBadge()
+                    }
                 }
-                if (onPayBill != null && account.balancePaise > 0L) {
-                    PayBillActionPill(onClick = onPayBill)
+                BankCardChipGlyph(tint = colors.onSurface, isOled = isOled)
+            }
+        },
+        balanceBand = {
+            if (stackedForLargeFont) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "OUTSTANDING",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 1.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = colors.onSurfaceVariant,
+                            maxLines = if (stackedForLargeFont) 2 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = balanceDisplay,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp,
+                            ).tabular(),
+                            color = amountColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            autoSize = if (amountsHidden) {
+                                null
+                            } else {
+                                TextAutoSize.StepBased(
+                                    minFontSize = 11.sp,
+                                    maxFontSize = 24.sp,
+                                    stepSize = 0.5.sp,
+                                )
+                            },
+                        )
+                    }
+                    if (onPayBill != null && account.balancePaise > 0L) {
+                        PayBillActionPill(onClick = onPayBill)
+                    }
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    BankCardChipGlyph(tint = statusColor, isOled = isOled)
-                    Text(
-                        text = account.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (isDefault) DefaultAccountBadge()
-                }
-                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1810,16 +1814,19 @@ private fun CreditCardAccountCard(
                         Text(
                             text = "OUTSTANDING",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                letterSpacing = 0.7.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.sp,
+                                fontWeight = FontWeight.Bold,
                             ),
                             color = colors.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = if (stackedForLargeFont) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = balanceDisplay,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold).tabular(),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp,
+                            ).tabular(),
                             color = amountColor,
                             maxLines = 1,
                             softWrap = false,
@@ -1840,120 +1847,136 @@ private fun CreditCardAccountCard(
                     }
                 }
             }
+        },
+        footerBand = { footerSurface ->
+            Text(
+                text = cardPrimaryMeta,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = colors.onSurfaceVariant,
+                maxLines = if (stackedForLargeFont) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = cardLimitMeta,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = colors.onSurfaceVariant,
+                maxLines = if (stackedForLargeFont) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
 
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = cardSubtitle,
-                    style = MaterialTheme.typography.bodySmall.tabular(),
-                    color = colors.onSurfaceVariant,
-                    maxLines = if (stackedForLargeFont) 5 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (summary.hasConfiguredLimit) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(13.dp)
+                        .semantics {
+                            if (amountsHidden) {
+                                stateDescription = "Credit utilization hidden"
+                            }
+                        },
+                ) {
+                    val barHeight = 7.dp.toPx()
+                    val barTop = (size.height - barHeight) / 2f
+                    val radius = CornerRadius(barHeight / 2f, barHeight / 2f)
 
-                if (summary.hasConfiguredLimit) {
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(14.dp)
-                            .semantics {
-                                if (amountsHidden) {
-                                    stateDescription = "Credit utilization hidden"
-                                }
-                            },
-                    ) {
-                        val barHeight = 8.dp.toPx()
-                        val barTop = (size.height - barHeight) / 2f
-                        val radius = CornerRadius(barHeight / 2f, barHeight / 2f)
-
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(0f, barTop),
+                        size = Size(size.width, barHeight),
+                        cornerRadius = radius,
+                    )
+                    if (!amountsHidden) {
+                        val stopX = size.width * CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
                         drawRoundRect(
-                            color = trackColor,
+                            color = safeZoneTint,
                             topLeft = Offset(0f, barTop),
-                            size = Size(size.width, barHeight),
+                            size = Size(stopX, barHeight),
                             cornerRadius = radius,
                         )
-                        if (!amountsHidden) {
-                            val stopX = size.width * CreditCardUsageCalculator.RECOMMENDED_STOP_FRACTION
+                        if (summary.usedPaise > 0L && summary.progress > 0f) {
+                            val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
                             drawRoundRect(
-                                color = safeZoneTint,
+                                color = statusColor,
                                 topLeft = Offset(0f, barTop),
-                                size = Size(stopX, barHeight),
+                                size = Size(fillWidth.coerceAtMost(size.width), barHeight),
                                 cornerRadius = radius,
                             )
-                            if (summary.usedPaise > 0L && summary.progress > 0f) {
-                                val fillWidth = (size.width * summary.progress).coerceAtLeast(barHeight)
-                                drawRoundRect(
-                                    color = statusColor,
-                                    topLeft = Offset(0f, barTop),
-                                    size = Size(fillWidth.coerceAtMost(size.width), barHeight),
-                                    cornerRadius = radius,
-                                )
-                            }
-                            drawLine(
-                                color = cardBg,
-                                start = Offset(stopX, barTop - 3.dp.toPx()),
-                                end = Offset(stopX, barTop + barHeight + 3.dp.toPx()),
-                                strokeWidth = 4.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                            drawLine(
-                                color = stopColor.copy(alpha = 0.72f),
-                                start = Offset(stopX, barTop - 2.dp.toPx()),
-                                end = Offset(stopX, barTop + barHeight + 2.dp.toPx()),
-                                strokeWidth = 1.8.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
                         }
-                    }
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(100),
-                            color = if (amountsHidden) colors.surfaceContainerHighest else badgeBg,
-                        ) {
-                            Text(
-                                text = if (amountsHidden) "••% used" else "${summary.utilizationPercentRounded}% used",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (amountsHidden) colors.onSurfaceVariant else badgeFg,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                        Text(
-                            text = if (amountsHidden) {
-                                "30% rec. stop · $recommendedStopDisplay"
-                            } else if (summary.isOverRecommended) {
-                                "Above 30% recommended · Stop $recommendedStopDisplay"
-                            } else {
-                                "30% rec. stop · $recommendedStopDisplay"
-                            },
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            fontWeight = if (!amountsHidden && summary.isOverRecommended) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (amountsHidden) colors.onSurfaceVariant else if (isDanger) colors.error else if (isWarning) semantic.warning else colors.onSurfaceVariant,
-                            maxLines = if (stackedForLargeFont) 3 else 2,
-                            overflow = TextOverflow.Ellipsis,
+                        drawLine(
+                            color = footerSurface,
+                            start = Offset(stopX, 0f),
+                            end = Offset(stopX, size.height),
+                            strokeWidth = 3.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = stopColor.copy(alpha = 0.78f),
+                            start = Offset(stopX, 0f),
+                            end = Offset(stopX, size.height),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
                         )
                     }
                 }
+
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (stackedForLargeFont) Modifier else Modifier.heightIn(min = 32.dp)),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = if (amountsHidden) "••% used" else "${summary.utilizationPercentRounded}% used",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            amountsHidden -> colors.onSurfaceVariant
+                            isDanger -> colors.error
+                            isWarning -> semantic.warning
+                            else -> colors.primary
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = if (amountsHidden) {
+                            "30% rec. stop · $recommendedStopDisplay"
+                        } else if (summary.isOverRecommended) {
+                            "Above 30% recommended · Stop $recommendedStopDisplay"
+                        } else {
+                            "30% rec. stop · $recommendedStopDisplay"
+                        },
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        fontWeight = if (!amountsHidden && summary.isOverRecommended) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (amountsHidden) {
+                            colors.onSurfaceVariant
+                        } else if (isDanger) {
+                            colors.error
+                        } else if (isWarning) {
+                            semantic.warning
+                        } else {
+                            colors.onSurfaceVariant
+                        },
+                        maxLines = if (stackedForLargeFont) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable
-private fun PayBillActionPill(onClick: () -> Unit) {
+private fun PayBillActionPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
     Box(
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(100))
             .clickable(role = Role.Button) {
@@ -1964,10 +1987,10 @@ private fun PayBillActionPill(onClick: () -> Unit) {
     ) {
         Surface(
             shape = RoundedCornerShape(100),
-            color = colors.secondaryContainer,
+            color = colors.primary,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -1975,14 +1998,14 @@ private fun PayBillActionPill(onClick: () -> Unit) {
                     text = "Pay Bill",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = colors.onSecondaryContainer,
+                    color = colors.onPrimary,
                     maxLines = 1,
                     softWrap = false,
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = colors.onSecondaryContainer,
+                    tint = colors.onPrimary,
                     modifier = Modifier.size(14.dp),
                 )
             }
