@@ -5,6 +5,14 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.12] - 2026-12-19
+
+> Phase 4.3B Batch 7 (hoist `AmountRangeDraftState` out of `ModalBottomSheet` so invalid crossed-bounds drafts survive configuration/state restoration) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Hoisted `AmountRangeDraftState` (`rememberSaveable`) from `SpendingFiltersSheetContent` inside `ModalBottomSheet`'s dialog window to `SpendingScreen`, preventing invalid amount-range drafts and inline validation messages from being lost on state restoration (`SpendingScreenUiTest#a5_filterSheet_retainsOpenSheetAndInvalidDraftAcrossStateRestoration`).
+- Toggled off `FilterAccount_NonCash` directly in `SpendingScreenUiTest#nonCashProvenanceAndOverflowUnavailable_propagateThroughRowsViewerAndDonut` (single-chip state intentionally hides `"Clear all"`).
+
 ## [3.1.0-dev.11] - 2026-12-19
 
 > Phase 4.3B Batch 6 (physical Vivo 1917 `366703f1` qualification fixes for shared-expense edit preservation, active DB settlement-link preview, save double-submit guard, settle-up re-review button label, duplicate wallet review label, `#96` widget clipping/truncation, and `AutoboxingStateCreation` lint hint) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

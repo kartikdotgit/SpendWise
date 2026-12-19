@@ -1153,8 +1153,11 @@ class SpendingScreenUiTest {
         ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Close details").performClick()
 
-        // Clear filters & inject Long.MAX_VALUE + 2 overflow -> donut & summary become "Unavailable"
-        compose.onNodeWithTag("SpendingClearAllChips").performClick()
+        // Clear Non-cash filter & inject Long.MAX_VALUE + 2 overflow -> donut & summary become "Unavailable"
+        scrollSpendingToTag("SpendingFiltersButton")
+        compose.onNodeWithTag("SpendingFiltersButton").performClick()
+        compose.onNodeWithTag("FilterAccount_NonCash").performScrollTo().performClick()
+        compose.onNodeWithTag("SpendingFiltersApply").performClick()
         compose.runOnIdle {
             txState = listOf(
                 TransactionEntity(id = 950L, dateEpochDay = decEpoch, description = "Overflow A", amountPaise = Long.MAX_VALUE, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE),

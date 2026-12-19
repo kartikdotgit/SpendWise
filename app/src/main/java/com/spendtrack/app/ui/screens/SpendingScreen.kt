@@ -537,6 +537,11 @@ internal fun Spending(
         )
     }
 
+    val filterAmountDraft = rememberSaveable(
+        saver = com.spendtrack.app.ui.spending.AmountRangeDraftState.Saver,
+    ) {
+        com.spendtrack.app.ui.spending.AmountRangeDraftState(unifiedState.amountRange)
+    }
     if (showFiltersSheet) {
         SpendingFiltersBottomSheet(
             filterState = unifiedState,
@@ -546,6 +551,7 @@ internal fun Spending(
             expenseScopeCount = if (isPresentationCurrent) presentation.expenseScopeCount else 0,
             hasRoundOffs = presentation.hasRoundOffs,
             amountsHidden = amountsHidden,
+            amountDraft = filterAmountDraft,
             onSelectKindMode = { applyKindMode(it) },
             onToggleAccount = { accId ->
                 val next = if (accId in activeAccountIds) activeAccountIds - accId else activeAccountIds + accId

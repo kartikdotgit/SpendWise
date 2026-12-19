@@ -309,6 +309,7 @@ internal fun SpendingFiltersBottomSheet(
     hasRoundOffs: Boolean,
     expenseScopeCount: Int = matchingTransactionCount,
     amountsHidden: Boolean = false,
+    amountDraft: AmountRangeDraftState? = null,
     onSelectKindMode: (SpendingKindMode) -> Unit,
     onToggleAccount: (Long) -> Unit,
     onAmountRangeChange: (TransactionAmountRange) -> Unit,
@@ -337,6 +338,7 @@ internal fun SpendingFiltersBottomSheet(
             hasRoundOffs = hasRoundOffs,
             expenseScopeCount = expenseScopeCount,
             amountsHidden = amountsHidden,
+            amountDraftOverride = amountDraft,
             onSelectKindMode = onSelectKindMode,
             onToggleAccount = onToggleAccount,
             onAmountRangeChange = onAmountRangeChange,
@@ -348,7 +350,7 @@ internal fun SpendingFiltersBottomSheet(
 }
 
 @Stable
-private class AmountRangeDraftState(
+internal class AmountRangeDraftState(
     initialRange: TransactionAmountRange,
     initialMinText: String = initialRange.minimumPaise?.let(::formatPaiseInput).orEmpty(),
     initialMaxText: String = initialRange.maximumPaise?.let(::formatPaiseInput).orEmpty(),
@@ -531,6 +533,7 @@ internal fun SpendingFiltersSheetContent(
     hasRoundOffs: Boolean,
     expenseScopeCount: Int = matchingTransactionCount,
     amountsHidden: Boolean = false,
+    amountDraftOverride: AmountRangeDraftState? = null,
     onSelectKindMode: (SpendingKindMode) -> Unit,
     onToggleAccount: (Long) -> Unit,
     onAmountRangeChange: (TransactionAmountRange) -> Unit,
@@ -544,7 +547,7 @@ internal fun SpendingFiltersSheetContent(
     val reducedMotion = rememberReducedMotionEnabled()
     val fontScale = LocalDensity.current.fontScale
 
-    val amountDraft = rememberSaveable(saver = AmountRangeDraftState.Saver) {
+    val amountDraft = amountDraftOverride ?: rememberSaveable(saver = AmountRangeDraftState.Saver) {
         AmountRangeDraftState(filterState.amountRange)
     }
 
