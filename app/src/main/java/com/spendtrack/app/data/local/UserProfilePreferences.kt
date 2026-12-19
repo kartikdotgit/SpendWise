@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class UserProfile(
     val displayName: String = "",
@@ -30,10 +31,15 @@ object UserProfilePreferences {
     private const val KEY_AMOUNTS_HIDDEN = "amounts_hidden"
 
     private val lock = Any()
+    private val privacyGeneration = AtomicLong(0L)
     @Volatile
     private var cachedFlow: MutableStateFlow<UserProfile>? = null
     @Volatile
     private var cachedAmountsHiddenFlow: MutableStateFlow<Boolean>? = null
+
+    fun currentPrivacyGeneration(): Long = privacyGeneration.get()
+
+    fun bumpPrivacyGeneration(): Long = privacyGeneration.incrementAndGet()
 
     fun observeAmountsHidden(context: Context): StateFlow<Boolean> {
         val existing = cachedAmountsHiddenFlow
@@ -45,12 +51,16 @@ object UserProfilePreferences {
         }.asStateFlow()
     }
 
-    fun isAmountsHidden(context: Context): Boolean =
+    fun isAmountsHidden(context: Context): Boolean = synchronized(lock) {
         cachedAmountsHiddenFlow?.value ?: isAmountsHidden(prefs(context))
+    }
 
     fun setAmountsHidden(context: Context, hidden: Boolean) {
-        setAmountsHidden(prefs(context), hidden)
-        cachedAmountsHiddenFlow?.value = hidden
+        synchronized(lock) {
+            privacyGeneration.incrementAndGet()
+            setAmountsHidden(prefs(context), hidden)
+            cachedAmountsHiddenFlow?.value = hidden
+        }
         SpendTrackWidgetUpdater.requestRefreshAsync(context)
     }
 

@@ -5,6 +5,19 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.9] - 2026-12-19
+
+> Phase 4.3B Batch 4 (`F01`, `F09` / `R8`, `F17` hidden period search counts, `ReadRecovery` factory/pending-retry fixes, overlay hydration gates, and widget masking/refresh ordering) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Security
+- Threaded `amountsHidden` into `buildSpendingPeriodOptions` / `buildSpendingPeriodOptionsCancellable` and blocked malformed raw `splitDetails` fallback search while hidden so numeric queries cannot leak hidden counts through the period sheet or accessibility text (`F01`).
+- Cleared unedited prefilled settlement amounts when Hide Amounts switches on and masked unedited settlement confirmation/round-off preview text (`F01`).
+- Extended currency-masking regexes for Unicode whitespace (`\u00A0`, `\u202F`), sign-after-symbol (`₹-123.45`, `₹+42`), >2 decimal digits (`₹1.234`), embedded tokens inside generated person suffixes, and widget foreign-currency labels (`INR`, `Rs.`, `USD`, `$`) without altering stored text or ordinary notes (`F17`).
+
+### Fixed
+- Synchronized `UserProfilePreferences.setAmountsHidden` / `isAmountsHidden` with a monotonic `privacyGeneration` counter (also bumped on `BiometricPreferences.setEnabled`), made `loadReviewDrafts` fail closed to masked/locked if privacy or lock state changes mid-query, and serialized `SpendTrackWidgetUpdater` refreshes with a `Mutex`, monotonic generation key, and per-widget error isolation (`F17`).
+- Wrapped `ResilientReadStream` `sourceFactory()` inside `flow { emitAll(...) }` so synchronous throws transition to `ERROR` with `retry() == true`, kept `_errorMessage` set while a retry is in flight until fresh data emits, moved `DashboardViewModel` `retrying`/`hasLoadedOnce` updates after `buildReadyState` succeeds, and gated `EDIT_TRANSACTION` and `PERSON_LEDGER_DETAIL` on required account/people snapshots and read errors (`F09`, `R8`).
+
 ## [3.1.0-dev.8] - 2026-12-19
 
 > Phase 4.3B Batch 3 (`F15` / `R3`, `R4`, `F16` / `R5` confirmation re-review isolation, lost-acknowledgement retry identity, strict card deep-link binding, and rename + share redistribution conflict detection) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

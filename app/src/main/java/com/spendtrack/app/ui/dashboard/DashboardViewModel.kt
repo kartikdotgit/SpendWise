@@ -183,14 +183,15 @@ class DashboardViewModel(
                 extrasFlow,
                 _selectedMonth,
             ) { core, extras, month ->
-                retrying.set(false)
-                hasLoadedOnce.set(true)
-                buildReadyState(
+                val ready = buildReadyState(
                     core = core,
                     extras = extras,
                     selectedMonth = month,
                     todayDate = todayProvider(),
-                ) as DashboardUiState
+                )
+                retrying.set(false)
+                hasLoadedOnce.set(true)
+                ready as DashboardUiState
             }
                 .flowOn(computationDispatcher)
                 .catch { err ->

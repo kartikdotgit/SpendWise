@@ -446,7 +446,7 @@ internal class PreparedTransactionQueryMatcher(
                 if (split.payer.contains(q, ignoreCase = true)) return true
                 if (split.participants.any { it.contains(q, ignoreCase = true) }) return true
                 if (split.shares.keys.any { it.contains(q, ignoreCase = true) }) return true
-            } else if (t.splitDetails.contains(q, ignoreCase = true)) {
+            } else if (!amountsHidden && t.splitDetails.contains(q, ignoreCase = true)) {
                 return true
             }
         }

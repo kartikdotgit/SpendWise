@@ -89,12 +89,33 @@ fun formatMaskedTrimmedMoney(paise: Long, amountsHidden: Boolean): String =
 fun money(paise: Long): String = formatIndianMoney(paise)
 
 private val ROUND_OFF_DESC_REGEX = Regex(
-    """^Settled\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+with\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+\((.+)\)\s+[—-]\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+round-off$"""
+    """^Settled\s+[+−-]?₹[\s\u00A0\u202F]*[\d,]+(?:\.\d+)?\s+with\s+[+−-]?₹[\s\u00A0\u202F]*[\d,]+(?:\.\d+)?\s+\((.+)\)\s+[—-]\s+[+−-]?₹[\s\u00A0\u202F]*[\d,]+(?:\.\d+)?\s+round-off$"""
 )
 private val ZERO_CASH_WRITE_OFF_DESC_REGEX = Regex(
-    """^Closed pending\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+balance\s+\((.+)\)\s+[—-]\s+written off$"""
+    """^Closed pending\s+[+−-]?₹[\s\u00A0\u202F]*[\d,]+(?:\.\d+)?\s+balance\s+\((.+)\)\s+[—-]\s+written off$"""
 )
-private val GENERATED_RUPEE_AMOUNT_REGEX = Regex("""(?:[−-]\s*)?₹\s*[\d,]+(?:\.\d{1,2})?""")
+private val GENERATED_RUPEE_AMOUNT_REGEX = Regex(
+    """(?:[+−-][\s\u00A0\u202F]*)?₹[\s\u00A0\u202F]*(?:[+−-][\s\u00A0\u202F]*)?[\d,]+(?:\.\d+)?"""
+)
+private val WIDGET_FOREIGN_CURRENCY_AMOUNT_REGEX = Regex(
+    """(?:[+−-][\s\u00A0\u202F]*)?(?:INR|Rs\.?|USD|\$)[\s\u00A0\u202F]*(?:[+−-][\s\u00A0\u202F]*)?[\d,]+(?:\.\d+)?""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun formatMaskedWidgetLabel(
+    label: String,
+    amountsHidden: Boolean,
+    fallback: String = "Transaction draft",
+): String {
+    if (!amountsHidden) return label.ifBlank { fallback }
+    val masked = formatMaskedTransactionDescription(
+        description = label,
+        hasSettlementMetadata = true,
+        amountsHidden = true,
+        fallback = fallback,
+    )
+    return masked.replace(WIDGET_FOREIGN_CURRENCY_AMOUNT_REGEX, HIDDEN_AMOUNT_MASK)
+}
 
 fun formatMaskedRoundOffNoteWithPayment(
     originalPendingPaise: Long,
@@ -131,12 +152,14 @@ fun formatMaskedTransactionDescription(
     if (!amountsHidden) return description.ifBlank { fallback }
     val trimmed = description.trim()
     ROUND_OFF_DESC_REGEX.matchEntire(trimmed)?.let { match ->
-        val person = match.groupValues[1].ifBlank { linkedPersonName.orEmpty() }
+        val rawPerson = match.groupValues[1].ifBlank { linkedPersonName.orEmpty() }
+        val person = rawPerson.replace(GENERATED_RUPEE_AMOUNT_REGEX, HIDDEN_AMOUNT_MASK)
         val suffix = person.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         return "Settled $HIDDEN_AMOUNT_MASK with $HIDDEN_AMOUNT_MASK$suffix — $HIDDEN_AMOUNT_MASK round-off"
     }
     ZERO_CASH_WRITE_OFF_DESC_REGEX.matchEntire(trimmed)?.let { match ->
-        val person = match.groupValues[1].ifBlank { linkedPersonName.orEmpty() }
+        val rawPerson = match.groupValues[1].ifBlank { linkedPersonName.orEmpty() }
+        val person = rawPerson.replace(GENERATED_RUPEE_AMOUNT_REGEX, HIDDEN_AMOUNT_MASK)
         val suffix = person.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         return "Closed pending $HIDDEN_AMOUNT_MASK balance$suffix — written off"
     }

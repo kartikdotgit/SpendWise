@@ -1305,6 +1305,7 @@ internal fun buildSpendingPeriodOptions(
     settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
     owed: List<OwedEntity> = emptyList(),
     walletEffects: Map<Long, WalletEffect>? = null,
+    amountsHidden: Boolean = false,
 ): List<PeriodOptionSummary> = buildSpendingPeriodOptionsImpl(
     filterState = filterState,
     transactions = transactions,
@@ -1315,6 +1316,7 @@ internal fun buildSpendingPeriodOptions(
     settlementAllocations = settlementAllocations,
     owed = owed,
     walletEffects = walletEffects,
+    amountsHidden = amountsHidden,
     isActive = null,
 )
 
@@ -1328,6 +1330,7 @@ internal fun buildSpendingPeriodOptionsCancellable(
     settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
     owed: List<OwedEntity> = emptyList(),
     walletEffects: Map<Long, WalletEffect>? = null,
+    amountsHidden: Boolean = false,
     isActive: () -> Boolean,
 ): List<PeriodOptionSummary> = buildSpendingPeriodOptionsImpl(
     filterState = filterState,
@@ -1339,6 +1342,7 @@ internal fun buildSpendingPeriodOptionsCancellable(
     settlementAllocations = settlementAllocations,
     owed = owed,
     walletEffects = walletEffects,
+    amountsHidden = amountsHidden,
     isActive = isActive,
 )
 
@@ -1352,6 +1356,7 @@ private fun buildSpendingPeriodOptionsImpl(
     settlementAllocations: List<SettlementAllocationEntity>,
     owed: List<OwedEntity>,
     walletEffects: Map<Long, WalletEffect>?,
+    amountsHidden: Boolean,
     isActive: (() -> Boolean)?,
 ): List<PeriodOptionSummary> {
     if (isActive != null && !isActive()) throw CancellationException("Spending period options superseded")
@@ -1372,6 +1377,7 @@ private fun buildSpendingPeriodOptionsImpl(
             categoryById = categoryMap,
             accountById = accountMap,
             nonCashOnZeroOrNonPositive = true,
+            amountsHidden = amountsHidden,
             walletEffects = resolvedWalletEffects,
         )
     }

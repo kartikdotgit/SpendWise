@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 
@@ -38,7 +40,7 @@ internal class ResilientReadStream<T>(
 
     val state: StateFlow<T> = retryTrigger
         .flatMapLatest {
-            sourceFactory()
+            flow { emitAll(sourceFactory()) }
                 .onEach {
                     _errorMessage.value = null
                     _hasLoaded.value = true
@@ -68,7 +70,7 @@ internal class ResilientReadStream<T>(
     fun retry(): Boolean {
         if (_errorMessage.value == null) return false
         if (!_isRetrying.compareAndSet(expect = false, update = true)) return false
-        _errorMessage.value = null
+        // Keep _errorMessage non-null until a fresh emission succeeds so stale data never reports READY during retry.
         retryTrigger.value += 1L
         return true
     }

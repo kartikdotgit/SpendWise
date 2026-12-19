@@ -1262,4 +1262,63 @@ class DashboardAndMetricsCalculatorsTest {
         assertFalse(nonCashReconstructed.needsReview)
         assertEquals(9_000L, nonCashReconstructed.accounts.single().balancePaise)
     }
+
+    @Test
+    fun f09_resilientReadStream_keepsErrorDuringPendingRetry_andCatchesSynchronousFactoryThrow() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val errors = mutableListOf<String>()
+        val scope = kotlinx.coroutines.CoroutineScope(
+            dispatcher + kotlinx.coroutines.SupervisorJob() +
+                kotlinx.coroutines.CoroutineExceptionHandler { _, e -> errors += e.javaClass.simpleName }
+        )
+
+        // 1. Delayed retry must NOT clear error / report READY before fresh data arrives
+        var starts = 0
+        val delayed = ResilientReadStream("items", 0, scope, kotlinx.coroutines.flow.SharingStarted.Eagerly) {
+            flow {
+                starts += 1
+                if (starts == 1) {
+                    emit(42)
+                    error("SECRET_FAIL")
+                } else {
+                    kotlinx.coroutines.delay(1_000L)
+                    emit(84)
+                }
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(ReadHealthState.ERROR, delayed.currentHealth())
+        assertEquals(42, delayed.state.value)
+        assertTrue(delayed.retry())
+        assertFalse(delayed.retry())
+        testScheduler.runCurrent()
+        assertEquals(ReadHealthState.ERROR, delayed.currentHealth())
+        assertNotNull(delayed.errorMessage.value)
+        assertTrue(delayed.isRetrying.value)
+        assertEquals(42, delayed.state.value)
+        testScheduler.advanceTimeBy(1_001L)
+        testScheduler.runCurrent()
+        assertEquals(ReadHealthState.READY, delayed.currentHealth())
+        assertNull(delayed.errorMessage.value)
+        assertFalse(delayed.isRetrying.value)
+        assertEquals(84, delayed.state.value)
+
+        // 2. Synchronous throw from sourceFactory must enter ERROR state and remain retryable
+        var shouldThrow = true
+        val syncFail = ResilientReadStream("sync", 0, scope, kotlinx.coroutines.flow.SharingStarted.Eagerly) {
+            if (shouldThrow) throw IllegalStateException("SECRET_FACTORY_THROW")
+            kotlinx.coroutines.flow.flowOf(99)
+        }
+        testScheduler.runCurrent()
+        assertTrue("Factory throw must not escape to exception handler: $errors", errors.isEmpty())
+        assertEquals(ReadHealthState.ERROR, syncFail.currentHealth())
+        assertNotNull(syncFail.errorMessage.value)
+        assertFalse(syncFail.errorMessage.value!!.contains("SECRET"))
+        shouldThrow = false
+        assertTrue(syncFail.retry())
+        testScheduler.runCurrent()
+        assertEquals(ReadHealthState.READY, syncFail.currentHealth())
+        assertEquals(99, syncFail.state.value)
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
 }

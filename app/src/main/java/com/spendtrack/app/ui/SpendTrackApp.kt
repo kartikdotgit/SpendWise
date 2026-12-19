@@ -524,6 +524,7 @@ fun SpendTrackApp(
     val fixedDepositsReadError by viewModel.fixedDepositsReadError.collectAsStateWithLifecycle()
     val fixedDeposits by viewModel.fixedDeposits.collectAsStateWithLifecycle()
     val recurringTransactions by viewModel.recurringTransactions.collectAsStateWithLifecycle()
+    val peopleSnapshot by viewModel.peopleSnapshot.collectAsStateWithLifecycle()
     val people by viewModel.people.collectAsStateWithLifecycle()
     val activePeople by viewModel.activePeople.collectAsStateWithLifecycle()
     val draftsReadError by viewModel.draftsReadError.collectAsStateWithLifecycle()
@@ -1064,26 +1065,28 @@ fun SpendTrackApp(
                     }
                     Overlay.EDIT_TRANSACTION -> {
                         val transaction = transactions.find { it.id == editingTransactionId }
-                        if (transaction == null && transactionsReadError != null) {
+                        val editReadError = transactionsReadError ?: accountsReadError
+                        val isEditHydrated = transactionsSnapshot != null && accountsSnapshot != null
+                        if (editReadError != null) {
                             OverlayReadStatusScreen(
                                 title = "Edit Transaction",
-                                errorMessage = transactionsReadError,
+                                errorMessage = editReadError,
                                 onBack = { overlay = Overlay.NONE },
                                 onRetry = { viewModel.retryAllReads() },
                             )
-                        } else if (transaction == null && transactionsSnapshot == null) {
+                        } else if (!isEditHydrated) {
                             OverlayReadStatusScreen(
                                 title = "Edit Transaction",
                                 errorMessage = null,
                                 onBack = { overlay = Overlay.NONE },
                                 onRetry = null,
                             )
-                        } else if (transaction == null && transactionsSnapshot != null && transactionsReadError == null) {
+                        } else if (transaction == null) {
                             LaunchedEffect(editingTransactionId) {
                                 if (overlay == Overlay.EDIT_TRANSACTION) overlay = Overlay.NONE
                             }
                         }
-                        if (transaction != null) {
+                        if (transaction != null && editReadError == null && isEditHydrated) {
                             val linkedSettlement = remember(owed, transaction.id, transaction.isShared) {
                                 owed.firstOrNull { it.linkedTransactionId == transaction.id }
                                     ?: if (!transaction.isShared) owed.firstOrNull { it.sourceTransactionId == transaction.id } else null
@@ -1376,10 +1379,14 @@ fun SpendTrackApp(
                                 people.firstOrNull { it.normalizedName == key }
                             }
                         }
-                        val personLedgerError = ledgerReadError ?: transactionsReadError
+                        val personLedgerError = ledgerReadError ?: transactionsReadError ?: accountsReadError
                         val isPersonLedgerHydrated =
-                            owedSnapshot != null && settlementAllocationsSnapshot != null && transactionsSnapshot != null
-                        if (personSummary != null && personLedgerError == null) {
+                            owedSnapshot != null &&
+                                settlementAllocationsSnapshot != null &&
+                                transactionsSnapshot != null &&
+                                accountsSnapshot != null &&
+                                peopleSnapshot != null
+                        if (personSummary != null && personLedgerError == null && isPersonLedgerHydrated) {
                             PersonLedgerDetailScreen(
                                 summary = personSummary,
                                 personId = personEntity?.id,

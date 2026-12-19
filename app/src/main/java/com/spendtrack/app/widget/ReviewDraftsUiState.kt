@@ -22,6 +22,7 @@ internal sealed interface ReviewDraftsUiState {
 
 internal suspend fun loadReviewDrafts(context: Context): ReviewDraftsUiState {
     if (BiometricPreferences.isEnabled(context)) return ReviewDraftsUiState.Locked
+    val genBefore = UserProfilePreferences.currentPrivacyGeneration()
     val hiddenBefore = UserProfilePreferences.isAmountsHidden(context)
     val state = try {
         val latest = DatabaseProvider.get(context).pendingTransactions().getPendingDraftSummary()
@@ -38,8 +39,10 @@ internal suspend fun loadReviewDrafts(context: Context): ReviewDraftsUiState {
         ReviewDraftsUiState.Unavailable
     }
     if (BiometricPreferences.isEnabled(context)) return ReviewDraftsUiState.Locked
+    val genAfter = UserProfilePreferences.currentPrivacyGeneration()
     val hiddenAfter = UserProfilePreferences.isAmountsHidden(context)
-    return if (hiddenAfter && state is ReviewDraftsUiState.Pending) {
+    // Fail closed if any privacy or lock preference toggled while the DB query was in flight.
+    return if ((hiddenAfter || genBefore != genAfter) && state is ReviewDraftsUiState.Pending) {
         state.copy(amountsHidden = true)
     } else {
         state

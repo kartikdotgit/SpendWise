@@ -306,4 +306,26 @@ class WidgetAndDomainFormattingTest {
         assertEquals("₹92,23,37,20,36,85,47,758", com.spendtrack.app.domain.formatIndianWholeRupees(Long.MAX_VALUE, rounded = false))
         assertEquals("₹92,23,37,20,36,85,47,758", com.spendtrack.app.domain.formatIndianWholeRupees(Long.MAX_VALUE, rounded = true))
     }
+
+    @Test
+    fun f17_widgetAndGeneratedMasking_coversUnicodeSpacesSignsTrailingDecimalsAndPersonSuffix() {
+        val widgetCases = listOf(
+            "−₹ 1,23,456.78 +₹8.50 and - ₹90",
+            "₹\t42",
+            "₹\u00A0123.45",
+            "₹\u202F123.45",
+            "₹-123.45 ₹+42",
+            "INR 123 Rs. 456 $789",
+            "₹1.234",
+            "Settled ₹40 with ₹37 (A ₹99) — ₹3 round-off",
+            "Closed pending ₹5 balance (A ₹99) — written off",
+        )
+        for (raw in widgetCases) {
+            val masked = com.spendtrack.app.widget.formatDraftDisplayLabel(raw, amountsHidden = true)
+            assertTrue("Expected no digits remaining for [$raw], got [$masked]", masked.none(Char::isDigit))
+            assertEquals(raw, com.spendtrack.app.widget.formatDraftDisplayLabel(raw, amountsHidden = false))
+        }
+        // Ordinary user note without currency tokens remains intact.
+        assertEquals("Lunch at Cafe 2", com.spendtrack.app.widget.formatDraftDisplayLabel("Lunch at Cafe 2", amountsHidden = true))
+    }
 }

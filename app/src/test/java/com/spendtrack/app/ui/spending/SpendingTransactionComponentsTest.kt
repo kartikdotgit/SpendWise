@@ -225,4 +225,48 @@ class SpendingTransactionComponentsTest {
             assertEquals(listOf(50L), visibleNumericSearch.finalTransactions.map { it.id })
         }
     }
+
+    @Test
+    fun f01_hiddenPeriodOptionsAndCurrencyQueries_doNotDiscloseHiddenAmounts() {
+        val today = LocalDate.of(2026, 12, 18)
+        val lunch = TestFixtures.tx(
+            id = 1L,
+            description = "Lunch",
+            amountPaise = 876_543L,
+            dateEpochDay = today.toEpochDay(),
+        )
+        val roundOff = TestFixtures.tx(
+            id = 2L,
+            description = SettlementLedgerManager.buildRoundOffNoteWithPayment(4000, 3700, "Ava", 300),
+            amountPaise = 300L,
+            dateEpochDay = today.toEpochDay(),
+            isSettlementRoundoff = true,
+            originalPendingPaise = 4000L,
+            actualSettledPaise = 3700L,
+            settlementGroupId = "g-1",
+        )
+        val rows = listOf(lunch, roundOff)
+
+        listOf("8765.43", "8765", "₹40", "40", "37").forEach { probe ->
+            val state = SpendingFilterState(period = SpendingPeriodFilter.AllDates, query = probe)
+            val hiddenPres = deriveSpendingPresentation(state, rows, emptyList(), emptyList(), today = today, amountsHidden = true)
+            val hiddenOpts = buildSpendingPeriodOptions(state, rows, emptyList(), emptyList(), today = today, amountsHidden = true)
+            assertEquals("Hidden summaryCount leaked for '$probe'", 0, hiddenPres.summaryCount)
+            assertTrue("Hidden periodOptions leaked for '$probe': ${hiddenOpts.map { it.transactionCount }}", hiddenOpts.all { it.transactionCount == 0 })
+        }
+
+        // Legitimate non-financial searches still match in both summary and period options while hidden.
+        val lunchState = SpendingFilterState(period = SpendingPeriodFilter.AllDates, query = "Lunch")
+        val hiddenLunch = deriveSpendingPresentation(lunchState, rows, emptyList(), emptyList(), today = today, amountsHidden = true)
+        val hiddenLunchOpts = buildSpendingPeriodOptions(lunchState, rows, emptyList(), emptyList(), today = today, amountsHidden = true)
+        assertEquals(1, hiddenLunch.summaryCount)
+        assertEquals(1, hiddenLunchOpts.maxOf { it.transactionCount })
+
+        // Visible mode retains numeric search parity between summary and period counts.
+        val visibleNumeric = SpendingFilterState(period = SpendingPeriodFilter.AllDates, query = "8765.43")
+        val visPres = deriveSpendingPresentation(visibleNumeric, rows, emptyList(), emptyList(), today = today, amountsHidden = false)
+        val visOpts = buildSpendingPeriodOptions(visibleNumeric, rows, emptyList(), emptyList(), today = today, amountsHidden = false)
+        assertEquals(1, visPres.summaryCount)
+        assertEquals(1, visOpts.maxOf { it.transactionCount })
+    }
 }

@@ -48,7 +48,7 @@ import com.spendtrack.app.R
 import com.spendtrack.app.data.local.UserProfilePreferences
 import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatIndianTrimmedMoney
-import com.spendtrack.app.domain.formatMaskedTransactionDescription
+import com.spendtrack.app.domain.formatMaskedWidgetLabel
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.ui.security.BiometricPreferences
 import java.util.Locale
@@ -71,12 +71,15 @@ internal class ReviewDraftsWidget : GlanceAppWidget() {
             val refresh = currentState(WIDGET_REFRESH_KEY)
             val locked = BiometricPreferences.isEnabled(context)
             val amountsHidden = UserProfilePreferences.isAmountsHidden(context)
-            val state by produceState(initial, refresh, locked, amountsHidden) {
+            val privacyGen = UserProfilePreferences.currentPrivacyGeneration()
+            val state by produceState(initial, refresh, locked, amountsHidden, privacyGen) {
                 value = loadReviewDrafts(context)
             }
+            val effectiveLocked = locked || BiometricPreferences.isEnabled(context)
+            val effectiveHidden = amountsHidden || UserProfilePreferences.isAmountsHidden(context)
             val effectiveState = when {
-                locked -> ReviewDraftsUiState.Locked
-                amountsHidden && state is ReviewDraftsUiState.Pending ->
+                effectiveLocked -> ReviewDraftsUiState.Locked
+                effectiveHidden && state is ReviewDraftsUiState.Pending ->
                     (state as ReviewDraftsUiState.Pending).copy(amountsHidden = true)
                 else -> state
             }
@@ -252,9 +255,8 @@ private fun TabularNumber(
 }
 
 internal fun formatDraftDisplayLabel(label: String, amountsHidden: Boolean): String =
-    formatMaskedTransactionDescription(
-        description = label,
-        hasSettlementMetadata = true,
+    formatMaskedWidgetLabel(
+        label = label,
         amountsHidden = amountsHidden,
         fallback = "Transaction draft",
     )

@@ -2726,8 +2726,14 @@ private fun SettleBalanceBottomSheet(
     }
     var retryStateRevision by remember(targetKey) { mutableStateOf(0) }
     val pendingUncertain = retryStateRevision >= 0 && retryCache.hasUncertainAttempt
+    var amountManuallyEdited by rememberSaveable(targetKey) { mutableStateOf(false) }
     var amountText by rememberSaveable(targetKey) {
         mutableStateOf(if (amountsHidden) "" else formatPaiseInput(maxAmountPaise))
+    }
+    LaunchedEffect(amountsHidden) {
+        if (amountsHidden && !amountManuallyEdited && amountText.isNotBlank()) {
+            amountText = ""
+        }
     }
     var roundOffEnabled by rememberSaveable(targetKey) { mutableStateOf(false) }
     var isSubmitting by remember(targetKey) { mutableStateOf(false) }
@@ -2953,7 +2959,10 @@ private fun SettleBalanceBottomSheet(
             ) {
                 SpendTrackTonalTextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = {
+                        amountManuallyEdited = true
+                        amountText = it
+                    },
                     label = if (isIncoming) "Amount received" else "Amount paid",
                     prefixText = "₹",
                     supportingText = if (invalidAmount) {
@@ -2966,11 +2975,12 @@ private fun SettleBalanceBottomSheet(
                     trailingContent = if (enteredPaise != maxAmountPaise) {
                         {
                             FilledTonalButton(
-                                onClick = {
-                                    haptics.selection()
-                                    amountText = formatPaiseInput(maxAmountPaise)
-                                    roundOffEnabled = false
-                                },
+                                    onClick = {
+                                        haptics.selection()
+                                        amountManuallyEdited = true
+                                        amountText = formatPaiseInput(maxAmountPaise)
+                                        roundOffEnabled = false
+                                    },
                                 shapes = ButtonDefaults.shapes(),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 modifier = Modifier
@@ -3082,8 +3092,13 @@ private fun SettleBalanceBottomSheet(
                                     color = colors.surface.copy(alpha = 0.72f),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
+                                    val enteredLabel = if (amountsHidden && !amountManuallyEdited) {
+                                        com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
+                                    } else {
+                                        formatIndianTrimmedMoney(enteredPaise)
+                                    }
                                     Text(
-                                        text = "Logs ${formatIndianTrimmedMoney(enteredPaise)} to $accountLabel + ${if (amountsHidden) com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK else formatIndianTrimmedMoney(diffPaise)} $roundOffKind (${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}). Balance becomes ₹0.",
+                                        text = "Logs $enteredLabel to $accountLabel + ${if (amountsHidden) com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK else formatIndianTrimmedMoney(diffPaise)} $roundOffKind (${SettlementLedgerManager.SETTLEMENT_ROUNDOFF_CATEGORY_NAME}). Balance becomes ${if (amountsHidden) com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK else "₹0"}.",
                                         style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = colors.onSurface,
                                         modifier = Modifier.padding(10.dp),
@@ -3206,6 +3221,7 @@ private fun SettleBalanceBottomSheet(
             ) {
                 Text(
                     when {
+                        amountsHidden && !amountManuallyEdited -> if (differsFromPending && effectiveRoundOff) "Confirm & Round off" else "Confirm"
                         amountsHidden && amountText.isBlank() -> "Confirm"
                         differsFromPending && effectiveRoundOff -> "Confirm & Round off (${money(enteredPaise)})"
                         else -> "Confirm (${money(enteredPaise)})"

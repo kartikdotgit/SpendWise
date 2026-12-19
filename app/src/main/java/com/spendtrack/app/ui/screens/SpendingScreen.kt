@@ -429,7 +429,7 @@ internal fun Spending(
     val periodOptionsResult: Pair<Any?, List<PeriodOptionSummary>> = if (!showPeriodSheet) {
         Pair(null, emptyList())
     } else if (!isLargeDataset) {
-        remember(generationToken, presentation.walletEffects) {
+        remember(generationToken, presentation.walletEffects, amountsHidden) {
             generationToken to buildSpendingPeriodOptions(
                 filterState = unifiedState,
                 transactions = transactions,
@@ -439,6 +439,7 @@ internal fun Spending(
                 settlementAllocations = settlementAllocations,
                 owed = owed,
                 walletEffects = presentation.walletEffects,
+                amountsHidden = amountsHidden,
             )
         }
     } else {
@@ -447,6 +448,7 @@ internal fun Spending(
             showPeriodSheet,
             generationToken,
             isPresentationCurrent,
+            amountsHidden,
             computationDispatcher,
         ) {
             if (!showPeriodSheet) {
@@ -463,6 +465,7 @@ internal fun Spending(
                         settlementAllocations = settlementAllocations,
                         owed = owed,
                         walletEffects = readyEffects,
+                        amountsHidden = amountsHidden,
                         isActive = { isActive },
                     )
                 }
