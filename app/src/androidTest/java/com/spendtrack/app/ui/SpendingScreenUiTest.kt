@@ -1138,8 +1138,10 @@ class SpendingScreenUiTest {
         // Viewer shows "Non-cash" metadata while preserving HDFC Savings account name
         compose.onNodeWithTag("SpendingTxCard_901").performClick()
         compose.onNode(
-            hasText("HDFC Savings", substring = true) and hasText("Non-cash", substring = true),
-        ).assertIsDisplayed()
+            hasAnyAncestor(hasTestTag("TransactionViewerSheet")) and
+                hasText("HDFC Savings", substring = true) and
+                hasText("Non-cash", substring = true),
+        ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Close details").performClick()
 
         // Clear filters & inject Long.MAX_VALUE + 2 overflow -> donut & summary become "Unavailable"
@@ -1253,12 +1255,16 @@ class SpendingScreenUiTest {
             .performScrollTo()
             .performTextInput("100")
         compose.waitForIdle()
-        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
 
         restorationTester.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
         // Sheet remains open with invalid crossed-bounds draft preserved and not silently wiped on sync
-        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
         compose.onNodeWithTag("SpendingFiltersApply").assertIsNotEnabled()
     }
 }
