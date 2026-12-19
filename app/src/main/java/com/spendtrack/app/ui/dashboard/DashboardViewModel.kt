@@ -25,21 +25,28 @@ import com.spendtrack.app.ui.MetricTrend
 import com.spendtrack.app.ui.computeDailySpendingSeries
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 sealed interface DashboardUiState {
     data object Loading : DashboardUiState
+
+    data class Error(val message: String) : DashboardUiState
 
     data class Ready(
         val selectedMonth: YearMonth,
@@ -72,7 +79,28 @@ sealed interface DashboardUiState {
         val incomeTrendUnavailable: Boolean = false,
         val savingsTrendUnavailable: Boolean = false,
         val cardDuesTrendUnavailable: Boolean = false,
-    ) : DashboardUiState
+        val sourceFixedDeposits: List<FixedDepositEntity> = emptyList(),
+        val sourceLoans: List<LoanEntity> = emptyList(),
+        val sourceOwed: List<OwedEntity> = emptyList(),
+        val sourceAllocations: List<SettlementAllocationEntity> = emptyList(),
+    ) : DashboardUiState {
+        fun matchesSnapshots(
+            targetMonth: YearMonth,
+            accountsSnapshot: List<AccountEntity>,
+            transactionsSnapshot: List<TransactionEntity>,
+            fixedDepositsSnapshot: List<FixedDepositEntity>,
+            loansSnapshot: List<LoanEntity>,
+            owedSnapshot: List<OwedEntity>,
+            allocationsSnapshot: List<SettlementAllocationEntity>,
+        ): Boolean =
+            selectedMonth == targetMonth &&
+                accounts == accountsSnapshot &&
+                allTransactions == transactionsSnapshot &&
+                sourceFixedDeposits == fixedDepositsSnapshot &&
+                sourceLoans == loansSnapshot &&
+                sourceOwed == owedSnapshot &&
+                sourceAllocations == allocationsSnapshot
+    }
 }
 
 interface DashboardDataSource {
@@ -118,8 +146,9 @@ private data class DashboardExtrasSnapshot(
     val pendingDraftCount: Int,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModel(
-    dataSource: DashboardDataSource,
+    private val dataSource: DashboardDataSource,
     initialMonth: YearMonth = YearMonth.now(),
     private val todayProvider: () -> LocalDate = { LocalDate.now() },
     computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -128,46 +157,67 @@ class DashboardViewModel(
     private val _selectedMonth = MutableStateFlow(initialMonth)
     val selectedMonth: StateFlow<YearMonth> = _selectedMonth.asStateFlow()
 
-    private val coreSnapshotFlow: Flow<DashboardCoreSnapshot> = combine(
-        dataSource.accounts,
-        dataSource.categories,
-        dataSource.transactions,
-        dataSource.budgets,
-        ::DashboardCoreSnapshot,
-    )
+    private val retryTrigger = MutableStateFlow(0L)
+    private val retrying = AtomicBoolean(false)
+    private val hasLoadedOnce = AtomicBoolean(false)
 
-    private val extrasSnapshotFlow: Flow<DashboardExtrasSnapshot> = combine(
-        dataSource.fixedDeposits,
-        dataSource.loans,
-        dataSource.owed,
-        dataSource.settlementAllocations,
-        dataSource.pendingDraftCount,
-        ::DashboardExtrasSnapshot,
-    )
-
-    /**
-     * Unified initial hydration gate: remains [DashboardUiState.Loading] until EVERY core
-     * Room/repository stream has emitted its first snapshot, then updates in place on all
-     * subsequent emissions without ever reverting to [DashboardUiState.Loading].
-     */
-    val uiState: StateFlow<DashboardUiState> = combine(
-        coreSnapshotFlow,
-        extrasSnapshotFlow,
-        _selectedMonth,
-    ) { core, extras, month ->
-        buildReadyState(
-            core = core,
-            extras = extras,
-            selectedMonth = month,
-            todayDate = todayProvider(),
-        )
-    }
-        .flowOn(computationDispatcher)
+    val uiState: StateFlow<DashboardUiState> = retryTrigger
+        .flatMapLatest {
+            val coreFlow = combine(
+                dataSource.accounts,
+                dataSource.categories,
+                dataSource.transactions,
+                dataSource.budgets,
+                ::DashboardCoreSnapshot,
+            )
+            val extrasFlow = combine(
+                dataSource.fixedDeposits,
+                dataSource.loans,
+                dataSource.owed,
+                dataSource.settlementAllocations,
+                dataSource.pendingDraftCount,
+                ::DashboardExtrasSnapshot,
+            )
+            combine(
+                coreFlow,
+                extrasFlow,
+                _selectedMonth,
+            ) { core, extras, month ->
+                retrying.set(false)
+                hasLoadedOnce.set(true)
+                buildReadyState(
+                    core = core,
+                    extras = extras,
+                    selectedMonth = month,
+                    todayDate = todayProvider(),
+                ) as DashboardUiState
+            }
+                .flowOn(computationDispatcher)
+                .catch { err ->
+                    if (err is kotlin.coroutines.cancellation.CancellationException) throw err
+                    retrying.set(false)
+                    emit(
+                        DashboardUiState.Error(
+                            com.spendtrack.app.ui.sanitizeReadErrorMessage(
+                                label = "dashboard data",
+                                hadPriorData = hasLoadedOnce.get(),
+                            )
+                        )
+                    )
+                }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = DashboardUiState.Loading,
         )
+
+    fun retry(): Boolean {
+        if (uiState.value !is DashboardUiState.Error) return false
+        if (!retrying.compareAndSet(false, true)) return false
+        retryTrigger.value += 1L
+        return true
+    }
 
     fun selectMonth(month: YearMonth) {
         if (_selectedMonth.value != month) {
@@ -354,6 +404,10 @@ class DashboardViewModel(
             incomeTrendUnavailable = incomeTrendPct == null,
             savingsTrendUnavailable = savingsTrendPct == null,
             cardDuesTrendUnavailable = cardDuesTrendPct == null,
+            sourceFixedDeposits = extras.fixedDeposits,
+            sourceLoans = extras.loans,
+            sourceOwed = extras.owed,
+            sourceAllocations = extras.settlementAllocations,
         )
     }
 

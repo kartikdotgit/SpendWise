@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -74,6 +76,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 
 @RunWith(AndroidJUnit4::class)
 class SpendingScreenUiTest {
@@ -159,8 +164,10 @@ class SpendingScreenUiTest {
         reducedMotion: Boolean = true,
         isLoading: Boolean = false,
         dataReadErrorMessage: String? = null,
+        onRetryRead: (() -> Unit)? = null,
         amountsHidden: Boolean = false,
         todayOverride: LocalDate? = null,
+        computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
         onEdit: (TransactionEntity) -> Unit = {},
         onDelete: (Long, Boolean) -> Unit = { _, _ -> },
     ) {
@@ -218,8 +225,10 @@ class SpendingScreenUiTest {
                         onIncludeRoundOffsChange = { includeRoundOffs = it },
                         isLoading = isLoading,
                         dataReadErrorMessage = dataReadErrorMessage,
+                        onRetryRead = onRetryRead,
                         amountsHiddenOverride = amountsHidden,
                         todayOverride = todayOverride,
+                        computationDispatcher = computationDispatcher,
                     )
                 }
             }
@@ -1147,5 +1156,106 @@ class SpendingScreenUiTest {
             useUnmergedTree = true,
         ).assertIsDisplayed()
         compose.onNodeWithText("₹0.00").assertDoesNotExist()
+    }
+
+    @Test
+    fun a5_largeDataset_guardsStaleActions_handlesReadRetry_andSupportsABASwitch() {
+        val decToday = LocalDate.of(2026, 12, 18)
+        val decEpoch = decToday.toEpochDay()
+        val pendingWork = ArrayDeque<Runnable>()
+        val manualDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                synchronized(pendingWork) { pendingWork.addLast(block) }
+            }
+        }
+        fun drainAllWork() {
+            while (true) {
+                val next = synchronized(pendingWork) {
+                    if (pendingWork.isEmpty()) null else pendingWork.removeFirst()
+                } ?: break
+                next.run()
+            }
+        }
+
+        val datasetA = (1L..1_501L).map { idx ->
+            TransactionEntity(
+                id = idx,
+                dateEpochDay = decEpoch,
+                description = if (idx == 1L) "Alpha Coffee" else "Item $idx",
+                amountPaise = 10_000L,
+                categoryId = 1L,
+                accountId = 1L,
+                type = TransactionType.EXPENSE,
+            )
+        }
+        var txState by mutableStateOf(datasetA)
+        var readError by mutableStateOf<String?>(null)
+        var retryCount = 0
+
+        compose.setContent {
+            TestSpendingHost(
+                txList = txState,
+                initialPeriod = SpendingPeriodFilter.AllDates,
+                todayOverride = decToday,
+                computationDispatcher = manualDispatcher,
+                dataReadErrorMessage = readError,
+                onRetryRead = {
+                    retryCount += 1
+                    readError = null
+                },
+            )
+        }
+
+        // Initial 1,501-row load shows loading skeleton until off-main work finishes (no fake zero or empty state)
+        compose.onNodeWithText("No Matching Transactions").assertDoesNotExist()
+        compose.runOnIdle { drainAllWork() }
+        compose.waitForIdle()
+        scrollSpendingToTag("SpendingTxCard_1")
+        compose.onNodeWithTag("SpendingTxCard_1").assertIsDisplayed()
+
+        // Change query to B while worker is paused -> stale notice shown, stale row disabled
+        scrollSpendingToTag("SpendingSearchInput")
+        compose.onNodeWithTag("SpendingSearchInput").performTextReplacement("NoSuchMerchantXYZ")
+        compose.waitForIdle()
+        compose.onNodeWithTag("SpendingAsyncUpdatingIndicator").assertIsDisplayed()
+        compose.onNodeWithTag("SpendingUpdatingSummaryNotice").assertIsDisplayed()
+        scrollSpendingToTag("SpendingTxCard_1")
+        compose.onNodeWithTag("SpendingTxCard_1").assertIsNotEnabled()
+
+        // A -> B -> A revert before B finishes, then drain -> Alpha Coffee clickable again
+        scrollSpendingToTag("SpendingSearchInput")
+        compose.onNodeWithTag("SpendingSearchInput").performTextReplacement("")
+        compose.runOnIdle { drainAllWork() }
+        compose.waitForIdle()
+        scrollSpendingToTag("SpendingTxCard_1")
+        compose.onNodeWithTag("SpendingTxCard_1").performClick()
+        compose.onNodeWithContentDescription("Close details").performClick()
+
+        // Read error displays sanitized message and triggers retry callback
+        compose.runOnIdle { readError = "Unable to refresh transactions. Showing last loaded items — tap Retry to try again." }
+        compose.waitForIdle()
+        scrollSpendingToTag("SpendingReadRetryButton")
+        compose.onNodeWithTag("SpendingReadRetryButton").performClick()
+        compose.waitForIdle()
+        assertEquals(1, retryCount)
+    }
+
+    @Test
+    fun a5_filterSheet_retainsOpenSheetAndInvalidDraftAcrossStateRestoration() {
+        val restorationTester = StateRestorationTester(compose)
+        restorationTester.setContent {
+            TestSpendingHost(initialPeriod = SpendingPeriodFilter.AllDates)
+        }
+        compose.onNodeWithTag("SpendingFiltersButton").performClick()
+        compose.onNodeWithTag("FilterMinAmountInput").performScrollTo().performTextInput("900")
+        compose.onNodeWithTag("FilterMaxAmountInput").performScrollTo().performTextInput("100")
+        compose.waitForIdle()
+        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true).assertIsDisplayed()
+
+        restorationTester.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        // Sheet remains open with invalid crossed-bounds draft preserved and not silently wiped on sync
+        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("SpendingFiltersApply").assertIsNotEnabled()
     }
 }

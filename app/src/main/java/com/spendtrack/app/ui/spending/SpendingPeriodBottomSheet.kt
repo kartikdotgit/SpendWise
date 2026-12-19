@@ -48,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -119,6 +120,7 @@ internal fun SpendingPeriodBottomSheet(
     hasActiveSecondaryOrSearchFilters: Boolean,
     amountsHidden: Boolean,
     today: LocalDate = LocalDate.now(),
+    isUpdating: Boolean = false,
     onSelectPeriod: (SpendingPeriodFilter) -> Unit,
     onOpenCustomRange: () -> Unit,
     onDismiss: () -> Unit,
@@ -143,6 +145,7 @@ internal fun SpendingPeriodBottomSheet(
             hasActiveSecondaryOrSearchFilters = hasActiveSecondaryOrSearchFilters,
             amountsHidden = amountsHidden,
             today = today,
+            isUpdating = isUpdating,
             onSelectPeriod = onSelectPeriod,
             onOpenCustomRange = onOpenCustomRange,
             onDismiss = onDismiss,
@@ -159,6 +162,7 @@ internal fun SpendingPeriodSheetContent(
     hasActiveSecondaryOrSearchFilters: Boolean,
     amountsHidden: Boolean,
     today: LocalDate = LocalDate.now(),
+    isUpdating: Boolean = false,
     onSelectPeriod: (SpendingPeriodFilter) -> Unit,
     onOpenCustomRange: () -> Unit,
     onDismiss: () -> Unit,
@@ -252,6 +256,15 @@ internal fun SpendingPeriodSheetContent(
             ) {
                 Icon(Icons.Default.Close, contentDescription = "Close period selector")
             }
+        }
+
+        if (isUpdating) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .testTag("SpendingPeriodUpdatingIndicator"),
+            )
         }
 
         // Zone A — Horizontal Snap Deck

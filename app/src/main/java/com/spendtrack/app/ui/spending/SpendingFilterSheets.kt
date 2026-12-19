@@ -353,12 +353,14 @@ private class AmountRangeDraftState(
     initialMinText: String = initialRange.minimumPaise?.let(::formatPaiseInput).orEmpty(),
     initialMaxText: String = initialRange.maximumPaise?.let(::formatPaiseInput).orEmpty(),
     initialHasTypedCustomBounds: Boolean = false,
+    initialLastExternalRange: TransactionAmountRange = initialRange,
 ) {
     var draftAmountRange by mutableStateOf(initialRange)
     var draftSliderBounds by mutableStateOf(spendingAmountRangeToSliderBounds(initialRange))
     var minText by mutableStateOf(initialMinText)
     var maxText by mutableStateOf(initialMaxText)
     var hasTypedCustomBounds by mutableStateOf(initialHasTypedCustomBounds)
+    var lastExternalRange by mutableStateOf(initialLastExternalRange)
     var rangeValidation by mutableStateOf(validateCustomAmountRange(initialMinText, initialMaxText))
     var isDraggingSlider by mutableStateOf(false)
         private set
@@ -381,6 +383,8 @@ private class AmountRangeDraftState(
     }
 
     fun syncExternal(externalRange: TransactionAmountRange) {
+        if (externalRange == lastExternalRange) return
+        lastExternalRange = externalRange
         draftAmountRange = externalRange
         draftSliderBounds = spendingAmountRangeToSliderBounds(externalRange)
         dragBaseRange = null
@@ -405,6 +409,7 @@ private class AmountRangeDraftState(
         dragEndMoved = false
         isDraggingSlider = false
         val r = preset.range
+        lastExternalRange = r
         draftAmountRange = r
         draftSliderBounds = spendingAmountRangeToSliderBounds(r)
         minText = r.minimumPaise?.let(::formatPaiseInput).orEmpty()
@@ -447,6 +452,7 @@ private class AmountRangeDraftState(
         isDraggingSlider = false
         val nextMin = pending.minimumPaise?.let(::formatSliderPaiseText).orEmpty()
         val nextMax = pending.maximumPaise?.let(::formatSliderPaiseText).orEmpty()
+        lastExternalRange = pending
         if (minText != nextMin) minText = nextMin
         if (maxText != nextMax) maxText = nextMax
         rangeValidation = AmountRangeValidationResult(isValid = true, range = pending)
@@ -462,6 +468,7 @@ private class AmountRangeDraftState(
         val validation = validateCustomAmountRange(newMin, newMax)
         rangeValidation = validation
         return if (validation.isValid) {
+            lastExternalRange = validation.range
             draftAmountRange = validation.range
             draftSliderBounds = spendingAmountRangeToSliderBounds(validation.range)
             validation.range
@@ -478,6 +485,7 @@ private class AmountRangeDraftState(
         minText = ""
         maxText = ""
         hasTypedCustomBounds = false
+        lastExternalRange = TransactionAmountRange()
         draftAmountRange = TransactionAmountRange()
         draftSliderBounds = 0f..1f
         rangeValidation = validateCustomAmountRange("", "")
@@ -492,16 +500,21 @@ private class AmountRangeDraftState(
                     state.minText,
                     state.maxText,
                     state.hasTypedCustomBounds.toString(),
+                    state.lastExternalRange.minimumPaise?.toString().orEmpty(),
+                    state.lastExternalRange.maximumPaise?.toString().orEmpty(),
                 )
             },
             restore = { saved ->
                 val minP = saved.getOrNull(0)?.toLongOrNull()
                 val maxP = saved.getOrNull(1)?.toLongOrNull()
+                val extMin = saved.getOrNull(5)?.toLongOrNull()
+                val extMax = saved.getOrNull(6)?.toLongOrNull()
                 AmountRangeDraftState(
                     initialRange = TransactionAmountRange(minP, maxP),
                     initialMinText = saved.getOrNull(2).orEmpty(),
                     initialMaxText = saved.getOrNull(3).orEmpty(),
                     initialHasTypedCustomBounds = saved.getOrNull(4)?.toBooleanStrictOrNull() ?: false,
+                    initialLastExternalRange = TransactionAmountRange(extMin, extMax),
                 )
             },
         )

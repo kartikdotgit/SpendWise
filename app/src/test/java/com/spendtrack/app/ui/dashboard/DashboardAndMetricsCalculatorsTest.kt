@@ -16,12 +16,18 @@ import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.domain.PersonalLedgerCalculator
 import com.spendtrack.app.testutil.TestFixtures
+import com.spendtrack.app.ui.ReadHealthState
+import com.spendtrack.app.ui.ResilientReadStream
 import com.spendtrack.app.ui.computeDailySpendingSeries
 import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -991,5 +997,163 @@ class DashboardAndMetricsCalculatorsTest {
         assertTrue(ready.savingsNeedsReview)
         assertTrue(ready.spendingTrendUnavailable)
         assertTrue(ready.dailySpendingSeries.isUnavailable)
+    }
+
+    @Test
+    fun a5_resilientReadStream_sanitizesErrors_coalescesRetries_andRecovers() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var attempt = 0
+        val streamScope = kotlinx.coroutines.CoroutineScope(dispatcher + kotlinx.coroutines.SupervisorJob())
+        val stream = ResilientReadStream(
+            label = "transactions",
+            initialValue = null as List<TransactionEntity>?,
+            scope = streamScope,
+        ) {
+            attempt += 1
+            flow {
+                when (attempt) {
+                    1 -> throw IllegalStateException("SECRET_DB_AMOUNT_99999")
+                    2 -> {
+                        emit(listOf(TestFixtures.tx(id = 1L, amountPaise = 500L)))
+                        throw IllegalStateException("SECRET_REFRESH_FAIL")
+                    }
+                    else -> emit(listOf(TestFixtures.tx(id = 2L, amountPaise = 700L)))
+                }
+            }
+        }
+        val collectJob = launch(dispatcher) { stream.state.collect {} }
+        testScheduler.advanceUntilIdle()
+
+        // Cold failure: error is generic/sanitized, no data fabricated, health == ERROR
+        assertEquals(ReadHealthState.ERROR, stream.currentHealth())
+        val coldError = stream.errorMessage.value
+        assertNotNull(coldError)
+        assertFalse(coldError!!.contains("SECRET"))
+        assertNull(stream.state.value)
+
+        // First retry transitions to resubscription; duplicate retry while pending is coalesced
+        assertTrue(stream.retry())
+        assertFalse(stream.retry())
+        dispatcher.scheduler.advanceUntilIdle()
+
+        // Attempt 2 emitted data then failed -> preserves last data, generic refresh error
+        assertEquals(listOf(1L), stream.state.value?.map { it.id })
+        assertEquals(ReadHealthState.ERROR, stream.currentHealth())
+        val lateError = stream.errorMessage.value
+        assertNotNull(lateError)
+        assertTrue(lateError!!.contains("refresh", ignoreCase = true))
+        assertFalse(lateError.contains("SECRET"))
+
+        // Second retry recovers cleanly to READY
+        assertTrue(stream.retry())
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(ReadHealthState.READY, stream.currentHealth())
+        assertNull(stream.errorMessage.value)
+        assertEquals(listOf(2L), stream.state.value?.map { it.id })
+        assertFalse(stream.retry())
+        collectJob.cancel()
+        streamScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
+    @Test
+    fun a5_dashboardViewModel_handlesErrorRetry_andVerifiesSnapshotCoherence() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mainOverridden = true
+        val today = LocalDate.of(2026, 12, 18)
+        var failNext = true
+        val accounts = listOf(TestFixtures.account(id = 1L, name = "HDFC", balancePaise = 10_000L))
+        val txDec = listOf(TestFixtures.tx(id = 1L, accountId = 1L, amountPaise = 500L, dateEpochDay = today.toEpochDay()))
+        val fds = emptyList<FixedDepositEntity>()
+        val loans = emptyList<LoanEntity>()
+        val owed = emptyList<OwedEntity>()
+        val allocs = emptyList<SettlementAllocationEntity>()
+
+        val vm = DashboardViewModel(
+            dataSource = object : DashboardDataSource {
+                override val accounts: Flow<List<AccountEntity>> = flow {
+                    if (failNext) throw RuntimeException("RAW_SQL_LEAK_₹12345")
+                    emit(accounts)
+                }
+                override val categories: Flow<List<CategoryEntity>> = MutableStateFlow(emptyList())
+                override val transactions: Flow<List<TransactionEntity>> = MutableStateFlow(txDec)
+                override val budgets: Flow<List<BudgetEntity>> = MutableStateFlow(emptyList())
+                override val fixedDeposits: Flow<List<FixedDepositEntity>> = MutableStateFlow(fds)
+                override val loans: Flow<List<LoanEntity>> = MutableStateFlow(loans)
+                override val owed: Flow<List<OwedEntity>> = MutableStateFlow(owed)
+                override val settlementAllocations: Flow<List<SettlementAllocationEntity>> = MutableStateFlow(allocs)
+                override val pendingDraftCount: Flow<Int> = MutableStateFlow(0)
+            },
+            initialMonth = YearMonth.of(2026, 12),
+            todayProvider = { today },
+            computationDispatcher = dispatcher,
+        )
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val errState = vm.uiState.value as DashboardUiState.Error
+        assertFalse(errState.message.contains("RAW_SQL_LEAK"))
+        assertFalse(errState.message.contains("12345"))
+
+        failNext = false
+        assertTrue(vm.retry())
+        assertFalse(vm.retry())
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val ready = vm.uiState.value as DashboardUiState.Ready
+        assertTrue(
+            ready.matchesSnapshots(
+                targetMonth = YearMonth.of(2026, 12),
+                accountsSnapshot = accounts,
+                transactionsSnapshot = txDec,
+                fixedDepositsSnapshot = fds,
+                loansSnapshot = loans,
+                owedSnapshot = owed,
+                allocationsSnapshot = allocs,
+            ),
+        )
+        assertFalse(
+            ready.matchesSnapshots(
+                targetMonth = YearMonth.of(2026, 11),
+                accountsSnapshot = accounts,
+                transactionsSnapshot = txDec,
+                fixedDepositsSnapshot = fds,
+                loansSnapshot = loans,
+                owedSnapshot = owed,
+                allocationsSnapshot = allocs,
+            ),
+        )
+        assertFalse(
+            ready.matchesSnapshots(
+                targetMonth = YearMonth.of(2026, 12),
+                accountsSnapshot = accounts,
+                transactionsSnapshot = txDec + TestFixtures.tx(id = 2L, accountId = 1L, amountPaise = 200L, dateEpochDay = today.toEpochDay()),
+                fixedDepositsSnapshot = fds,
+                loansSnapshot = loans,
+                owedSnapshot = owed,
+                allocationsSnapshot = allocs,
+            ),
+        )
+    }
+
+    @Test
+    fun a5_resilientReadStream_propagatesCancellationException() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val streamScope = kotlinx.coroutines.CoroutineScope(dispatcher + kotlinx.coroutines.SupervisorJob())
+        var sourceInvoked = false
+        val stream = ResilientReadStream<List<TransactionEntity>?>(
+            label = "transactions",
+            initialValue = null,
+            scope = streamScope,
+        ) {
+            sourceInvoked = true
+            flow { throw CancellationException("cancelled") }
+        }
+        val collectJob = launch(dispatcher) { stream.state.collect {} }
+        testScheduler.advanceUntilIdle()
+        assertTrue(sourceInvoked)
+        assertNull(stream.errorMessage.value)
+        assertEquals(ReadHealthState.LOADING, stream.currentHealth())
+        collectJob.cancel()
+        streamScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 }

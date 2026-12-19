@@ -5,6 +5,15 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.4] - 2026-12-19
+
+> Queue A batch A5 (`F08`, `F09`, `F14` coherent generation state, bounded read-failure retry, hydration-safe overlays, draft restoration, and hidden/outgoing layer isolation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Keyed Spending async derivations and period options to an O(1) generation token with lightweight off-main placeholders (`computingSpendingPresentation`) and cancellation checks across `buildSpendingWalletEffects`, category filtering, sorting, date grouping, and period aggregation; disabled stale row/donut interactions and suppressed stale monetary totals while recalculating (`F08`).
+- Added `ResilientReadStream` with generic sanitized error copy and coalesced idempotent retry across `FinanceViewModel` streams and `DashboardViewModel` (`DashboardUiState.Error`), wired retry UI on Dashboard, Spending, and secondary overlays, and guarded `EDIT_TRANSACTION`, `EDIT_ACCOUNT`, `EDIT_LOAN`, and `PERSON_LEDGER_DETAIL` against premature dismissal during hydration or read errors (`F09`).
+- Preserved open Spending filter/period/custom-range sheets and uncommitted invalid amount-range drafts across recreation (`rememberSaveable` + `lastExternalRange`), isolated hidden, locked, and outgoing animated layers from pointer/focus/semantics input with focus clearing on foreground transitions, and required coherent matching source snapshots in `Overlay.NET_WORTH_BREAKDOWN` without `orEmpty()` partial mixing (`F14`).
+
 ## [3.1.0-dev.3] - 2026-12-19
 
 > Queue A batch A4 (`F02`, `F03`, `F04` displayed calculation reconciliation, allocation wallet-effect provenance, and checked-arithmetic overflow safety) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

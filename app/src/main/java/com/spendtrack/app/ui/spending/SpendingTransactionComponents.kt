@@ -493,6 +493,7 @@ internal fun ConnectedTransactionCard(
     modifier: Modifier = Modifier,
     linkedOwedEntries: List<OwedEntity> = emptyList(),
     walletEffect: WalletEffect? = null,
+    enabled: Boolean = true,
 ) {
     val haptics = rememberSpendTrackHaptics()
     val colors = MaterialTheme.colorScheme
@@ -588,9 +589,13 @@ internal fun ConnectedTransactionCard(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
+            .then(
+                if (enabled) Modifier.pressScale(interactionSource, targetScale = SpendTrackMotion.ScaleRow)
+                else Modifier
+            )
             .clip(shape)
             .clickable(
+                enabled = enabled,
                 role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,

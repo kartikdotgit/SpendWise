@@ -535,6 +535,83 @@ class SpendingPerformanceAndParityTest {
         assertTrue(minBoundaryPres.summaryTotalsUnavailable)
         assertTrue(minBoundaryPres.donutUnavailable)
     }
+
+    @Test
+    fun a5_cancellationAndPlaceholder_coverWalletEffectsGroupingAndPeriodOptions() {
+        val filter = SpendingFilterState(kindMode = SpendingKindMode.ALL, period = SpendingPeriodFilter.AllDates)
+        val placeholder = computingSpendingPresentation(filter, today = today, locale = Locale.ROOT)
+        assertTrue(placeholder.isComputing)
+        assertTrue(placeholder.finalTransactions.isEmpty())
+        assertTrue(placeholder.walletEffects.isEmpty())
+
+        val largeTxs = (1L..600L).map { idx ->
+            TestFixtures.tx(id = idx, dateEpochDay = todayEpoch - (idx % 10L), amountPaise = 100L * idx, categoryId = 1L, accountId = 1L, type = TransactionType.EXPENSE)
+        }
+        val largeAllocs = (1L..600L).map { idx ->
+            com.spendtrack.app.data.local.SettlementAllocationEntity(
+                id = idx,
+                settlementTransactionId = idx,
+                owedId = idx,
+                personName = "Ava",
+                appliedPaise = 100L,
+                direction = com.spendtrack.app.data.local.OwedDirection.OWED_TO_ME,
+                dateEpochDay = todayEpoch,
+                affectedAccountBalance = idx % 2L == 0L,
+            )
+        }
+
+        // Cancel inside buildSpendingWalletEffects allocation scan
+        val allocChecks = AtomicInteger(0)
+        var walletCancelled = false
+        try {
+            buildSpendingWalletEffects(largeTxs, largeAllocs, emptyList()) { allocChecks.incrementAndGet() < 2 }
+        } catch (_: CancellationException) {
+            walletCancelled = true
+        }
+        assertTrue(walletCancelled)
+
+        // Cancel inside deriveSpendingPresentationCancellable after primary scan (during grouping/sorting)
+        val deriveChecks = AtomicInteger(0)
+        var deriveCancelled = false
+        try {
+            deriveSpendingPresentationCancellable(
+                filterState = filter,
+                transactions = largeTxs,
+                categories = categories,
+                accounts = accounts,
+                today = today,
+                locale = Locale.ROOT,
+                walletEffects = emptyMap(),
+                isActive = { deriveChecks.incrementAndGet() < 5 },
+            )
+        } catch (_: CancellationException) {
+            deriveCancelled = true
+        }
+        assertTrue(deriveCancelled)
+
+        // Cancel inside buildSpendingPeriodOptionsCancellable
+        val periodActive = AtomicBoolean(true)
+        val periodChecks = AtomicInteger(0)
+        var periodCancelled = false
+        try {
+            buildSpendingPeriodOptionsCancellable(
+                filterState = filter,
+                transactions = largeTxs,
+                categories = categories,
+                accounts = accounts,
+                today = today,
+                locale = Locale.ROOT,
+                walletEffects = emptyMap(),
+                isActive = {
+                    if (periodChecks.incrementAndGet() >= 2) periodActive.set(false)
+                    periodActive.get()
+                },
+            )
+        } catch (_: CancellationException) {
+            periodCancelled = true
+        }
+        assertTrue(periodCancelled)
+    }
 }
 
 private typealias TransactionEntityAlias = com.spendtrack.app.data.local.TransactionEntity

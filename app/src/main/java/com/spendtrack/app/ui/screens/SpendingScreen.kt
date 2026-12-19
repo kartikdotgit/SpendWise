@@ -58,6 +58,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -103,9 +104,11 @@ import com.spendtrack.app.ui.notifications.PendingDraftsBanner
 import com.spendtrack.app.ui.resolveLinkedSettlementPersonByTxId
 import com.spendtrack.app.ui.spending.ConnectedTransactionCard
 import com.spendtrack.app.ui.spending.CustomDateRangeDialog
+import com.spendtrack.app.ui.spending.PeriodOptionSummary
 import com.spendtrack.app.ui.spending.SpendingActiveChip
 import com.spendtrack.app.ui.spending.SpendingActiveFilterChipsRow
 import com.spendtrack.app.ui.spending.SpendingDateGroupHeader
+import com.spendtrack.app.ui.spending.SpendingDerivedPresentation
 import com.spendtrack.app.ui.spending.SpendingFilterState
 import com.spendtrack.app.ui.spending.SpendingFiltersBottomSheet
 import com.spendtrack.app.ui.spending.SpendingKindMode
@@ -119,9 +122,12 @@ import com.spendtrack.app.ui.spending.TransactionDeleteConfirmationDialog
 import com.spendtrack.app.ui.spending.TransactionKindFilter
 import com.spendtrack.app.ui.spending.TransactionViewerBottomSheet
 import com.spendtrack.app.ui.spending.buildSpendingPeriodOptions
+import com.spendtrack.app.ui.spending.buildSpendingPeriodOptionsCancellable
+import com.spendtrack.app.ui.spending.computingSpendingPresentation
 import com.spendtrack.app.ui.spending.connectedCardPosition
 import com.spendtrack.app.ui.spending.deriveSpendingPresentation
 import com.spendtrack.app.ui.spending.deriveSpendingPresentationCancellable
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -172,8 +178,10 @@ internal fun Spending(
     onIncludeRoundOffsChange: ((Boolean) -> Unit)? = null,
     isLoading: Boolean = false,
     dataReadErrorMessage: String? = null,
+    onRetryRead: (() -> Unit)? = null,
     amountsHiddenOverride: Boolean? = null,
     todayOverride: LocalDate? = null,
+    computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     val context = LocalContext.current
     val observedHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
@@ -182,18 +190,24 @@ internal fun Spending(
     val haptics = rememberSpendTrackHaptics()
     val coroutineScope = rememberCoroutineScope()
     val reducedMotion = rememberReducedMotionEnabled()
-    var showPeriodSheet by remember { mutableStateOf(false) }
-    var showFiltersSheet by remember { mutableStateOf(false) }
-    var showCustomDateRangeDialog by remember { mutableStateOf(false) }
+    var showPeriodSheet by rememberSaveable { mutableStateOf(false) }
+    var showFiltersSheet by rememberSaveable { mutableStateOf(false) }
+    var showCustomDateRangeDialog by rememberSaveable { mutableStateOf(false) }
     var viewingTxId by rememberSaveable { mutableStateOf<Long?>(null) }
     var confirmingDeleteTx by remember { mutableStateOf<Triple<TransactionEntity, String?, SettlementDeletePolicy>?>(null) }
 
     val viewingTx = remember(viewingTxId, transactions) {
         viewingTxId?.let { id -> transactions.firstOrNull { it.id == id } }
     }
-    LaunchedEffect(viewingTxId, viewingTx, isLoading) {
-        if (!isLoading && viewingTxId != null && viewingTx == null) {
+    LaunchedEffect(viewingTxId, viewingTx, isLoading, dataReadErrorMessage) {
+        if (!isLoading && dataReadErrorMessage == null && viewingTxId != null && viewingTx == null) {
             viewingTxId = null
+        }
+    }
+    LaunchedEffect(transactions, isLoading, dataReadErrorMessage) {
+        val pendingDelId = confirmingDeleteTx?.first?.id ?: return@LaunchedEffect
+        if (!isLoading && dataReadErrorMessage == null && transactions.none { it.id == pendingDelId }) {
+            confirmingDeleteTx = null
         }
     }
 
@@ -317,9 +331,9 @@ internal fun Spending(
     }
     val linkedSettlementByTxId by produceState(
         initialValue = emptyMap<Long, String>(),
-        owed, settlementAllocations, transactions, people
+        owed, settlementAllocations, transactions, people, computationDispatcher
     ) {
-        value = withContext(Dispatchers.Default) {
+        value = withContext(computationDispatcher) {
             resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions, people)
         }
     }
@@ -347,9 +361,11 @@ internal fun Spending(
             amountsHidden = amountsHidden,
         )
     }
-    val derivedResultState = if (transactions.size <= 1_500) {
+    val generationToken = remember(derivationKey) { Any() }
+    val isLargeDataset = transactions.size > 1_500
+    val derivedResultState: Pair<Any?, SpendingDerivedPresentation> = if (!isLargeDataset) {
         remember(derivationKey) {
-            derivationKey to deriveSpendingPresentation(
+            generationToken to deriveSpendingPresentation(
                 filterState = unifiedState,
                 transactions = transactions,
                 categories = categories,
@@ -362,26 +378,21 @@ internal fun Spending(
             )
         }
     } else {
-        val largeInitial = remember {
-            derivationKey to deriveSpendingPresentation(
-                filterState = unifiedState,
-                transactions = transactions,
-                categories = categories,
-                accounts = accounts,
-                isLoading = isLoading,
-                today = today,
-                amountsHidden = amountsHidden,
-                settlementAllocations = settlementAllocations,
-                owed = owed,
+        // Seed off-main computation with a lightweight placeholder that retains no dataset reference.
+        val seedPlaceholder = remember(unifiedState, today) {
+            Pair<Any?, SpendingDerivedPresentation>(
+                null,
+                computingSpendingPresentation(unifiedState, today = today),
             )
         }
         val asyncDerived by produceState(
-            initialValue = largeInitial,
-            derivationKey,
+            initialValue = seedPlaceholder,
+            generationToken,
+            computationDispatcher,
         ) {
-            if (value.first != derivationKey) {
-                value = withContext(Dispatchers.Default) {
-                    derivationKey to deriveSpendingPresentationCancellable(
+            if (value.first !== generationToken) {
+                value = withContext(computationDispatcher) {
+                    generationToken to deriveSpendingPresentationCancellable(
                         filterState = unifiedState,
                         transactions = transactions,
                         categories = categories,
@@ -398,11 +409,16 @@ internal fun Spending(
         }
         asyncDerived
     }
+    val isPresentationCurrent = derivedResultState.first === generationToken
+    val isInitialLargeComputing = isLargeDataset && derivedResultState.first == null
+    val isStaleAsyncUpdating = isLargeDataset && !isInitialLargeComputing && !isPresentationCurrent
     val presentation = derivedResultState.second
 
-    LaunchedEffect(derivedResultState, derivationKey, categoryFilter, isLoading) {
-        if (derivedResultState.first == derivationKey &&
+    LaunchedEffect(isPresentationCurrent, isInitialLargeComputing, generationToken, categoryFilter, isLoading, dataReadErrorMessage) {
+        if (isPresentationCurrent &&
+            !isInitialLargeComputing &&
             !isLoading &&
+            dataReadErrorMessage == null &&
             categoryFilter != null &&
             presentation.resolvedCategoryId == null
         ) {
@@ -410,53 +426,67 @@ internal fun Spending(
         }
     }
 
-    val periodOptions = if (!showPeriodSheet) {
-        emptyList()
-    } else if (transactions.size <= 1_500) {
-        remember(unifiedState, transactions, categories, accounts, today, settlementAllocations, owed, presentation.walletEffects) {
-            buildSpendingPeriodOptions(
+    val periodOptionsResult: Pair<Any?, List<PeriodOptionSummary>> = if (!showPeriodSheet) {
+        Pair(null, emptyList())
+    } else if (!isLargeDataset) {
+        remember(generationToken, presentation.walletEffects) {
+            generationToken to buildSpendingPeriodOptions(
                 filterState = unifiedState,
                 transactions = transactions,
                 categories = categories,
                 accounts = accounts,
                 today = today,
+                settlementAllocations = settlementAllocations,
+                owed = owed,
                 walletEffects = presentation.walletEffects,
             )
         }
     } else {
         val asyncPeriodOptions by produceState(
-            initialValue = emptyList(),
+            initialValue = Pair<Any?, List<PeriodOptionSummary>>(null, emptyList()),
             showPeriodSheet,
-            unifiedState,
-            transactions,
-            categories,
-            accounts,
-            today,
-            settlementAllocations,
-            owed,
-            presentation.walletEffects,
+            generationToken,
+            isPresentationCurrent,
+            computationDispatcher,
         ) {
             if (!showPeriodSheet) {
-                value = emptyList()
+                value = null to emptyList()
             } else {
-                value = withContext(Dispatchers.Default) {
-                    buildSpendingPeriodOptions(
+                val readyEffects = if (isPresentationCurrent) presentation.walletEffects else null
+                value = withContext(computationDispatcher) {
+                    generationToken to buildSpendingPeriodOptionsCancellable(
                         filterState = unifiedState,
                         transactions = transactions,
                         categories = categories,
                         accounts = accounts,
                         today = today,
-                        walletEffects = presentation.walletEffects,
+                        settlementAllocations = settlementAllocations,
+                        owed = owed,
+                        walletEffects = readyEffects,
+                        isActive = { isActive },
                     )
                 }
             }
         }
         asyncPeriodOptions
     }
+    val isPeriodOptionsCurrent = periodOptionsResult.first === generationToken
+    val periodOptions = if (isPeriodOptionsCurrent) periodOptionsResult.second else emptyList()
 
     val visible = presentation.finalTransactions
     val hasActiveChipsStrip = presentation.activeChips.isNotEmpty()
-    LaunchedEffect(focusedTransactionId, presentation.dateGroups, pendingDraftCount, hasActiveChipsStrip) {
+    LaunchedEffect(
+        focusedTransactionId,
+        presentation.dateGroups,
+        pendingDraftCount,
+        hasActiveChipsStrip,
+        isPresentationCurrent,
+        isInitialLargeComputing,
+        dataReadErrorMessage,
+    ) {
+        if (!isPresentationCurrent || isInitialLargeComputing || dataReadErrorMessage != null) {
+            return@LaunchedEffect
+        }
         val targetId = focusedTransactionId ?: return@LaunchedEffect
         val prefixCount = 3 +
             (if (pendingDraftCount > 0) 1 else 0) +
@@ -492,6 +522,7 @@ internal fun Spending(
             hasActiveSecondaryOrSearchFilters = unifiedState.activeSecondaryFilterCount > 0 || query.isNotBlank(),
             amountsHidden = amountsHidden,
             today = today,
+            isUpdating = !isPeriodOptionsCurrent,
             onSelectPeriod = { applyPeriodFilter(it) },
             onOpenCustomRange = { showCustomDateRangeDialog = true },
             onDismiss = { showPeriodSheet = false },
@@ -502,9 +533,9 @@ internal fun Spending(
         SpendingFiltersBottomSheet(
             filterState = unifiedState,
             accounts = accounts,
-            accountMatchCounts = presentation.accountMatchCounts,
-            matchingTransactionCount = presentation.summaryCount,
-            expenseScopeCount = presentation.expenseScopeCount,
+            accountMatchCounts = if (isPresentationCurrent) presentation.accountMatchCounts else emptyMap(),
+            matchingTransactionCount = if (isPresentationCurrent) presentation.summaryCount else 0,
+            expenseScopeCount = if (isPresentationCurrent) presentation.expenseScopeCount else 0,
             hasRoundOffs = presentation.hasRoundOffs,
             amountsHidden = amountsHidden,
             onSelectKindMode = { applyKindMode(it) },
@@ -543,17 +574,21 @@ internal fun Spending(
             amountsHidden = amountsHidden,
             walletEffect = presentation.walletEffects[detailTx.id],
             onEdit = { txToEdit ->
-                viewingTxId = null
-                onEdit(txToEdit)
+                if (isPresentationCurrent && dataReadErrorMessage == null && transactions.any { it.id == txToEdit.id }) {
+                    viewingTxId = null
+                    onEdit(txToEdit)
+                }
             },
             onRequestDelete = { txToDelete ->
-                val linkedPersonName = linkedSettlementByTxId[txToDelete.id]
-                val policy = SettlementRoundOffPolicy.resolveDeletePolicy(
-                    txToDelete,
-                    transactions,
-                    linkedPersonName,
-                )
-                confirmingDeleteTx = Triple(txToDelete, linkedPersonName, policy)
+                if (isPresentationCurrent && dataReadErrorMessage == null && transactions.any { it.id == txToDelete.id }) {
+                    val linkedPersonName = linkedSettlementByTxId[txToDelete.id]
+                    val policy = SettlementRoundOffPolicy.resolveDeletePolicy(
+                        txToDelete,
+                        transactions,
+                        linkedPersonName,
+                    )
+                    confirmingDeleteTx = Triple(txToDelete, linkedPersonName, policy)
+                }
             },
             onDismiss = { viewingTxId = null },
         )
@@ -707,69 +742,115 @@ internal fun Spending(
                 )
             }
         }
-        item(key = "spending_category_breakdown", contentType = "spending_category_breakdown") {
-            SpendingAnalyticsCard(
-                transactions = transactions,
-                categories = categories,
-                showModeSwitcher = false,
-                showPeriodSelector = false,
-                amountsHidden = amountsHidden,
-                modifier = Modifier.padding(bottom = 12.dp),
-                externalDonutConfig = ExternalCategoryDonutConfig(
-                    headerTitle = presentation.donutHeaderTitle,
-                    scopeLabel = presentation.donutHeaderTitle,
-                    compactScopeLabel = presentation.donutCompactLabel,
-                    splitSide = unifiedState.activeChartSide,
-                    onSplitSideChange = { side ->
-                        val nextMode = if (side == CategorySplitSide.INCOME) {
-                            SpendingKindMode.INCOME
-                        } else {
-                            SpendingKindMode.EXPENSE
-                        }
-                        applyKindMode(nextMode)
-                    },
-                    splits = presentation.donutSplits,
-                    totalAmountPaise = presentation.donutTotalPaise,
-                    selectedCategoryId = presentation.resolvedCategoryId,
-                    onToggleCategory = { catId ->
-                        onCategoryFilterChange(if (presentation.resolvedCategoryId == catId) null else catId)
-                    },
-                    onSelectCategory = { catId ->
-                        onCategoryFilterChange(catId)
-                    },
-                    onClearCategory = {
-                        if (presentation.resolvedCategoryId != null) {
-                            onCategoryFilterChange(null)
-                        }
-                    },
-                    canStepBackward = activePeriod.canStepBackward,
-                    canStepForward = activePeriod.canStepForward,
-                    onStepBackward = { applyPeriodFilter(activePeriod.step(-1)) },
-                    onStepForward = { applyPeriodFilter(activePeriod.step(+1)) },
-                    onHeaderTitleClick = { showPeriodSheet = true },
-                    selectedPeriodPreset = activePeriod.selectedPresetChip,
-                    onSelectPeriodPreset = { preset ->
-                        applyPeriodFilter(SpendingPeriodFilter.ChartBucket(preset, offset = 0))
-                    },
-                    hasRoundOffs = presentation.hasRoundOffs,
-                    includeRoundOffs = activeIncludeRoundOffs,
-                    onIncludeRoundOffsChange = { applyIncludeRoundOffs(it) },
-                    showHeaderSubtitle = false,
-                    totalUnavailable = presentation.donutUnavailable,
-                ),
-            )
+        if (!isLoading && !isInitialLargeComputing && !isStaleAsyncUpdating && dataReadErrorMessage == null) {
+            item(key = "spending_category_breakdown", contentType = "spending_category_breakdown") {
+                SpendingAnalyticsCard(
+                    transactions = transactions,
+                    categories = categories,
+                    showModeSwitcher = false,
+                    showPeriodSelector = false,
+                    amountsHidden = amountsHidden,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                    externalDonutConfig = ExternalCategoryDonutConfig(
+                        headerTitle = presentation.donutHeaderTitle,
+                        scopeLabel = presentation.donutHeaderTitle,
+                        compactScopeLabel = presentation.donutCompactLabel,
+                        splitSide = unifiedState.activeChartSide,
+                        onSplitSideChange = { side ->
+                            val nextMode = if (side == CategorySplitSide.INCOME) {
+                                SpendingKindMode.INCOME
+                            } else {
+                                SpendingKindMode.EXPENSE
+                            }
+                            applyKindMode(nextMode)
+                        },
+                        splits = presentation.donutSplits,
+                        totalAmountPaise = presentation.donutTotalPaise,
+                        selectedCategoryId = presentation.resolvedCategoryId,
+                        onToggleCategory = { catId ->
+                            if (isPresentationCurrent) {
+                                onCategoryFilterChange(if (presentation.resolvedCategoryId == catId) null else catId)
+                            }
+                        },
+                        onSelectCategory = { catId ->
+                            if (isPresentationCurrent) {
+                                onCategoryFilterChange(catId)
+                            }
+                        },
+                        onClearCategory = {
+                            if (isPresentationCurrent && presentation.resolvedCategoryId != null) {
+                                onCategoryFilterChange(null)
+                            }
+                        },
+                        canStepBackward = activePeriod.canStepBackward,
+                        canStepForward = activePeriod.canStepForward,
+                        onStepBackward = { applyPeriodFilter(activePeriod.step(-1)) },
+                        onStepForward = { applyPeriodFilter(activePeriod.step(+1)) },
+                        onHeaderTitleClick = { showPeriodSheet = true },
+                        selectedPeriodPreset = activePeriod.selectedPresetChip,
+                        onSelectPeriodPreset = { preset ->
+                            applyPeriodFilter(SpendingPeriodFilter.ChartBucket(preset, offset = 0))
+                        },
+                        hasRoundOffs = presentation.hasRoundOffs,
+                        includeRoundOffs = activeIncludeRoundOffs,
+                        onIncludeRoundOffsChange = { applyIncludeRoundOffs(it) },
+                        showHeaderSubtitle = false,
+                        totalUnavailable = presentation.donutUnavailable,
+                    ),
+                )
+            }
         }
-        if (isLoading && dataReadErrorMessage == null) {
+        if (isStaleAsyncUpdating) {
+            item(key = "spending_updating_indicator", contentType = "spending_updating") {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("SpendingAsyncUpdatingIndicator"),
+                )
+            }
+        }
+        if ((isLoading || isInitialLargeComputing) && dataReadErrorMessage == null) {
             item(key = "spending_loading_skeleton", contentType = "spending_loading") {
                 SpendingLoadingSkeleton()
             }
         } else if (dataReadErrorMessage != null) {
             item(key = "spending_read_error_state", contentType = "spending_error") {
-                ExpressiveEmptyStateCard(
-                    title = "Unable to Load Transactions",
-                    message = dataReadErrorMessage,
-                    icon = Icons.Outlined.AccountBalanceWallet,
-                    accentColor = MaterialTheme.colorScheme.error,
+                Column(
+                    modifier = Modifier.testTag("SpendingReadErrorState"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ExpressiveEmptyStateCard(
+                        title = "Unable to Load Transactions",
+                        message = dataReadErrorMessage,
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        accentColor = MaterialTheme.colorScheme.error,
+                    )
+                    if (onRetryRead != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                onRetryRead()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("SpendingReadRetryButton"),
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        } else if (isStaleAsyncUpdating) {
+            item(key = "spending_stale_summary_notice", contentType = "spending_updating_notice") {
+                Text(
+                    text = "Updating results…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .testTag("SpendingUpdatingSummaryNotice"),
                 )
             }
         } else if (visible.isEmpty()) {
@@ -911,7 +992,12 @@ internal fun Spending(
                         linkedSettlementPersonName = linkedPersonName,
                         amountsHidden = amountsHidden,
                         isHighlighted = t.id == focusedTransactionId,
-                        onClick = { viewingTxId = t.id },
+                        enabled = isPresentationCurrent,
+                        onClick = {
+                            if (isPresentationCurrent) {
+                                viewingTxId = t.id
+                            }
+                        },
                         modifier = Modifier.padding(
                             bottom = if (txIdx < group.transactions.lastIndex) 3.dp else 0.dp,
                         ),

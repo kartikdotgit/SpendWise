@@ -7,7 +7,6 @@ import com.spendtrack.app.data.local.SettlementAllocationEntity
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.local.WalletEffect
-import com.spendtrack.app.data.local.allocationEffectsByTransaction
 import com.spendtrack.app.data.local.walletEffect
 import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.checkedAbsOrNull
@@ -604,30 +603,80 @@ internal data class SpendingDerivedPresentation(
     val walletEffects: Map<Long, WalletEffect> = emptyMap(),
     val summaryTotalsUnavailable: Boolean = false,
     val donutUnavailable: Boolean = false,
+    val isComputing: Boolean = false,
+)
+
+internal fun computingSpendingPresentation(
+    filterState: SpendingFilterState,
+    today: LocalDate = LocalDate.now(),
+    locale: Locale = Locale.getDefault(),
+): SpendingDerivedPresentation = SpendingDerivedPresentation(
+    filterState = filterState,
+    resolvedCategoryId = filterState.selectedCategoryId,
+    donutSplits = emptyList(),
+    donutTotalPaise = 0L,
+    donutHeaderTitle = filterState.period.headerTitle(today, locale),
+    donutCompactLabel = filterState.period.compactPillLabel(today, locale),
+    sharedFilteredTransactions = emptyList(),
+    finalTransactions = emptyList(),
+    dateGroups = emptyList(),
+    summaryCount = 0,
+    summaryNetPaise = 0L,
+    summaryTransferPaise = 0L,
+    summaryIsTransferOnly = false,
+    summaryHasExcludedTransactions = false,
+    accountMatchCounts = emptyMap(),
+    expenseScopeCount = 0,
+    hasRoundOffs = false,
+    activeChips = emptyList(),
+    showClearAllChip = false,
+    walletEffects = emptyMap(),
+    isComputing = true,
 )
 
 internal fun buildSpendingWalletEffects(
     transactions: List<TransactionEntity>,
     settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
     owed: List<OwedEntity> = emptyList(),
+    isActive: (() -> Boolean)? = null,
 ): Map<Long, WalletEffect> {
+    if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
     if (transactions.isEmpty()) return emptyMap()
     val allocEffects = if (settlementAllocations.isEmpty()) {
         emptyMap()
     } else {
-        settlementAllocations.allocationEffectsByTransaction()
+        HashMap<Long, WalletEffect>(settlementAllocations.size).apply {
+            for (idx in settlementAllocations.indices) {
+                if (isActive != null && (idx and 255) == 0 && !isActive()) {
+                    throw CancellationException("Spending derivation superseded")
+                }
+                val row = settlementAllocations[idx]
+                if (row.deletedAt != null) continue
+                val effect = if (row.affectedAccountBalance) WalletEffect.CASH else WalletEffect.NON_CASH
+                val prev = this[row.settlementTransactionId]
+                this[row.settlementTransactionId] = if (prev == null || prev == effect) effect else WalletEffect.AMBIGUOUS
+            }
+        }
     }
     val linkedTxIds = if (owed.isEmpty()) emptySet() else HashSet<Long>(owed.size)
     val carrySourceTxIds = if (owed.isEmpty()) emptySet() else HashSet<Long>(owed.size)
     if (owed.isNotEmpty()) {
-        for (row in owed) {
+        for (idx in owed.indices) {
+            if (isActive != null && (idx and 255) == 0 && !isActive()) {
+                throw CancellationException("Spending derivation superseded")
+            }
+            val row = owed[idx]
             if (row.deletedAt != null) continue
             row.linkedTransactionId?.let { (linkedTxIds as HashSet<Long>).add(it) }
             row.sourceTransactionId?.let { (carrySourceTxIds as HashSet<Long>).add(it) }
         }
     }
     return buildMap(transactions.size) {
-        for (tx in transactions) {
+        for (idx in transactions.indices) {
+            if (isActive != null && (idx and 255) == 0 && !isActive()) {
+                throw CancellationException("Spending derivation superseded")
+            }
+            val tx = transactions[idx]
             val legacyLinked = tx.id in linkedTxIds || (!tx.isShared && tx.id in carrySourceTxIds)
             put(tx.id, tx.walletEffect(allocEffects[tx.id], legacyLinked = legacyLinked))
         }
@@ -771,7 +820,7 @@ internal fun deriveSpendingPresentationCancellable(
     today = today,
     locale = locale,
     amountsHidden = amountsHidden,
-    resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(transactions, settlementAllocations, owed),
+    resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(transactions, settlementAllocations, owed, isActive = isActive),
     isActive = isActive,
 )
 
@@ -916,17 +965,30 @@ private fun deriveSpendingPresentationImpl(
     val unorderedOrFiltered = if (resolvedCategoryId == null) {
         sharedFiltered
     } else {
-        sharedFiltered.filter { tx ->
-            tx.type != TransactionType.TRANSFER &&
-                resolveEffectiveCategoryIdForChart(tx, categoryMap) == resolvedCategoryId
+        ArrayList<TransactionEntity>(sharedFiltered.size / 4 + 8).apply {
+            for (idx in sharedFiltered.indices) {
+                if (isActive != null && (idx and 255) == 0 && !isActive()) {
+                    throw CancellationException("Spending derivation superseded")
+                }
+                val tx = sharedFiltered[idx]
+                if (tx.type != TransactionType.TRANSFER &&
+                    resolveEffectiveCategoryIdForChart(tx, categoryMap) == resolvedCategoryId
+                ) {
+                    add(tx)
+                }
+            }
         }
     }
+
+    if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
 
     val finalTransactions = if (isSharedSortedDesc) {
         unorderedOrFiltered
     } else {
         unorderedOrFiltered.sortedWith(DESC_TX_COMPARATOR)
     }
+
+    if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
 
     val dateGroups = ArrayList<SpendingDateGroup>()
     var summaryNet = 0L
@@ -985,7 +1047,11 @@ private fun deriveSpendingPresentationImpl(
             ),
         )
     }
-    for (tx in finalTransactions) {
+    for (idx in finalTransactions.indices) {
+        if (isActive != null && (idx and 255) == 0 && !isActive()) {
+            throw CancellationException("Spending derivation superseded")
+        }
+        val tx = finalTransactions[idx]
         if (currentEpoch != null && tx.dateEpochDay != currentEpoch) {
             flushBucket(currentEpoch, bucket)
             bucket = ArrayList()
@@ -996,6 +1062,7 @@ private fun deriveSpendingPresentationImpl(
     if (currentEpoch != null && bucket.isNotEmpty()) {
         flushBucket(currentEpoch, bucket)
     }
+    if (isActive != null && !isActive()) throw CancellationException("Spending derivation superseded")
 
     val chips = buildList {
         if (resolvedCategoryId != null) {
@@ -1238,8 +1305,62 @@ internal fun buildSpendingPeriodOptions(
     settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
     owed: List<OwedEntity> = emptyList(),
     walletEffects: Map<Long, WalletEffect>? = null,
+): List<PeriodOptionSummary> = buildSpendingPeriodOptionsImpl(
+    filterState = filterState,
+    transactions = transactions,
+    categories = categories,
+    accounts = accounts,
+    today = today,
+    locale = locale,
+    settlementAllocations = settlementAllocations,
+    owed = owed,
+    walletEffects = walletEffects,
+    isActive = null,
+)
+
+internal fun buildSpendingPeriodOptionsCancellable(
+    filterState: SpendingFilterState,
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    today: LocalDate = LocalDate.now(),
+    locale: Locale = Locale.getDefault(),
+    settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
+    owed: List<OwedEntity> = emptyList(),
+    walletEffects: Map<Long, WalletEffect>? = null,
+    isActive: () -> Boolean,
+): List<PeriodOptionSummary> = buildSpendingPeriodOptionsImpl(
+    filterState = filterState,
+    transactions = transactions,
+    categories = categories,
+    accounts = accounts,
+    today = today,
+    locale = locale,
+    settlementAllocations = settlementAllocations,
+    owed = owed,
+    walletEffects = walletEffects,
+    isActive = isActive,
+)
+
+private fun buildSpendingPeriodOptionsImpl(
+    filterState: SpendingFilterState,
+    transactions: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    accounts: List<AccountEntity>,
+    today: LocalDate,
+    locale: Locale,
+    settlementAllocations: List<SettlementAllocationEntity>,
+    owed: List<OwedEntity>,
+    walletEffects: Map<Long, WalletEffect>?,
+    isActive: (() -> Boolean)?,
 ): List<PeriodOptionSummary> {
-    val resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(transactions, settlementAllocations, owed)
+    if (isActive != null && !isActive()) throw CancellationException("Spending period options superseded")
+    val resolvedWalletEffects = walletEffects ?: buildSpendingWalletEffects(
+        transactions = transactions,
+        settlementAllocations = settlementAllocations,
+        owed = owed,
+        isActive = isActive,
+    )
     val categoryMap = categories.associateBy { it.id }
     val accountMap = accounts.associateBy { it.id }
     val trimmedQuery = filterState.query.trim()
@@ -1315,7 +1436,11 @@ internal fun buildSpendingPeriodOptions(
     var batchYmTotal = 0L
     var batchYmOverflow = false
 
-    for (tx in transactions) {
+    for (index in transactions.indices) {
+        if (isActive != null && (index and 255) == 0 && !isActive()) {
+            throw CancellationException("Spending period options superseded")
+        }
+        val tx = transactions[index]
         val day = tx.dateEpochDay
         var txHistYmKey = Long.MIN_VALUE
         if (day < currentMonthStartEpoch && day in VALID_EPOCH_DAYS) {
@@ -1455,6 +1580,7 @@ internal fun buildSpendingPeriodOptions(
     if (batchYmCount > 0) {
         monthAccumTable.add(batchYmKey, batchYmCount, batchYmTotal, batchYmOverflow)
     }
+    if (isActive != null && !isActive()) throw CancellationException("Spending period options superseded")
 
     // Sort topHistYms[0 until topHistSize] descending via insertion sort.
     for (i in 1 until topHistSize) {

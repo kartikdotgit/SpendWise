@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -335,14 +337,19 @@ internal fun Dashboard(
     onPayCard: (PendingBill) -> Unit,
     onSettings: () -> Unit,
     onOpenDrafts: () -> Unit = {},
-    onModalVisibilityChange: (Boolean) -> Unit = {}
+    onModalVisibilityChange: (Boolean) -> Unit = {},
+    onRetryRead: (() -> Unit)? = null,
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     val context = LocalContext.current
     val amountsHidden by UserProfilePreferences.observeAmountsHidden(context).collectAsStateWithLifecycle()
-    val isReady = uiState is DashboardUiState.Ready
+    val targetMode = when (uiState) {
+        DashboardUiState.Loading -> 0
+        is DashboardUiState.Error -> 1
+        is DashboardUiState.Ready -> 2
+    }
     Crossfade(
-        targetState = isReady,
+        targetState = targetMode,
         animationSpec = if (reducedMotion) {
             snap()
         } else {
@@ -353,31 +360,62 @@ internal fun Dashboard(
         },
         label = "DashboardHydrationCrossfade",
         modifier = Modifier.fillMaxSize()
-    ) { ready ->
-        if (!ready) {
-            DashboardSkeleton(
-                bottomContentPadding = bottomContentPadding,
-                amountsHidden = amountsHidden,
-                onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
-                onSettings = onSettings,
-                reducedMotion = reducedMotion
-            )
-        } else {
-            val readyState = uiState as? DashboardUiState.Ready ?: return@Crossfade
-            DashboardContent(
-                state = readyState,
-                bottomContentPadding = bottomContentPadding,
-                listState = listState,
-                amountsHidden = amountsHidden,
-                onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
-                onMonthSelected = onMonthSelected,
-                onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
-                onPayCard = onPayCard,
-                onSettings = onSettings,
-                onOpenDrafts = onOpenDrafts,
-                onModalVisibilityChange = onModalVisibilityChange,
-                reducedMotion = reducedMotion
-            )
+    ) { mode ->
+        when (mode) {
+            0 -> {
+                DashboardSkeleton(
+                    bottomContentPadding = bottomContentPadding,
+                    amountsHidden = amountsHidden,
+                    onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
+                    onSettings = onSettings,
+                    reducedMotion = reducedMotion
+                )
+            }
+            1 -> {
+                val errState = uiState as? DashboardUiState.Error ?: return@Crossfade
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 24.dp)
+                        .testTag("DashboardReadErrorState"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExpressiveEmptyStateCard(
+                        title = "Unable to Load Dashboard",
+                        message = errState.message,
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        accentColor = MaterialTheme.colorScheme.error,
+                    )
+                    if (onRetryRead != null) {
+                        FilledTonalButton(
+                            onClick = onRetryRead,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("DashboardReadRetryButton"),
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+            else -> {
+                val readyState = uiState as? DashboardUiState.Ready ?: return@Crossfade
+                DashboardContent(
+                    state = readyState,
+                    bottomContentPadding = bottomContentPadding,
+                    listState = listState,
+                    amountsHidden = amountsHidden,
+                    onToggleAmountsHidden = { UserProfilePreferences.setAmountsHidden(context, !amountsHidden) },
+                    onMonthSelected = onMonthSelected,
+                    onOpenNetWorthBreakdown = onOpenNetWorthBreakdown,
+                    onPayCard = onPayCard,
+                    onSettings = onSettings,
+                    onOpenDrafts = onOpenDrafts,
+                    onModalVisibilityChange = onModalVisibilityChange,
+                    reducedMotion = reducedMotion
+                )
+            }
         }
     }
 }

@@ -44,12 +44,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -96,33 +96,154 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             notifyWidgets()
         }
 
-    private val _transactionsReadError = MutableStateFlow<String?>(null)
-    val transactionsReadError = _transactionsReadError.asStateFlow()
+    private val accountsStream = ResilientReadStream(
+        label = "accounts",
+        initialValue = null as List<AccountEntity>?,
+        scope = viewModelScope,
+    ) { repository.accounts }
 
-    val accounts = repository.accounts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val categories = repository.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val transactions = repository.transactions
-        .onEach { _transactionsReadError.value = null }
+    private val categoriesStream = ResilientReadStream(
+        label = "categories",
+        initialValue = null as List<CategoryEntity>?,
+        scope = viewModelScope,
+    ) { repository.categories }
+
+    private val transactionsStream = ResilientReadStream(
+        label = "transactions",
+        initialValue = null as List<TransactionEntity>?,
+        scope = viewModelScope,
+    ) { repository.transactions }
+
+    private val loansStream = ResilientReadStream(
+        label = "loans",
+        initialValue = null as List<LoanEntity>?,
+        scope = viewModelScope,
+    ) { repository.loans }
+
+    private val owedStream = ResilientReadStream(
+        label = "ledger obligations",
+        initialValue = null as List<OwedEntity>?,
+        scope = viewModelScope,
+    ) { repository.owed }
+
+    private val settlementAllocationsStream = ResilientReadStream(
+        label = "settlement allocations",
+        initialValue = null as List<com.spendtrack.app.data.local.SettlementAllocationEntity>?,
+        scope = viewModelScope,
+    ) { repository.settlementAllocations }
+
+    private val budgetsStream = ResilientReadStream(
+        label = "budgets",
+        initialValue = emptyList<BudgetEntity>(),
+        scope = viewModelScope,
+    ) { repository.budgets }
+
+    private val fixedDepositsStream = ResilientReadStream(
+        label = "fixed deposits",
+        initialValue = null as List<FixedDepositEntity>?,
+        scope = viewModelScope,
+    ) { repository.fixedDeposits }
+
+    private val recurringStream = ResilientReadStream(
+        label = "recurring schedules",
+        initialValue = emptyList<RecurringTransactionEntity>(),
+        scope = viewModelScope,
+    ) { repository.recurringTransactions }
+
+    private val peopleStream = ResilientReadStream(
+        label = "people",
+        initialValue = null as List<com.spendtrack.app.data.local.PersonEntity>?,
+        scope = viewModelScope,
+    ) { repository.people }
+
+    private val activePeopleStream = ResilientReadStream(
+        label = "active people",
+        initialValue = emptyList<com.spendtrack.app.data.local.PersonEntity>(),
+        scope = viewModelScope,
+    ) { repository.activePeople }
+
+    private val pendingDraftsStream = ResilientReadStream(
+        label = "transaction drafts",
+        initialValue = null as List<PendingTransactionEntity>?,
+        scope = viewModelScope,
+    ) { draftRepository.pendingDrafts }
+
+    val accounts = accountsStream.state
+    val accountsReadError = accountsStream.errorMessage
+    val categoriesSnapshot = categoriesStream.state
+    val categoriesReadError = categoriesStream.errorMessage
+    val categories = categoriesSnapshot.map { it.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val transactions = transactionsStream.state
+    val transactionsReadError = transactionsStream.errorMessage
+    val loans = loansStream.state
+    val loansReadError = loansStream.errorMessage
+    val owed = owedStream.state
+    val settlementAllocations = settlementAllocationsStream.state
+    val budgets = budgetsStream.state
+    val fixedDepositsSnapshot = fixedDepositsStream.state
+    val fixedDepositsReadError = fixedDepositsStream.errorMessage
+    val fixedDeposits = fixedDepositsSnapshot.map { it.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recurringTransactions = recurringStream.state
+    val peopleSnapshot = peopleStream.state
+    val people = peopleSnapshot.map { it.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val activePeople = activePeopleStream.state
+    val ledgerReadError: StateFlow<String?> = combine(
+        owedStream.errorMessage,
+        settlementAllocationsStream.errorMessage,
+        peopleStream.errorMessage,
+    ) { owedErr, allocErr, peopleErr -> owedErr ?: allocErr ?: peopleErr }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val pendingDraftsState = pendingDraftsStream.state
+    val draftsReadError = pendingDraftsStream.errorMessage
+    val pendingDrafts = pendingDraftsState.map { it.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val pendingDraftCount = draftRepository.pendingCount
         .catch { err ->
-            _transactionsReadError.value = err.localizedMessage ?: "Unable to read transactions"
+            if (err is CancellationException) throw err
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val loans = repository.loans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val owed = repository.owed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val settlementAllocations = repository.settlementAllocations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val budgets = repository.budgets.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val fixedDeposits = repository.fixedDeposits.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val recurringTransactions = repository.recurringTransactions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val people = repository.people.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val activePeople = repository.activePeople.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val pendingDraftsState = draftRepository.pendingDrafts
-        .map<List<PendingTransactionEntity>, List<PendingTransactionEntity>?> { it }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val pendingDrafts = draftRepository.pendingDrafts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val pendingDraftCount = draftRepository.pendingCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-    val mutedSenderRules = draftRepository.mutedRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val merchantRules = draftRepository.merchantRules.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val recentListenerEvents = draftRepository.recentListenerEvents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val mutedSenderRules = draftRepository.mutedRules
+        .catch { err ->
+            if (err is CancellationException) throw err
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val merchantRules = draftRepository.merchantRules
+        .catch { err ->
+            if (err is CancellationException) throw err
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentListenerEvents = draftRepository.recentListenerEvents
+        .catch { err ->
+            if (err is CancellationException) throw err
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun retryTransactionsRead(): Boolean = transactionsStream.retry()
+
+    fun retryAllReads(): Boolean {
+        var retried = false
+        listOf(
+            accountsStream,
+            categoriesStream,
+            transactionsStream,
+            loansStream,
+            owedStream,
+            settlementAllocationsStream,
+            budgetsStream,
+            fixedDepositsStream,
+            recurringStream,
+            peopleStream,
+            activePeopleStream,
+            pendingDraftsStream,
+        ).forEach { stream ->
+            if (stream.retry()) retried = true
+        }
+        return retried
+    }
 
     init {
         viewModelScope.launch {

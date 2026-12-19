@@ -504,22 +504,37 @@ fun SpendTrackApp(
             selectDefaultAccount(null)
         }
     }
+    val categoriesSnapshot by viewModel.categoriesSnapshot.collectAsStateWithLifecycle()
+    val categoriesReadError by viewModel.categoriesReadError.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val accountsReadError by viewModel.accountsReadError.collectAsStateWithLifecycle()
     val transactionsSnapshot by viewModel.transactions.collectAsStateWithLifecycle()
     val transactionsReadError by viewModel.transactionsReadError.collectAsStateWithLifecycle()
     val transactions = transactionsSnapshot.orEmpty()
-    val isSpendingLoading = transactionsSnapshot == null && transactionsReadError == null
     val loansSnapshot by viewModel.loans.collectAsStateWithLifecycle()
+    val loansReadError by viewModel.loansReadError.collectAsStateWithLifecycle()
     val loans = loansSnapshot.orEmpty()
     val owedSnapshot by viewModel.owed.collectAsStateWithLifecycle()
     val owed = owedSnapshot.orEmpty()
     val settlementAllocationsSnapshot by viewModel.settlementAllocations.collectAsStateWithLifecycle()
     val settlementAllocations = settlementAllocationsSnapshot.orEmpty()
+    val ledgerReadError by viewModel.ledgerReadError.collectAsStateWithLifecycle()
     val budgets by viewModel.budgets.collectAsStateWithLifecycle()
+    val fixedDepositsSnapshot by viewModel.fixedDepositsSnapshot.collectAsStateWithLifecycle()
+    val fixedDepositsReadError by viewModel.fixedDepositsReadError.collectAsStateWithLifecycle()
     val fixedDeposits by viewModel.fixedDeposits.collectAsStateWithLifecycle()
     val recurringTransactions by viewModel.recurringTransactions.collectAsStateWithLifecycle()
     val people by viewModel.people.collectAsStateWithLifecycle()
     val activePeople by viewModel.activePeople.collectAsStateWithLifecycle()
+    val draftsReadError by viewModel.draftsReadError.collectAsStateWithLifecycle()
+    val spendingReadError = transactionsReadError ?: accountsReadError ?: categoriesReadError ?: ledgerReadError
+    val isSpendingLoading = spendingReadError == null && (
+        transactionsSnapshot == null ||
+            accountsSnapshot == null ||
+            categoriesSnapshot == null ||
+            owedSnapshot == null ||
+            settlementAllocationsSnapshot == null
+        )
     val pendingDraftCount by viewModel.pendingDraftCount.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -582,13 +597,16 @@ fun SpendTrackApp(
     SpendTrackTheme(darkTheme = darkTheme, trueBlack = trueBlack) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box(
-                Modifier.fillMaxSize().layout { measurable, constraints ->
-                    val content = measurable.measure(constraints)
-                    layout(content.width, content.height) {
-                        // Keep form state composed while removing the locked content from layout.
-                        if (!isAppLocked) content.placeRelative(0, 0)
+                Modifier
+                    .fillMaxSize()
+                    .isolateHiddenLayer(isAppLocked)
+                    .layout { measurable, constraints ->
+                        val content = measurable.measure(constraints)
+                        layout(content.width, content.height) {
+                            // Keep form state composed while removing the locked content from layout.
+                            if (!isAppLocked) content.placeRelative(0, 0)
+                        }
                     }
-                }
             ) {
             val activeOwedParticipants = remember(activePeople) { activePeople.map { it.name } }
             val effectiveOverlay = if (overlay == Overlay.LOAN_OWED_CHOOSER) Overlay.NONE else overlay
@@ -598,10 +616,15 @@ fun SpendTrackApp(
                 !isCurrentRoutePinnedTab -> ForegroundDestination.Route(route)
                 else -> ForegroundDestination.None
             }
+            LaunchedEffect(foregroundTarget) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
             val foregroundTransition = updateTransition(targetState = foregroundTarget, label = "ForegroundTransitionState")
             val isForegroundActive = foregroundTarget != ForegroundDestination.None
+            val isForegroundTransitionSettling = foregroundTransition.currentState != foregroundTransition.targetState
             val isBaseCoveredBySettledForeground =
-                isForegroundActive && foregroundTransition.currentState == foregroundTransition.targetState
+                isForegroundActive && !isForegroundTransitionSettling
             var pagerBeyondViewportCount by remember { mutableIntStateOf(0) }
             LaunchedEffect(isForegroundActive, activeNavDestinations) {
                 if (!isForegroundActive) {
@@ -647,24 +670,7 @@ fun SpendTrackApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (isForegroundActive) {
-                            Modifier
-                                .clearAndSetSemantics { }
-                                .focusProperties { canFocus = false }
-                                .pointerInput(Unit) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            awaitPointerEvent(PointerEventPass.Initial)
-                                                .changes
-                                                .forEach { it.consume() }
-                                        }
-                                    }
-                                }
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .isolateHiddenLayer(isForegroundActive || isForegroundTransitionSettling || isAppLocked)
                     .layout { measurable, constraints ->
                         val content = measurable.measure(constraints)
                         layout(content.width, content.height) {
@@ -711,7 +717,8 @@ fun SpendTrackApp(
                                 onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
                                 onModalVisibilityChange = { spendingModalOpen = it },
                                 isLoading = isSpendingLoading,
-                                dataReadErrorMessage = transactionsReadError,
+                                dataReadErrorMessage = spendingReadError,
+                                onRetryRead = { viewModel.retryAllReads() },
                             )
                         }
 
@@ -746,7 +753,8 @@ fun SpendTrackApp(
                                     },
                                     onSettings = { openSettingsFromRoute(TopLevelDestination.Home.route) },
                                     onOpenDrafts = { overlay = Overlay.TRANSACTION_DRAFTS },
-                                    onModalVisibilityChange = { dashboardModalOpen = it }
+                                    onModalVisibilityChange = { dashboardModalOpen = it },
+                                    onRetryRead = { dashboardViewModel.retry() },
                                 )
                                 TopLevelDestination.Spending.route -> spendingContent(tabBottomContentPadding)
                                 TopLevelDestination.LoansOwed.route -> LoansOwed(
@@ -857,10 +865,13 @@ fun SpendTrackApp(
                     baseTransform.using(SizeTransform(clip = false) { _, _ -> snap() })
                 },
             ) { foreground ->
+                val isLayerHidden = foreground != foregroundTransition.targetState || isAppLocked
                 when (foreground) {
                     ForegroundDestination.None -> Spacer(Modifier.size(0.dp))
                     is ForegroundDestination.Route -> Surface(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .isolateHiddenLayer(isLayerHidden),
                         color = MaterialTheme.colorScheme.background,
                     ) {
                         val topBarInsets = ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top)
@@ -963,7 +974,9 @@ fun SpendTrackApp(
                         }
                     }
                     is ForegroundDestination.ModalOverlay -> Surface(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .isolateHiddenLayer(isLayerHidden),
                         color = MaterialTheme.colorScheme.background,
                     ) {
                         when (foreground.overlay) {
@@ -1051,7 +1064,21 @@ fun SpendTrackApp(
                     }
                     Overlay.EDIT_TRANSACTION -> {
                         val transaction = transactions.find { it.id == editingTransactionId }
-                        if (transaction == null && transactionsSnapshot != null) {
+                        if (transaction == null && transactionsReadError != null) {
+                            OverlayReadStatusScreen(
+                                title = "Edit Transaction",
+                                errorMessage = transactionsReadError,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = { viewModel.retryAllReads() },
+                            )
+                        } else if (transaction == null && transactionsSnapshot == null) {
+                            OverlayReadStatusScreen(
+                                title = "Edit Transaction",
+                                errorMessage = null,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = null,
+                            )
+                        } else if (transaction == null && transactionsSnapshot != null && transactionsReadError == null) {
                             LaunchedEffect(editingTransactionId) {
                                 if (overlay == Overlay.EDIT_TRANSACTION) overlay = Overlay.NONE
                             }
@@ -1181,7 +1208,21 @@ fun SpendTrackApp(
                                 onPreviewBackfillInterest = viewModel::previewMissingDailyInterest,
                                 onApplyBackfillInterest = viewModel::recalculateAndBackfillInterest,
                             )
-                        } else if (accountsSnapshot != null) {
+                        } else if (accountsReadError != null) {
+                            OverlayReadStatusScreen(
+                                title = "Edit Account",
+                                errorMessage = accountsReadError,
+                                onBack = { overlay = accountEditReturnOverlay },
+                                onRetry = { viewModel.retryAllReads() },
+                            )
+                        } else if (accountsSnapshot == null) {
+                            OverlayReadStatusScreen(
+                                title = "Edit Account",
+                                errorMessage = null,
+                                onBack = { overlay = accountEditReturnOverlay },
+                                onRetry = null,
+                            )
+                        } else if (accountsSnapshot != null && accountsReadError == null) {
                             LaunchedEffect(editingAccountId) {
                                 if (overlay == Overlay.EDIT_ACCOUNT) overlay = accountEditReturnOverlay
                             }
@@ -1231,7 +1272,21 @@ fun SpendTrackApp(
                                     overlay = Overlay.NONE
                                 }
                             )
-                        } else if (loansSnapshot != null) {
+                        } else if (loansReadError != null) {
+                            OverlayReadStatusScreen(
+                                title = "Edit Loan",
+                                errorMessage = loansReadError,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = { viewModel.retryAllReads() },
+                            )
+                        } else if (loansSnapshot == null) {
+                            OverlayReadStatusScreen(
+                                title = "Edit Loan",
+                                errorMessage = null,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = null,
+                            )
+                        } else if (loansSnapshot != null && loansReadError == null) {
                             LaunchedEffect(editingLoanId) {
                                 if (overlay == Overlay.EDIT_LOAN) overlay = Overlay.NONE
                             }
@@ -1321,7 +1376,10 @@ fun SpendTrackApp(
                                 people.firstOrNull { it.normalizedName == key }
                             }
                         }
-                        if (personSummary != null) {
+                        val personLedgerError = ledgerReadError ?: transactionsReadError
+                        val isPersonLedgerHydrated =
+                            owedSnapshot != null && settlementAllocationsSnapshot != null && transactionsSnapshot != null
+                        if (personSummary != null && personLedgerError == null) {
                             PersonLedgerDetailScreen(
                                 summary = personSummary,
                                 personId = personEntity?.id,
@@ -1367,7 +1425,21 @@ fun SpendTrackApp(
                                     }
                                 }
                             )
-                        } else if (owedSnapshot != null && settlementAllocationsSnapshot != null) {
+                        } else if (personLedgerError != null) {
+                            OverlayReadStatusScreen(
+                                title = "Ledger Detail",
+                                errorMessage = personLedgerError,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = { viewModel.retryAllReads() },
+                            )
+                        } else if (!isPersonLedgerHydrated) {
+                            OverlayReadStatusScreen(
+                                title = "Ledger Detail",
+                                errorMessage = null,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = null,
+                            )
+                        } else {
                             LaunchedEffect(selectedLedgerPersonKey) {
                                 if (overlay == Overlay.PERSON_LEDGER_DETAIL) overlay = Overlay.NONE
                             }
@@ -1377,62 +1449,125 @@ fun SpendTrackApp(
                         val currentDashboardMonth = remember(dashboardMonthStr) {
                             runCatching { YearMonth.parse(dashboardMonthStr) }.getOrDefault(YearMonth.now())
                         }
-                        val readyBreakdown = (dashboardUiState as? DashboardUiState.Ready)
-                            ?.takeIf { it.selectedMonth == currentDashboardMonth }
+                        val netWorthError = (dashboardUiState as? DashboardUiState.Error)?.message
+                            ?: accountsReadError
+                            ?: transactionsReadError
+                            ?: fixedDepositsReadError
+                            ?: loansReadError
+                            ?: ledgerReadError
+                        val allNetWorthSnapshotsReady =
+                            accountsSnapshot != null &&
+                                transactionsSnapshot != null &&
+                                fixedDepositsSnapshot != null &&
+                                loansSnapshot != null &&
+                                owedSnapshot != null &&
+                                settlementAllocationsSnapshot != null
+                        val coherentReadyBreakdown = (dashboardUiState as? DashboardUiState.Ready)
+                            ?.takeIf { ready ->
+                                allNetWorthSnapshotsReady && ready.matchesSnapshots(
+                                    targetMonth = currentDashboardMonth,
+                                    accountsSnapshot = accounts,
+                                    transactionsSnapshot = transactions,
+                                    fixedDepositsSnapshot = fixedDeposits,
+                                    loansSnapshot = loans,
+                                    owedSnapshot = owed,
+                                    allocationsSnapshot = settlementAllocations,
+                                )
+                            }
                             ?.netWorthBreakdown
-                        val breakdown = readyBreakdown ?: remember(accounts, transactions, fixedDeposits, loans, owed, settlementAllocations, currentDashboardMonth) {
-                            NetWorthCalculator.calculate(
-                                accounts = accounts,
-                                transactions = transactions,
-                                fixedDeposits = fixedDeposits,
-                                loans = loans,
-                                owed = owed,
-                                selectedMonth = currentDashboardMonth,
-                                settlementAllocations = settlementAllocations
+                        when {
+                            netWorthError != null -> OverlayReadStatusScreen(
+                                title = "Net Worth Breakdown",
+                                errorMessage = netWorthError,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = {
+                                    dashboardViewModel.retry()
+                                    viewModel.retryAllReads()
+                                },
+                            )
+                            coherentReadyBreakdown != null -> NetWorthBreakdownScreen(
+                                breakdown = coherentReadyBreakdown,
+                                onBack = { overlay = Overlay.NONE },
+                            )
+                            allNetWorthSnapshotsReady -> {
+                                val breakdown = remember(
+                                    accounts,
+                                    transactions,
+                                    fixedDeposits,
+                                    loans,
+                                    owed,
+                                    settlementAllocations,
+                                    currentDashboardMonth,
+                                ) {
+                                    NetWorthCalculator.calculate(
+                                        accounts = accounts,
+                                        transactions = transactions,
+                                        fixedDeposits = fixedDeposits,
+                                        loans = loans,
+                                        owed = owed,
+                                        selectedMonth = currentDashboardMonth,
+                                        settlementAllocations = settlementAllocations,
+                                    )
+                                }
+                                NetWorthBreakdownScreen(
+                                    breakdown = breakdown,
+                                    onBack = { overlay = Overlay.NONE },
+                                )
+                            }
+                            else -> OverlayReadStatusScreen(
+                                title = "Net Worth Breakdown",
+                                errorMessage = null,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = null,
                             )
                         }
-                        NetWorthBreakdownScreen(
-                            breakdown = breakdown,
-                            onBack = { overlay = Overlay.NONE }
-                        )
                     }
                     Overlay.TRANSACTION_DRAFTS -> {
                         val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
                         val pendingDrafts = pendingDraftsState.orEmpty()
-                        TransactionDraftsScreen(
-                            drafts = pendingDrafts,
-                            accounts = accounts,
-                            categories = categories,
-                            defaultAccountId = defaultAccountId,
-                            people = people,
-                            owed = owed,
-                            onBack = { overlay = Overlay.NONE },
-                            onOpenSettings = {
-                                autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
-                                overlay = Overlay.NOTIFICATION_AUTO_DRAFT
-                            },
-                            onApprove = { draftId, linkPersonId ->
-                                val target = pendingDrafts.find { it.id == draftId }
-                                if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
-                                    editingDraftId = target.id
-                                    editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
+                        if (draftsReadError != null) {
+                            OverlayReadStatusScreen(
+                                title = "Transaction Drafts",
+                                errorMessage = draftsReadError,
+                                onBack = { overlay = Overlay.NONE },
+                                onRetry = { viewModel.retryAllReads() },
+                            )
+                        } else {
+                            TransactionDraftsScreen(
+                                drafts = pendingDrafts,
+                                accounts = accounts,
+                                categories = categories,
+                                defaultAccountId = defaultAccountId,
+                                people = people,
+                                owed = owed,
+                                onBack = { overlay = Overlay.NONE },
+                                onOpenSettings = {
+                                    autoDraftReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                    overlay = Overlay.NOTIFICATION_AUTO_DRAFT
+                                },
+                                onApprove = { draftId, linkPersonId ->
+                                    val target = pendingDrafts.find { it.id == draftId }
+                                    if (target != null && draftRequiresEditorBeforeApproval(target, accounts)) {
+                                        editingDraftId = target.id
+                                        editingDraftLinkPersonId = if (target.type == TransactionType.TRANSFER) null else linkPersonId
+                                        editingDraftHasExplicitLinkChoice = true
+                                        draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
+                                        overlay = Overlay.EDIT_DRAFT
+                                    } else {
+                                        viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
+                                    }
+                                },
+                                onEdit = { draft, linkPersonId ->
+                                    editingDraftId = draft.id
+                                    editingDraftLinkPersonId = linkPersonId
                                     editingDraftHasExplicitLinkChoice = true
                                     draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
                                     overlay = Overlay.EDIT_DRAFT
-                                } else {
-                                    viewModel.approveDraft(draftId, defaultAccountId, linkPersonId)
-                                }
-                            },
-                            onEdit = { draft, linkPersonId ->
-                                editingDraftId = draft.id
-                                editingDraftLinkPersonId = linkPersonId
-                                editingDraftHasExplicitLinkChoice = true
-                                draftEditReturnOverlay = Overlay.TRANSACTION_DRAFTS
-                                overlay = Overlay.EDIT_DRAFT
-                            },
-                            onDismiss = viewModel::dismissDraft,
-                            onIgnoreSimilar = viewModel::ignoreSimilarAlerts
-                        )
+                                },
+                                onDismiss = viewModel::dismissDraft,
+                                onIgnoreSimilar = viewModel::ignoreSimilarAlerts
+                            )
+                        }
                     }
                     Overlay.EDIT_DRAFT -> {
                         val pendingDraftsState by viewModel.pendingDraftsState.collectAsStateWithLifecycle()
@@ -2521,6 +2656,7 @@ private fun SpendingTabRoute(
     onModalVisibilityChange: (Boolean) -> Unit,
     isLoading: Boolean,
     dataReadErrorMessage: String?,
+    onRetryRead: (() -> Unit)? = null,
 ) {
     val rawAccs = filters.accountFiltersRaw.value
     val accountIds = remember(rawAccs) { filters.parsedAccountIds(rawAccs) }
@@ -2591,7 +2727,74 @@ private fun SpendingTabRoute(
         onIncludeRoundOffsChange = { filters.includeRoundOffs.value = it },
         isLoading = isLoading,
         dataReadErrorMessage = dataReadErrorMessage,
+        onRetryRead = onRetryRead,
     )
+}
+
+private fun Modifier.isolateHiddenLayer(hidden: Boolean): Modifier =
+    if (!hidden) {
+        this
+    } else {
+        this
+            .clearAndSetSemantics { }
+            .focusProperties { canFocus = false }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                            .changes
+                            .forEach { it.consume() }
+                    }
+                }
+            }
+    }
+
+@Composable
+private fun OverlayReadStatusScreen(
+    title: String,
+    errorMessage: String?,
+    onBack: () -> Unit,
+    onRetry: (() -> Unit)?,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        ExpressiveScreenHeader(
+            title = title,
+            onBack = onBack,
+        )
+        if (errorMessage != null) {
+            ExpressiveEmptyStateCard(
+                title = "Unable to Load",
+                message = errorMessage,
+                icon = Icons.Outlined.AccountBalanceWallet,
+                accentColor = MaterialTheme.colorScheme.error,
+            )
+            if (onRetry != null) {
+                FilledTonalButton(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text("Retry")
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+        }
+    }
 }
 
 private sealed interface ForegroundDestination {
