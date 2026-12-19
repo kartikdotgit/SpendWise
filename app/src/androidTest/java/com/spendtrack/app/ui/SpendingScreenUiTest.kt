@@ -12,6 +12,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -178,7 +180,12 @@ class SpendingScreenUiTest {
         var kindFilter by remember { mutableStateOf(TransactionKindFilter.EXPENSE) }
         var kindMode by remember { mutableStateOf(SpendingKindMode.EXPENSE) }
         var lastChartSide by remember { mutableStateOf(CategorySplitSide.EXPENSES) }
-        var amountRange by remember { mutableStateOf(TransactionAmountRange()) }
+        var amountRange by rememberSaveable(
+            stateSaver = listSaver<TransactionAmountRange, String>(
+                save = { listOf(it.minimumPaise?.toString().orEmpty(), it.maximumPaise?.toString().orEmpty()) },
+                restore = { TransactionAmountRange(it.getOrNull(0)?.toLongOrNull(), it.getOrNull(1)?.toLongOrNull()) },
+            ),
+        ) { mutableStateOf(TransactionAmountRange()) }
         var dateFilter by remember { mutableStateOf(TransactionDateFilter()) }
         var periodFilter by remember { mutableStateOf(initialPeriod) }
         var includeRoundOffs by remember { mutableStateOf(true) }
@@ -1135,11 +1142,13 @@ class SpendingScreenUiTest {
         compose.onNodeWithTag("SpendingTxCard_901").assertIsDisplayed()
         compose.onNodeWithTag("SpendingTxCard_902").assertDoesNotExist()
 
-        // Viewer shows "Non-cash" metadata while preserving HDFC Savings account name
+        // Viewer shows "Non-cash" metadata while preserving HDFC Bank account name
         compose.onNodeWithTag("SpendingTxCard_901").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("TransactionViewerSheet").assertIsDisplayed()
         compose.onNode(
             hasAnyAncestor(hasTestTag("TransactionViewerSheet")) and
-                hasText("HDFC Savings", substring = true) and
+                hasText("HDFC Bank", substring = true) and
                 hasText("Non-cash", substring = true),
         ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Close details").performClick()
@@ -1255,14 +1264,14 @@ class SpendingScreenUiTest {
             .performScrollTo()
             .performTextInput("100")
         compose.waitForIdle()
-        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true)
+        compose.onNodeWithText("Minimum must not exceed maximum.", substring = true)
             .performScrollTo()
             .assertIsDisplayed()
 
         restorationTester.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
         // Sheet remains open with invalid crossed-bounds draft preserved and not silently wiped on sync
-        compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true)
+        compose.onNodeWithText("Minimum must not exceed maximum.", substring = true)
             .performScrollTo()
             .assertIsDisplayed()
         compose.onNodeWithTag("SpendingFiltersApply").assertIsNotEnabled()
