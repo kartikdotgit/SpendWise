@@ -120,6 +120,20 @@ class RoomRestartTest {
                         ledger.row(5, 4_950, 4_950, OwedDirection.I_OWE)
                     }
                     assertEquals(before, ledger.mark("carry replay $boundary"))
+                    repeat(2) { reopenIndex ->
+                        reopen(before)
+                        if (reversed) {
+                            ledger.money(110_000, 55_050)
+                            ledger.row(5, 4_950, 0, OwedDirection.I_OWE)
+                            assertEquals(4, db.settlementAllocations().getAll().size)
+                        } else {
+                            val prior = db.syncQueries().getTransactionBySyncId(command.syncId)!!
+                            ledger.money(165_050)
+                            ledger.allocations(prior.id, 5L to -4_950L, 11L to -10_000L, 12L to 70_000L)
+                            ledger.row(5, 4_950, 4_950, OwedDirection.I_OWE)
+                        }
+                        report("carry-reopen $boundary #${reopenIndex + 1} ${before.digest()}")
+                    }
                     report("verified $token ${Process.myPid()} ${before.digest()}")
                     return@roomTest
                 }
