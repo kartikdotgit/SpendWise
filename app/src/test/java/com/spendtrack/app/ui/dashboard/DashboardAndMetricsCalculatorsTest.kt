@@ -1321,4 +1321,101 @@ class DashboardAndMetricsCalculatorsTest {
         assertEquals(99, syncFail.state.value)
         scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
+
+    @Test
+    fun f14_dashboardAtomicSnapshot_preventsMixedBankAndHistoryRevisions_andRejectsMismatchedSnapshots() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mainOverridden = true
+        val today = LocalDate.of(2026, 12, 18)
+        val pastMonth = YearMonth.from(today).minusMonths(1)
+        val postCutoffDay = pastMonth.atEndOfMonth().plusDays(1).toEpochDay()
+
+        val baseTx = listOf(TestFixtures.tx(id = 1L, accountId = 1L, amountPaise = 1L, dateEpochDay = postCutoffDay))
+        val debitTx = TestFixtures.tx(id = 2L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 500L, dateEpochDay = postCutoffDay)
+
+        val staggeredAccounts = MutableStateFlow(listOf(TestFixtures.account(id = 1L, balancePaise = 9_999L)))
+        val staggeredTxs = MutableStateFlow(baseTx)
+        val atomicFlow = MutableStateFlow(
+            DashboardAtomicSnapshot(
+                revision = 1L,
+                accounts = listOf(TestFixtures.account(id = 1L, balancePaise = 9_999L)),
+                categories = emptyList(),
+                transactions = baseTx,
+                budgets = emptyList(),
+                fixedDeposits = emptyList(),
+                loans = emptyList(),
+                owed = emptyList(),
+                settlementAllocations = emptyList(),
+                pendingDraftCount = 0,
+                isAtomic = true,
+            ),
+        )
+        val vm = DashboardViewModel(
+            dataSource = object : DashboardDataSource {
+                override val accounts: Flow<List<AccountEntity>> = staggeredAccounts
+                override val categories: Flow<List<CategoryEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+                override val transactions: Flow<List<TransactionEntity>> = staggeredTxs
+                override val budgets: Flow<List<BudgetEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+                override val fixedDeposits: Flow<List<FixedDepositEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+                override val loans: Flow<List<LoanEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+                override val owed: Flow<List<OwedEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+                override val pendingDraftCount: Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+                override val atomicSnapshots: Flow<DashboardAtomicSnapshot> = atomicFlow
+            },
+            initialMonth = pastMonth,
+            todayProvider = { today },
+            computationDispatcher = dispatcher,
+        )
+        testScheduler.runCurrent()
+        val rev1 = vm.uiState.value as DashboardUiState.Ready
+        assertTrue(rev1.isAtomicSnapshot)
+        assertEquals(1L, rev1.snapshotRevision)
+        assertEquals(10_000L, rev1.netWorthBreakdown.netWorthPaise)
+
+        // Staggered bank-only mutation on separate table flows MUST NOT perturb atomic Dashboard state!
+        staggeredAccounts.value = listOf(TestFixtures.account(id = 1L, balancePaise = 9_499L))
+        testScheduler.runCurrent()
+        val stillRev1 = vm.uiState.value as DashboardUiState.Ready
+        assertEquals(1L, stillRev1.snapshotRevision)
+        assertEquals(10_000L, stillRev1.netWorthBreakdown.netWorthPaise)
+
+        // Publishing the committed atomic revision (bank + debit together) transitions cleanly to 10,000.
+        staggeredTxs.value = baseTx + debitTx
+        atomicFlow.value = atomicFlow.value.copy(
+            revision = 2L,
+            accounts = listOf(TestFixtures.account(id = 1L, balancePaise = 9_499L)),
+            transactions = baseTx + debitTx,
+        )
+        testScheduler.runCurrent()
+        val rev2 = vm.uiState.value as DashboardUiState.Ready
+        assertTrue(rev2.isAtomicSnapshot)
+        assertEquals(2L, rev2.snapshotRevision)
+        assertEquals(10_000L, rev2.netWorthBreakdown.netWorthPaise)
+        assertFalse(
+            rev2.matchesSnapshots(
+                targetMonth = pastMonth,
+                accountsSnapshot = rev2.accounts,
+                transactionsSnapshot = rev2.allTransactions,
+                fixedDepositsSnapshot = emptyList(),
+                loansSnapshot = emptyList(),
+                owedSnapshot = emptyList(),
+                allocationsSnapshot = emptyList(),
+                expectedRevision = 1L,
+            ),
+        )
+        // Same-size replacement with changed balance on unchanged ID fails matchesSnapshots
+        assertFalse(
+            rev2.matchesSnapshots(
+                targetMonth = pastMonth,
+                accountsSnapshot = listOf(TestFixtures.account(id = 1L, balancePaise = 9_000L)),
+                transactionsSnapshot = rev2.allTransactions,
+                fixedDepositsSnapshot = emptyList(),
+                loansSnapshot = emptyList(),
+                owedSnapshot = emptyList(),
+                allocationsSnapshot = emptyList(),
+                expectedRevision = 2L,
+            ),
+        )
+    }
 }

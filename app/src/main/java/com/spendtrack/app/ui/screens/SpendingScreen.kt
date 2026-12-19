@@ -205,8 +205,9 @@ internal fun Spending(
         }
     }
     LaunchedEffect(transactions, isLoading, dataReadErrorMessage) {
-        val pendingDelId = confirmingDeleteTx?.first?.id ?: return@LaunchedEffect
-        if (!isLoading && dataReadErrorMessage == null && transactions.none { it.id == pendingDelId }) {
+        val pendingDel = confirmingDeleteTx?.first ?: return@LaunchedEffect
+        val liveMatch = transactions.firstOrNull { it.id == pendingDel.id }
+        if (!isLoading && dataReadErrorMessage == null && liveMatch != pendingDel) {
             confirmingDeleteTx = null
         }
     }
@@ -329,14 +330,18 @@ internal fun Spending(
         owed.filter { it.deletedAt == null && it.sourceTransactionId != null }
             .groupBy { it.sourceTransactionId!! }
     }
-    val linkedSettlementByTxId by produceState(
-        initialValue = emptyMap<Long, String>(),
-        owed, settlementAllocations, transactions, people, computationDispatcher
+    val linkedPersonToken = remember(owed, settlementAllocations, transactions, people) { Any() }
+    val linkedSettlementResult by produceState(
+        initialValue = Pair<Any?, Map<Long, String>>(null, emptyMap()),
+        linkedPersonToken,
+        computationDispatcher,
     ) {
         value = withContext(computationDispatcher) {
-            resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions, people)
+            linkedPersonToken to resolveLinkedSettlementPersonByTxId(owed, settlementAllocations, transactions, people)
         }
     }
+    val isLinkedPeopleCurrent = linkedSettlementResult.first === linkedPersonToken
+    val linkedSettlementByTxId = if (isLinkedPeopleCurrent) linkedSettlementResult.second else emptyMap()
 
     val derivationKey = remember(
         unifiedState,
@@ -577,13 +582,21 @@ internal fun Spending(
             amountsHidden = amountsHidden,
             walletEffect = presentation.walletEffects[detailTx.id],
             onEdit = { txToEdit ->
-                if (isPresentationCurrent && dataReadErrorMessage == null && transactions.any { it.id == txToEdit.id }) {
+                if (isPresentationCurrent &&
+                    isLinkedPeopleCurrent &&
+                    dataReadErrorMessage == null &&
+                    transactions.firstOrNull { it.id == txToEdit.id } == txToEdit
+                ) {
                     viewingTxId = null
                     onEdit(txToEdit)
                 }
             },
             onRequestDelete = { txToDelete ->
-                if (isPresentationCurrent && dataReadErrorMessage == null && transactions.any { it.id == txToDelete.id }) {
+                if (isPresentationCurrent &&
+                    isLinkedPeopleCurrent &&
+                    dataReadErrorMessage == null &&
+                    transactions.firstOrNull { it.id == txToDelete.id } == txToDelete
+                ) {
                     val linkedPersonName = linkedSettlementByTxId[txToDelete.id]
                     val policy = SettlementRoundOffPolicy.resolveDeletePolicy(
                         txToDelete,
@@ -603,7 +616,14 @@ internal fun Spending(
             deletePolicy = deletePolicy,
             amountsHidden = amountsHidden,
             onConfirm = { txId, deleteGroup ->
-                remove(txId, deleteGroup)
+                val liveMatch = transactions.firstOrNull { it.id == txId }
+                if (isPresentationCurrent &&
+                    isLinkedPeopleCurrent &&
+                    dataReadErrorMessage == null &&
+                    liveMatch == tx
+                ) {
+                    remove(txId, deleteGroup)
+                }
                 confirmingDeleteTx = null
                 if (viewingTxId == txId) {
                     viewingTxId = null

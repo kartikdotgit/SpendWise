@@ -45,8 +45,8 @@ android {
         applicationId = "com.spendtrack.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 31
-        versionName = "3.1.0-dev.9"
+        versionCode = 32
+        versionName = "3.1.0-dev.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "SpendWise"
         buildConfigField("String", "DB_NAME", "\"spendtrack.db\"")

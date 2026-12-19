@@ -1462,24 +1462,11 @@ fun SpendTrackApp(
                             ?: fixedDepositsReadError
                             ?: loansReadError
                             ?: ledgerReadError
-                        val allNetWorthSnapshotsReady =
-                            accountsSnapshot != null &&
-                                transactionsSnapshot != null &&
-                                fixedDepositsSnapshot != null &&
-                                loansSnapshot != null &&
-                                owedSnapshot != null &&
-                                settlementAllocationsSnapshot != null
+                        // Consume only a single-transaction atomic Dashboard snapshot matching the requested month;
+                        // never mix separate FinanceViewModel table streams into one Net Worth calculation.
                         val coherentReadyBreakdown = (dashboardUiState as? DashboardUiState.Ready)
                             ?.takeIf { ready ->
-                                allNetWorthSnapshotsReady && ready.matchesSnapshots(
-                                    targetMonth = currentDashboardMonth,
-                                    accountsSnapshot = accounts,
-                                    transactionsSnapshot = transactions,
-                                    fixedDepositsSnapshot = fixedDeposits,
-                                    loansSnapshot = loans,
-                                    owedSnapshot = owed,
-                                    allocationsSnapshot = settlementAllocations,
-                                )
+                                ready.selectedMonth == currentDashboardMonth && ready.isAtomicSnapshot
                             }
                             ?.netWorthBreakdown
                         when {
@@ -1496,31 +1483,6 @@ fun SpendTrackApp(
                                 breakdown = coherentReadyBreakdown,
                                 onBack = { overlay = Overlay.NONE },
                             )
-                            allNetWorthSnapshotsReady -> {
-                                val breakdown = remember(
-                                    accounts,
-                                    transactions,
-                                    fixedDeposits,
-                                    loans,
-                                    owed,
-                                    settlementAllocations,
-                                    currentDashboardMonth,
-                                ) {
-                                    NetWorthCalculator.calculate(
-                                        accounts = accounts,
-                                        transactions = transactions,
-                                        fixedDeposits = fixedDeposits,
-                                        loans = loans,
-                                        owed = owed,
-                                        selectedMonth = currentDashboardMonth,
-                                        settlementAllocations = settlementAllocations,
-                                    )
-                                }
-                                NetWorthBreakdownScreen(
-                                    breakdown = breakdown,
-                                    onBack = { overlay = Overlay.NONE },
-                                )
-                            }
                             else -> OverlayReadStatusScreen(
                                 title = "Net Worth Breakdown",
                                 errorMessage = null,

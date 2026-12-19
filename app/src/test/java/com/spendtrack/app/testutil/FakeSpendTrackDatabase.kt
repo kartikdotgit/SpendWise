@@ -469,6 +469,8 @@ class FakeSpendTrackDatabase(
     // ---------- 4. BudgetDao ----------
     private val _budgets = object : BudgetDao {
         override fun observeAll(): Flow<List<BudgetEntity>> = budgetsFlow
+        override suspend fun getAll(): List<BudgetEntity> =
+            budgetsList.filter { it.deletedAt == null }.sortedByDescending { it.monthKey }
         override suspend fun forMonth(monthKey: String): List<BudgetEntity> =
             budgetsList.filter { it.monthKey == monthKey && it.deletedAt == null }
         override suspend fun latestMonthBefore(monthKey: String): String? =
@@ -508,6 +510,8 @@ class FakeSpendTrackDatabase(
     // ---------- 5. LoanDao ----------
     private val _loans = object : LoanDao {
         override fun observeAll(): Flow<List<LoanEntity>> = loansFlow
+        override suspend fun getAll(): List<LoanEntity> =
+            loansList.filter { it.deletedAt == null }.sortedBy { it.nextDueEpochDay }
         override suspend fun insert(entity: LoanEntity): Long {
             val id = nextId(loansList, loansList.map { it.id }, entity.id)
             check(loansList.none { it.id == id }) { "PRIMARY KEY constraint failed: loans.id ($id)" }
@@ -912,6 +916,8 @@ class FakeSpendTrackDatabase(
         override fun observeAll(): Flow<List<PendingTransactionEntity>> = pendingTransactionsFlow
         override fun observePendingCount(): Flow<Int> =
             pendingTransactionsFlow.map { list -> list.count { it.status == PendingTransactionStatus.PENDING } }
+        override suspend fun getPendingCount(): Int =
+            pendingTransactionsList.count { it.status == PendingTransactionStatus.PENDING }
         override suspend fun getPendingDraftSummary(): PendingDraftSummary? {
             val pending = pendingTransactionsList.filter { it.status == PendingTransactionStatus.PENDING }
             val latest = pending.maxWithOrNull(

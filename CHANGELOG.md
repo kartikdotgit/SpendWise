@@ -5,6 +5,15 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.10] - 2026-12-19
+
+> Phase 4.3B Batch 5 (`F14` atomic Dashboard Room snapshots, `F08` / `R9` Spending linked-person token & delete target guard, and async stale-row test contract alignment) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Added `DashboardAtomicSnapshot` backed by `Room.invalidationTracker.createFlow` + single `database.withTransaction` reads (`BudgetDao.getAll`, `LoanDao.getAll`, `PendingTransactionDao.getPendingCount`; Room schema 29 unchanged) so `DashboardViewModel` and `Overlay.NET_WORTH_BREAKDOWN` never combine mixed table commits or recalculate from separate `FinanceViewModel` streams (`F14`).
+- Added optional `expectedRevision` matching and `isAtomicSnapshot` signaling on `DashboardUiState.Ready` (`F14`).
+- Tokenized `SpendingScreen`'s async `linkedSettlementByTxId` calculation with a generation token, guarded viewer Edit/Delete and open delete confirmation against stale generations, read errors, or same-ID transaction replacements (`F08`), and updated `SpendingScreenUiTest.a5_largeDataset_guardsStaleActions_handlesReadRetry_andSupportsABASwitch` to assert stale cards are withheld while updating (`R9`).
+
 ## [3.1.0-dev.9] - 2026-12-19
 
 > Phase 4.3B Batch 4 (`F01`, `F09` / `R8`, `F17` hidden period search counts, `ReadRecovery` factory/pending-retry fixes, overlay hydration gates, and widget masking/refresh ordering) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

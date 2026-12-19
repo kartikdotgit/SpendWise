@@ -1213,14 +1213,13 @@ class SpendingScreenUiTest {
         scrollSpendingToTag("SpendingTxCard_1")
         compose.onNodeWithTag("SpendingTxCard_1").assertIsDisplayed()
 
-        // Change query to B while worker is paused -> stale notice shown, stale row disabled
+        // Change query to B while worker is paused -> stale notice shown, stale rows withheld (non-actionable)
         scrollSpendingToTag("SpendingSearchInput")
         compose.onNodeWithTag("SpendingSearchInput").performTextReplacement("NoSuchMerchantXYZ")
         compose.waitForIdle()
         compose.onNodeWithTag("SpendingAsyncUpdatingIndicator").assertIsDisplayed()
         compose.onNodeWithTag("SpendingUpdatingSummaryNotice").assertIsDisplayed()
-        scrollSpendingToTag("SpendingTxCard_1")
-        compose.onNodeWithTag("SpendingTxCard_1").assertIsNotEnabled()
+        compose.onNodeWithTag("SpendingTxCard_1").assertDoesNotExist()
 
         // A -> B -> A revert before B finishes, then drain -> Alpha Coffee clickable again
         scrollSpendingToTag("SpendingSearchInput")

@@ -116,6 +116,8 @@ interface TransactionDao {
 interface BudgetDao {
     @Query("SELECT * FROM budgets WHERE deletedAt IS NULL ORDER BY monthKey DESC")
     fun observeAll(): Flow<List<BudgetEntity>>
+    @Query("SELECT * FROM budgets WHERE deletedAt IS NULL ORDER BY monthKey DESC")
+    suspend fun getAll(): List<BudgetEntity>
     @Query("SELECT * FROM budgets WHERE monthKey = :monthKey AND deletedAt IS NULL")
     suspend fun forMonth(monthKey: String): List<BudgetEntity>
     @Query("SELECT DISTINCT monthKey FROM budgets WHERE monthKey < :monthKey AND deletedAt IS NULL ORDER BY monthKey DESC LIMIT 1")
@@ -133,6 +135,8 @@ interface BudgetDao {
 interface LoanDao {
     @Query("SELECT * FROM loans WHERE deletedAt IS NULL ORDER BY nextDueEpochDay ASC")
     fun observeAll(): Flow<List<LoanEntity>>
+    @Query("SELECT * FROM loans WHERE deletedAt IS NULL ORDER BY nextDueEpochDay ASC")
+    suspend fun getAll(): List<LoanEntity>
     @Insert suspend fun insert(entity: LoanEntity): Long
     @Insert suspend fun insertAll(entities: List<LoanEntity>)
     @Update suspend fun update(entity: LoanEntity)

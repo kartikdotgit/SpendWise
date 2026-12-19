@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.BudgetEntity
 import com.spendtrack.app.data.local.CategoryEntity
@@ -12,6 +13,7 @@ import com.spendtrack.app.data.local.FixedDepositEntity
 import com.spendtrack.app.data.local.LoanEntity
 import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.SettlementAllocationEntity
+import com.spendtrack.app.data.local.SpendTrackDatabase
 import com.spendtrack.app.data.local.TransactionEntity
 import com.spendtrack.app.data.local.TransactionType
 import com.spendtrack.app.data.repository.FinanceRepository
@@ -33,14 +35,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 sealed interface DashboardUiState {
@@ -83,6 +88,8 @@ sealed interface DashboardUiState {
         val sourceLoans: List<LoanEntity> = emptyList(),
         val sourceOwed: List<OwedEntity> = emptyList(),
         val sourceAllocations: List<SettlementAllocationEntity> = emptyList(),
+        val snapshotRevision: Long = 0L,
+        val isAtomicSnapshot: Boolean = false,
     ) : DashboardUiState {
         fun matchesSnapshots(
             targetMonth: YearMonth,
@@ -92,8 +99,10 @@ sealed interface DashboardUiState {
             loansSnapshot: List<LoanEntity>,
             owedSnapshot: List<OwedEntity>,
             allocationsSnapshot: List<SettlementAllocationEntity>,
+            expectedRevision: Long? = null,
         ): Boolean =
             selectedMonth == targetMonth &&
+                (expectedRevision == null || snapshotRevision == expectedRevision) &&
                 accounts == accountsSnapshot &&
                 allTransactions == transactionsSnapshot &&
                 sourceFixedDeposits == fixedDepositsSnapshot &&
@@ -102,6 +111,20 @@ sealed interface DashboardUiState {
                 sourceAllocations == allocationsSnapshot
     }
 }
+
+data class DashboardAtomicSnapshot(
+    val revision: Long,
+    val accounts: List<AccountEntity>,
+    val categories: List<CategoryEntity>,
+    val transactions: List<TransactionEntity>,
+    val budgets: List<BudgetEntity>,
+    val fixedDeposits: List<FixedDepositEntity>,
+    val loans: List<LoanEntity>,
+    val owed: List<OwedEntity>,
+    val settlementAllocations: List<SettlementAllocationEntity>,
+    val pendingDraftCount: Int,
+    val isAtomic: Boolean = true,
+)
 
 interface DashboardDataSource {
     val accounts: Flow<List<AccountEntity>>
@@ -114,12 +137,19 @@ interface DashboardDataSource {
     val settlementAllocations: Flow<List<SettlementAllocationEntity>>
         get() = flowOf(emptyList())
     val pendingDraftCount: Flow<Int>
+    /** Optional single-transaction snapshot stream guaranteeing all tables belong to one SQLite commit. */
+    val atomicSnapshots: Flow<DashboardAtomicSnapshot>?
+        get() = null
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryDashboardDataSource(
     private val financeRepository: FinanceRepository,
     private val draftRepository: NotificationDraftRepository,
+    private val database: SpendTrackDatabase? = null,
 ) : DashboardDataSource {
+    private val revisionCounter = AtomicLong(0L)
+
     override val accounts: Flow<List<AccountEntity>> get() = financeRepository.accounts
     override val categories: Flow<List<CategoryEntity>> get() = financeRepository.categories
     override val transactions: Flow<List<TransactionEntity>> get() = financeRepository.transactions
@@ -129,6 +159,44 @@ class RepositoryDashboardDataSource(
     override val owed: Flow<List<OwedEntity>> get() = financeRepository.owed
     override val settlementAllocations: Flow<List<SettlementAllocationEntity>> get() = financeRepository.settlementAllocations
     override val pendingDraftCount: Flow<Int> get() = draftRepository.pendingCount
+
+    override val atomicSnapshots: Flow<DashboardAtomicSnapshot>?
+        get() = database?.let { db ->
+            db.invalidationTracker
+                .createFlow(*DASHBOARD_ATOMIC_TABLES, emitInitialState = true)
+                .conflate()
+                .mapLatest {
+                    db.withTransaction {
+                        DashboardAtomicSnapshot(
+                            revision = revisionCounter.incrementAndGet(),
+                            accounts = db.accounts().getAll(),
+                            categories = db.categories().getAll(),
+                            transactions = db.transactions().getAll(),
+                            budgets = db.budgets().getAll(),
+                            fixedDeposits = db.fixedDeposits().getAll(),
+                            loans = db.loans().getAll(),
+                            owed = db.owed().getAll(),
+                            settlementAllocations = db.settlementAllocations().getAll(),
+                            pendingDraftCount = db.pendingTransactions().getPendingCount(),
+                            isAtomic = true,
+                        )
+                    }
+                }
+        }
+
+    private companion object {
+        val DASHBOARD_ATOMIC_TABLES = arrayOf(
+            "accounts",
+            "categories",
+            "transactions",
+            "budgets",
+            "fixed_deposits",
+            "loans",
+            "owed",
+            "settlement_allocations",
+            "pending_transactions",
+        )
+    }
 }
 
 private data class DashboardCoreSnapshot(
@@ -163,36 +231,68 @@ class DashboardViewModel(
 
     val uiState: StateFlow<DashboardUiState> = retryTrigger
         .flatMapLatest {
-            val coreFlow = combine(
-                dataSource.accounts,
-                dataSource.categories,
-                dataSource.transactions,
-                dataSource.budgets,
-                ::DashboardCoreSnapshot,
-            )
-            val extrasFlow = combine(
-                dataSource.fixedDeposits,
-                dataSource.loans,
-                dataSource.owed,
-                dataSource.settlementAllocations,
-                dataSource.pendingDraftCount,
-                ::DashboardExtrasSnapshot,
-            )
-            combine(
-                coreFlow,
-                extrasFlow,
-                _selectedMonth,
-            ) { core, extras, month ->
-                val ready = buildReadyState(
-                    core = core,
-                    extras = extras,
-                    selectedMonth = month,
-                    todayDate = todayProvider(),
+            val atomicFlow = dataSource.atomicSnapshots
+            val combinedFlow: Flow<DashboardUiState> = if (atomicFlow != null) {
+                combine(atomicFlow, _selectedMonth) { snapshot, month ->
+                    val ready = buildReadyState(
+                        core = DashboardCoreSnapshot(
+                            accounts = snapshot.accounts,
+                            categories = snapshot.categories,
+                            transactions = snapshot.transactions,
+                            budgets = snapshot.budgets,
+                        ),
+                        extras = DashboardExtrasSnapshot(
+                            fixedDeposits = snapshot.fixedDeposits,
+                            loans = snapshot.loans,
+                            owed = snapshot.owed,
+                            settlementAllocations = snapshot.settlementAllocations,
+                            pendingDraftCount = snapshot.pendingDraftCount,
+                        ),
+                        selectedMonth = month,
+                        todayDate = todayProvider(),
+                        snapshotRevision = snapshot.revision,
+                        isAtomicSnapshot = snapshot.isAtomic,
+                    )
+                    retrying.set(false)
+                    hasLoadedOnce.set(true)
+                    ready
+                }
+            } else {
+                val fallbackRevision = AtomicLong(0L)
+                val coreFlow = combine(
+                    dataSource.accounts,
+                    dataSource.categories,
+                    dataSource.transactions,
+                    dataSource.budgets,
+                    ::DashboardCoreSnapshot,
                 )
-                retrying.set(false)
-                hasLoadedOnce.set(true)
-                ready as DashboardUiState
+                val extrasFlow = combine(
+                    dataSource.fixedDeposits,
+                    dataSource.loans,
+                    dataSource.owed,
+                    dataSource.settlementAllocations,
+                    dataSource.pendingDraftCount,
+                    ::DashboardExtrasSnapshot,
+                )
+                combine(
+                    coreFlow,
+                    extrasFlow,
+                    _selectedMonth,
+                ) { core, extras, month ->
+                    val ready = buildReadyState(
+                        core = core,
+                        extras = extras,
+                        selectedMonth = month,
+                        todayDate = todayProvider(),
+                        snapshotRevision = fallbackRevision.incrementAndGet(),
+                        isAtomicSnapshot = false,
+                    )
+                    retrying.set(false)
+                    hasLoadedOnce.set(true)
+                    ready
+                }
             }
+            combinedFlow
                 .flowOn(computationDispatcher)
                 .catch { err ->
                     if (err is kotlin.coroutines.cancellation.CancellationException) throw err
@@ -231,6 +331,8 @@ class DashboardViewModel(
         extras: DashboardExtrasSnapshot,
         selectedMonth: YearMonth,
         todayDate: LocalDate,
+        snapshotRevision: Long = 0L,
+        isAtomicSnapshot: Boolean = false,
     ): DashboardUiState.Ready {
         val accounts = core.accounts
         val categories = core.categories
@@ -411,6 +513,8 @@ class DashboardViewModel(
             sourceLoans = extras.loans,
             sourceOwed = extras.owed,
             sourceAllocations = extras.settlementAllocations,
+            snapshotRevision = snapshotRevision,
+            isAtomicSnapshot = isAtomicSnapshot,
         )
     }
 
@@ -426,6 +530,7 @@ class DashboardViewModel(
                 val dataSource = RepositoryDashboardDataSource(
                     financeRepository = FinanceRepository(database),
                     draftRepository = NotificationDraftRepository(appContext, database),
+                    database = database,
                 )
                 return DashboardViewModel(
                     dataSource = dataSource,

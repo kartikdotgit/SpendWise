@@ -26,6 +26,9 @@ interface PendingTransactionDao {
     @Query("SELECT COUNT(*) FROM pending_transactions WHERE status = 'PENDING'")
     fun observePendingCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM pending_transactions WHERE status = 'PENDING'")
+    suspend fun getPendingCount(): Int
+
     @Query(
         """
         SELECT id AS draftId,
