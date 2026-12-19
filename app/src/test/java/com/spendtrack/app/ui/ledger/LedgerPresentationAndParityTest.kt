@@ -439,4 +439,39 @@ class LedgerPresentationAndParityTest {
         )
         assertTrue(unavailablePreview is SettlementLinkPreview.Unavailable)
     }
+
+    @Test
+    fun settlementLinkPreview_rejectsCorruptGroupedCashAllocationInBothDirections() {
+        val who = PersonEntity(id = 1L, name = "A", normalizedName = "a")
+        val day = TestFixtures.FIXED_EPOCH_DAY
+        for (income in listOf(true, false)) {
+            val dir = if (income) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE
+            val sign = if (income) 1L else -1L
+            val tx = TestFixtures.tx(
+                id = 1L,
+                type = if (income) TransactionType.INCOME else TransactionType.EXPENSE,
+                amountPaise = 9_200L,
+                dateEpochDay = day,
+                settlementGroupId = "g",
+                originalPendingPaise = 10_000L,
+                actualSettledPaise = 9_200L,
+            )
+            val sibling = tx.copy(id = 2L, amountPaise = 800L, isSettlementRoundoff = true, affectsWalletBalance = false)
+            val owed = OwedEntity(id = 1L, personName = "A", amountPaise = 0L, direction = dir, originalAmountPaise = 10_000L, repaidAmountPaise = 10_000L)
+            val validCash = SettlementAllocationEntity(1L, 1L, 1L, 9_200L, "A", dir, day, true)
+            val waiver = validCash.copy(id = 2L, settlementTransactionId = 2L, appliedPaise = 800L, affectedAccountBalance = false)
+
+            val validResult = SettlementLinkPreviewCalculator.calculate(
+                tx, income, 9_200L, false, who, listOf(owed), listOf(validCash), null, listOf(validCash, waiver), listOf(tx, sibling), true
+            ) as SettlementLinkPreview.Computed
+            assertEquals(sign * 10_000L, validResult.preEditSignedPaise)
+            assertEquals(0L, validResult.signedPostBalancePaise)
+
+            val corruptCash = validCash.copy(appliedPaise = 8_200L)
+            val corruptResult = SettlementLinkPreviewCalculator.calculate(
+                tx, income, 9_200L, false, who, listOf(owed), listOf(corruptCash), null, listOf(corruptCash, waiver), listOf(tx, sibling), true
+            )
+            assertTrue("Expected Unavailable for corrupt grouped cash leg (income=$income)", corruptResult is SettlementLinkPreview.Unavailable)
+        }
+    }
 }

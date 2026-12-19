@@ -2,14 +2,18 @@ package com.spendtrack.app.domain
 
 import com.spendtrack.app.data.local.TransactionEntity
 import java.math.BigDecimal
+import java.math.BigInteger
 import java.math.RoundingMode
 
-private fun formatIndianIntegerPart(absRupees: Long): String {
-    val rupeeStr = absRupees.toString()
-    if (rupeeStr.length <= 3) return rupeeStr
-    val lastThree = rupeeStr.takeLast(3)
-    val rest = rupeeStr.dropLast(3)
-    val sb = StringBuilder(rupeeStr.length + (rest.length / 2) + 1)
+private val LONG_MIN_MAGNITUDE: BigInteger = BigInteger.valueOf(Long.MIN_VALUE).abs()
+private val BIG_HUNDRED: BigInteger = BigInteger.valueOf(100L)
+private val BIG_FIFTY: BigInteger = BigInteger.valueOf(50L)
+
+private fun formatIndianIntegerPart(absRupeesStr: String): String {
+    if (absRupeesStr.length <= 3) return absRupeesStr
+    val lastThree = absRupeesStr.takeLast(3)
+    val rest = absRupeesStr.dropLast(3)
+    val sb = StringBuilder(absRupeesStr.length + (rest.length / 2) + 1)
     for (i in rest.indices) {
         if (i > 0 && (rest.length - i) % 2 == 0) {
             sb.append(',')
@@ -19,24 +23,52 @@ private fun formatIndianIntegerPart(absRupees: Long): String {
     return sb.append(',').append(lastThree).toString()
 }
 
+private fun formatIndianIntegerPart(absRupees: Long): String =
+    formatIndianIntegerPart(absRupees.toString())
+
 /**
- * Formats a monetary amount in paise into an Indian currency representation (e.g. ₹1,54,999.99).
+ * Formats the unsigned magnitude of [paise] (including [Long.MIN_VALUE]) into Indian currency format.
  */
-fun formatIndianMoney(paise: Long): String {
+internal fun formatIndianMoneyMagnitude(paise: Long): String {
+    if (paise == Long.MIN_VALUE) {
+        val (rupees, remPaise) = LONG_MIN_MAGNITUDE.divideAndRemainder(BIG_HUNDRED)
+        val rem = remPaise.toInt()
+        val paiseStr = if (rem < 10) "0$rem" else "$rem"
+        return "₹${formatIndianIntegerPart(rupees.toString())}.$paiseStr"
+    }
     val absPaise = kotlin.math.abs(paise)
     val rupees = absPaise / 100
     val remPaise = (absPaise % 100).toInt()
     val paiseStr = if (remPaise < 10) "0$remPaise" else "$remPaise"
-    return (if (paise < 0) "−" else "") + "₹" + formatIndianIntegerPart(rupees) + "." + paiseStr
+    return "₹" + formatIndianIntegerPart(rupees) + "." + paiseStr
 }
+
+/**
+ * Formats a monetary amount in paise into an Indian currency representation (e.g. ₹1,54,999.99).
+ */
+fun formatIndianMoney(paise: Long): String =
+    (if (paise < 0) "−" else "") + formatIndianMoneyMagnitude(paise)
 
 /**
  * Formats paise as whole Indian rupees (e.g. ₹1,00,000), optionally rounding to nearest rupee.
  */
 fun formatIndianWholeRupees(paise: Long, rounded: Boolean = false): String {
+    if (paise == Long.MIN_VALUE) {
+        val adjusted = if (rounded) LONG_MIN_MAGNITUDE.add(BIG_FIFTY) else LONG_MIN_MAGNITUDE
+        val wholeRupees = adjusted.divide(BIG_HUNDRED)
+        return "−₹${formatIndianIntegerPart(wholeRupees.toString())}"
+    }
     val absPaise = kotlin.math.abs(paise)
-    val wholeRupees = if (rounded) (absPaise + 50L) / 100L else absPaise / 100L
-    val sign = if (paise < 0L && wholeRupees > 0L) "−" else ""
+    val wholeRupees = if (rounded) {
+        if (absPaise > Long.MAX_VALUE - 50L) {
+            BigInteger.valueOf(absPaise).add(BIG_FIFTY).divide(BIG_HUNDRED).toString()
+        } else {
+            ((absPaise + 50L) / 100L).toString()
+        }
+    } else {
+        (absPaise / 100L).toString()
+    }
+    val sign = if (paise < 0L && wholeRupees != "0") "−" else ""
     return "${sign}₹${formatIndianIntegerPart(wholeRupees)}"
 }
 

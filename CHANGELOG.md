@@ -5,6 +5,16 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.7] - 2026-12-19
+
+> Phase 4.3B Batch 2 (`F04` / `R6`, `F02` / `R7` historical overflow propagation, `Long.MIN_VALUE` formatting safety, and paired-group cash allocation reconciliation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Propagated `historicalAccountsNeedsReview` and `snapshotAccountsNeedsReview` from `DashboardViewModel` into `NetWorthCalculator.calculate` so unrepresentable past-month balances produce explicit `needsReview` / `Unavailable` instead of trusted zero (`F04`, `R6`).
+- Added exact `BigInteger` fallback inside `NetWorthCalculator.reconstructHistoricalAccountsChecked` when intermediate `Long` deltas overflow, preserving exact representable results on cancellation and failing closed only when final balances exceed `Long` bounds (`F04`).
+- Fixed `kotlin.math.abs(Long.MIN_VALUE)` corruption in `CurrencyFormatter.formatIndianMoney`, `formatIndianWholeRupees`, and `SpendingTransactionComponents` via `formatIndianMoneyMagnitude` (`F04`).
+- Reconciled paired round-off cash-leg allocations (`txAllocSigned - origCarrySigned`) against `tx.amountPaise` (under-roundoff / write-off) and `origPending` (overpayment round-off) in `SettlementLinkPreviewCalculator` for both income and expense directions (`F02`, `R7`).
+
 ## [3.1.0-dev.6] - 2026-12-19
 
 > Queue A batch A8 (`F10`, `F12`, `F19` version parser overflow fix, release-documentation reconciliation, and integrated build/lint verification) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

@@ -204,6 +204,23 @@ internal object SettlementLinkPreviewCalculator {
                                 "Settlement preview unavailable — paired round-off does not match its allocations."
                             )
                         }
+                        if (tx.amountPaise > 0L) {
+                            val txExpectedDir = SettlementTransactionMatcher.requiredDirectionForTransactionType(tx.type)
+                                ?: return SettlementLinkPreview.Unavailable("Settlement preview unavailable — unsupported type.")
+                            val txDirSigned = txExpectedDir.signed(tx.amountPaise)
+                                ?: return SettlementLinkPreview.Unavailable("Settlement preview unavailable — amount overflow.")
+                            val netAccounted = checkedSubOrNull(txAllocSigned, origCarrySigned)
+                                ?: return SettlementLinkPreview.Unavailable("Settlement preview unavailable — amount overflow.")
+                            if (activeTxAlloc.isEmpty() || netAccounted != txDirSigned) {
+                                return SettlementLinkPreview.Unavailable(
+                                    "Settlement preview unavailable — recorded allocations do not match paired payment history."
+                                )
+                            }
+                        } else if (txAllocSigned != 0L) {
+                            return SettlementLinkPreview.Unavailable(
+                                "Settlement preview unavailable — zero-cash write-off has unexpected cash allocations."
+                            )
+                        }
                         pairedWaiverMagnitude = waiverMag
                     } else if (
                         origPending != null &&
@@ -211,6 +228,17 @@ internal object SettlementLinkPreviewCalculator {
                         actualSettled > origPending &&
                         checkedSubOrNull(actualSettled, origPending) == sibling.amountPaise
                     ) {
+                        val txExpectedDir = SettlementTransactionMatcher.requiredDirectionForTransactionType(tx.type)
+                            ?: return SettlementLinkPreview.Unavailable("Settlement preview unavailable — unsupported type.")
+                        val pendingDirSigned = txExpectedDir.signed(origPending)
+                            ?: return SettlementLinkPreview.Unavailable("Settlement preview unavailable — amount overflow.")
+                        val netAccounted = checkedSubOrNull(txAllocSigned, origCarrySigned)
+                            ?: return SettlementLinkPreview.Unavailable("Settlement preview unavailable — amount overflow.")
+                        if (tx.amountPaise != actualSettled || (origPending > 0L && activeTxAlloc.isEmpty()) || netAccounted != pendingDirSigned) {
+                            return SettlementLinkPreview.Unavailable(
+                                "Settlement preview unavailable — recorded allocations do not match overpayment round-off history."
+                            )
+                        }
                         pairedOverpayRoundOff = sibling.amountPaise
                     } else {
                         return SettlementLinkPreview.Unavailable(

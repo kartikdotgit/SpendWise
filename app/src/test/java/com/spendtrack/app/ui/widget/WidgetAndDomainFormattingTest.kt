@@ -296,4 +296,14 @@ class WidgetAndDomainFormattingTest {
             com.spendtrack.app.widget.formatDraftDisplayLabel("Paid ₹500 to Bob", amountsHidden = true),
         )
     }
+
+    @Test
+    fun formatIndianMoney_andWholeRupees_handleLongMinValueWithoutCorruption() {
+        assertEquals("−₹92,23,37,20,36,85,47,758.08", com.spendtrack.app.domain.formatIndianMoney(Long.MIN_VALUE))
+        assertEquals("₹92,23,37,20,36,85,47,758.07", com.spendtrack.app.domain.formatIndianMoney(Long.MAX_VALUE))
+        assertEquals("−₹92,23,37,20,36,85,47,758", com.spendtrack.app.domain.formatIndianWholeRupees(Long.MIN_VALUE, rounded = false))
+        assertEquals("−₹92,23,37,20,36,85,47,758", com.spendtrack.app.domain.formatIndianWholeRupees(Long.MIN_VALUE, rounded = true))
+        assertEquals("₹92,23,37,20,36,85,47,758", com.spendtrack.app.domain.formatIndianWholeRupees(Long.MAX_VALUE, rounded = false))
+        assertEquals("₹92,23,37,20,36,85,47,758", com.spendtrack.app.domain.formatIndianWholeRupees(Long.MAX_VALUE, rounded = true))
+    }
 }

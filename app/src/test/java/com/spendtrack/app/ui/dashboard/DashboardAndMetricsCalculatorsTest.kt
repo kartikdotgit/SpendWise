@@ -1156,4 +1156,110 @@ class DashboardAndMetricsCalculatorsTest {
         collectJob.cancel()
         streamScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
+
+    @Test
+    fun f04_historicalOverflowPropagatesThroughDashboardOverride_andIntermediateCancellationIsExact() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mainOverridden = true
+        val today = LocalDate.of(2026, 12, 18)
+        val pastMonth = YearMonth.from(today).minusMonths(1)
+        val postCutoffDay = pastMonth.atEndOfMonth().plusDays(1).toEpochDay()
+
+        // 1. Final unrepresentable historical balance: MAX bank + post-cutoff 1-paise expense = MAX + 1
+        val maxBank = listOf(TestFixtures.account(id = 1L, name = "MaxBank", balancePaise = Long.MAX_VALUE))
+        val exp1 = listOf(TestFixtures.tx(id = 1L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 1L, dateEpochDay = postCutoffDay))
+        val computedOverflow = NetWorthCalculator.reconstructHistoricalAccountsChecked(
+            maxBank, exp1, pastMonth.atEndOfMonth().toEpochDay()
+        )
+        assertTrue(computedOverflow.needsReview)
+        val withOverride = NetWorthCalculator.calculate(
+            accounts = maxBank,
+            transactions = exp1,
+            fixedDeposits = emptyList(),
+            loans = emptyList(),
+            owed = emptyList(),
+            selectedMonth = pastMonth,
+            todayDate = today,
+            historicalAccountsOverride = computedOverflow.accounts,
+            snapshotAccountsOverride = computedOverflow.accounts,
+            historicalAccountsNeedsReview = computedOverflow.needsReview,
+            snapshotAccountsNeedsReview = computedOverflow.needsReview,
+        )
+        assertTrue(withOverride.needsReview)
+        assertTrue(withOverride.cashTotalNeedsReview)
+        assertTrue(withOverride.previousNetWorthNeedsReview)
+
+        // DashboardViewModel must also propagate needsReview instead of emitting trusted zero
+        val vm = DashboardViewModel(
+            dataSource = FakeDashboardDataSource(
+                accountsFlow = MutableStateFlow(maxBank),
+                categoriesFlow = MutableStateFlow(emptyList()),
+                transactionsFlow = MutableStateFlow(exp1),
+                budgetsFlow = MutableStateFlow(emptyList()),
+            ),
+            initialMonth = pastMonth,
+            todayProvider = { today },
+            computationDispatcher = dispatcher,
+        )
+        dispatcher.scheduler.advanceUntilIdle()
+        val readyOverflow = vm.uiState.value as DashboardUiState.Ready
+        assertTrue(readyOverflow.savingsNeedsReview)
+        assertTrue(readyOverflow.netWorthBreakdown.needsReview)
+        assertTrue(readyOverflow.netWorthBreakdown.cashTotalNeedsReview)
+        assertTrue(readyOverflow.netWorthBreakdown.previousNetWorthNeedsReview)
+
+        // 2. Intermediate overflow that cancels back to representable Long.MAX_VALUE (bank, card, transfer)
+        val cancelingTxs = listOf(
+            TestFixtures.tx(id = 10L, accountId = 1L, type = TransactionType.EXPENSE, amountPaise = 5L, dateEpochDay = postCutoffDay),
+            TestFixtures.tx(id = 11L, accountId = 1L, type = TransactionType.INCOME, amountPaise = 5L, dateEpochDay = postCutoffDay),
+        )
+        val exactCanceled = NetWorthCalculator.reconstructHistoricalAccountsChecked(
+            maxBank, cancelingTxs, pastMonth.atEndOfMonth().toEpochDay()
+        )
+        assertFalse(exactCanceled.needsReview)
+        assertEquals(Long.MAX_VALUE, exactCanceled.accounts.single().balancePaise)
+
+        // 3. Multiple accounts: bank + credit card sign conventions + historical transfer
+        val multiAccounts = listOf(
+            TestFixtures.account(id = 1L, name = "Bank", balancePaise = 9_000L),
+            TestFixtures.account(id = 2L, name = "Card", balancePaise = 1_000L, isCreditCard = true),
+        )
+        val transfer = TestFixtures.tx(
+            id = 20L, accountId = 1L, destinationAccountId = 2L,
+            type = TransactionType.TRANSFER, amountPaise = 2_000L, dateEpochDay = postCutoffDay,
+        )
+        val multiReconstructed = NetWorthCalculator.reconstructHistoricalAccountsChecked(
+            multiAccounts, listOf(transfer), pastMonth.atEndOfMonth().toEpochDay()
+        )
+        assertFalse(multiReconstructed.needsReview)
+        assertEquals(11_000L, multiReconstructed.accounts.first { it.id == 1L }.balancePaise)
+        assertEquals(3_000L, multiReconstructed.accounts.first { it.id == 2L }.balancePaise)
+
+        // 4. Long.MIN_VALUE card negation boundary: card = -10, post-cutoff expense = Long.MAX_VALUE + 1 -> exact BigInteger check
+        val minBoundaryCard = listOf(TestFixtures.account(id = 2L, name = "Card", balancePaise = -10L, isCreditCard = true))
+        val minBoundaryIncome = listOf(
+            TestFixtures.tx(id = 30L, accountId = 2L, type = TransactionType.INCOME, amountPaise = Long.MAX_VALUE, dateEpochDay = postCutoffDay),
+            TestFixtures.tx(id = 31L, accountId = 2L, type = TransactionType.INCOME, amountPaise = 1L, dateEpochDay = postCutoffDay),
+        )
+        val cardReconstructed = NetWorthCalculator.reconstructHistoricalAccountsChecked(
+            minBoundaryCard, minBoundaryIncome, pastMonth.atEndOfMonth().toEpochDay()
+        )
+        // Reversing post-cutoff card INCOME adds (MAX + 1) to -10 = 9223372036854775798 (exact Long!)
+        val expectedCardBig = BigInteger.valueOf(-10L).add(BigInteger.valueOf(Long.MAX_VALUE)).add(BigInteger.ONE)
+        assertFalse(cardReconstructed.needsReview)
+        assertEquals(expectedCardBig.toLong(), cardReconstructed.accounts.single().balancePaise)
+
+        // 5. Ordinary valid financial history with non-cash settlement allocation skipped in cash reconstruction
+        val bankAndTx = listOf(TestFixtures.tx(id = 40L, accountId = 1L, type = TransactionType.INCOME, amountPaise = 500L, dateEpochDay = postCutoffDay, isExcludedFromCalculations = true, keepInAccountBalance = true))
+        val nonCashAlloc = listOf(
+            SettlementAllocationEntity(id = 1L, settlementTransactionId = 40L, owedId = 1L, appliedPaise = 500L, personName = "A", direction = OwedDirection.OWED_TO_ME, dateEpochDay = postCutoffDay, affectedAccountBalance = false)
+        )
+        val nonCashReconstructed = NetWorthCalculator.reconstructHistoricalAccountsChecked(
+            listOf(TestFixtures.account(id = 1L, name = "Bank", balancePaise = 9_000L)),
+            bankAndTx, pastMonth.atEndOfMonth().toEpochDay(), settlementAllocations = nonCashAlloc,
+        )
+        assertFalse(nonCashReconstructed.needsReview)
+        assertEquals(9_000L, nonCashReconstructed.accounts.single().balancePaise)
+    }
 }

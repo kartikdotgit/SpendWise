@@ -224,11 +224,11 @@ internal fun formatTransactionRowAmount(
     type: TransactionType,
     amountsHidden: Boolean,
 ): String {
-    val absAmount = abs(amountPaise)
+    val formattedMag = if (amountsHidden) "" else com.spendtrack.app.domain.formatIndianMoneyMagnitude(amountPaise)
     return when (type) {
-        TransactionType.TRANSFER -> if (amountsHidden) "₹••••" else money(absAmount)
-        TransactionType.INCOME -> if (amountsHidden) "+₹••••" else "+${money(absAmount)}"
-        TransactionType.EXPENSE -> if (amountsHidden) "−₹••••" else "−${money(absAmount)}"
+        TransactionType.TRANSFER -> if (amountsHidden) "₹••••" else formattedMag
+        TransactionType.INCOME -> if (amountsHidden) "+₹••••" else "+$formattedMag"
+        TransactionType.EXPENSE -> if (amountsHidden) "−₹••••" else "−$formattedMag"
     }
 }
 
@@ -241,8 +241,8 @@ internal fun formatSummaryTotalText(
 ): String = when {
     amountsHidden -> if (isTransferOnly) "₹•••• transferred" else if (netPaise < 0L) "−₹••••" else if (netPaise > 0L) "+₹••••" else "₹••••"
     totalsUnavailable -> "Unavailable"
-    isTransferOnly -> "${money(abs(transferPaise))} transferred"
-    netPaise < 0L -> "−${money(abs(netPaise))}"
+    isTransferOnly -> "${com.spendtrack.app.domain.formatIndianMoneyMagnitude(transferPaise)} transferred"
+    netPaise < 0L -> "−${com.spendtrack.app.domain.formatIndianMoneyMagnitude(netPaise)}"
     netPaise > 0L -> "+${money(netPaise)}"
     else -> money(0L)
 }

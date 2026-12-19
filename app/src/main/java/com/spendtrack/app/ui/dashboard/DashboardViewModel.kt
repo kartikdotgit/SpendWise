@@ -322,6 +322,8 @@ class DashboardViewModel(
             historicalAccountsOverride = historicalAccounts,
             settlementAllocations = extras.settlementAllocations,
             snapshotAccountsOverride = snapshotAccounts,
+            historicalAccountsNeedsReview = historicalResult.needsReview,
+            snapshotAccountsNeedsReview = snapshotResult.needsReview,
         )
 
         val checkedPrevSavings = if (historicalResult.needsReview) null else {

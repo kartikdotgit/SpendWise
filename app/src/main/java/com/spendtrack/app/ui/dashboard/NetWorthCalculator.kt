@@ -21,6 +21,7 @@ import com.spendtrack.app.domain.checkedAddOrNull
 import com.spendtrack.app.domain.checkedNegateOrNull
 import com.spendtrack.app.domain.checkedSubOrNull
 import com.spendtrack.app.domain.checkedSumOrNull
+import java.math.BigInteger
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
@@ -166,35 +167,117 @@ object NetWorthCalculator {
         }
 
         val reconstructed = accounts.mapIndexed { idx, acc ->
+            var accountOverflow = false
             val delta = if (acc.isCreditCard) {
-                checkedNegateOrNull(cashSignDelta[idx]) ?: run { overflowed = true; 0L }
+                checkedNegateOrNull(cashSignDelta[idx]) ?: run { accountOverflow = true; 0L }
             } else {
                 cashSignDelta[idx]
             }
-            var historicalBalance = checkedAddOrNull(acc.balancePaise, delta) ?: run {
-                overflowed = true
-                0L
+            var historicalBalance = if (accountOverflow) 0L else {
+                checkedAddOrNull(acc.balancePaise, delta) ?: run { accountOverflow = true; 0L }
             }
-            if (!acc.isCreditCard) {
+            if (!acc.isCreditCard && !accountOverflow) {
                 for (fd in fixedDeposits) {
                     if (fd.linkedAccountId != acc.id) continue
                     if (!fd.isExisting && fd.startDateEpochDay > compareCutoffEpoch) {
                         historicalBalance = checkedAddOrNull(historicalBalance, fd.principalPaise) ?: run {
-                            overflowed = true
+                            accountOverflow = true
                             0L
                         }
                     }
-                    if (fd.status == FixedDepositStatus.MATURED && fd.maturityDateEpochDay > compareCutoffEpoch) {
+                    if (!accountOverflow && fd.status == FixedDepositStatus.MATURED && fd.maturityDateEpochDay > compareCutoffEpoch) {
                         historicalBalance = checkedSubOrNull(historicalBalance, fd.principalPaise) ?: run {
-                            overflowed = true
+                            accountOverflow = true
                             0L
                         }
                     }
                 }
             }
-            acc.copy(balancePaise = historicalBalance)
+            if (overflowed || accountOverflow) {
+                // Recompute this account with arbitrary-precision BigInteger so intermediate cancellations
+                // yield exact representable balances while genuinely out-of-range finals fail closed.
+                val exact = reconstructAccountExactBigInteger(
+                    account = acc,
+                    transactions = transactions,
+                    effects = effects,
+                    fixedDeposits = fixedDeposits,
+                    compareCutoffEpoch = compareCutoffEpoch,
+                )
+                val asLong = exact.takeIf { it >= BIG_LONG_MIN && it <= BIG_LONG_MAX }?.toLong()
+                if (asLong == null) {
+                    overflowed = true
+                    acc.copy(balancePaise = 0L)
+                } else {
+                    acc.copy(balancePaise = asLong)
+                }
+            } else {
+                acc.copy(balancePaise = historicalBalance)
+            }
         }
-        return HistoricalAccountsResult(reconstructed, needsReview = overflowed)
+        if (overflowed) {
+            // Re-verify per-account overflow cleanly in case an earlier account triggered the global overflow flag.
+            var anyAccountOutOfRange = false
+            val verified = accounts.map { acc ->
+                val exact = reconstructAccountExactBigInteger(
+                    account = acc,
+                    transactions = transactions,
+                    effects = effects,
+                    fixedDeposits = fixedDeposits,
+                    compareCutoffEpoch = compareCutoffEpoch,
+                )
+                val asLong = exact.takeIf { it >= BIG_LONG_MIN && it <= BIG_LONG_MAX }?.toLong()
+                if (asLong == null) {
+                    anyAccountOutOfRange = true
+                    acc.copy(balancePaise = 0L)
+                } else {
+                    acc.copy(balancePaise = asLong)
+                }
+            }
+            return HistoricalAccountsResult(verified, needsReview = anyAccountOutOfRange)
+        }
+        return HistoricalAccountsResult(reconstructed, needsReview = false)
+    }
+
+    private val BIG_LONG_MIN: BigInteger = BigInteger.valueOf(Long.MIN_VALUE)
+    private val BIG_LONG_MAX: BigInteger = BigInteger.valueOf(Long.MAX_VALUE)
+
+    private fun reconstructAccountExactBigInteger(
+        account: AccountEntity,
+        transactions: List<TransactionEntity>,
+        effects: Map<Long, WalletEffect>,
+        fixedDeposits: List<FixedDepositEntity>,
+        compareCutoffEpoch: Long,
+    ): BigInteger {
+        var cashDelta = BigInteger.ZERO
+        for (tx in transactions) {
+            if (tx.dateEpochDay <= compareCutoffEpoch || tx.walletEffect(effects[tx.id]) != WalletEffect.CASH) continue
+            val amt = BigInteger.valueOf(tx.amountPaise)
+            if (tx.accountId == account.id) {
+                cashDelta = when (tx.type) {
+                    TransactionType.EXPENSE -> cashDelta.add(amt)
+                    TransactionType.INCOME -> cashDelta.subtract(amt)
+                    TransactionType.TRANSFER -> cashDelta.add(amt)
+                }
+            }
+            if (tx.type == TransactionType.TRANSFER && tx.destinationAccountId == account.id) {
+                cashDelta = cashDelta.subtract(amt)
+            }
+        }
+        val signedDelta = if (account.isCreditCard) cashDelta.negate() else cashDelta
+        var total = BigInteger.valueOf(account.balancePaise).add(signedDelta)
+        if (!account.isCreditCard) {
+            for (fd in fixedDeposits) {
+                if (fd.linkedAccountId != account.id) continue
+                val principal = BigInteger.valueOf(fd.principalPaise)
+                if (!fd.isExisting && fd.startDateEpochDay > compareCutoffEpoch) {
+                    total = total.add(principal)
+                }
+                if (fd.status == FixedDepositStatus.MATURED && fd.maturityDateEpochDay > compareCutoffEpoch) {
+                    total = total.subtract(principal)
+                }
+            }
+        }
+        return total
     }
 
     fun calculate(
@@ -208,12 +291,14 @@ object NetWorthCalculator {
         historicalAccountsOverride: List<AccountEntity>? = null,
         settlementAllocations: List<SettlementAllocationEntity> = emptyList(),
         snapshotAccountsOverride: List<AccountEntity>? = null,
+        historicalAccountsNeedsReview: Boolean = false,
+        snapshotAccountsNeedsReview: Boolean = false,
     ): NetWorthBreakdown {
         val snapshotDate = resolveSnapshotDate(selectedMonth, todayDate)
         val snapshotCutoffEpoch = snapshotDate?.toEpochDay()
         val snapshotAccountsResult = when {
             snapshotCutoffEpoch == null -> HistoricalAccountsResult(accounts, needsReview = false)
-            snapshotAccountsOverride != null -> HistoricalAccountsResult(snapshotAccountsOverride, needsReview = false)
+            snapshotAccountsOverride != null -> HistoricalAccountsResult(snapshotAccountsOverride, needsReview = snapshotAccountsNeedsReview)
             else -> reconstructHistoricalAccountsChecked(
                 accounts = accounts,
                 transactions = transactions,
@@ -324,7 +409,7 @@ object NetWorthCalculator {
         val comparisonDate = resolveComparisonDate(selectedMonth, todayDate)
         val compareCutoffEpoch = comparisonDate.toEpochDay()
         val historicalResult = if (historicalAccountsOverride != null) {
-            HistoricalAccountsResult(historicalAccountsOverride, needsReview = false)
+            HistoricalAccountsResult(historicalAccountsOverride, needsReview = historicalAccountsNeedsReview)
         } else {
             reconstructHistoricalAccountsChecked(
                 accounts = accounts,
