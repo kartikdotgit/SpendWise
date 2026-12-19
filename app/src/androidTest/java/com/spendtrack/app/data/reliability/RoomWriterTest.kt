@@ -81,6 +81,7 @@ internal suspend fun RoomLab.race(
     secondRejected: () -> Boolean = { false },
     expectReplay: Boolean = false,
     firstReplay: Boolean = false,
+    onFirstBarrier: (com.spendtrack.app.data.local.SpendTrackDatabase.() -> Unit)? = null,
     first: suspend FinanceRepository.() -> Long,
     second: suspend FinanceRepository.() -> Unit,
 ): Long = coroutineScope {
@@ -109,6 +110,9 @@ internal suspend fun RoomLab.race(
                 }
                 // Last mutation includes all preceding rows on A's own connection.
                 firstPost = db.snapshot()
+                if (onFirstBarrier != null && table == SyncTables.OWED) {
+                    db.onFirstBarrier()
+                }
             } else {
                 check(peer.openHelper.writableDatabase.inTransaction())
                 assertEquals(requireNotNull(firstPost), reader.snapshot())

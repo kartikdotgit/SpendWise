@@ -337,13 +337,20 @@ class RoomSettlementWriterTest {
         val command = SettlementCommand(SettlementTarget.Owed(owed), OWED_TO_ME, 1_000, 1, dateEpochDay = day + 1)
         var createdAllocId = 0L
         var createdAllocSyncId = ""
-        val receiptId = race(bankAfterFirst = 5_000, first = {
-            val id = confirmSettlement(command).cashTransactionId!!
-            val created = db.settlementAllocations().getByTransactionId(id).single()
-            createdAllocId = created.id
-            createdAllocSyncId = created.syncId
-            id
-        }) {
+        val receiptId = race(
+            bankAfterFirst = 5_000,
+            onFirstBarrier = {
+                openHelper.readableDatabase.query(
+                    "SELECT id, syncId FROM settlement_allocations WHERE owedId=$owed AND deletedAt IS NULL"
+                ).use { c ->
+                    check(c.moveToFirst()) { "Expected allocation at writer A barrier" }
+                    createdAllocId = c.getLong(0)
+                    createdAllocSyncId = c.getString(1)
+                    check(!c.moveToNext()) { "Expected single allocation at writer A barrier" }
+                }
+            },
+            first = { confirmSettlement(command).cashTransactionId!! },
+        ) {
             renamePerson(personId, "Bea")
         }
         oracle.post("receipt", Paise.settlement(1_000))
@@ -353,6 +360,7 @@ class RoomSettlementWriterTest {
         val updatedOwed = db.owed().getById(owed)!!
         val updatedAlloc = db.settlementAllocations().getByTransactionId(receiptId).single()
         assertEquals(owed, updatedOwed.id)
+        assertTrue("Allocation must be captured at writer A barrier before rename runs", createdAllocId > 0L)
         assertEquals(createdAllocId, updatedAlloc.id)
         assertEquals(createdAllocSyncId, updatedAlloc.syncId)
         assertEquals(owed, updatedAlloc.owedId)
@@ -375,9 +383,29 @@ class RoomSettlementWriterTest {
         assertEquals(owed, initialAlloc.owedId)
         val personId = db.people().getByNormalizedName("ava")!!.id
         val staleReceiptTx = l.tx(receiptId)
-        raceRename(personId, "Bea") {
+        var afterRenameAllocId = 0L
+        var afterRenameAllocSyncId = ""
+        var afterRenameAllocName = ""
+        raceRename(
+            targetPersonId = personId,
+            newName = "Bea",
+            onFirstCommitted = {
+                openHelper.readableDatabase.query(
+                    "SELECT id, syncId, personName FROM settlement_allocations WHERE settlementTransactionId=$receiptId AND deletedAt IS NULL"
+                ).use { c ->
+                    check(c.moveToFirst()) { "Expected allocation after rename commit" }
+                    afterRenameAllocId = c.getLong(0)
+                    afterRenameAllocSyncId = c.getString(1)
+                    afterRenameAllocName = c.getString(2)
+                    check(!c.moveToNext()) { "Expected single allocation after rename commit" }
+                }
+            },
+        ) {
             updateTransaction(staleReceiptTx.copy(amountPaise = 1_500L))
         }
+        assertEquals(initialAlloc.id, afterRenameAllocId)
+        assertEquals(initialAlloc.syncId, afterRenameAllocSyncId)
+        assertEquals("Bea", afterRenameAllocName)
         oracle.post("edit", Paise.settlement(500))
         l.mark("concurrent rename then stale receipt edit")
         checkMoney()
@@ -400,11 +428,13 @@ class RoomSettlementWriterTest {
         targetPersonId: Long,
         newName: String,
         secondRejected: () -> Boolean = { false },
+        onFirstCommitted: (com.spendtrack.app.data.local.SpendTrackDatabase.() -> Unit)? = null,
         second: suspend FinanceRepository.() -> Unit,
     ) = coroutineScope {
         val paused = CountDownLatch(1)
         val attempted = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val firstCaptured = java.util.concurrent.atomic.AtomicBoolean(false)
         val peer = open { if (paused.count == 0L) attempted.countDown() }
         val reader = open()
         val before = reader.snapshot()
@@ -422,6 +452,9 @@ class RoomSettlementWriterTest {
                 } else {
                     check(peer.openHelper.writableDatabase.inTransaction())
                     assertEquals(requireNotNull(firstPost), reader.snapshot())
+                    if (onFirstCommitted != null && firstCaptured.compareAndSet(false, true)) {
+                        reader.onFirstCommitted()
+                    }
                     secondPost = peer.snapshot()
                 }
             }

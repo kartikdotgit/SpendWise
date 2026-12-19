@@ -729,26 +729,33 @@ class RoomRollbackTest {
 
                     val abortActive = AtomicBoolean(true)
                     val cancelActive = AtomicBoolean(false)
+                    val abortHookCount = java.util.concurrent.atomic.AtomicInteger(0)
+                    val cancelHookCount = java.util.concurrent.atomic.AtomicInteger(0)
                     var expectedCancelReaderSnapshot = before
                     val reachedAllocations = CountDownLatch(1)
                     val releaseAbort = CountDownLatch(1)
-                    onWrite { table ->
-                        if (abortActive.get() && table == SyncTables.SETTLEMENT_ALLOCATIONS) {
-                            check(db.openHelper.writableDatabase.inTransaction())
-                            assertEquals("Bea", db.textScalar("SELECT sharedWith FROM transactions WHERE id=1"))
-                            assertEquals("Bea", db.textScalar("SELECT personName FROM owed WHERE id=$owed"))
-                            assertEquals("Bea", db.textScalar("SELECT personName FROM settlement_allocations WHERE owedId=$owed"))
-                            reachedAllocations.countDown()
-                            check(releaseAbort.await(15, TimeUnit.SECONDS)) { "Rename abort barrier timed out" }
-                            throw Abort()
-                        }
-                        if (cancelActive.get() && table == SyncTables.PEOPLE) {
-                            check(db.openHelper.writableDatabase.inTransaction())
-                            assertEquals("Bea", db.textScalar("SELECT name FROM people WHERE id=$personId"))
-                            assertSnapshotEquals("cancel.barrier.reader", expectedCancelReaderSnapshot, reader.snapshot())
-                            throw CancellationException("TEST03 direct rename cancel after people")
+                    fun installRenameHook() {
+                        onWrite { table ->
+                            if (abortActive.get() && table == SyncTables.SETTLEMENT_ALLOCATIONS) {
+                                check(db.openHelper.writableDatabase.inTransaction())
+                                assertEquals("Bea", db.textScalar("SELECT sharedWith FROM transactions WHERE id=1"))
+                                assertEquals("Bea", db.textScalar("SELECT personName FROM owed WHERE id=$owed"))
+                                assertEquals("Bea", db.textScalar("SELECT personName FROM settlement_allocations WHERE owedId=$owed"))
+                                abortHookCount.incrementAndGet()
+                                reachedAllocations.countDown()
+                                check(releaseAbort.await(15, TimeUnit.SECONDS)) { "Rename abort barrier timed out" }
+                                throw Abort()
+                            }
+                            if (cancelActive.get() && table == SyncTables.PEOPLE) {
+                                check(db.openHelper.writableDatabase.inTransaction())
+                                assertEquals("Bea", db.textScalar("SELECT name FROM people WHERE id=$personId"))
+                                assertSnapshotEquals("cancel.barrier.reader", expectedCancelReaderSnapshot, reader.snapshot())
+                                cancelHookCount.incrementAndGet()
+                                throw CancellationException("TEST03 direct rename cancel after people")
+                            }
                         }
                     }
+                    installRenameHook()
                     val aborted = async(Dispatchers.IO) {
                         try {
                             repo.renamePerson(personId, "Bea")
@@ -757,6 +764,7 @@ class RoomRollbackTest {
                         }
                     }
                     check(reachedAllocations.await(15, TimeUnit.SECONDS)) { "Did not reach SETTLEMENT_ALLOCATIONS boundary" }
+                    assertEquals(1, abortHookCount.get())
                     assertSnapshotEquals("abort.barrier.reader", before, reader.snapshot())
                     assertEquals("Ava", reader.people().observeAll().first().single { it.id == personId }.name)
                     assertEquals("Ava", reader.owed().observeAll().first().single { it.id == owed }.personName)
@@ -811,6 +819,8 @@ class RoomRollbackTest {
                     assertSnapshotEquals("cancel.pre.reader", preCancelSnapshot, reader.snapshot())
                     expectedCancelReaderSnapshot = preCancelSnapshot
                     cancelActive.set(true)
+                    // Re-attach the injector after the abort phase's reset() so cancellation reaches PEOPLE inside the active transaction.
+                    installRenameHook()
                     try {
                         repo.renamePerson(personId, "Bea")
                         fail("Expected CancellationException at PEOPLE boundary")
@@ -818,6 +828,7 @@ class RoomRollbackTest {
                     }
                     cancelActive.set(false)
                     SyncCoordinatorProvider.reset()
+                    assertEquals("Cancellation injector must fire exactly once at PEOPLE barrier", 1, cancelHookCount.get())
 
                     assertSnapshotEquals("cancel.post.reader", preCancelSnapshot, reader.snapshot())
                     assertSnapshotEquals("cancel.post.db", preCancelSnapshot, db.snapshot())
@@ -902,6 +913,40 @@ class RoomRollbackTest {
         reopen(db.snapshot())
     }
 
+    @Test fun ir04_renameCancellationNegativeControl_detectsDisconnectedInjector() = roomTest {
+        dinner()
+        val personId = db.people().getByNormalizedName("ava")!!.id
+        val before = db.snapshot()
+        val hookFired = AtomicBoolean(false)
+        // Install then intentionally disconnect to prove the guard detects a dropped injector.
+        onWrite { table ->
+            if (table == SyncTables.PEOPLE) {
+                hookFired.set(true)
+                throw CancellationException("Should not fire once reset")
+            }
+        }
+        SyncCoordinatorProvider.reset()
+        repo.renamePerson(personId, "Bea")
+        assertFalse("Disconnected injector must not claim to have fired", hookFired.get())
+        assertEquals("Bea", db.people().getById(personId)!!.name)
+        assertNotEquals(before.digest(), db.snapshot().digest())
+    }
+
+    @Test fun snapshotDiff_reportsExactRowFieldAndShapeMismatch() {
+        val base = Snapshot(mapOf("t" to """[["id","value"],[1,"1",1,"4"],[1,"2",1,"5"]]"""))
+        val row1ValueChanged = Snapshot(mapOf("t" to """[["id","value"],[1,"1",1,"4"],[1,"2",1,"6"]]"""))
+        val diff = findFirstSnapshotDifference(base, row1ValueChanged)!!
+        assertEquals("t", diff.table)
+        assertEquals(1, diff.rowIndex)
+        assertEquals("value", diff.field)
+
+        val row1ShapeChanged = Snapshot(mapOf("t" to """[["id","value"],[1,"1",1,"4"],[1,"2"]]"""))
+        val shapeDiff = findFirstSnapshotDifference(base, row1ShapeChanged)!!
+        assertEquals("t", shapeDiff.table)
+        assertEquals(1, shapeDiff.rowIndex)
+        assertEquals("<row_shape_mismatch>", shapeDiff.field)
+    }
+
     private fun assertCleanSyncMetadataDelta(
         label: String,
         preMeta: Map<String, SyncMetadataEntity>,
@@ -918,7 +963,11 @@ class RoomRollbackTest {
             assertEquals("$label: sync_metadata mutated for table $table", preMeta[table], postMeta[table])
         }
         val global = requireNotNull(postMeta["__global__"]) { "$label: missing __global__ after sync" }
-        assertTrue("$label: __global__ timestamp not set", (global.lastSyncedAtEpochMs ?: 0L) > 0L)
+        val prevGlobalTs = preMeta["__global__"]?.lastSyncedAtEpochMs ?: 0L
+        assertTrue(
+            "$label: __global__ timestamp did not advance monotonically ($prevGlobalTs -> ${global.lastSyncedAtEpochMs})",
+            (global.lastSyncedAtEpochMs ?: 0L) > 0L && (global.lastSyncedAtEpochMs ?: 0L) >= prevGlobalTs,
+        )
         assertEquals(0L, global.lastServerUpdatedAt)
         assertNull("$label: unexpected __global__ error=${global.lastError}", global.lastError)
     }

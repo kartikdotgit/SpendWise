@@ -186,19 +186,18 @@ internal fun findFirstSnapshotDifference(
             }
             val expRow = expRows.getJSONArray(r)
             val actRow = actRows.getJSONArray(r)
+            if (expRow.length() != actRow.length() || expRow.length() != cols.length() * 2) {
+                return SnapshotDiff(table, r - 1, "<row_shape_mismatch>", expDigest, actDigest)
+            }
             for (c in 0 until cols.length()) {
                 val tIdx = 2 * c
                 val vIdx = tIdx + 1
-                if (tIdx + 1 >= expRow.length() || tIdx + 1 >= actRow.length()) {
-                    return SnapshotDiff(table, r - 1, cols.optString(c, "col[$c]"), expDigest, actDigest)
-                }
                 if (expRow.getInt(tIdx) != actRow.getInt(tIdx) ||
                     expRow.optString(vIdx) != actRow.optString(vIdx)
                 ) {
                     return SnapshotDiff(table, r - 1, cols.optString(c, "col[$c]"), expDigest, actDigest)
                 }
             }
-            return SnapshotDiff(table, r - 1, "<row_shape_mismatch>", expDigest, actDigest)
         }
         return SnapshotDiff(table, -1, "<table_header_mismatch>", expDigest, actDigest)
     }
