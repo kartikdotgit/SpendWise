@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/kartikdotgit/SpendWise/releases/latest">
-    <img src="https://img.shields.io/badge/Download-Latest%20APK%20(v3.1.0--dev)-blue?style=for-the-badge&logo=android" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/Download-Latest%20Release%20(v3.0.2)-blue?style=for-the-badge&logo=android" alt="Download Latest Published Release v3.0.2" />
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Offline--First-Local%20Room%20DB-black?style=for-the-badge" alt="Offline-First Local Room DB" />
@@ -181,11 +181,13 @@ Everything in **Settings** is searchable and organized with quick filter chips (
 
 ## Download & Install
 
-Grab the latest ready-to-install APK directly from the [GitHub Releases](https://github.com/kartikdotgit/SpendWise/releases/latest) page:
+Grab the latest **published production release** APK directly from the [GitHub Releases](https://github.com/kartikdotgit/SpendWise/releases/latest) page:
 
-1. Download **`SpendWise.v3.1.0-dev.apk`** on your Android device (Android 8.0 / API 26 or newer).
+1. Download **`SpendWise.v3.0.2.apk`** on your Android device (Android 8.0 / API 26 or newer).
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
 3. Launch **SpendWise** — works completely offline out of the box, with optional Cloud Sync in Settings.
+
+> **Development checkpoint (`develop`):** Active pre-release development is currently at **`3.1.0-dev.6`** (`versionCode = 28`, Room schema `v29`, backup format `v1`). It is unreleased and **not** the published APK linked above.
 
 See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 
@@ -269,7 +271,7 @@ app/src/main/java/com/spendtrack/app/
 
 ## Support & Feedback
 
-- Found a bug or have a feature idea? [Open an issue](https://github.com/kartikdeshpande18/SpendWise/issues/new).
+- Found a bug or have a feature idea? [Open an issue](https://github.com/kartikdotgit/SpendWise/issues/new).
 - Want to support development? You can find the UPI details inside **Settings → Help / About → Sponsor**.
 
 ---

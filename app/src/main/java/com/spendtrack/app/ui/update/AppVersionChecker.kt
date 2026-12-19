@@ -97,7 +97,8 @@ data class SemanticVersion(
             val match = SEMVER_REGEX.matchEntire(trimmed) ?: return null
             val major = match.groupValues[1].toIntOrNull() ?: return null
             val minor = match.groupValues[2].toIntOrNull() ?: return null
-            val patch = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+            val patchRaw = match.groupValues[3]
+            val patch = if (patchRaw.isEmpty()) 0 else (patchRaw.toIntOrNull() ?: return null)
             val preRelease = match.groupValues[4].takeIf { it.isNotBlank() }
             return SemanticVersion(major = major, minor = minor, patch = patch, preRelease = preRelease)
         }

@@ -35,6 +35,19 @@ class AppVersionCheckerTest {
         assertNull(SemanticVersion.parse(""))
         assertNull(SemanticVersion.parse("latest"))
         assertNull(SemanticVersion.parse("v3"))
+
+        // F19: absent optional patch stays 0, valid prerelease parses, and out-of-range components are rejected
+        assertEquals(SemanticVersion(3, 1, 0), SemanticVersion.parse("v3.1"))
+        assertEquals(SemanticVersion(3, 1, 0, "dev.6"), SemanticVersion.parse("v3.1.0-dev.6"))
+        assertNull(SemanticVersion.parse("v999999999999.1.0"))
+        assertNull(SemanticVersion.parse("v3.999999999999.0"))
+        assertNull(SemanticVersion.parse("v3.1.999999999999"))
+        assertTrue(
+            GitHubReleaseParser.parseLatestRelease(
+                installedVersionRaw = "3.0.2",
+                response = AppUpdateFetchResponse.HttpSuccess("""{"tag_name": "v3.1.999999999999", "draft": false}"""),
+            ) is AppUpdateCheckState.UnableToCheck,
+        )
     }
 
     @Test

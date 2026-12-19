@@ -5,6 +5,14 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.6] - 2026-12-19
+
+> Queue A batch A8 (`F10`, `F12`, `F19` version parser overflow fix, release-documentation reconciliation, and integrated build/lint verification) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Rejected explicitly supplied out-of-range patch numbers in `SemanticVersion.parse` (`AppVersionChecker.kt`) instead of coercing overflow to `0`, returning `UnableToCheck` for unrepresentable tags (`F19`, `#91`).
+- Separated the latest published production release (`v3.0.2` / `SpendWise.v3.0.2.apk`) from the unreleased `develop` checkpoint (`3.1.0-dev.6`, `versionCode = 28`) in `README.md` and fixed the repository issue-tracker link (`F12`, `#95`).
+
 ## [3.1.0-dev.5] - 2026-12-19
 
 > Queue A batch A7 (`F13`, `F17` widget compact-scale fit and Hide Amounts policy propagation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

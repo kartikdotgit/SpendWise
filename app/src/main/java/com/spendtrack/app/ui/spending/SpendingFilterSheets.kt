@@ -151,10 +151,10 @@ internal fun SpendingSheetDragHandle() {
 internal fun SpendingActiveFilterChipsRow(
     chips: List<SpendingActiveChip>,
     showClearAll: Boolean,
-    amountsHidden: Boolean = false,
     onRemoveChip: (SpendingActiveChip) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
+    amountsHidden: Boolean = false,
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     AnimatedVisibility(
