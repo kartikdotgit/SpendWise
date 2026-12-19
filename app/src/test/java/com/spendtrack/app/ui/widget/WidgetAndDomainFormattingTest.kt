@@ -328,4 +328,15 @@ class WidgetAndDomainFormattingTest {
         // Ordinary user note without currency tokens remains intact.
         assertEquals("Lunch at Cafe 2", com.spendtrack.app.widget.formatDraftDisplayLabel("Lunch at Cafe 2", amountsHidden = true))
     }
+
+    @Test
+    fun estimateWidgetTextWidthEm_andFitWidgetLabelSp_scaleCompactMaskedDraftLabels() {
+        val masked = "Paid ₹•••• to Bob"
+        val em = com.spendtrack.app.widget.estimateWidgetTextWidthEm(masked, bold = true)
+        val compactCardDp = 220f - 28f - 60f - 8f - 20f - 4f
+        val fit10 = com.spendtrack.app.widget.fitWidgetLabelSp(13f, compactCardDp, em, fontScale = 1.0f)
+        val fit13 = com.spendtrack.app.widget.fitWidgetLabelSp(10.5f, compactCardDp, em, fontScale = 1.3f)
+        assertTrue("Expected masked label scaled down at 1.0x ($fit10)", fit10 * em <= compactCardDp + 0.01f)
+        assertTrue("Expected masked label scaled down at 1.3x ($fit13)", fit13 * 1.3f * em <= compactCardDp + 0.01f)
+    }
 }

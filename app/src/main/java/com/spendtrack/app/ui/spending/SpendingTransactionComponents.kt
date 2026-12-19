@@ -571,7 +571,7 @@ internal fun ConnectedTransactionCard(
         val sourceAcc = accountMap[transaction.accountId] ?: accounts.find { it.id == transaction.accountId }
         val accName = when (resolvedEffect) {
             WalletEffect.NON_CASH -> sourceAcc?.name?.let { "$it · Non-cash" } ?: "Non-cash"
-            WalletEffect.AMBIGUOUS -> sourceAcc?.name?.let { "$it · Review wallet" } ?: "Review wallet"
+            WalletEffect.AMBIGUOUS -> sourceAcc?.name ?: "Account"
             WalletEffect.CASH -> sourceAcc?.name ?: "Account"
         }
         "$categoryName · $accName"

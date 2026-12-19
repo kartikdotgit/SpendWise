@@ -1246,8 +1246,12 @@ class SpendingScreenUiTest {
             TestSpendingHost(initialPeriod = SpendingPeriodFilter.AllDates)
         }
         compose.onNodeWithTag("SpendingFiltersButton").performClick()
-        compose.onNodeWithTag("FilterMinAmountInput").performScrollTo().performTextInput("900")
-        compose.onNodeWithTag("FilterMaxAmountInput").performScrollTo().performTextInput("100")
+        compose.onNode(hasAnyAncestor(hasTestTag("FilterMinAmountInput")) and hasSetTextAction())
+            .performScrollTo()
+            .performTextInput("900")
+        compose.onNode(hasAnyAncestor(hasTestTag("FilterMaxAmountInput")) and hasSetTextAction())
+            .performScrollTo()
+            .performTextInput("100")
         compose.waitForIdle()
         compose.onNodeWithText("Minimum must be less than or equal to maximum", substring = true).assertIsDisplayed()
 

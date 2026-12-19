@@ -95,9 +95,14 @@ internal fun ReviewDraftsContent(state: ReviewDraftsUiState) {
     val size = LocalSize.current
     val full = size.height >= 164.dp
     val compact = size.height < 136.dp
-    val verticalPadding = if (full) 14.dp else if (compact) 6.dp else 10.dp
-    val headerGap = if (full) 8.dp else 4.dp
+    val fontScale = context.resources.configuration.fontScale
+    val verticalPadding = if (full) 14.dp else if (compact && fontScale > 1.15f) 4.dp else if (compact) 6.dp else 10.dp
+    val headerGap = if (full) 8.dp else if (compact && fontScale > 1.15f) 2.dp else 4.dp
     val badgeSize = if (full) 88.dp else if (compact) 60.dp else 72.dp
+    val cardGap = if (compact) 8.dp else 10.dp
+    val cardHorizontalPad = if (full) 14.dp else 10.dp
+    val cardInnerWidthDp = (size.width.value - 28f - badgeSize.value - cardGap.value - cardHorizontalPad.value * 2f - 4f)
+        .coerceAtLeast(60f)
 
     Column(
         modifier = GlanceModifier.fillMaxSize().appWidgetBackground()
@@ -129,8 +134,8 @@ internal fun ReviewDraftsContent(state: ReviewDraftsUiState) {
             verticalAlignment = Alignment.Vertical.CenterVertically,
         ) {
             DraftBadge(state, palette.badge, full, badgeSize)
-            Spacer(GlanceModifier.width(if (compact) 8.dp else 10.dp))
-            DraftCard(state, palette, compact, full, GlanceModifier.defaultWeight().fillMaxHeight())
+            Spacer(GlanceModifier.width(cardGap))
+            DraftCard(state, palette, compact, full, cardInnerWidthDp, GlanceModifier.defaultWeight().fillMaxHeight())
         }
     }
 }
@@ -199,15 +204,17 @@ private fun DraftCard(
     palette: WidgetPalette,
     compact: Boolean,
     full: Boolean,
+    cardInnerWidthDp: Float,
     modifier: GlanceModifier,
 ) {
     val context = LocalContext.current
+    val fontScale = context.resources.configuration.fontScale
     val action = if (state is ReviewDraftsUiState.Pending) DraftNotificationHelper.ACTION_EDIT_DRAFT
         else DraftNotificationHelper.ACTION_OPEN_DRAFTS
     val intent = widgetLaunchIntent(context, action, (state as? ReviewDraftsUiState.Pending)?.draftId)
     val verticalPadding = when {
         !full -> 0.dp
-        context.resources.configuration.fontScale > 1.15f -> 8.dp
+        fontScale > 1.15f -> 8.dp
         else -> 12.dp
     }
 
@@ -218,13 +225,28 @@ private fun DraftCard(
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
         if (state is ReviewDraftsUiState.Pending) {
+            val latestLabel = context.getString(R.string.widget_draft_latest)
             val rawLabel = state.label.ifBlank { context.getString(R.string.widget_draft_unknown) }
             val displayLabel = formatDraftDisplayLabel(rawLabel, state.amountsHidden)
             val displayAmount = formatDraftDisplayAmount(state.amountPaise, state.amountsHidden)
             val amountA11y = if (state.amountsHidden) "Amount hidden" else null
-            WidgetText(context.getString(R.string.widget_draft_latest), palette.onSurfaceVariant, 11.sp)
-            WidgetText(displayLabel, palette.onSurface, if (compact) 13.sp else 15.sp, FontWeight.Bold)
-            TabularNumber(displayAmount, palette.draftAmount, if (compact) 13f else 18f, contentDescription = amountA11y)
+            val latestBaseSp = if (compact && fontScale > 1.15f) 9.5f else 11f
+            val labelBaseSp = when {
+                compact && fontScale > 1.15f -> 10.5f
+                compact -> 13f
+                else -> 15f
+            }
+            val amountBaseSp = when {
+                compact && fontScale > 1.15f -> 11.5f
+                compact -> 13f
+                else -> 18f
+            }
+            val latestSp = fitWidgetLabelSp(latestBaseSp, cardInnerWidthDp, estimateWidgetTextWidthEm(latestLabel), fontScale).sp
+            val labelSp = fitWidgetLabelSp(labelBaseSp, cardInnerWidthDp, estimateWidgetTextWidthEm(displayLabel, bold = true), fontScale).sp
+            val amountSp = fitWidgetLabelSp(amountBaseSp, cardInnerWidthDp, estimateWidgetTextWidthEm(displayAmount, bold = true), fontScale)
+            WidgetText(latestLabel, palette.onSurfaceVariant, latestSp)
+            WidgetText(displayLabel, palette.onSurface, labelSp, FontWeight.Bold)
+            TabularNumber(displayAmount, palette.draftAmount, amountSp, contentDescription = amountA11y)
         } else {
             val (title, detail) = when (state) {
                 ReviewDraftsUiState.Empty -> R.string.widget_drafts_empty to R.string.widget_drafts_empty_detail

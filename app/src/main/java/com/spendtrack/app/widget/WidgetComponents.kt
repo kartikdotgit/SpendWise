@@ -95,6 +95,23 @@ internal fun GlanceModifier.widgetShape(
     ImageProvider(shape), ContentScale.FillBounds, ColorFilter.tint(ColorProvider(color)),
 )
 
+internal fun estimateWidgetTextWidthEm(text: String, bold: Boolean = false): Float {
+    var em = 0f
+    for (ch in text) {
+        em += when {
+            ch == '₹' -> 0.62f
+            ch == '•' -> 0.48f
+            ch == ' ' || ch == 'i' || ch == 'l' || ch == 't' || ch == 'I' || ch == 'j' || ch == 'f' || ch == 'r' -> 0.34f
+            ch in ",.:;'!|" -> 0.28f
+            ch == 'W' || ch == 'M' || ch == 'w' || ch == 'm' -> 0.85f
+            ch.isUpperCase() -> 0.68f
+            else -> 0.56f
+        }
+    }
+    val weightFactor = if (bold) 1.06f else 1.0f
+    return (em * weightFactor).coerceAtLeast(0.5f)
+}
+
 internal fun fitWidgetLabelSp(
     baseSp: Float,
     maxWidthDp: Float,

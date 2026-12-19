@@ -2724,7 +2724,7 @@ private fun SettleBalanceBottomSheet(
     val retryCache = rememberSaveable(targetKey, saver = SettlementRetryTokenCache.Saver) {
         SettlementRetryTokenCache()
     }
-    var retryStateRevision by remember(targetKey) { mutableStateOf(0) }
+    var retryStateRevision by remember(targetKey) { mutableIntStateOf(0) }
     val pendingUncertain = retryStateRevision >= 0 && retryCache.hasUncertainAttempt
     var amountManuallyEdited by rememberSaveable(targetKey) { mutableStateOf(false) }
     var amountText by rememberSaveable(targetKey) {
@@ -3221,9 +3221,9 @@ private fun SettleBalanceBottomSheet(
             ) {
                 Text(
                     when {
-                        amountsHidden && !amountManuallyEdited -> if (differsFromPending && effectiveRoundOff) "Confirm & Round off" else "Confirm"
+                        amountsHidden && !amountManuallyEdited -> if (!requiresReReview && differsFromPending && effectiveRoundOff) "Confirm & Round off" else "Confirm"
                         amountsHidden && amountText.isBlank() -> "Confirm"
-                        differsFromPending && effectiveRoundOff -> "Confirm & Round off (${money(enteredPaise)})"
+                        !requiresReReview && differsFromPending && effectiveRoundOff -> "Confirm & Round off (${money(enteredPaise)})"
                         else -> "Confirm (${money(enteredPaise)})"
                     },
                     style = MaterialTheme.typography.titleMedium,

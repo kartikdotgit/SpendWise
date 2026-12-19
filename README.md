@@ -187,7 +187,7 @@ Grab the latest **published production release** APK directly from the [GitHub R
 2. Open the downloaded file and allow installation from your browser or file manager if prompted.
 3. Launch **SpendWise** — works completely offline out of the box, with optional Cloud Sync in Settings.
 
-> **Development checkpoint (`develop`):** Active pre-release development is currently at **`3.1.0-dev.10`** (`versionCode = 32`, Room schema `v29`, backup format `v1`). It is unreleased and **not** the published APK linked above.
+> **Development checkpoint (`develop`):** Active pre-release development is currently at **`3.1.0-dev.11`** (`versionCode = 33`, Room schema `v29`, backup format `v1`). It is unreleased and **not** the published APK linked above.
 
 See [CHANGELOG.md](CHANGELOG.md) for version-by-version release notes.
 

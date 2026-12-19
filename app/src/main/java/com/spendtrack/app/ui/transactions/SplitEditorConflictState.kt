@@ -9,8 +9,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
+import com.spendtrack.app.data.local.SharedExpenseHelper
 import com.spendtrack.app.data.local.SplitDetails
+import com.spendtrack.app.data.local.SplitMethod
+import com.spendtrack.app.data.local.TransactionEntity
 import java.util.Locale
 
 private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
@@ -24,6 +28,77 @@ internal fun formatSplitShareRupees(paise: Long): String =
 internal fun mapSplitSharesToRupeeStrings(split: SplitDetails?): Map<String, String> {
     if (split == null || split.shares.isEmpty()) return emptyMap()
     return split.shares.mapValues { (_, paise) -> formatSplitShareRupees(paise) }
+}
+
+/**
+ * Resolves initial split details for a shared expense, inferring exact CUSTOM shares
+ * when legacy/repository rows store an asymmetric `mySharePaise` with blank `splitDetails`.
+ */
+internal fun inferInitialSplitDetails(
+    tx: TransactionEntity?,
+    owedEntries: List<OwedEntity> = emptyList(),
+): SplitDetails? {
+    if (tx == null) return null
+    if (tx.splitDetails.isNotBlank()) return SharedExpenseHelper.deserialize(tx.splitDetails)
+    if (!tx.isShared) return null
+    val myShare = tx.mySharePaise ?: return null
+    if (tx.amountPaise < 0L || myShare < 0L || myShare > tx.amountPaise) return null
+
+    val activeLinked = if (tx.id > 0L) {
+        owedEntries.filter { it.sourceTransactionId == tx.id && it.deletedAt == null }
+    } else {
+        emptyList()
+    }
+    val others = ArrayList<String>()
+    val seenKeys = HashSet<String>()
+    val rawOthers = if (tx.sharedWith.isNotBlank()) {
+        tx.sharedWith.split(",")
+    } else {
+        activeLinked.map { it.personName }
+    }
+    rawOthers.forEach { raw ->
+        val name = raw.trim()
+        val key = normalizeSplitPersonKey(name)
+        if (name.isNotBlank() && key != "you" && key != "me" && seenKeys.add(key)) {
+            others.add(name)
+        }
+    }
+    if (others.isEmpty()) return null
+
+    val participants = listOf("You") + others
+    val inferredShares: Map<String, Long> = if (others.size == 1) {
+        mapOf("You" to myShare, others.single() to (tx.amountPaise - myShare))
+    } else {
+        val owedByKey = activeLinked.groupBy { normalizeSplitPersonKey(it.personName) }
+        val map = LinkedHashMap<String, Long>(participants.size)
+        map["You"] = myShare
+        var sum = myShare
+        for (person in others) {
+            val rows = owedByKey[normalizeSplitPersonKey(person)].orEmpty()
+            if (rows.size != 1) return null
+            val row = rows.single()
+            val rowShare = if (row.originalAmountPaise > 0L) {
+                row.originalAmountPaise
+            } else if (row.amountPaise >= 0L && row.repaidAmountPaise >= 0L && row.amountPaise <= Long.MAX_VALUE - row.repaidAmountPaise) {
+                row.amountPaise + row.repaidAmountPaise
+            } else {
+                return null
+            }
+            if (rowShare < 0L || rowShare > Long.MAX_VALUE - sum) return null
+            sum += rowShare
+            map[person] = rowShare
+        }
+        if (sum != tx.amountPaise) return null
+        map
+    }
+    val equalShares = SharedExpenseHelper.calculateEqualSplit(tx.amountPaise, participants)
+    val method = if (inferredShares == equalShares) SplitMethod.EQUAL else SplitMethod.CUSTOM
+    return SplitDetails(
+        payer = "You",
+        splitMethod = method,
+        participants = participants,
+        shares = inferredShares,
+    )
 }
 
 internal fun captureTrackedPersonIds(

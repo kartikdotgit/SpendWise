@@ -1,7 +1,12 @@
 package com.spendtrack.app.ui.transactions
 
 import com.spendtrack.app.data.local.CategoryEntity
+import com.spendtrack.app.data.local.OwedDirection
+import com.spendtrack.app.data.local.OwedEntity
 import com.spendtrack.app.data.local.PersonEntity
+import com.spendtrack.app.data.local.SplitMethod
+import com.spendtrack.app.data.local.TransactionEntity
+import com.spendtrack.app.data.local.TransactionType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -148,5 +153,43 @@ class AddTransactionFormHelpersTest {
         assertEquals(mapOf("You" to "25.00", "B" to "35.00"), result.nextCustomShares)
         assertEquals(setOf("A", "You"), result.nextLastSyncedParticipants)
         assertEquals(mapOf("A" to "40.00", "You" to "20.00"), result.nextLastSyncedShares)
+    }
+
+    @Test
+    fun inferInitialSplitDetails_preservesAsymmetricLegacyShareWithoutSplitJson() {
+        val asymmetric = TransactionEntity(
+            id = 10L,
+            dateEpochDay = 20_000L,
+            description = "Dinner",
+            amountPaise = 6_000L,
+            categoryId = 1L,
+            accountId = 1L,
+            type = TransactionType.EXPENSE,
+            isShared = true,
+            mySharePaise = 2_000L,
+            sharedWith = "Ava",
+            splitDetails = "",
+        )
+        val inferred = inferInitialSplitDetails(asymmetric)
+        assertNotNull(inferred)
+        assertEquals(SplitMethod.CUSTOM, inferred!!.splitMethod)
+        assertEquals(listOf("You", "Ava"), inferred.participants)
+        assertEquals(mapOf("You" to 2_000L, "Ava" to 4_000L), inferred.shares)
+
+        val equal = asymmetric.copy(mySharePaise = 3_000L)
+        assertEquals(SplitMethod.EQUAL, inferInitialSplitDetails(equal)!!.splitMethod)
+
+        val multi = asymmetric.copy(sharedWith = "Ava, Ben", amountPaise = 9_000L, mySharePaise = 2_000L)
+        val owed = listOf(
+            OwedEntity(id = 1L, personName = "Ava", amountPaise = 4_000L, originalAmountPaise = 4_000L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 10L),
+            OwedEntity(id = 2L, personName = "Ben", amountPaise = 3_000L, originalAmountPaise = 3_000L, direction = OwedDirection.OWED_TO_ME, sourceTransactionId = 10L),
+        )
+        val inferredMulti = inferInitialSplitDetails(multi, owed)
+        assertNotNull(inferredMulti)
+        assertEquals(SplitMethod.CUSTOM, inferredMulti!!.splitMethod)
+        assertEquals(mapOf("You" to 2_000L, "Ava" to 4_000L, "Ben" to 3_000L), inferredMulti.shares)
+
+        // Mismatched linked obligation sum returns null instead of inventing shares.
+        assertNull(inferInitialSplitDetails(multi, owed.take(1)))
     }
 }

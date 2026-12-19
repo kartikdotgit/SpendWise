@@ -950,9 +950,13 @@ class PrivacyMaskingUiTest {
 
             // 2. Spending Search + Transaction Viewer mask generated titles and settlement metadata
             compose.runOnIdle { surface = "spending" }
-            compose.onNodeWithTag("SpendingTxCard_102").assertIsDisplayed()
+            val spendingList = compose.onNodeWithTag("SpendingLazyColumn")
+            spendingList.performScrollToNode(hasTestTag("SpendingTxCard_104"))
             compose.onNodeWithTag("SpendingTxCard_104").assertIsDisplayed()
+            spendingList.performScrollToNode(hasTestTag("SpendingTxCard_105"))
             compose.onNodeWithTag("SpendingTxCard_105").assertIsDisplayed()
+            spendingList.performScrollToNode(hasTestTag("SpendingTxCard_102"))
+            compose.onNodeWithTag("SpendingTxCard_102").assertIsDisplayed()
             assertNoUnmaskedCurrencyMatches("₹40", "₹37", "₹3", "₹20", "₹25.50", "₹5.50", "₹5")
 
             compose.onNodeWithTag("SpendingTxCard_102").performClick()

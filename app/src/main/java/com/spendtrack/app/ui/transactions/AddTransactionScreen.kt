@@ -128,6 +128,7 @@ fun AddTransactionScreen(
     val initExcluded = initial?.isExcludedFromCalculations ?: false
     val initShared = initial?.isShared == true
     val initAmountPaise = initial?.amountPaise
+    val initMySharePaise = initial?.mySharePaise
     val initSplitDetails = initial?.splitDetails
     val initSharedWith = initial?.sharedWith
     val initDateEpochDay = initial?.dateEpochDay ?: LocalDate.now().toEpochDay()
@@ -143,8 +144,8 @@ fun AddTransactionScreen(
     var originalPreviewExpanded by rememberSaveable(draftId) { mutableStateOf(false) }
 
     // Multi-participant split state comes from the central people directory.
-    val initialSplit = remember(txKey, initSplitDetails) {
-        initSplitDetails?.let { SharedExpenseHelper.deserialize(it) }
+    val initialSplit = remember(txKey, initSplitDetails, initShared, initSharedWith, initMySharePaise, initAmountPaise, owedEntries) {
+        inferInitialSplitDetails(initial, owedEntries)
     }
     val availableMembers = remember(txKey, initSplitDetails, initSharedWith, owedParticipants) {
         val list = mutableStateListOf<String>()
@@ -507,7 +508,9 @@ fun AddTransactionScreen(
                 .firstOrNull { it.normalizedName == person.normalizedName }
         }
     }
-    val isDbSettlementLinkActive = hasActiveDbLink && stagedLinkPersonId == null && !unlinkedInSession
+    val isDbSettlementLinkActive = hasActiveDbLink &&
+        !unlinkedInSession &&
+        (stagedLinkPersonId == null || stagedLinkPersonId == dbLinkedPerson?.id)
     val settlementLinkPreview = remember(
         canShowSettlementLinkCard,
         activeLinkedPerson,
@@ -1287,8 +1290,8 @@ fun AddTransactionScreen(
                         throw c
                     }
                 }
-                isSubmitting = false
                 res.onFailure { err ->
+                    isSubmitting = false
                     splitSync.saveErrorMessage = err.message ?: "Unable to save transaction. Review your draft and retry."
                 }
             }

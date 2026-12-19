@@ -5,6 +5,19 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.11] - 2026-12-19
+
+> Phase 4.3B Batch 6 (physical Vivo 1917 `366703f1` qualification fixes for shared-expense edit preservation, active DB settlement-link preview, save double-submit guard, settle-up re-review button label, duplicate wallet review label, `#96` widget clipping/truncation, and `AutoboxingStateCreation` lint hint) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Added `inferInitialSplitDetails` so legacy/repository shared expenses stored with asymmetric `mySharePaise` and blank `splitDetails` open as `SplitMethod.CUSTOM` with preserved participant shares instead of silently resetting owed debt to an equal split (`RoomEditorTest#ir04_openSharedExpenseEditorSyncsParticipantsOnExternalRename`).
+- Kept `isDbSettlementLinkActive` true when `initialLinkPersonId` matches the active `dbLinkedPerson?.id`, preventing existing mixed-direction settlements from rendering as unlinked previews (`AddEditTransactionUiTest#settlementLink_mixedDirectionAndUnavailable_renderExactRemainingAndBlockSave`).
+- Kept `AddTransactionScreen` `isSubmitting` latched on `Result.success` so synchronous saves cannot be double-submitted before navigation pops the screen, while still resetting on failure or active cancellation (`AddEditTransactionUiTest#expenseCreation_validatesZeroAmount_andGuardsDoubleSubmit`).
+- Guarded `SettleBalanceBottomSheet`'s `"Confirm & Round off"` label behind `!requiresReReview` so an unreviewed external direction reversal keeps `"Confirm (...)"` disabled behind the re-review banner, and replaced `mutableStateOf(0)` with `mutableIntStateOf(0)` for `retryStateRevision` to clear the `AutoboxingStateCreation` lint hint (`LedgerFlowUiTest`).
+- Removed duplicate `"Review wallet"` text from `SpendingTransactionComponents` `metadataLine` when the `"Review wallet"` pill badge is rendered (`SpendingScreenUiTest#nonCashProvenanceAndOverflowUnavailable_propagateThroughRowsViewerAndDonut`).
+- Tightened compact `ReviewDraftsWidget` vertical padding/gaps at `fontScale > 1.15f` and fitted card label/amount font sizes using `estimateWidgetTextWidthEm` + `fitWidgetLabelSp` so neither `₹50` vertical clipping (`#96`) nor `"Paid ₹•••• to Bob"` ellipsis truncation occurs on `220×112dp` / `300×164dp` widgets.
+- Aligned `SpendingScreenUiTest.a5_filterSheet_retainsOpenSheetAndInvalidDraftAcrossStateRestoration` with `hasAnyAncestor(hasTestTag(...)) and hasSetTextAction()` and scrolled `SpendingLazyColumn` before asserting off-fold round-off cards in `PrivacyMaskingUiTest`.
+
 ## [3.1.0-dev.10] - 2026-12-19
 
 > Phase 4.3B Batch 5 (`F14` atomic Dashboard Room snapshots, `F08` / `R9` Spending linked-person token & delete target guard, and async stale-row test contract alignment) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
