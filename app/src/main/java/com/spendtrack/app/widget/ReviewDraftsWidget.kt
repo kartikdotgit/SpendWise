@@ -45,7 +45,10 @@ import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.unit.ColorProvider
 import com.spendtrack.app.R
+import com.spendtrack.app.data.local.UserProfilePreferences
+import com.spendtrack.app.domain.HIDDEN_AMOUNT_MASK
 import com.spendtrack.app.domain.formatIndianTrimmedMoney
+import com.spendtrack.app.domain.formatMaskedTransactionDescription
 import com.spendtrack.app.notifications.DraftNotificationHelper
 import com.spendtrack.app.ui.security.BiometricPreferences
 import java.util.Locale
@@ -67,10 +70,17 @@ internal class ReviewDraftsWidget : GlanceAppWidget() {
         provideContent {
             val refresh = currentState(WIDGET_REFRESH_KEY)
             val locked = BiometricPreferences.isEnabled(context)
-            val state by produceState(initial, refresh, locked) {
+            val amountsHidden = UserProfilePreferences.isAmountsHidden(context)
+            val state by produceState(initial, refresh, locked, amountsHidden) {
                 value = loadReviewDrafts(context)
             }
-            ReviewDraftsContent(if (locked) ReviewDraftsUiState.Locked else state)
+            val effectiveState = when {
+                locked -> ReviewDraftsUiState.Locked
+                amountsHidden && state is ReviewDraftsUiState.Pending ->
+                    (state as ReviewDraftsUiState.Pending).copy(amountsHidden = true)
+                else -> state
+            }
+            ReviewDraftsContent(effectiveState)
         }
     }
 }
@@ -135,11 +145,22 @@ private fun DraftBadge(state: ReviewDraftsUiState, tone: WidgetTone, full: Boole
             colorFilter = ColorFilter.tint(ColorProvider(tone.container)),
         )
         if (state is ReviewDraftsUiState.Pending) {
+            val fontScale = context.resources.configuration.fontScale
             val shortCount = if (state.count > 999) "999+" else state.count.toString()
+            val baseCountSp = when {
+                shortCount.length == 4 -> 18f
+                full -> 28f
+                else -> 22f
+            }
             val countSize = when {
-                shortCount.length == 4 -> 18.sp
-                full -> 28.sp
-                else -> 22.sp
+                full -> baseCountSp.sp
+                size <= 60.dp -> fitWidgetLabelSp(baseCountSp, 44f, if (shortCount.length == 4) 2.6f else 2.2f, fontScale).sp
+                else -> fitWidgetLabelSp(baseCountSp, 56f, if (shortCount.length == 4) 2.6f else 2.2f, fontScale).sp
+            }
+            val toReviewSize = when {
+                full -> 11.sp
+                size <= 60.dp -> fitWidgetLabelSp(11f, 46f, 4.7f, fontScale).sp
+                else -> fitWidgetLabelSp(11f, 56f, 4.7f, fontScale).sp
             }
             Column(
                 horizontalAlignment = Alignment.Horizontal.CenterHorizontally,
@@ -149,7 +170,7 @@ private fun DraftBadge(state: ReviewDraftsUiState, tone: WidgetTone, full: Boole
                 WidgetText(
                     context.getString(R.string.widget_to_review),
                     tone.content.copy(alpha = 0.9f),
-                    11.sp,
+                    toReviewSize,
                     FontWeight.Medium,
                 )
             }
@@ -194,10 +215,13 @@ private fun DraftCard(
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
         if (state is ReviewDraftsUiState.Pending) {
+            val rawLabel = state.label.ifBlank { context.getString(R.string.widget_draft_unknown) }
+            val displayLabel = formatDraftDisplayLabel(rawLabel, state.amountsHidden)
+            val displayAmount = formatDraftDisplayAmount(state.amountPaise, state.amountsHidden)
+            val amountA11y = if (state.amountsHidden) "Amount hidden" else null
             WidgetText(context.getString(R.string.widget_draft_latest), palette.onSurfaceVariant, 11.sp)
-            WidgetText(state.label.ifBlank { context.getString(R.string.widget_draft_unknown) },
-                palette.onSurface, if (compact) 13.sp else 15.sp, FontWeight.Bold)
-            TabularNumber(formatDraftAmount(state.amountPaise), palette.draftAmount, if (compact) 13f else 18f)
+            WidgetText(displayLabel, palette.onSurface, if (compact) 13.sp else 15.sp, FontWeight.Bold)
+            TabularNumber(displayAmount, palette.draftAmount, if (compact) 13f else 18f, contentDescription = amountA11y)
         } else {
             val (title, detail) = when (state) {
                 ReviewDraftsUiState.Empty -> R.string.widget_drafts_empty to R.string.widget_drafts_empty_detail
@@ -215,15 +239,28 @@ private fun TabularNumber(
     value: String,
     color: Color,
     sizeSp: Float,
+    contentDescription: String? = null,
 ) {
     val context = LocalContext.current
     val views = RemoteViews(context.packageName, R.layout.widget_tabular_number).apply {
         setTextViewText(R.id.widget_number, value)
         setTextColor(R.id.widget_number, color.toArgb())
         setTextViewTextSize(R.id.widget_number, TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        setContentDescription(R.id.widget_number, contentDescription)
     }
     AndroidRemoteViews(views)
 }
+
+internal fun formatDraftDisplayLabel(label: String, amountsHidden: Boolean): String =
+    formatMaskedTransactionDescription(
+        description = label,
+        hasSettlementMetadata = true,
+        amountsHidden = amountsHidden,
+        fallback = "Transaction draft",
+    )
+
+internal fun formatDraftDisplayAmount(paise: Long, amountsHidden: Boolean): String =
+    if (amountsHidden) HIDDEN_AMOUNT_MASK else formatDraftAmount(paise)
 
 internal fun formatDraftAmount(paise: Long): String =
     if (paise < 10_000_000L) formatIndianTrimmedMoney(paise)

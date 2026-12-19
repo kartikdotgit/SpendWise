@@ -270,4 +270,30 @@ class WidgetAndDomainFormattingTest {
         )
         assertEquals("Lunch at Cafe", formatMaskedTransactionTitle(userNoteTx, amountsHidden = true))
     }
+
+    @Test
+    fun a7_widgetLabelSizingAndPrivacyMasking_fitCompactCellsAtLargeScalesAndRedactDrafts() {
+        // Quick Actions compact 40dp cell (maxWidthDp=36.5, em=4.1 -> 8.90dp max effective size)
+        val qa10 = com.spendtrack.app.widget.fitWidgetLabelSp(10f, 36.5f, 4.1f, 1.0f)
+        val qa13 = com.spendtrack.app.widget.fitWidgetLabelSp(10f, 36.5f, 4.1f, 1.3f)
+        val qa20 = com.spendtrack.app.widget.fitWidgetLabelSp(10f, 36.5f, 4.1f, 2.0f)
+        assertTrue(qa10 * 4.1f * 1.0f <= 36.5f + 0.01f)
+        assertTrue(qa13 * 4.1f * 1.3f <= 36.5f + 0.01f)
+        assertTrue(qa20 * 4.1f * 2.0f <= 36.5f + 0.01f)
+
+        // Review Drafts compact 60dp cookie ("To review", maxWidthDp=46, em=4.7 -> 9.79dp max effective)
+        val rd10 = com.spendtrack.app.widget.fitWidgetLabelSp(11f, 46f, 4.7f, 1.0f)
+        val rd13 = com.spendtrack.app.widget.fitWidgetLabelSp(11f, 46f, 4.7f, 1.3f)
+        assertTrue(rd10 * 4.7f * 1.0f <= 46f + 0.01f)
+        assertTrue(rd13 * 4.7f * 1.3f <= 46f + 0.01f)
+
+        // Draft display helpers respect Hide Amounts without altering normal merchant names
+        assertEquals("₹••••", com.spendtrack.app.widget.formatDraftDisplayAmount(50_000L, amountsHidden = true))
+        assertEquals("₹500", com.spendtrack.app.widget.formatDraftDisplayAmount(50_000L, amountsHidden = false))
+        assertEquals("Swiggy", com.spendtrack.app.widget.formatDraftDisplayLabel("Swiggy", amountsHidden = true))
+        assertEquals(
+            "Paid ₹•••• to Bob",
+            com.spendtrack.app.widget.formatDraftDisplayLabel("Paid ₹500 to Bob", amountsHidden = true),
+        )
+    }
 }

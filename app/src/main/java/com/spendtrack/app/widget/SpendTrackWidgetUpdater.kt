@@ -8,10 +8,23 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 internal val WIDGET_REFRESH_KEY = longPreferencesKey("widget_refresh")
 
 object SpendTrackWidgetUpdater {
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun requestRefreshAsync(context: Context) {
+        val appContext = context.applicationContext
+        refreshScope.launch {
+            updateAll(appContext)
+        }
+    }
+
     suspend fun updateAll(context: Context) = updateReviewDrafts(context)
 
     internal suspend fun updateReviewDrafts(context: Context) = refresh(context, ReviewDraftsWidget())

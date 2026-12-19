@@ -110,11 +110,11 @@ private fun ActionTile(
 ) {
     val context = LocalContext.current
     val description = context.getString(shortcut.description)
+    val fontScale = context.resources.configuration.fontScale
     val labelSize = when {
-        full -> 14.sp
-        !compact -> 12.sp
-        context.resources.configuration.fontScale > 1.15f -> 8.sp
-        else -> 10.sp
+        full -> fitWidgetLabelSp(14f, 58f, 4.2f, fontScale).sp
+        !compact -> fitWidgetLabelSp(12f, 48f, 4.2f, fontScale).sp
+        else -> fitWidgetLabelSp(10f, 36.5f, 4.1f, fontScale).sp
     }
     Box(
         modifier = modifier.fillMaxHeight()

@@ -2,6 +2,7 @@ package com.spendtrack.app.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.spendtrack.app.widget.SpendTrackWidgetUpdater
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +51,7 @@ object UserProfilePreferences {
     fun setAmountsHidden(context: Context, hidden: Boolean) {
         setAmountsHidden(prefs(context), hidden)
         cachedAmountsHiddenFlow?.value = hidden
+        SpendTrackWidgetUpdater.requestRefreshAsync(context)
     }
 
     internal fun isAmountsHidden(prefs: SharedPreferences): Boolean =

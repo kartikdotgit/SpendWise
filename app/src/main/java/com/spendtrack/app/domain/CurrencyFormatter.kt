@@ -62,7 +62,7 @@ private val ROUND_OFF_DESC_REGEX = Regex(
 private val ZERO_CASH_WRITE_OFF_DESC_REGEX = Regex(
     """^Closed pending\s+[−-]?₹[\d,]+(?:\.\d{1,2})?\s+balance\s+\((.+)\)\s+[—-]\s+written off$"""
 )
-private val GENERATED_RUPEE_AMOUNT_REGEX = Regex("""[−-]?\s*₹\s*[\d,]+(?:\.\d{1,2})?""")
+private val GENERATED_RUPEE_AMOUNT_REGEX = Regex("""(?:[−-]\s*)?₹\s*[\d,]+(?:\.\d{1,2})?""")
 
 fun formatMaskedRoundOffNoteWithPayment(
     originalPendingPaise: Long,

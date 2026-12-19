@@ -115,6 +115,38 @@ class WidgetLayoutTest {
         }
     }
 
+    @Test
+    fun reviewDraftsHidesAmountAndMasksAccessibilityWhenAmountsHidden() = runBlocking {
+        val draft = object : GlanceAppWidget() {
+            override suspend fun provideGlance(context: Context, id: GlanceId) {
+                provideContent {
+                    ReviewDraftsContent(
+                        ReviewDraftsUiState.Pending(
+                            count = 2,
+                            draftId = 9L,
+                            label = "Paid ₹500 to Bob",
+                            amountPaise = 50_000L,
+                            amountsHidden = true,
+                        ),
+                    )
+                }
+            }
+        }
+        for (context in configurations()) {
+            for (size in listOf(DpSize(220.dp, 112.dp), DpSize(300.dp, 164.dp))) {
+                render(context, draft, size) { root ->
+                    val labels = assertLabels(
+                        root,
+                        setOf("Review drafts", "2", "To review", "Latest draft", "Paid ₹•••• to Bob", "₹••••"),
+                    )
+                    val allTexts = root.descendants().filterIsInstance<TextView>().map { it.text.toString() }
+                    assertTrue("Hidden amount must not appear", allTexts.none { it.contains("500") })
+                    assertEquals("Amount hidden", labels.getValue("₹••••").contentDescription?.toString())
+                }
+            }
+        }
+    }
+
     private fun configurations(): List<Context> {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         return listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES).flatMap { night ->

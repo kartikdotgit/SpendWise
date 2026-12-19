@@ -95,6 +95,17 @@ internal fun GlanceModifier.widgetShape(
     ImageProvider(shape), ContentScale.FillBounds, ColorFilter.tint(ColorProvider(color)),
 )
 
+internal fun fitWidgetLabelSp(
+    baseSp: Float,
+    maxWidthDp: Float,
+    estimatedTextWidthEm: Float,
+    fontScale: Float,
+): Float {
+    val safeScale = fontScale.coerceAtLeast(0.85f)
+    val maxAllowedScaledDp = maxWidthDp / estimatedTextWidthEm.coerceAtLeast(0.5f)
+    return minOf(baseSp, maxAllowedScaledDp / safeScale)
+}
+
 @Composable
 internal fun WidgetText(
     text: String,

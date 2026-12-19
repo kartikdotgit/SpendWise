@@ -5,6 +5,14 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.5] - 2026-12-19
+
+> Queue A batch A7 (`F13`, `F17` widget compact-scale fit and Hide Amounts policy propagation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Added `fitWidgetLabelSp` in `WidgetComponents` and applied font-scale-aware sizing inside compact `ReviewDraftsWidget` badge (`60dp` cookie) and `QuickActionsWidget` tiles (`40dp` cell) so `"To review"` and `"Expense"` fit on one line without ellipsis at 1.0×, 1.3×, and 2.0× while preserving full widget geometry and all `WidgetLayoutTest` assertions (`F13`, `#96`).
+- Propagated app-wide Hide Amounts privacy masking to `ReviewDraftsUiState` (checked before and after DB query alongside biometric lock), `ReviewDraftsWidget` (redacting amount to `₹••••`, masking embedded amounts in merchant labels, and setting `"Amount hidden"` accessibility description), and `UserProfilePreferences.setAmountsHidden` via `SpendTrackWidgetUpdater.requestRefreshAsync` so stale `RemoteViews` refresh immediately (`F17`, `#101`).
+
 ## [3.1.0-dev.4] - 2026-12-19
 
 > Queue A batch A5 (`F08`, `F09`, `F14` coherent generation state, bounded read-failure retry, hydration-safe overlays, draft restoration, and hidden/outgoing layer isolation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
