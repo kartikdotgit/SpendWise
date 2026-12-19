@@ -397,6 +397,57 @@ class CarryForwardSettlementTest {
     }
 
     @Test
+    fun f15_lostAcknowledgementRetryAfterBalanceRefreshAndSaveRestore_neverDoublePosts() = runTest {
+        val db = fresh()
+        db.addOwed(1, OWED_TO_ME, 4_000)
+        val cache = com.spendtrack.app.ui.ledger.SettlementRetryTokenCache()
+        val fp = com.spendtrack.app.ui.ledger.SettlementSubmissionFingerprint(
+            SettlementTarget.Person(key), OWED_TO_ME, 1_000, 1, 100_000, 4_000, false,
+        )
+        val cmd = cache.commandFor(fp, day + 1)
+        cache.markAttemptDispatched()
+        val firstReceipt = repo(db).confirmSettlement(cmd)
+        assertEquals(101_000L, db.bank())
+        assertEquals(3_000L, db.signedDue())
+
+        // Simulate lost ack + refreshed balances in same cache
+        val retrySameCache = cache.commandFor(fp.copy(accountBalancePaise = db.bank(), pendingAmountPaise = db.signedDue()), day + 2)
+        assertEquals(cmd.nonce, retrySameCache.nonce)
+        val replay1 = repo(db).confirmSettlement(retrySameCache)
+        assertEquals(firstReceipt.cashTransactionId, replay1.cashTransactionId)
+        assertEquals(101_000L, db.bank())
+        assertEquals(3_000L, db.signedDue())
+
+        // Simulate Activity recreation using saved state
+        val restored = com.spendtrack.app.ui.ledger.SettlementRetryTokenCache.restoreState(cache.saveState())
+        val retryRestored = restored.commandFor(fp.copy(accountBalancePaise = db.bank(), pendingAmountPaise = db.signedDue()), day + 3)
+        assertEquals(cmd.nonce, retryRestored.nonce)
+        val replay2 = repo(db).confirmSettlement(retryRestored)
+        assertEquals(firstReceipt.cashTransactionId, replay2.cashTransactionId)
+        assertEquals(101_000L, db.bank())
+        assertEquals(3_000L, db.signedDue())
+
+        // After confirmed success clears cache, a second intentional equal-value receipt creates a distinct posting
+        restored.clear()
+        val secondCmd = restored.commandFor(fp.copy(accountBalancePaise = db.bank(), pendingAmountPaise = db.signedDue()), day + 3)
+        assertNotEquals(cmd.nonce, secondCmd.nonce)
+        val secondReceipt = repo(db).confirmSettlement(secondCmd)
+        assertNotEquals(firstReceipt.cashTransactionId, secondReceipt.cashTransactionId)
+        assertEquals(102_000L, db.bank())
+        assertEquals(2_000L, db.signedDue())
+
+        // Reversing receipt #1 and replaying its original command must refuse instead of recreating it
+        repo(db).deleteTransaction(firstReceipt.cashTransactionId!!)
+        assertEquals(101_000L, db.bank())
+        assertEquals(3_000L, db.signedDue())
+        assertThrows(SettlementReversedException::class.java) {
+            kotlinx.coroutines.runBlocking { repo(db).confirmSettlement(cmd) }
+        }
+        assertEquals(101_000L, db.bank())
+        assertEquals(3_000L, db.signedDue())
+    }
+
+    @Test
     fun control_v1RoundTripPreservesLegacyOriginAndAllocationIdentity() = runTest {
         val s = overpayment(legacy = true)
         val original = JSONObject(BackupRepository(s.db).export())

@@ -124,4 +124,29 @@ class AddTransactionFormHelpersTest {
         assertEquals(SplitExternalConflictKind.EXTERNAL_SHARES_CHANGED, sharesChanged.conflict?.kind)
         assertEquals(mapOf("You" to "650.00", "Ava" to "350.00"), sharesChanged.nextCustomShares)
     }
+
+    @Test
+    fun reconcileExternalParticipantUpdate_raisesConflictOnProvenRenamePlusSameTotalShareRedistribution() {
+        val result = reconcileExternalParticipantUpdate(
+            lastSyncedParticipants = setOf("A", "You"),
+            lastSyncedShares = mapOf("A" to "40.00", "You" to "20.00"),
+            trackedPersonIds = mapOf("a" to 1L),
+            baselineAmountPaise = 6_000L,
+            latestParticipants = setOf("B", "You"),
+            latestShares = mapOf("B" to "30.00", "You" to "30.00"),
+            latestAmountPaise = 6_000L,
+            latestPeople = listOf(PersonEntity(id = 1L, name = "B", normalizedName = "b")),
+            currentSelectedParticipants = setOf("A", "You"),
+            currentCustomShares = mapOf("A" to "35.00", "You" to "25.00"),
+            isCustomSharesDirty = true,
+        )
+
+        assertNotNull("Same-total redistribution during rename must raise conflict", result.conflict)
+        assertEquals(SplitExternalConflictKind.EXTERNAL_SHARES_CHANGED, result.conflict?.kind)
+        // User's dirty shares are preserved under the proven renamed person while baseline remains unresolved.
+        assertEquals(setOf("You", "B"), result.nextSelectedParticipants)
+        assertEquals(mapOf("You" to "25.00", "B" to "35.00"), result.nextCustomShares)
+        assertEquals(setOf("A", "You"), result.nextLastSyncedParticipants)
+        assertEquals(mapOf("A" to "40.00", "You" to "20.00"), result.nextLastSyncedShares)
+    }
 }

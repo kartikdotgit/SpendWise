@@ -201,11 +201,64 @@ class LedgerPresentationAndParityTest {
             roundOff = false,
         )
         val first = cache.commandFor(fp1, dateEpochDay = 20_000L)
-        val retry = cache.commandFor(fp1, dateEpochDay = 20_000L)
+        val retry = cache.commandFor(fp1, dateEpochDay = 20_001L)
         assertEquals(first.syncId, retry.syncId)
+        assertEquals(20_000L, retry.dateEpochDay)
 
-        val changed = cache.commandFor(fp1.copy(accountBalancePaise = 15_000_00L), dateEpochDay = 20_000L)
-        assertTrue(changed.syncId != first.syncId)
+        // Volatile balance refresh after a lost acknowledgement MUST preserve the same nonce/syncId.
+        cache.markAttemptDispatched()
+        val retryAfterBalanceRefresh = cache.commandFor(
+            fp1.copy(accountBalancePaise = 15_000_00L, pendingAmountPaise = 0L),
+            dateEpochDay = 20_001L,
+        )
+        assertEquals(first.syncId, retryAfterBalanceRefresh.syncId)
+        assertEquals(first.nonce, retryAfterBalanceRefresh.nonce)
+
+        // Saved state restoration (Activity recreation) preserves the exact command and uncertain flag.
+        val restored = SettlementRetryTokenCache.restoreState(cache.saveState())
+        assertTrue(restored.hasUncertainAttempt)
+        assertEquals(first.syncId, restored.commandFor(fp1.copy(accountBalancePaise = 25_000_00L), dateEpochDay = 20_002L).syncId)
+
+        // While uncertain, changing payload (amount, account, direction, or roundOff) must NOT silently reuse or replace the nonce.
+        assertFalse(restored.matchesPendingIntent(fp1.copy(amountPaise = 4_000_00L)))
+        assertFalse(restored.matchesPendingIntent(fp1.copy(accountId = 2L)))
+        assertFalse(restored.matchesPendingIntent(fp1.copy(direction = OwedDirection.I_OWE)))
+        assertFalse(restored.matchesPendingIntent(fp1.copy(roundOff = true)))
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            restored.commandFor(fp1.copy(amountPaise = 4_000_00L), dateEpochDay = 20_002L)
+        }
+
+        // After confirmed success (clear), an identical intentional new receipt receives a fresh nonce.
+        restored.clear()
+        assertFalse(restored.hasUncertainAttempt)
+        val intentionalSecond = restored.commandFor(fp1, dateEpochDay = 20_002L)
+        assertTrue(intentionalSecond.syncId != first.syncId)
+        assertTrue(intentionalSecond.nonce != first.nonce)
+
+        // Before an attempt is dispatched, changing material payload mints a fresh nonce cleanly.
+        val changedPayload = restored.commandFor(fp1.copy(accountId = 2L), dateEpochDay = 20_002L)
+        assertTrue(changedPayload.syncId != intentionalSecond.syncId)
+    }
+
+    @Test
+    fun detectSettlementMeaningChanges_preservesWarningsWhenUpdatingOnlySelectedAccount() {
+        val initial = SettlementMaterialContext(
+            tab = SettlementSheetTab.RECORD_NEW,
+            isIncoming = true,
+            pendingAmountPaise = 4_000L,
+            accountId = 1L,
+            accountBalancePaise = 5_000L,
+            accountRemoved = false,
+            selectedTxId = null,
+            selectedTxAmountPaise = null,
+            selectedTxAccountId = null,
+            selectedTxAccountBalancePaise = null,
+        )
+        val afterAccountPickOnly = initial.copy(accountId = 2L, accountBalancePaise = 9_000L)
+        val live = afterAccountPickOnly.copy(isIncoming = false, pendingAmountPaise = 3_000L)
+        val warnings = detectSettlementMeaningChanges(afterAccountPickOnly, live, amountsHidden = true)
+        assertTrue(warnings.contains("Settlement direction reversed."))
+        assertTrue(warnings.contains("Pending settlement balance updated."))
     }
 
     @Test

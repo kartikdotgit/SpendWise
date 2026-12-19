@@ -1,10 +1,12 @@
 package com.spendtrack.app.ui.ledger
 
+import androidx.compose.runtime.saveable.listSaver
 import com.spendtrack.app.data.local.AccountEntity
 import com.spendtrack.app.data.local.OwedDirection
 import com.spendtrack.app.data.repository.SettlementCommand
 import com.spendtrack.app.data.repository.SettlementTarget
 import com.spendtrack.app.domain.money
+import java.util.UUID
 
 internal enum class SettlementSheetTab { RECORD_NEW, LINK_EXISTING }
 
@@ -100,6 +102,14 @@ internal fun detectSettlementMeaningChanges(
     }
 }
 
+internal data class SettlementIntentKey(
+    val target: SettlementTarget,
+    val direction: OwedDirection,
+    val amountPaise: Long,
+    val accountId: Long,
+    val roundOff: Boolean,
+)
+
 internal data class SettlementSubmissionFingerprint(
     val target: SettlementTarget,
     val direction: OwedDirection,
@@ -108,23 +118,51 @@ internal data class SettlementSubmissionFingerprint(
     val accountBalancePaise: Long,
     val pendingAmountPaise: Long,
     val roundOff: Boolean,
-)
+) {
+    fun intentKey(): SettlementIntentKey = SettlementIntentKey(
+        target = target,
+        direction = direction,
+        amountPaise = amountPaise,
+        accountId = accountId,
+        roundOff = roundOff,
+    )
+}
 
 /**
- * Owns one idempotent retry token for a reviewed confirmation and mints a new token
- * only when the confirmation's material inputs or reviewed terms change.
+ * Owns one idempotent retry token for a reviewed confirmation intent.
+ *
+ * Keyed on immutable command payload ([SettlementIntentKey]) rather than volatile account/pending
+ * balances so a retry after a lost acknowledgement keeps the original nonce and posting day even
+ * after live balances refresh. Never reuses an existing nonce for a changed payload, and refuses
+ * silent replacement while a previous attempt has an uncertain outcome.
  */
 internal class SettlementRetryTokenCache {
-    private var lastFingerprint: SettlementSubmissionFingerprint? = null
+    private var lastIntentKey: SettlementIntentKey? = null
     private var lastCommand: SettlementCommand? = null
+    private var uncertain: Boolean = false
+
+    val hasUncertainAttempt: Boolean
+        get() = uncertain && lastCommand != null
+
+    val pendingCommand: SettlementCommand?
+        get() = lastCommand
+
+    fun matchesPendingIntent(fingerprint: SettlementSubmissionFingerprint): Boolean =
+        lastIntentKey == null || lastIntentKey == fingerprint.intentKey()
 
     fun commandFor(
         fingerprint: SettlementSubmissionFingerprint,
         dateEpochDay: Long = java.time.LocalDate.now().toEpochDay(),
     ): SettlementCommand {
+        val intent = fingerprint.intentKey()
         val cached = lastCommand
-        if (cached != null && lastFingerprint == fingerprint) {
+        if (cached != null && lastIntentKey == intent) {
             return cached
+        }
+        if (cached != null && uncertain) {
+            throw IllegalStateException(
+                "A previous settlement confirmation has an unconfirmed result. Retry with the original details or explicitly discard the pending attempt before changing details."
+            )
         }
         return SettlementCommand(
             target = fingerprint.target,
@@ -134,13 +172,96 @@ internal class SettlementRetryTokenCache {
             roundOff = fingerprint.roundOff,
             dateEpochDay = dateEpochDay,
         ).also { created ->
-            lastFingerprint = fingerprint
+            lastIntentKey = intent
             lastCommand = created
+            uncertain = false
+        }
+    }
+
+    fun markAttemptDispatched() {
+        if (lastCommand != null) {
+            uncertain = true
         }
     }
 
     fun clear() {
-        lastFingerprint = null
+        lastIntentKey = null
         lastCommand = null
+        uncertain = false
+    }
+
+    fun saveState(): List<String> {
+        val cmd = lastCommand ?: return emptyList()
+        val targetType = when (cmd.target) {
+            is SettlementTarget.Owed -> "owed"
+            is SettlementTarget.Person -> "person"
+        }
+        val targetValue = when (val t = cmd.target) {
+            is SettlementTarget.Owed -> t.id.toString()
+            is SettlementTarget.Person -> t.normalizedName
+        }
+        return listOf(
+            cmd.nonce.toString(),
+            targetType,
+            targetValue,
+            cmd.direction.name,
+            cmd.amountPaise.toString(),
+            cmd.accountId?.toString().orEmpty(),
+            cmd.roundOff.toString(),
+            cmd.dateEpochDay.toString(),
+            cmd.note,
+            cmd.syncId,
+            uncertain.toString(),
+        )
+    }
+
+    companion object {
+        fun restoreState(saved: List<String>): SettlementRetryTokenCache {
+            val cache = SettlementRetryTokenCache()
+            if (saved.size < 11) return cache
+            val nonce = runCatching { UUID.fromString(saved[0]) }.getOrNull() ?: return cache
+            val target: SettlementTarget = when (saved[1]) {
+                "owed" -> saved[2].toLongOrNull()?.let { SettlementTarget.Owed(it) } ?: return cache
+                "person" -> SettlementTarget.Person(saved[2])
+                else -> return cache
+            }
+            val direction = OwedDirection.entries.firstOrNull { it.name == saved[3] } ?: return cache
+            val amount = saved[4].toLongOrNull() ?: return cache
+            val accountId = saved[5].toLongOrNull() ?: return cache
+            val roundOff = saved[6].toBooleanStrictOrNull() ?: return cache
+            val dateEpochDay = saved[7].toLongOrNull() ?: return cache
+            val note = saved[8]
+            val syncId = saved[9]
+            val uncertain = saved[10].toBooleanStrictOrNull() ?: false
+            val command = SettlementCommand(
+                target = target,
+                direction = direction,
+                amountPaise = amount,
+                accountId = accountId,
+                roundOff = roundOff,
+                dateEpochDay = dateEpochDay,
+                note = note,
+                nonce = nonce,
+                syncId = syncId,
+            )
+            return runCatching {
+                command.verify()
+                cache.lastCommand = command
+                cache.lastIntentKey = SettlementIntentKey(
+                    target = target,
+                    direction = direction,
+                    amountPaise = amount,
+                    accountId = accountId,
+                    roundOff = roundOff,
+                )
+                cache.uncertain = uncertain
+                cache
+            }.getOrDefault(SettlementRetryTokenCache())
+        }
+
+        val Saver = listSaver<SettlementRetryTokenCache, String>(
+            save = { it.saveState() },
+            restore = { restoreState(it) },
+        )
     }
 }

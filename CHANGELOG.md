@@ -5,6 +5,15 @@ All notable changes to **SpendWise** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0-dev.8] - 2026-12-19
+
+> Phase 4.3B Batch 3 (`F15` / `R3`, `R4`, `F16` / `R5` confirmation re-review isolation, lost-acknowledgement retry identity, strict card deep-link binding, and rename + share redistribution conflict detection) on `develop` (`production` remains unchanged at `3.0.2` / `17`).
+
+### Fixed
+- Preserved unrelated warnings in `SettleBalanceBottomSheet`, `LoanRepaymentDialog`, and `CardPaymentScreen` when switching an account, transaction link, or card selector instead of copying live state over `acknowledgedContext` / `acknowledgedBalances`, and stopped `CardPaymentScreen` from substituting another card or transferring `initialAmountPaise` when `initialCardId` is absent (`F15`, `R3`).
+- Keyed `SettlementRetryTokenCache` on immutable `SettlementIntentKey` instead of mutable account/pending balances, added `rememberSaveable` state persistence (`saveState`/`restoreState` with `verify()`) across Activity recreation, refused silent payload changes while a previous attempt is uncertain (`SettlementPendingAttemptBanner` + explicit `"Discard Unconfirmed Attempt"`), and kept intentional post-success equal-value receipts distinct (`F15`, `R4`).
+- Detected external same-total share redistributions occurring concurrently with a proven `PersonEntity.id` rename in `reconcileExternalParticipantUpdate` instead of silently advancing the saved baseline (`F16`, `R5`).
+
 ## [3.1.0-dev.7] - 2026-12-19
 
 > Phase 4.3B Batch 2 (`F04` / `R6`, `F02` / `R7` historical overflow propagation, `Long.MIN_VALUE` formatting safety, and paired-group cash allocation reconciliation) on `develop` (`production` remains unchanged at `3.0.2` / `17`).

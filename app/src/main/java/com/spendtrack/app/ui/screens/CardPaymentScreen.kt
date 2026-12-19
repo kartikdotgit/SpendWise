@@ -93,7 +93,8 @@ internal fun CardPaymentScreen(
     val cards = accounts.filter { it.isCreditCard && it.balancePaise > 0 }
     val sources = accounts.filterNot { it.isCreditCard || it.isSliceAtom }
     val initialCard = remember(cards, initialCardId) {
-        (initialCardId?.let { id -> cards.firstOrNull { it.id == id } } ?: cards.firstOrNull())?.id
+        // Never silently substitute a different card when a specific card ID was requested.
+        initialCardId ?: cards.firstOrNull()?.id
     }
     var selectedCardId by rememberSaveable(initialCardId) { mutableStateOf(initialCard) }
     var selectedSourceId by rememberSaveable(initialCardId) { mutableStateOf(sources.firstOrNull()?.id) }
@@ -107,10 +108,11 @@ internal fun CardPaymentScreen(
     val pendingBill = remember(card, transactions) {
         card?.let { CreditCardBillCalculator.calculatePendingBill(it, transactions) }
     }
-    val statementAmountPaise = remember(pendingBill, card, initialAmountPaise) {
+    val statementAmountPaise = remember(pendingBill, card, initialCardId, initialAmountPaise) {
         val calculated = pendingBill?.statementAmountPaise
+        val matchesRequestedCard = card != null && initialCardId != null && card.id == initialCardId
         if (calculated != null && calculated > 0L) calculated
-        else if (initialAmountPaise != null && initialAmountPaise > 0L) initialAmountPaise
+        else if (matchesRequestedCard && initialAmountPaise != null && initialAmountPaise > 0L) initialAmountPaise
         else card?.balancePaise ?: 0L
     }
     val fullOutstandingPaise = card?.balancePaise ?: 0L
@@ -144,15 +146,20 @@ internal fun CardPaymentScreen(
     }
     val requiresReReview = balanceOrAccountChanges.isNotEmpty()
     LaunchedEffect(cards.isNotEmpty(), sources.isNotEmpty()) {
-        if (selectedCardId == null && !cardBinding.wasSelectedAccountRemoved && cards.isNotEmpty()) {
-            val nextCard = initialCardId?.let { id -> cards.firstOrNull { it.id == id } } ?: cards.first()
+        if (initialCardId == null && selectedCardId == null && !cardBinding.wasSelectedAccountRemoved && cards.isNotEmpty()) {
+            val nextCard = cards.first()
             selectedCardId = nextCard.id
-            acknowledgedBalances = Triple(nextCard.id to statementAmountPaise, nextCard.balancePaise, source?.id to source?.balancePaise)
+            val nextBill = CreditCardBillCalculator.calculatePendingBill(nextCard, transactions)
+            val nextStmt = nextBill?.statementAmountPaise?.takeIf { it > 0L } ?: nextCard.balancePaise
+            acknowledgedBalances = acknowledgedBalances.copy(
+                first = nextCard.id to nextStmt,
+                second = nextCard.balancePaise,
+            )
         }
         if (selectedSourceId == null && !sourceBinding.wasSelectedAccountRemoved && sources.isNotEmpty()) {
             val nextSrc = sources.first()
             selectedSourceId = nextSrc.id
-            acknowledgedBalances = Triple(card?.id to statementAmountPaise, card?.balancePaise, nextSrc.id to nextSrc.balancePaise)
+            acknowledgedBalances = acknowledgedBalances.copy(third = nextSrc.id to nextSrc.balancePaise)
         }
     }
 
@@ -221,7 +228,10 @@ internal fun CardPaymentScreen(
                                 selectedCardId = item.id
                                 submitError = null
                                 val itemBillAmt = itemBill?.statementAmountPaise ?: item.balancePaise
-                                acknowledgedBalances = Triple(item.id to itemBillAmt, item.balancePaise, source?.id to source?.balancePaise)
+                                acknowledgedBalances = acknowledgedBalances.copy(
+                                    first = item.id to itemBillAmt,
+                                    second = item.balancePaise,
+                                )
                                 cardMenu = false
                             }
                         )
@@ -253,7 +263,9 @@ internal fun CardPaymentScreen(
                                 haptics.selection()
                                 selectedSourceId = item.id
                                 submitError = null
-                                acknowledgedBalances = Triple(card?.id to statementAmountPaise, card?.balancePaise, item.id to item.balancePaise)
+                                acknowledgedBalances = acknowledgedBalances.copy(
+                                    third = item.id to item.balancePaise,
+                                )
                                 sourceMenu = false
                             }
                         )

@@ -2027,7 +2027,7 @@ private fun LoanRepaySheet(
             val first = paymentAccounts.first()
             selectedAccountId = first.id
             hadInitialAccount = true
-            acknowledgedLoanState = Triple(loan.currentOutstandingPaise, first.id, first.balancePaise)
+            acknowledgedLoanState = acknowledgedLoanState.copy(second = first.id, third = first.balancePaise)
         }
     }
 
@@ -2097,7 +2097,7 @@ private fun LoanRepaySheet(
                                 haptics.selection()
                                 selectedAccountId = acc.id
                                 repayError = null
-                                acknowledgedLoanState = Triple(loan.currentOutstandingPaise, acc.id, acc.balancePaise)
+                                acknowledgedLoanState = acknowledgedLoanState.copy(second = acc.id, third = acc.balancePaise)
                                 accountMenuExpanded = false
                             },
                         )
@@ -2721,7 +2721,11 @@ private fun SettleBalanceBottomSheet(
     val accountBinding = resolveBoundAccount(eligibleAccounts, selectedAccountId)
     val selectedAccount = accountBinding.selectedAccount
 
-    val retryCache = remember(targetKey) { SettlementRetryTokenCache() }
+    val retryCache = rememberSaveable(targetKey, saver = SettlementRetryTokenCache.Saver) {
+        SettlementRetryTokenCache()
+    }
+    var retryStateRevision by remember(targetKey) { mutableStateOf(0) }
+    val pendingUncertain = retryStateRevision >= 0 && retryCache.hasUncertainAttempt
     var amountText by rememberSaveable(targetKey) {
         mutableStateOf(if (amountsHidden) "" else formatPaiseInput(maxAmountPaise))
     }
@@ -2797,14 +2801,27 @@ private fun SettleBalanceBottomSheet(
             val first = eligibleAccounts.first()
             selectedAccountId = first.id
             hadInitialAccountSelection = true
-            acknowledgedContext = currentContext.copy(
+            acknowledgedContext = acknowledgedContext.copy(
                 accountId = first.id,
                 accountBalancePaise = first.balancePaise,
                 accountRemoved = false,
             )
         }
     }
+    val currentFingerprint = selectedAccount?.let { acc ->
+        SettlementSubmissionFingerprint(
+            target = target,
+            direction = if (isIncoming) OwedDirection.OWED_TO_ME else OwedDirection.I_OWE,
+            amountPaise = enteredPaise,
+            accountId = acc.id,
+            accountBalancePaise = acc.balancePaise,
+            pendingAmountPaise = maxAmountPaise,
+            roundOff = differsFromPending && effectiveRoundOff,
+        )
+    }
+    val blocksChangedPendingPayload = pendingUncertain && currentFingerprint != null && !retryCache.matchesPendingIntent(currentFingerprint)
     val canConfirmRecordNew = !requiresReReview &&
+        !blocksChangedPendingPayload &&
         !targetRemoved &&
         parsedEnteredPaise != null &&
         parsedEnteredPaise > 0L &&
@@ -2850,6 +2867,43 @@ private fun SettleBalanceBottomSheet(
                         ) {
                             Text("Review Updated Details")
                         }
+                    }
+                }
+            }
+        }
+        if (pendingUncertain) {
+            Surface(
+                shape = LedgerInputShape,
+                color = colors.tertiaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("SettlementPendingAttemptBanner"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (blocksChangedPendingPayload) {
+                            "A previous confirmation has an unconfirmed result. Restore its original details to retry safely, or discard that pending attempt before submitting different details."
+                        } else {
+                            "Previous confirmation has an unconfirmed result. Retrying will reuse the same confirmation ID so a second receipt cannot be posted."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onTertiaryContainer,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            retryCache.clear()
+                            retryStateRevision += 1
+                            submissionError = null
+                        },
+                        enabled = !isSubmitting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("SettlementDiscardPendingButton"),
+                    ) {
+                        Text("Discard Unconfirmed Attempt")
                     }
                 }
             }
@@ -3088,7 +3142,7 @@ private fun SettleBalanceBottomSheet(
                                         haptics.selection()
                                         selectedAccountId = acc.id
                                         submissionError = null
-                                        acknowledgedContext = currentContext.copy(
+                                        acknowledgedContext = acknowledgedContext.copy(
                                             accountId = acc.id,
                                             accountBalancePaise = acc.balancePaise,
                                             accountRemoved = false,
@@ -3119,6 +3173,8 @@ private fun SettleBalanceBottomSheet(
                             roundOff = differsFromPending && effectiveRoundOff,
                         )
                         val command = retryCache.commandFor(fingerprint)
+                        retryCache.markAttemptDispatched()
+                        retryStateRevision += 1
                         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
                             val result = try {
                                 onConfirm(command)
@@ -3134,6 +3190,7 @@ private fun SettleBalanceBottomSheet(
                             isSubmitting = false
                             if (result.isSuccess) {
                                 retryCache.clear()
+                                retryStateRevision += 1
                             } else {
                                 submissionError = result.exceptionOrNull()?.message
                                     ?: "Unable to save settlement. Review and retry."
@@ -3248,7 +3305,7 @@ private fun SettleBalanceBottomSheet(
                                     haptics.selection()
                                     selectedTxId = tx.id
                                     submissionError = null
-                                    acknowledgedContext = currentContext.copy(
+                                    acknowledgedContext = acknowledgedContext.copy(
                                         tab = SettlementSheetTab.LINK_EXISTING,
                                         selectedTxId = tx.id,
                                         selectedTxAmountPaise = tx.amountPaise,

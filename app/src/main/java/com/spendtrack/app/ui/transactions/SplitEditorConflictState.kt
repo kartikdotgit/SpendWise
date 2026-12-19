@@ -138,15 +138,37 @@ internal fun reconcileExternalParticipantUpdate(
                     remove(oldKey)
                     put(newKey, renamedPerson.id)
                 }
-                val conflictAfterRename = if (isCustomSharesDirty && amountChangedExternally) {
-                    SplitExternalConflict(
+                val renamedLastSyncedShares = lastSyncedShares.entries.associate { (k, v) ->
+                    (if (k == oldName) newName else k) to v
+                }
+                val externalSharesChangedAfterRename = latestShares != renamedLastSyncedShares
+                val hasExternalConflictAfterRename =
+                    isCustomSharesDirty && (amountChangedExternally || externalSharesChangedAfterRename)
+                val conflictAfterRename = when {
+                    hasExternalConflictAfterRename && amountChangedExternally -> SplitExternalConflict(
                         kind = SplitExternalConflictKind.EXTERNAL_SHARES_CHANGED,
                         message = "This shared expense's total amount changed while your custom shares were edited. Review shares before saving.",
-                        latestParticipants = updatedSelected,
+                        latestParticipants = latestParticipants,
                         latestShares = latestShares,
                     )
-                } else {
-                    null
+                    hasExternalConflictAfterRename -> SplitExternalConflict(
+                        kind = SplitExternalConflictKind.EXTERNAL_SHARES_CHANGED,
+                        message = "Saved split shares changed externally during a counterparty rename while your custom shares had unsaved edits. Keep your edits or load the updated split.",
+                        latestParticipants = latestParticipants,
+                        latestShares = latestShares,
+                    )
+                    else -> null
+                }
+                if (hasExternalConflictAfterRename) {
+                    return SplitExternalSyncResult(
+                        nextSelectedParticipants = updatedSelected,
+                        nextCustomShares = updatedShares,
+                        nextLastSyncedParticipants = lastSyncedParticipants,
+                        nextLastSyncedShares = lastSyncedShares,
+                        nextTrackedPersonIds = trackedPersonIds,
+                        nextBaselineAmountPaise = baselineAmountPaise,
+                        conflict = conflictAfterRename,
+                    )
                 }
                 return SplitExternalSyncResult(
                     nextSelectedParticipants = updatedSelected,
@@ -155,7 +177,7 @@ internal fun reconcileExternalParticipantUpdate(
                     nextLastSyncedShares = latestShares,
                     nextTrackedPersonIds = captureTrackedPersonIds(latestParticipants, latestPeople, nextTracked),
                     nextBaselineAmountPaise = latestAmountPaise ?: baselineAmountPaise,
-                    conflict = conflictAfterRename,
+                    conflict = null,
                 )
             }
         }
